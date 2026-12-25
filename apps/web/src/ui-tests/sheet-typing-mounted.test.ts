@@ -41,6 +41,10 @@ window.__deleteRow = (r) => ydoc.transact(() => {
   rows.delete(rows.toArray().indexOf(snap.rows[r]), 1);
   ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(snap.rows[r], true);
 }, 'remote');
+window.__listDeleted = () => ydoc.transact(() => {
+  ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(snap.rows[0], true);
+  ydoc.getMap(SHEET_YDOC_KEYS.deletedCols).set(snap.cols[0], true);
+}, 'remote');
 window.__setColumn = (c, meta) => ydoc.transact(() => {
   const metas = ydoc.getMap(SHEET_YDOC_KEYS.colMeta);
   metas.set(snap.cols[c], { ...metas.get(snap.cols[c]), ...meta });
@@ -1056,5 +1060,75 @@ test('a column name typed in the menu is saved by a press outside it, and not by
   await cell('F5').click();
   await page.getByRole('button', { name: 'Column A · Item menu' }).waitFor();
   assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a column that becomes dates while a cell of it is open keeps what is typed', async (t) => {
+  const { cell, at, editor, page, errors, keyboard } = await open(t);
+  await cell('B2').click();
+  await keyboard.press('F2');
+  await keyboard.type(' for two');
+  await page.evaluate(() => (window as any).__setColumn(1, { type: 'date' }));
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Column type"]') as HTMLSelectElement).value === 'date');
+  assert.equal(await editor.inputValue(), 'Tea for two');
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), 'Tea for two');
+  // Opened now, a cell of the column is a date field.
+  await cell('B5').click();
+  await keyboard.press('F2');
+  assert.equal(await editor.getAttribute('type'), 'date');
+  assert.deepEqual(errors, []);
+});
+
+test('an open cell goes on in the formula bar as one edit, which Escape still takes back', async (t) => {
+  const { cell, at, bar, page, errors, keyboard } = await open(t);
+  const goOn = async () => {
+    await cell('B2').click();
+    await keyboard.press('F2');
+    await keyboard.type(' pot');
+    await page.getByLabel('Formula bar').click();
+    assert.equal(await at(1, 1), 'Tea', 'nothing is saved yet');
+    assert.equal(await bar(), 'Tea pot');
+    await keyboard.press('End');
+    await keyboard.type('s');
+  };
+  await goOn();
+  await keyboard.press('Escape');
+  assert.equal(await at(1, 1), 'Tea');
+  assert.equal(await bar(), 'Tea');
+  await goOn();
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), 'Tea pots');
+  assert.deepEqual(errors, []);
+});
+
+test('Escape closes an open pick-list and leaves its cell chosen', async (t) => {
+  const { cell, at, page, errors, keyboard } = await open(t);
+  await cell('D1').click();
+  await keyboard.press('Enter');
+  await page.getByLabel('Pick-list value').waitFor();
+  await keyboard.press('Escape');
+  await page.getByLabel('Pick-list value').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '0:3');
+  assert.equal(await at(0, 3), null);
+  assert.deepEqual(errors, []);
+});
+
+test('a new row or column lands where it was asked for, also when a deleted one is still listed', async (t) => {
+  const { cell, page, errors } = await open(t);
+  // Two people at once can leave a deleted row or column in the shared list.
+  await page.evaluate(() => (window as any).__listDeleted());
+  const names = () => page.locator('[role="columnheader"]').evaluateAll((heads: HTMLElement[]) => heads.map((head) => head.innerText.trim()));
+  assert.equal((await names())[0], 'A · B');
+  await page.getByRole('button', { name: 'Column B · C menu' }).click();
+  await page.getByRole('button', { name: 'Insert right' }).click();
+  assert.deepEqual((await names()).slice(0, 4), ['A · B', 'B · C', 'C', 'D']);
+  assert.equal(await cell('A1').innerText(), 'Tea', 'row 1 is the deleted one');
+  await page.getByRole('button', { name: 'Row 1 actions' }).click();
+  await page.getByRole('menuitem', { name: 'Insert row above' }).click();
+  assert.equal(await cell('A2').innerText(), 'Tea');
+  await page.getByRole('button', { name: 'Row 2 actions' }).click();
+  await page.getByRole('menuitem', { name: 'Insert row below' }).click();
+  assert.deepEqual([await cell('A2').innerText(), await cell('A3').innerText(), await cell('A4').innerText()], ['Tea', '', '42']);
   assert.deepEqual(errors, []);
 });

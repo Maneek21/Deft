@@ -119,6 +119,12 @@ function livingRowsAndCols(ydoc: Y.Doc): { rows: Set<string>; cols: Set<string> 
   };
 }
 
+/** Where in the stored list a new row or column goes to become number `at` of those in the sheet. */
+function placeInList(list: Y.Array<string>, living: Set<string>, at: number): number {
+  const next = [...living][Math.max(0, at)];
+  return next === undefined ? list.length : list.toArray().indexOf(next);
+}
+
 /** Why the sheet does not take these values: one is too long, or too many cells would be filled. */
 function cellBatchRefusal(ydoc: Y.Doc, updates: Record<string, CellRawValue | null>, grow?: SheetGrowth): string | null {
   const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
@@ -622,7 +628,10 @@ export function useSheetModel(args: {
   const cutCells = useCallback(
     (held: Record<string, CellRawValue | null>): CellBatchResult => {
       const um = undoManagerRef.current;
-      if (!canEdit || !ydoc || !um) return CANNOT_EDIT;
+      if (!canEdit || !ydoc || !um) {
+        lastCutRef.current?.stop();
+        return CANNOT_EDIT;
+      }
       const { res, cut } = cutCellsInYDoc(ydoc, um, held, () => { lastCutRef.current = null; });
       lastCutRef.current?.stop();
       lastCutRef.current = cut;
@@ -688,13 +697,14 @@ export function useSheetModel(args: {
     (atIndex: number) => {
       if (!canEdit || !ydoc) return;
       const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-      if (rowsArr.length >= SHEET_LIMITS.maxRows) {
+      const { rows: living } = livingRowsAndCols(ydoc);
+      if (living.size >= SHEET_LIMITS.maxRows) {
         setNotice(`Spreadsheets support up to ${SHEET_LIMITS.maxRows.toLocaleString()} rows.`);
         return;
       }
       const existing = new Set(rowsArr.toArray());
       const newId = generateRowId(existing);
-      const pos = Math.max(0, Math.min(rowsArr.length, atIndex));
+      const pos = placeInList(rowsArr, living, atIndex);
       ydoc.transact(() => {
         rowsArr.insert(pos, [newId]);
       }, LOCAL_UNDO_ORIGIN);
@@ -716,17 +726,18 @@ export function useSheetModel(args: {
       if (!canEdit || !ydoc) return;
       const colsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
       const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
-      if (colsArr.length >= SHEET_LIMITS.maxCols) {
+      const { cols: living } = livingRowsAndCols(ydoc);
+      if (living.size >= SHEET_LIMITS.maxCols) {
         setNotice(`Spreadsheets support up to ${SHEET_LIMITS.maxCols} columns.`);
         return;
       }
       const existing = new Set(colsArr.toArray());
       const newId = generateColId(existing);
-      const pos = Math.max(0, Math.min(colsArr.length, atIndex));
+      const pos = placeInList(colsArr, living, atIndex);
       ydoc.transact(() => {
         colsArr.insert(pos, [newId]);
         colMetaMap.set(newId, {
-          name: columnIndexToLetter(pos),
+          name: columnIndexToLetter(Math.max(0, Math.min(living.size, atIndex))),
           type: 'auto',
           width: SHEET_LIMITS.defaultColWidth,
         });

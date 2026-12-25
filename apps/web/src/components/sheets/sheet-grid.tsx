@@ -150,7 +150,8 @@ export function SheetGrid({
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
-  // A date cell opened by a key that is no digit takes text, so nothing typed is lost.
+  // A date cell opened by a key that is no digit takes text, and so does one whose column became dates while it was open:
+  // nothing typed is lost.
   const [dateAsText, setDateAsText] = useState(false);
   // The digit that opened a date field and should have landed in it. A 0 is left out: the field shows nothing for it, and
   // a date without it is the same date.
@@ -415,12 +416,12 @@ export function SheetGrid({
       openedByRef.current = digit === '0' ? null : digit;
       dateKeysRef.current = digit ?? '';
       yearFirstRef.current = false;
-      setDateAsText(seed !== undefined && digit === null);
+      setDateAsText(activeColMeta?.type !== 'date' || (seed !== undefined && digit === null));
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
       if (source === 'inline') showActiveCell();
     },
-    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, activePickList, snapshot.cells, showActiveCell],
+    [canEdit, activeRowId, activeColId, activeColMeta?.type, activeCellFormulaOrRaw, activePickList, snapshot.cells, showActiveCell],
   );
 
   const commitEdit = useCallback(
@@ -1190,6 +1191,7 @@ export function SheetGrid({
               aria-label="Pick-list value"
               value={draft}
               onMouseDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); } }}
               onChange={(e) => {
                 model.setCellRaw(rowId, colId, e.target.value || null);
                 editingRef.current = false;
@@ -1250,9 +1252,14 @@ export function SheetGrid({
                   setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', visibleRowIndices.length, snapshot.cols.length));
                 }
               }}
-              onBlur={() => {
+              onBlur={(e) => {
                 if (cancellingRef.current) {
                   cancellingRef.current = false;
+                  return;
+                }
+                if (e.relatedTarget === formulaBarInputRef.current && e.currentTarget.type === 'text' && !yearFirstRef.current) {
+                  // The formula bar goes on with the same text.
+                  editSourceRef.current = 'bar';
                   return;
                 }
                 if (!formulaPickRef.current) commitEdit(false, false);
