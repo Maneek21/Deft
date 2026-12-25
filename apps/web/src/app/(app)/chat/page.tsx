@@ -8,7 +8,7 @@ import { ThreadPanel } from '@/components/thread-panel';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import { PublicSpacePreview } from '@/components/public-space-preview';
 import { chatViewFor } from '@/lib/public-spaces';
-import { NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
+import { leavingRoom, NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
 import { threadParamId } from '@/components/message-link-navigation';
 import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
@@ -99,6 +99,7 @@ export default function ChatPage() {
     const previous = previousUrlSpaceId.current;
     previousUrlSpaceId.current = urlSpaceId;
     if (accessLostSpaceId && urlSpaceId && urlSpaceId !== previous) clearAccessLost?.();
+    if (previous && previous !== urlSpaceId) leavingRoom.end(previous);
   }, [urlSpaceId, accessLostSpaceId, clearAccessLost]);
 
   // Sync layout's activeSpaceId state from the URL (back/forward, deep links).
@@ -204,6 +205,9 @@ export default function ChatPage() {
   if (showsNoAccessNotice(urlSpaceId, accessLostSpaceId)) return <div className="flex h-full items-center justify-center px-4 text-center" role="status" data-testid="space-access-lost" style={{ color: 'var(--muted)' }}>
     {NO_ROOM_ACCESS_MESSAGE}
   </div>;
+
+  // A room this person has just left, until the next one opens: nothing of it, and no preview is asked for.
+  if (urlSpaceId && !activeSpace && leavingRoom.has(urlSpaceId)) return <div className="h-full" />;
 
   if (urlMessageId && !urlSpaceId) return <div className="flex h-full items-center justify-center" role="status" style={{ color: 'var(--muted)' }}>
     {messageLinkUnavailable ? 'This message is unavailable.' : 'Opening message…'}

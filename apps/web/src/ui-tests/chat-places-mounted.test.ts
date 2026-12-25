@@ -424,3 +424,26 @@ test('sending later: times are the person’s own, a past one is refused beside 
   await page.getByRole('button', { name: 'See scheduled' }).click();
   await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
 });
+
+for (const first of ['the word that it is lost', 'the answer']) test(`leaving a room asks first, says how to come back, and opens another room; ${first} comes first`, async (t) => {
+  const page = await open(t, { at: '/chat?space=space-b' });
+  await page.evaluate((lossFirst: boolean) => { (window as any).__lossFirst = lossFirst; }, first !== 'the answer');
+  const leaves = () => page.evaluate(() => (window as any).__asked.filter((one: string) => one.startsWith('DELETE')).length);
+  await page.getByTitle('View members').click();
+  await page.getByRole('button', { name: 'Leave space' }).click();
+  const question = page.getByRole('dialog', { name: 'Leave #design?' });
+  await question.getByText('You can’t come back on your own: someone who is in it has to add you again.').waitFor();
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await leaves(), 0);
+  await page.getByRole('button', { name: 'Leave space' }).click();
+  await question.getByRole('button', { name: 'Leave' }).click();
+  await row(page, 'a159').waitFor();
+  assert.equal(await leaves(), 1);
+  assert.equal(new URL(page.url()).search, '?space=space-a');
+  await page.waitForTimeout(400);
+  assert.equal(new URL(page.url()).search, '?space=space-a');
+  assert.equal(await page.getByText('You no longer have access to this room').count(), 0);
+  assert.equal(await page.evaluate(() => (window as any).__asked.includes('GET /api/spaces/space-b')), false, 'the room is not asked for again');
+  assert.equal(await room(page, 'design').count(), 0);
+  assert.deepEqual(await marked(page), ['/chat?space=space-a']);
+});

@@ -25,12 +25,14 @@ import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/spac
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
+  addressAfterLeaving,
   dropActiveSpace,
   dropSpaceCount,
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
   isScopedSpaceListKey,
+  leavingRoom,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -595,7 +597,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
         .catch(() => undefined);
       void swrMutate(isSpaceSectionsKey, (current: SpaceSection[] | undefined) => current && withChannelIn(current, spaceId, null)).catch(() => undefined);
-      if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
+      if (open && leavingRoom.has(spaceId)) router.replace(addressAfterLeaving(spacesRef.current, spaceId));
+      else if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
       }

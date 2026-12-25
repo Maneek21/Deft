@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
 import { getSocket } from '@/lib/socket';
-import { leaveSpacePath, onMemberJoined } from '@/lib/public-spaces';
+import { addressAfterLeaving, isSpaceOpen, leavingRoom } from '@/lib/space-access';
+import { canBrowsePublicSpaces, leaveSpacePath, onMemberJoined } from '@/lib/public-spaces';
 import { forgetRoomHistory } from '@/lib/room-history-cache';
 import { useAuth } from '@/lib/auth-context';
 import { X, Plus, UserMinus, Search, Users, LogOut } from 'lucide-react';
@@ -105,6 +106,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
   const [reloadKey, setReloadKey] = useState(0);
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const [askingToLeave, setAskingToLeave] = useState(false);
   const mountedRef = useRef(true);
   const router = useRouter();
   const { refreshSpaces, spaces } = useChatContext();
@@ -178,20 +180,24 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
   const leaveSpace = async () => {
     setLeaving(true);
     setLeaveError(null);
+    leavingRoom.begin(spaceId);
     try {
       const res = await api.delete(leaveSpacePath(spaceId));
       if (!res.ok) {
+        leavingRoom.end(spaceId);
         const data = await res.json().catch(() => ({}));
         if (mountedRef.current) setLeaveError(data.error || 'Could not leave this space.');
         return;
       }
       forgetRoomHistory(spaceId);
       refreshSpaces();
-      // A dismissed panel does not navigate later.
-      if (!mountedRef.current) return;
-      onClose();
-      router.push('/chat');
+      // Another room takes the place of the one left, also in the history: Back does not return to it. The layout has
+      // done so already when it heard of the loss first; a person who has gone elsewhere meanwhile stays there.
+      if (mountedRef.current) onClose();
+      const { pathname, search } = window.location;
+      if (isSpaceOpen(pathname, search, mountedRef.current ? spaceId : null, spaceId)) router.replace(addressAfterLeaving(spaces ?? [], spaceId));
     } catch {
+      leavingRoom.end(spaceId);
       if (mountedRef.current) setLeaveError('Could not leave this space. Check your connection and try again.');
     } finally {
       if (mountedRef.current) setLeaving(false);
@@ -399,7 +405,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
           {(spaceType === 'public' || spaceType === 'private') && (
             <div className="border-t pt-3" style={{ borderColor: 'var(--ghost-border)' }}>
               {leaveError && <p role="alert" className="mb-2 text-[13px]" style={{ color: 'var(--danger)' }}>{leaveError}</p>}
-              <button type="button" onClick={leaveSpace} disabled={leaving} aria-busy={leaving} className="deft-btn deft-btn-ghost" style={{ color: 'var(--danger)' }}>
+              <button type="button" onClick={() => setAskingToLeave(true)} disabled={leaving} aria-busy={leaving} className="deft-btn deft-btn-ghost" style={{ color: 'var(--danger)' }}>
                 <LogOut size={14} strokeWidth={1.5} />
                 {leaving ? 'Leaving…' : 'Leave space'}
               </button>
@@ -419,6 +425,19 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
             avatar_url: m.avatar_url,
             kind: m.kind,
           }))}
+      />
+    )}
+    {askingToLeave && (
+      <ConfirmDialog
+        title={`Leave #${spaceName}?`}
+        message={spaceType === 'public' && canBrowsePublicSpaces(user?.role)
+          ? 'You can join it again from Browse spaces.'
+          : members.length > 1 ? 'You can’t come back on your own: someone who is in it has to add you again.'
+            : 'You are the only one in it, so nobody could add you again.'}
+        confirmLabel="Leave"
+        danger
+        onConfirm={() => { setAskingToLeave(false); void leaveSpace(); }}
+        onCancel={() => setAskingToLeave(false)}
       />
     )}
     {removing && (
