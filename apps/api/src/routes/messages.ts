@@ -724,15 +724,14 @@ messageRoutes.patch('/:id', async (c) => {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
 
-  // Save previous version before editing
-  await db.insert(messageVersions).values({
-    message_id: messageId,
-    content: existing.content,
-    edited_at: existing.edited_at || existing.created_at,
-  });
-
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
-  const updated = await db.transaction(async tx => {
+  const updated = await againAfterDeadlock(() => db.transaction(async tx => {
+    // The version before it is kept with the edit, or neither is.
+    await tx.insert(messageVersions).values({
+      message_id: messageId,
+      content: existing.content,
+      edited_at: existing.edited_at || existing.created_at,
+    });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id))).returning();
     await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -741,7 +740,7 @@ messageRoutes.patch('/:id', async (c) => {
       id: messageId, orgId: user.org_id, spaceId: existing.space_id, parentId: existing.parent_id, content, mentionedUserIds,
     });
     return row;
-  });
+  }));
   if (updated && !existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
