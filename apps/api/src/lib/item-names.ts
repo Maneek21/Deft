@@ -8,13 +8,14 @@ import { visibleTaskSql } from './task-visibility.js';
 
 const unique = (ids: ReadonlyArray<string | null | undefined>) => [...new Set(ids.filter((id): id is string => Boolean(id)))];
 
-/** What each of these tasks is called ("BCN-11 Press embargo list"), for those the reader can open now. */
-export async function readableTaskNames(reader: { id: string; org_id: string }, taskIds: ReadonlyArray<string | null | undefined>): Promise<Map<string, string>> {
+/** What each of these tasks is called ("BCN-11 Press embargo list"), for those the reader can open now. `deleted`: also those that were deleted, or whose project was, as the audit log names them. */
+export async function readableTaskNames(reader: { id: string; org_id: string }, taskIds: ReadonlyArray<string | null | undefined>, { deleted = false } = {}): Promise<Map<string, string>> {
   const ids = unique(taskIds);
   if (ids.length === 0) return new Map();
   const rows = await db.select({ id: tasks.id, title: tasks.title, number: tasks.number, prefix: projects.prefix }).from(tasks)
     .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
-    .where(and(eq(tasks.org_id, reader.org_id), inArray(tasks.id, ids), visibleTaskSql(reader.id)));
+    .where(and(eq(tasks.org_id, reader.org_id), inArray(tasks.id, ids), visibleTaskSql(reader.id),
+      deleted ? undefined : and(eq(tasks.is_deleted, false), eq(projects.is_deleted, false))));
   return new Map(rows.map((row) => [row.id, `${row.prefix}-${row.number} ${row.title}`]));
 }
 

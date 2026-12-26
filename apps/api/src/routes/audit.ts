@@ -214,7 +214,7 @@ async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   const readable = (type: string) => events.filter((event) => event.entity_type === type && canRead(event)).map((event) => event.entity_id);
   const names: Record<string, Map<string, string>> = {
     document: await readableDocumentTitles(user, readable('document')),
-    task: await readableTaskNames(user, readable('task')),
+    task: await readableTaskNames(user, readable('task'), { deleted: true }),
   };
   return events.map((entry) => {
     const event = entry.actor_type === 'someone_with_a_link' ? { ...entry, actor_name: 'Someone with a link' } : entry;

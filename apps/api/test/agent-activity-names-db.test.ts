@@ -93,6 +93,24 @@ test('the audit log says which document or task an entry is about, to those who 
   }
 });
 
+test('a deleted task, or one of a deleted project, has no name in the activity of an agent, and keeps it in the audit log', { skip }, async () => {
+  const { owner, member, agentUser } = fx.people;
+  const gone: string[] = [];
+  for (const [n, deletedTask, deletedProject] of [[1, true, false], [2, false, true]] as const) {
+    const project = randomUUID(), task = randomUUID();
+    await q('INSERT INTO projects (id, org_id, name, prefix, is_deleted) VALUES ($1, $2, $3, $4, $5)', [project, fx.orgId, `Gone ${n}`, `GON${'AB'[n - 1]}`, deletedProject]);
+    await q("INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, is_deleted) VALUES ($1, $2, $3, $4, 'Sold the boat', 'todo', $5, $6)", [task, fx.orgId, project, n, member, deletedTask]);
+    await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, result, approval_tier, approval_status, executed_at, source)
+      VALUES ($1, $2, $3, $4, 'delete_task', '{}', $5, 'quick', 'approved', NOW(), 'mcp')`, [randomUUID(), fx.orgId, owner, employeeId, JSON.stringify({ task_id: task })]);
+    await q(`INSERT INTO audit_log (id, org_id, actor_type, actor_id, action, entity_type, entity_id, metadata) VALUES ($1, $2, 'agent', $3, 'delete_task', 'task', $4, '{}')`, [randomUUID(), fx.orgId, agentUser, task]);
+    gone.push(task);
+  }
+  const items = (await loadAgentActivity({ orgId: fx.orgId, employeeId, viewer: { id: owner, role: 'owner' }, limit: 100 })).filter((item) => item.kind === 'action' && item.label === 'delete task');
+  assert.deepEqual(items.map((item) => item.kind === 'action' && item.subject), [undefined, undefined]);
+  const log = await (await fx.request(owner, 'GET', '/api/audit?limit=200')).json() as Array<{ entity_id: string; entity_title?: string }>;
+  assert.deepEqual(gone.map((id) => log.find((row) => row.entity_id === id)?.entity_title), ['GONA-1 Sold the boat', 'GONB-2 Sold the boat']);
+});
+
 test('the title of a task an agent asks to make is read by the person who asked and those who can see its project', { skip }, async () => {
   const { owner, member, member2, guest, agentUser } = fx.people;
   const project = async (name: string, options: { space?: string; deleted?: boolean } = {}) => {
