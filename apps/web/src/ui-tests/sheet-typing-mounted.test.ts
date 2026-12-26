@@ -1155,3 +1155,31 @@ test('the focus ring of a cell lies inside it, where the cells around it do not 
   assert.equal(await editor.evaluate((el: HTMLElement) => getComputedStyle(el).outlineStyle), 'none', 'the open cell has its own ring');
   assert.deepEqual(errors, []);
 });
+
+/** Real edits by the browser. Between them React draws the last one, and nothing it left for later gets its turn. */
+const typeAtOnce = (page: any, text: string) => page.evaluate(async (letters: string) => {
+  for (const letter of letters) {
+    document.execCommand('insertText', false, letter);
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  }
+}, text);
+
+test('a long text typed without a pause arrives whole, in the cell, its input and the formula bar', async (t) => {
+  const { page, cell, editor, bar, at, errors, keyboard } = await open(t);
+  const text = 'abcdefghij'.repeat(15);
+  await cell('A1').click();
+  await keyboard.type('=');
+  await typeAtOnce(page, text);
+  assert.equal(await editor.inputValue(), `=${text}`);
+  await keyboard.press('Escape');
+  await typeAtOnce(page, text);
+  assert.equal(await cell('A1').innerText(), text);
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), text);
+  await page.getByLabel('Formula bar').click();
+  await typeAtOnce(page, text);
+  assert.equal(await bar(), text);
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 0), text);
+  assert.deepEqual(errors, []);
+});
