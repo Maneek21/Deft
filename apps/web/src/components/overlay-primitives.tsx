@@ -17,6 +17,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import type { TiptapEditorHTMLElement } from '@tiptap/core';
 import { Check } from 'lucide-react';
 import { chatMenuOrigin, placeChatMenu } from '@/lib/chat-menu-placement';
 
@@ -89,7 +90,10 @@ function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
     .filter((el) => el !== panel && el.getClientRects().length > 0 && (!el.hasAttribute('data-overlay') || openedBy.has(el))).at(-1);
   const opener = openers.find((el) => el.isConnected && (!below || openerChain(el).some((link) => below.contains(link))));
   if (opener) {
-    opener.focus();
+    // The browser alone would put the cursor at the start of an editor: what is typed next would go in there.
+    const { editor } = opener as TiptapEditorHTMLElement;
+    if (editor?.isEditable) editor.view.focus();
+    else opener.focus();
     return;
   }
   if (below) {

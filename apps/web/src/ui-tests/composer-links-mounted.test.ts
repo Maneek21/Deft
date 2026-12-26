@@ -40,6 +40,29 @@ for (const [typed, href] of [['https://example.com/a', 'https://example.com/a'],
   });
 }
 
+for (const [way, words] of [['Apply', 'See <a href="https://example.com">example.com</a> today'], ['Enter', 'See <a href="https://example.com">example.com</a> today'],
+  ['Cancel', 'See today'], ['Escape', 'See today']] as const) {
+  test(`what is typed right after ${way} goes on where the message was`, async (t) => {
+    const { page, keys, html } = await composer.open(t);
+    await keys.type('See ');
+    await page.getByTitle(/^Link/).filter({ visible: true }).click();
+    await page.getByLabel('Address').fill('example.com');
+    // In one step with the closing: no frame and no timer of the page comes between the two.
+    await page.evaluate(async (by) => {
+      const field = document.activeElement as HTMLInputElement;
+      const button = [...document.querySelectorAll('button')].find((one) => one.textContent === by);
+      if (button) button.click();
+      else field.dispatchEvent(new KeyboardEvent('keydown', { key: by, bubbles: true, cancelable: true }));
+      for (let turn = 0; turn < 50 && field.isConnected; turn += 1) await Promise.resolve();
+      if (field.isConnected) throw new Error('The window is still open');
+      document.execCommand('insertText', false, 'today');
+    }, way);
+    assert.equal(await html(), `<p>${words}</p>`);
+    await keys.type('!');
+    assert.equal(await html(), `<p>${words}!</p>`);
+  });
+}
+
 test('with words selected they become the link, and a link under the cursor is changed', async (t) => {
   const { page, keys, html } = await composer.open(t);
   const apply = async (address: string) => {
