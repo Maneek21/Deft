@@ -2231,13 +2231,16 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             new_value: beforeState?.status,
           });
           // Done again: a task that repeats by now has its next one, unless that is there already.
-          if (back) await spawnNextRecurringTaskIfNeeded({ task: back, nextStatus: back.status, actorUserId: user.id }, tx);
+          const next = back && await spawnNextRecurringTaskIfNeeded({ task: back, nextStatus: back.status, actorUserId: user.id }, tx);
           await startTaskRules(tx, {
             orgId: user.org_id, actorUserId: user.id,
             changes: [{ taskId: targetId!, start: 'task.status_changed', status: beforeState?.status }],
           });
           await logUndo('task', beforeState);
-          return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
+          return () => {
+            emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
+            if (back && next?.nextTaskId) emitOrgTaskEvent(user.org_id, 'task:created', { id: next.nextTaskId, project_id: back.project_id });
+          };
         }
 
         case 'assign_task': {

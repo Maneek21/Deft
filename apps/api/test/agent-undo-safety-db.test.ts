@@ -245,16 +245,22 @@ test('a done task that an agent took back, and that repeats since, has its next 
   const made = async (task: string) => (await f.client.query('SELECT title, status, recurrence FROM tasks WHERE recurrence_source_id=$1', [task])).rows;
   const repeats = await takenBack('Clean the press');
   assert.equal((await route('PATCH', `/api/tasks/${repeats.task}`, { recurrence: 'weekly' })).status, 200);
+  events = [];
   const answers = await Promise.all([undo(repeats.id), undo(repeats.id)]);
   assert.deepEqual(answers.map((one) => one.status).sort(), [200, 400]);
   assert.equal((await f.client.query('SELECT status FROM tasks WHERE id=$1', [repeats.task])).rows[0].status, 'done');
   assert.deepEqual(await made(repeats.task), [{ title: 'Clean the press', status: 'todo', recurrence: 'weekly' }]);
+  const [{ id: next, project_id }] = (await f.client.query('SELECT id, project_id FROM tasks WHERE recurrence_source_id=$1', [repeats.task])).rows;
+  const told = events.filter((one) => one.event === 'task:created');
+  assert.ok(told.length > 0, 'the open screens hear of the next one');
+  for (const one of told) assert.deepEqual(one.data, { id: next, project_id });
+  assert.equal(new Set(told.map((one) => one.room)).size, told.length, 'once each');
 
   // The next one was made when the task was done the first time.
   const before = await takenBack('Order paper');
   await f.client.query(`UPDATE tasks SET recurrence='weekly' WHERE id=$1`, [before.task]);
-  const next = await f.insertTask({ title: 'Order paper' });
-  await f.client.query(`UPDATE tasks SET recurrence='weekly', recurrence_source_id=$2 WHERE id=$1`, [next, before.task]);
+  const second = await f.insertTask({ title: 'Order paper' });
+  await f.client.query(`UPDATE tasks SET recurrence='weekly', recurrence_source_id=$2 WHERE id=$1`, [second, before.task]);
   assert.equal((await undo(before.id)).status, 200);
   assert.equal((await made(before.task)).length, 1);
 
