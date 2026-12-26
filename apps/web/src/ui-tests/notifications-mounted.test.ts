@@ -394,6 +394,38 @@ test('what arrives while the page is behind another app is not seen until the pa
   assert.equal(server.posted.filter((one) => one === 'mark-all-seen').length, 1);
 });
 
+test('back from behind another app: what came meanwhile is seen with the first read, and what comes after that stays new', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1) });
+  await row(page, 'n1').waitFor();
+  await readAgain(page);
+  const show = (state: string, alsoRead = false) => page.evaluate(([now, read]: [string, boolean]) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (read) window.dispatchEvent(new Event('online'));
+  }, [state, alsoRead]);
+  const marked = () => server.posted.filter((one) => one === 'mark-all-seen').length;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  const come = (id: string) => {
+    server.rows = [{ ...listOf(1, { state: 'open_unseen' })[0]!, id, title: `${id} was given to you` }, ...server.rows];
+    server.unseen = 1;
+  };
+  come('BCN-30');
+  await show('visible', true);
+  await row(page, 'BCN-30').waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(marked(), 1);
+  // The page marked it; from now on nobody has pressed anything.
+  server.rows = server.rows.map((one) => ({ ...one, state: 'open_seen' }));
+  await readAgain(page);
+  come('BCN-31');
+  await readAgain(page);
+  await row(page, 'BCN-31').getByText('New', { exact: true }).waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(marked(), 1);
+  assert.deepEqual(server.errors, []);
+});
+
 test('what the page marks by itself is given up when it leaves the screen, and marked when it is back; a press is not given up', async (t) => {
   const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
   const show = (state: string) => page.evaluate((now: string) => {
