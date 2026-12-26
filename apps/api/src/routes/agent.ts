@@ -1,3 +1,4 @@
+import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
@@ -2209,8 +2210,8 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         }
 
         case 'update_task_status': {
-          await tx.update(tasks).set({ status: beforeState?.status, updated_at: new Date() })
-            .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
+          const [back] = await tx.update(tasks).set({ status: beforeState?.status, updated_at: new Date() })
+            .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id))).returning();
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
             task_id: targetId,
@@ -2220,6 +2221,8 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.status,
             new_value: beforeState?.status,
           });
+          // Done again: a task that repeats by now has its next one, unless that is there already.
+          if (back) await spawnNextRecurringTaskIfNeeded({ task: back, nextStatus: back.status, actorUserId: user.id }, tx);
           await startTaskRules(tx, {
             orgId: user.org_id, actorUserId: user.id,
             changes: [{ taskId: targetId!, start: 'task.status_changed', status: beforeState?.status }],
