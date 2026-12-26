@@ -1241,7 +1241,7 @@ async function executeToolCallFor(
             new_value: a.new_value,
             at: a.created_at,
           })),
-          // The project above is one the asker and everyone who reads the answer can open.
+          // Null too when the asker, or someone who reads the answer, may not read the updates of the project.
           // Defty reads as the asker; any other agent reads as itself.
           latest_update: await latestProjectUpdateText({ orgId, userId: _userId }, project.id,
             { audience, employeeId: await answersAsDefty(orgId, agentEmployeeId) ? undefined : agentEmployeeId }),
