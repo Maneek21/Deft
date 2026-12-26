@@ -112,7 +112,7 @@ import {
   isCanonicalDeftyEmployee,
   isReservedDeftyEmployeeSlug,
   isReservedDeftyRuntimeKind,
-  DEFTY_SYSTEM_RUNTIME_KIND,
+  canonicalDeftyEmployeeCondition,
 } from '../lib/defty-identity.js';
 
 export const agentEmployeeRoutes = new Hono();
@@ -222,7 +222,7 @@ function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
  */
 const agentToldSql = (viewer: PeopleViewer) => and(
   personVisibleSql(viewer, agentEmployees.user_id),
-  viewer.guest ? or(eq(agentEmployees.is_deleted, false), eq(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND)) : undefined,
+  viewer.guest ? or(eq(agentEmployees.is_deleted, false), canonicalDeftyEmployeeCondition()) : undefined,
 );
 
 // ═══ TEMPLATES ═══
