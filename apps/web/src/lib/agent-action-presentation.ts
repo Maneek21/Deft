@@ -884,8 +884,13 @@ export function guestsLosePage(action: AgentActionForPresentation): string {
   return `Guests in ${room} will no longer see this page.${room.startsWith('#') ? ` To keep it open for them, ask in ${room} instead.` : ''}`;
 }
 
-/** Who will see it once it is there, as far as the place says. */
+/** Who will see it once it is there, as far as the place says, and that guests are among them. */
 export function approvalAudience(action: AgentActionForPresentation): string {
+  const audience = audienceOf(action);
+  return audience && action.target?.guests ? `${audience}, guests too` : audience;
+}
+
+function audienceOf(action: AgentActionForPresentation): string {
   const { target } = action;
   if (action.connected_tool || action.action.startsWith('mcp__')) {
     const { connection } = humanizeToolName(action.action);
@@ -907,6 +912,7 @@ export function approvalAudience(action: AgentActionForPresentation): string {
   }
   if (target.kind === 'space' || target.kind === 'thread') return target.direct ? 'everyone in the conversation will see it' : 'everyone in the channel will see it';
   if (target.kind === 'person') return `${cleanText(target.name)} will see it`;
+  if (action.action === 'comment_on_document') return 'everyone who can open the document will see it';
   if (target.kind === 'project') return 'everyone in the project will see it';
   return target.id === 'knowledge' ? 'everyone in the workspace will see it' : '';
 }

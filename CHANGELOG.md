@@ -14,6 +14,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text, and the readable conversations show that text where Deft shows the player. The workspace export also holds the recordings, under the same conditions as other files. The list of what an export leaves out now names everything that is not in it.
 
+- An approval card says "guests too" when a guest will read what is about to be posted: in a channel or thread, on a task or document, or in a project.
+- Shared saved views of a project follow who the project is shared with.
 - The list of agents tells a guest whether an agent is connected.
 
 ### Fixed

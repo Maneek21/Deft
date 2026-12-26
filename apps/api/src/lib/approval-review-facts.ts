@@ -18,6 +18,7 @@ import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
 import { loadActionRequesterIds, requesterActionColumns } from './agent-action-requester.js';
 import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
+import { placeKey, placesGuestsRead, type PostingPlace } from './approval-guest-readers.js';
 import { parseProjectTaskIdentifier } from './agent-actions.js';
 import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type ToolAnnotations } from './agent-approval.js';
 import { canonicalDeftyEmployeeCondition, DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
@@ -43,11 +44,13 @@ export type ApprovalProposer = 'user' | 'employee' | 'defty' | 'unknown';
  * has `direct` when it is a conversation between people, not a channel, so it
  * is written without `#`. `starts_with` is how the thread begins, for a reader
  * of its room. `place` is anywhere else something is made: a drive, a document, an app, Knowledge, a repository.
+ * `guests`, only while the action waits: a guest of the workspace will read what it posts there. Not said to a guest.
  */
-export type ApprovalTarget =
+export type ApprovalTarget = (
   | { kind: 'space'; id: string; name: string | null; direct?: true }
   | { kind: 'thread'; id: string; name: string | null; room_name: string | null; direct?: true; starts_with?: string }
-  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null };
+  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null }
+) & { guests?: true };
 
 export type ApprovalReviewFacts = {
   review_level: ApprovalReviewLevel;
@@ -480,7 +483,7 @@ async function approvalTargets(
   ]);
   const withOnly = await conversationsWithOnly(viewer.org_id, of('space').flatMap((ref) => ref.person ? [ref.id] : []));
   const taskProjects = await projectsOfTasks(viewer, of('task').map((ref) => ref.identifier));
-  const projectNames = await projectsFor(viewer, [...of('project').map((ref) => ref.id), ...taskProjects.values()]);
+  const projectNames = await projectsFor(viewer, [...of('project').map((ref) => ref.id), ...[...taskProjects.values()].map((task) => task.project_id)]);
   const driveRefs = [...refs.values()].flatMap(({ row, ref }) => ref.kind === 'drive' ? [{ ...ref, asker: row.user_id }] : []);
   const driveNames = await drivesFor(viewer, driveRefs);
   const appNames = await appsFor(viewer.org_id, of('app').map((ref) => ref.id));
@@ -519,7 +522,7 @@ async function approvalTargets(
       case 'project':
         return { kind: 'project', ...told(ref.id, projectNames.get(ref.id)) };
       case 'task': {
-        const project = taskProjects.get(ref.identifier) ?? '';
+        const project = taskProjects.get(ref.identifier)?.project_id ?? '';
         return { kind: 'project', ...told(project, projectNames.get(project)) };
       }
       case 'drive': {
@@ -541,7 +544,23 @@ async function approvalTargets(
         return { kind: 'space', id: '', name: null };
     }
   };
-  return new Map([...refs].map(([id, entry]) => [id, answer(entry)]));
+  // Where what it posts will be read, while it can still be stopped.
+  const posts = ({ row, ref }: { row: LoadedRow; ref: ApprovalTargetRef }): PostingPlace | null => {
+    if (row.approval_status !== 'pending' || viewer.role === 'guest') return null;
+    if (ref.kind === 'thread') {
+      const room = ref.space_id ?? threads.get(ref.message_id)?.space_id;
+      return room ? { kind: 'space', id: room } : null;
+    }
+    if (ref.kind === 'task') {
+      const task = taskProjects.get(ref.identifier);
+      return task ? { kind: 'task', id: task.id } : null;
+    }
+    return ref.kind === 'space' || ref.kind === 'document' || ref.kind === 'project' ? { kind: ref.kind, id: ref.id } : null;
+  };
+  const placed = [...refs].map(([id, entry]) => ({ id, target: answer(entry), place: posts(entry) }));
+  // Nothing is said about a place this reader is not told.
+  const read = await placesGuestsRead(viewer.org_id, placed.flatMap(({ target, place }) => place && target.name ? [place] : []));
+  return new Map(placed.map(({ id, target, place }) => [id, place && target.name && read.has(placeKey(place)) ? { ...target, guests: true } : target]));
 }
 
 /** The document of each comment that still waits, by its action: what the comment's own preview tells this reader. */
@@ -654,7 +673,7 @@ async function projectsFor(viewer: Viewer, projectIds: readonly string[]): Promi
 }
 
 /** The project of each task this reader can open, by the task's id or its name (`WEB-12`). */
-async function projectsOfTasks(viewer: Viewer, identifiers: readonly string[]): Promise<Map<string, string>> {
+async function projectsOfTasks(viewer: Viewer, identifiers: readonly string[]): Promise<Map<string, { id: string; project_id: string }>> {
   const wanted = unique(identifiers);
   if (wanted.length === 0) return new Map();
   const parsed = wanted.map((identifier) => ({ identifier, named: parseProjectTaskIdentifier(identifier) }));
@@ -666,7 +685,7 @@ async function projectsOfTasks(viewer: Viewer, identifiers: readonly string[]): 
       : eq(tasks.id, identifier)))));
   return new Map(parsed.flatMap(({ identifier, named }) => {
     const task = found.find((row) => named ? row.prefix === named.prefix && row.number === named.number : row.id === identifier);
-    return task ? [[identifier, task.project_id] as const] : [];
+    return task ? [[identifier, { id: task.id, project_id: task.project_id }] as const] : [];
   }));
 }
 
