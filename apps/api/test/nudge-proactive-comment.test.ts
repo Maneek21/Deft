@@ -276,6 +276,20 @@ test('nudge-check: a task that waits with an agent, or with somebody who has lef
       assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'whoever made it');
       assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.agentUserId, due: past }), [['overdue', leader], ['stalled', leader]], 'the lead, when an agent made it');
       assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', leader], ['stalled', leader]], 'whoever has it');
+      // Whoever made it leaves while the pass runs, after its first reminder: the second one waits for the next pass, and the lead.
+      await c.query(`CREATE FUNCTION leaves_${leader.replace(/\W/g, '_')}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        UPDATE org_members SET is_active = false WHERE user_id = '${f.humanUserId}' AND org_id = NEW.org_id; RETURN NEW; END $$`);
+      await c.query(`CREATE TRIGGER leaves_meanwhile AFTER INSERT ON agent_nudges FOR EACH ROW WHEN (NEW.org_id = '${f.orgId}') EXECUTE FUNCTION leaves_${leader.replace(/\W/g, '_')}()`);
+      try {
+        assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: past }), [['stalled', f.humanUserId]], 'gone before the second');
+      } finally {
+        await c.query('DROP TRIGGER leaves_meanwhile ON agent_nudges');
+        await c.query(`DROP FUNCTION leaves_${leader.replace(/\W/g, '_')}()`);
+      }
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual((await c.query("SELECT user_id FROM agent_nudges WHERE org_id = $1 AND nudge_type = 'overdue'", [f.orgId])).rows, [{ user_id: leader }], 'the lead hears it next');
+      await c.query('UPDATE org_members SET is_active = true WHERE user_id = $1', [f.humanUserId]);
+
       await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [leader]);
       assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'somebody who has left hears nothing');
       assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: '1 day' }), [['stalled', f.humanUserId]], 'that it is due tomorrow is for whoever does it');

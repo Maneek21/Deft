@@ -431,9 +431,10 @@ async function processNudge(params: NudgeParams): Promise<void> {
     if (await nudgedSince(taskId, nudgeType, since, sql`(${agentNudges.user_id} = ${targetUserId}
       OR NOT EXISTS (SELECT 1 FROM users asked WHERE asked.id = ${agentNudges.user_id} AND asked.kind = 'agent'))`)) return;
 
-    // The tasks were read at the start of the pass: whoever may not see this one by now is not told.
-    const [seen] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), visibleTaskSql(targetUserId))).limit(1);
-    if (!seen) return;
+    // The tasks were read at the start of the pass. When it is somebody else's to hear by now, the next pass tells them.
+    const [now] = await db.select({ told_id: personToldSql }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
+      .where(and(eq(tasks.id, taskId), writableTaskCondition())).limit(1);
+    if (now?.told_id !== targetUserId) return;
 
     const [existingNotification] = await db
       .select({
