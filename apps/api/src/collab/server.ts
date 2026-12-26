@@ -571,6 +571,9 @@ async function settledBy<T>(work: Iterable<Promise<T>>, until: number): Promise<
   return running;
 }
 
+/** How long storing a sheet waits for its workspace's time zone. */
+const TIME_ZONE_WAIT_MS = 2_000;
+
 /** The unchecked write machinery of each server, reachable only through writeDocument. */
 const writers = new WeakMap<CollabServer, (i: WriteInput) => Promise<WriteResult>>();
 type LiveDocument = { document: Y.Doc; kind: DocumentKind };
@@ -1199,9 +1202,12 @@ function createCollabServer(): CollabServer {
       return 'underived';
     }
     if (due && slot.kind === 'spreadsheet') {
-      try {
-        slot.timeZone = (await readTimeZone(slot.orgId!)) ?? slot.timeZone;
-      } catch {
+      let read = false;
+      const zone = readTimeZone(slot.orgId!).then((now) => { read = true; return now; });
+      // Only for a moment: until the sheet is stored, its changes are in memory alone.
+      await settledBy([zone], Date.now() + TIME_ZONE_WAIT_MS);
+      if (read) slot.timeZone = (await zone) ?? slot.timeZone;
+      else {
         console.error('[collab] the time zone of a workspace could not be read; its sheet is stored in the one read before');
       }
     }

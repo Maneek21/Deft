@@ -524,6 +524,26 @@ test('an open sheet is stored in the time zone the workspace has now', async (t)
     mocked.mock.restore();
     assert.ok(refused > 0);
     if (date === dateIn(second)) assert.equal(kept.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
+
+    // The read does not answer: the sheet waits for it for a moment only.
+    let release = () => {};
+    const held = new Promise<unknown[]>((resolve) => { release = () => resolve([]); });
+    t.after(() => release());
+    let asked = 0;
+    const holding = t.mock.method(db, 'select', (...args: unknown[]) => {
+      if (Object.keys(args[0] ?? {}).join() !== 'workspaceTimeZone') return select(...args);
+      asked += 1;
+      const query = { from: () => query, where: () => query, limit: () => held };
+      return query;
+    });
+    const waited = await edit('waited');
+    assert.ok(asked > 0);
+    if (date === dateIn(second)) assert.equal(waited.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
+    holding.mock.restore();
+    release();
+    const again = dateIn(first);
+    const answered = await edit('answered');
+    if (again === dateIn(first)) assert.equal(answered.computed_json.values[sheet.a1]?.d, again, 'the zone read once it answers');
   });
 });
 
