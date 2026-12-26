@@ -1420,6 +1420,36 @@ configuration backups for recovery.
 
 ## Upgrading
 
+### Moving from 171 to 172
+
+Stop the old app before you run `pnpm db:upgrade`, and start the new one after
+it. The upgrades only add tables, columns and indexes. Check that `/health`
+reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
+`schema_head` and `schema_applied`.
+
+- The first start ends agent keys, live connections and webhooks made by
+  somebody who is no longer a member: removed, or now a guest. An agent that
+  used such a key needs a new one: open **Settings → Agent employees** and
+  choose the agent. If it says **Its owner has left**, take it over first,
+  make the key, then resume it. A webhook that ended cannot be turned on
+  again: delete it, make a new one, and give the sender its new address and
+  key. The server's log says how many agents had a key or webhook end.
+- If the server's log says that the check of agent keys could not finish, see
+  that the database answers and start Deft again.
+- Three things are on after the upgrade, each with its own switch: members'
+  own Claude and Codex (**Settings → Agent employees**), links for people
+  without an account (**Settings → Links outside**) and **Download your data**
+  (**Settings → Workspace**).
+- Set the time zone in **Settings → Workspace**. An older workspace stays on
+  UTC until you do.
+- Backups now hold `uploads.tar`, not compressed. Restore them with the script
+  of this release; it also reads older backups.
+
+**Going back to 171.** Turn **Personal agents** off and pause the ones that are
+connected, and let waiting work finish. Then start 171.6 on the upgraded
+database, without its `db:upgrade`. Keys and webhooks that ended stay
+ended.
+
 ### Moving from 170 to 171
 
 Use the upgrade flow below. When upgrading from 170, `pnpm db:upgrade`
