@@ -21,7 +21,7 @@ const enter = chat.match(/aria-label="Channel name"[\s\S]*?onKeyDown=\{([\s\S]*?
 function channel(type, creator, save) {
   const state = { editing: false, name: 'Garden', notices: [] };
   const [row] = runInNewContext(projection, {
-    user: { id: 'ivy' }, memberIdsBySpace: new Map(),
+    user: { id: 'ivy' }, memberIdsBySpace: new Map(), pastMembersBySpace: new Map(),
     orgSpaces: [{ id: 'a', type, created_by: creator }],
   });
   assert.equal('created_by' in row, false);

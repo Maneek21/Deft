@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } fr
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
 import { signedInUserId, useAuth } from '@/lib/auth-context';
-import { useOwnStatus } from '@/hooks/use-own-status';
+import { NO_STATUS, useOwnStatus, useOwnStatusEnd, type OwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -135,6 +135,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
     useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnReconnect: false });
   const orgMembers = members ?? [];
+  const showMemberStatus = useCallback((id: string, { status_emoji, status_text }: OwnStatus) => {
+    void refreshOrgMembers(prev => prev?.map(m => m.id === id ? { ...m, status_emoji, status_text } : m), { revalidate: members => !members });
+  }, [refreshOrgMembers]);
+  useOwnStatusEnd(() => { if (user) showMemberStatus(user.id, NO_STATUS); });
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pendingChord = useRef<string | null>(null);
@@ -435,16 +439,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const stopSignals = liveUnread.listen(socket, handleNewMessage);
 
     // Update org members when someone changes their status
-    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
+    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null; status_expires_at?: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
       // The side menu and the phone's bar follow too.
       if (data.user_id === user?.id) {
         doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
-        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text, status_expires_at: data.status_expires_at });
       }
-      void refreshOrgMembers(prev => prev?.map(m =>
-        m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
-      ), { revalidate: members => !members });
+      showMemberStatus(data.user_id, data);
     };
     socket.on('user:status_changed', handleStatusChanged);
     // A new workspace name or logo (Settings, Workspace) shows for everybody at once.
@@ -484,7 +486,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread, roomOnScreen, shownReceipts]);
+  }, [user?.id, confirmStatus, showMemberStatus, liveUnread, roomOnScreen, shownReceipts]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone

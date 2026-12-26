@@ -189,6 +189,12 @@ test('long names and a full bell: every count stays whole in the menu, rows stay
       const at = await box(count);
       assert.ok(at.x >= around.x && at.x + at.width <= around.x + around.width, `${width} px: the count ${await count.textContent()} is whole`);
     }
+    if (!folded) {
+      const picture = await box(menu.getByText('🍕', { exact: true }));
+      const name = await box(menu.getByText(/^Priya Shah/));
+      const settings = await box(menu.getByRole('link', { name: 'Settings', exact: true }));
+      assert.ok(picture.width > 8 && picture.x >= name.x + name.width && picture.x + picture.width <= settings.x, `${width} px: the picture is whole beside a long name`);
+    }
     if (!folded) for (const row of await menu.locator('.deft-nav-row:visible').all()) near((await box(row)).height, width < 768 ? 44 : 32, `${width} px: a row is one line`);
     if (width < 768) { await page.keyboard.press('Escape'); await page.getByRole('dialog', { name: 'Navigation' }).waitFor({ state: 'detached' }).catch(() => undefined); }
     await bellOf(page).click();

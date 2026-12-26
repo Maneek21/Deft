@@ -79,7 +79,7 @@ import {
 import { deletedProjectText } from '@/lib/deleted-project';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, type TaskSave } from '@/lib/task-saves';
-import { dueDateKey, dueDateMatches } from '@/lib/due-date';
+import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
 import type { SignOffMark } from '@/lib/task-sign-offs';
@@ -1075,8 +1075,8 @@ export default function TasksPage() {
         // A due date is a calendar date, compared with the viewer's local today (lib/due-date.ts).
         const dueKey = dueDateKey(task.due_date);
         if (!dueKey) return false;
-        // The same rule as the server's table: this week is today through the next 7 days.
-        if (filters.dueDate && !dueDateMatches(task.due_date, filters.dueDate as 'overdue' | 'today' | 'this_week')) return false;
+        // The same rule as the server's table.
+        if (filters.dueDate && !taskMatchesDue(task, filters.dueDate)) return false;
         if (filters.dateFrom && dueKey < filters.dateFrom.slice(0, 10)) return false;
         if (filters.dateTo && dueKey > filters.dateTo.slice(0, 10)) return false;
       }

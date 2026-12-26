@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
-import { withWebhookMatch } from '../../../message-search-match.js';
+import { messageSearchMatch } from '../../../message-search-match.js';
 import { events, messages, tasks, wikiPages } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { decisionState } from '../../../wiki-low-confidence.js';
@@ -115,7 +115,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
         AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-        AND ${withWebhookMatch(query, sql`lower(m.content) LIKE ${pattern}`, sql`m.content`, sql`m.metadata`)}
+        AND ${messageSearchMatch(query, sql`m.content`)}
       ORDER BY m.created_at DESC
       LIMIT ${limit}
     `);

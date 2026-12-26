@@ -6,6 +6,8 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { directChatPersonNameSql } from '../lib/direct-chat-people.js';
+import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, emitToRoomReaders, emitToUser, evictActiveHuddleParticipants, getIO } from '../socket.js';
@@ -293,23 +295,28 @@ spaceRoutes.get('/', async (c) => {
     // them without name string-matching. Single bulk query.
     const dmSpaceIds = orgSpaces.filter((s) => s.type === 'dm' || s.type === 'group_dm').map((s) => s.id);
     let memberIdsBySpace = new Map<string, string[]>();
+    // The people in them that member_ids leaves out: they left the workspace, or are a paused agent.
+    const pastMembersBySpace = new Map<string, Array<{ id: string; name: string }>>();
     if (dmSpaceIds.length > 0) {
       const memberRows = await db.select({
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
+        name: directChatPersonNameSql(user),
+        present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
       })
         .from(spaceMembers)
+        .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
         .innerJoin(users, eq(spaceMembers.user_id, users.id))
-        .innerJoin(orgMembers, and(
+        .leftJoin(orgMembers, and(
           eq(orgMembers.user_id, users.id),
           eq(orgMembers.org_id, user.org_id),
         ))
-        .where(and(
-          inArray(spaceMembers.space_id, dmSpaceIds),
-          eq(orgMembers.is_active, true),
-          visibleLiveSpaceMemberForOrg(user.org_id),
-        ));
+        .where(inArray(spaceMembers.space_id, dmSpaceIds));
       for (const row of memberRows) {
+        if (!row.present) {
+          pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name }]);
+          continue;
+        }
         const existing = memberIdsBySpace.get(row.space_id) ?? [];
         existing.push(row.user_id);
         memberIdsBySpace.set(row.space_id, existing);
@@ -322,6 +329,7 @@ spaceRoutes.get('/', async (c) => {
       // Not for a direct message of two: it would leave a conversation with nobody.
       can_remove_members: (s.type === 'public' || s.type === 'private' || s.type === 'group_dm') && created_by === user.id,
       member_ids: memberIdsBySpace.get(s.id),
+      past_members: pastMembersBySpace.get(s.id),
     }));
 
     return c.json(enriched);
@@ -683,6 +691,7 @@ spaceRoutes.get('/:id/members', async (c) => {
       last_seen_at: users.last_seen_at,
       status_emoji: users.status_emoji,
       status_text: users.status_text,
+      status_expires_at: users.status_expires_at,
       joined_at: spaceMembers.joined_at,
       is_muted: spaceMembers.is_muted,
     })
@@ -696,7 +705,7 @@ spaceRoutes.get('/:id/members', async (c) => {
     // Everyone listed shares this space with the caller; a guest still sees
     // no email address but their own (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
-    return c.json(withoutHiddenEmails(viewer, members, (member) => member.id));
+    return c.json(withoutHiddenEmails(viewer, members.map((member) => withoutEndedStatus(member)), (member) => member.id));
   } catch (err) {
     console.error('Failed to fetch space members:');
     return c.json({ error: 'Failed to fetch space members', code: 'INTERNAL_ERROR' }, 500);

@@ -19,7 +19,7 @@ import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { useSetPageContext } from '@/components/app-header-context';
-import { ChatContext } from '@/lib/chat-context';
+import { ChatContext, useChatContext } from '@/lib/chat-context';
 import { visitRoomHistory } from '@/lib/room-history-cache';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
 import * as boards from '@/lib/task-board-memory';
@@ -34,6 +34,7 @@ localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);
   window.__deftNoAccessNotice = useContext(ChatContext).accessLostSpaceId; // the chat page says so for this room
+  window.__deftKnownPeople = useChatContext().orgMembers;
   useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
   return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }

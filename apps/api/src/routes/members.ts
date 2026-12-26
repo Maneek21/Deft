@@ -41,6 +41,7 @@ import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
 import { generalGuestsFor, generalRoomOf, keepGeneralGuests } from '../lib/general-guests.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
+import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { startTaskRules } from '../lib/task-rules.js';
@@ -1591,6 +1592,7 @@ memberRoutes.get('/:id', async (c) => {
       timezone: users.timezone,
       status_emoji: users.status_emoji,
       status_text: users.status_text,
+      status_expires_at: users.status_expires_at,
       last_seen_at: users.last_seen_at,
       role: orgMembers.role,
     })
@@ -1609,7 +1611,7 @@ memberRoutes.get('/:id', async (c) => {
       return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
     }
 
-    return c.json({ ...member, email: emailFor(viewer, member.id, member.email) });
+    return c.json({ ...withoutEndedStatus(member), email: emailFor(viewer, member.id, member.email) });
   } catch (err) {
     console.error('Failed to fetch member:');
     return c.json({ error: 'Failed to fetch member', code: 'INTERNAL_ERROR' }, 500);

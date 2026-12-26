@@ -5,7 +5,7 @@ import path from 'node:path';
 import { bucketByDay, type CalEvent } from './calendar';
 import { moduleTaskDueLabel } from './module-task-links';
 import { getUserTimezone, setUserTimezone } from './time';
-import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate } from './due-date';
+import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate, taskMatchesDue } from './due-date';
 
 // The API sends a due date as midnight UTC of its calendar date.
 const STORED = '2026-12-10T00:00:00.000Z';
@@ -100,6 +100,20 @@ test('the due filters count as the server does: this week is today through the n
     assert.equal(dueDateMatches(due('2026-12-18'), 'this_week', thursday), false, 'day+8 is not');
     assert.equal(dueDateMatches(due('2026-12-09'), 'this_week', thursday), false, 'yesterday is not');
     assert.equal(dueDateMatches(null, 'today', thursday), false);
+  });
+});
+
+test('a finished or cancelled task is not overdue, and is still due today or this week', () => {
+  inZone('America/New_York', () => {
+    const now = new Date(2026, 11, 10, 12, 0);
+    const of = (status: string, day: string) => ({ status, due_date: `${day}T00:00:00.000Z` });
+    for (const status of ['backlog', 'todo', 'in_progress', 'in_review']) assert.equal(taskMatchesDue(of(status, '2026-12-09'), 'overdue', now), true, status);
+    for (const status of ['done', 'cancelled']) {
+      assert.equal(taskMatchesDue(of(status, '2026-12-09'), 'overdue', now), false, status);
+      assert.equal(taskMatchesDue(of(status, '2026-12-10'), 'today', now), true, status);
+      assert.equal(taskMatchesDue(of(status, '2026-12-12'), 'this_week', now), true, status);
+    }
+    assert.equal(taskMatchesDue({ status: 'todo', due_date: null }, 'overdue', now), false);
   });
 });
 

@@ -80,6 +80,7 @@ export function BrowserNotificationSettings() {
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [workspacePreviews, setWorkspacePreviews] = useState(false);
+  const [mailAlerts, setMailAlerts] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
@@ -98,6 +99,7 @@ export function BrowserNotificationSettings() {
     setConfigured(Boolean(body.configured));
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
     setWorkspacePreviews(body.message_previews === true);
+    setMailAlerts(body.mail_alerts !== false);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
     setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
   };
@@ -219,7 +221,8 @@ export function BrowserNotificationSettings() {
       {preferences.enabled && (
         <>
           <div className="flex flex-wrap gap-2">
-            {CATEGORIES.map((category) => (
+            {/* No Email where nothing can tell this person about new mail. What was chosen before is kept. */}
+            {CATEGORIES.filter((category) => category.key !== 'email' || mailAlerts).map((category) => (
               <button key={category.key} type="button" disabled={busy} aria-pressed={preferences[category.key]} onClick={() => void update({ ...preferences, [category.key]: !preferences[category.key] })} className="deft-btn" style={preferences[category.key]
                 ? { background: 'var(--bg-active)', color: 'var(--primary)', borderColor: 'var(--primary-container)' }
                 : { background: 'var(--surface-container)', color: 'var(--on-surface-variant)', borderColor: 'var(--outline-variant)' }}>

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { webPushSubscriptions } from '@deft/db/schema';
+import { appIntegrationNotificationPolicies, webPushSubscriptions } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import { env } from '../lib/env.js';
 import { protectPushSubscription } from '../lib/push-subscription.js';
@@ -36,11 +36,19 @@ pushRoutes.get('/status', async (c) => {
       eq(webPushSubscriptions.user_id, user.id),
       eq(webPushSubscriptions.is_active, true),
     ));
+  // Mail alerts come only from an app this person let tell them about new mail.
+  const [mailAlerts] = await db.select({ id: appIntegrationNotificationPolicies.id }).from(appIntegrationNotificationPolicies)
+    .where(and(
+      eq(appIntegrationNotificationPolicies.org_id, user.org_id),
+      eq(appIntegrationNotificationPolicies.owner_user_id, user.id),
+      eq(appIntegrationNotificationPolicies.enabled, true),
+    )).limit(1);
   return c.json({
     configured: webPushConfigured(),
     public_key: webPushConfigured() ? env.VAPID_PUBLIC_KEY : null,
     // Whether alerts here may show message text at all; each person can then turn it off.
     message_previews: env.PUSH_MESSAGE_PREVIEWS_ENABLED,
+    mail_alerts: Boolean(mailAlerts),
     devices,
   });
 });

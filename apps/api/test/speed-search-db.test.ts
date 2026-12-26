@@ -2123,6 +2123,16 @@ function withoutFiles(text: string, files: number): string {
   const body = JSON.parse(text);
   assert.equal(body.files.length, files, `the files group holds ${files}`);
   delete body.files;
+  // What names a chat for the reader came later: nothing for a channel, which has its own name.
+  for (const space of body.spaces) {
+    assert.equal(space.label === null, !['dm', 'group_dm'].includes(space.type), 'the label of a chat');
+    delete space.label;
+  }
+  for (const message of body.messages) {
+    assert.equal(message.space_label === null, !['dm', 'group_dm'].includes(message.space_type), "the label of a message's chat");
+    delete message.space_type;
+    delete message.space_label;
+  }
   return JSON.stringify(body);
 }
 
