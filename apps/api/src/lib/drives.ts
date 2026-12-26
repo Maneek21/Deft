@@ -59,9 +59,9 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
 export async function lockNamedDrivesInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
   await tx.select({ id: drives.id }).from(drives).where(and(eq(drives.org_id, orgId), or(
     exists(tx.select({ id: driveMembers.id }).from(driveMembers)
-      .where(and(eq(driveMembers.drive_id, drives.id), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId)))),
+      .where(and(eq(driveMembers.org_id, orgId), eq(driveMembers.drive_id, drives.id), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId)))),
     exists(tx.select({ id: documentShares.id }).from(documentShares).innerJoin(documents, eq(documents.id, documentShares.document_id))
-      .where(and(eq(documents.drive_id, drives.id), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId)))),
+      .where(and(eq(documentShares.org_id, orgId), eq(documents.drive_id, drives.id), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId)))),
   ))).orderBy(drives.id).for('update');
 }
 

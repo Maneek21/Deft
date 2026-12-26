@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { eq, and, desc, inArray, or, sql, type SQL } from 'drizzle-orm';
@@ -274,7 +275,7 @@ agentPlanRoutes.put('/:id', async (c) => {
           ...(typeof prior?.error === 'string' ? { error: prior.error } : {}),
           ...(prior && prior.result !== undefined ? { result: prior.result } : {}),
           ...(prior?.content_omitted === true ? { content_omitted: true } : {}),
-          ...(prior?.action_id && prior.tool === step.tool && isDeepStrictEqual(prior.params, step.params) ? { action_id: prior.action_id } : {}),
+          ...(prior ? { action_id: prior.tool === step.tool && isDeepStrictEqual(prior.params, step.params) ? prior.action_id : randomUUID() } : {}),
         };
       });
     }

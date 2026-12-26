@@ -38,7 +38,8 @@ import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { createDocumentInTx } from '../src/lib/documents.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { onDocumentAccessChanged, type DocumentAccessChange } from '../src/lib/document-access-events.js';
@@ -751,6 +752,33 @@ test('a sub-page made while someone is invited back does not keep their old shar
   }
   assert.deepEqual([await documentRoleFor(back, fx.orgId, page), await documentRoleFor(back, fx.orgId, subPage)], [null, null]);
   assert.deepEqual([await documentRoleFor(member, fx.orgId, page), await documentRoleFor(member, fx.orgId, subPage)], ['view', 'view']);
+});
+
+test('a sub-page made while someone leaves does not bring their old share back with them', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, owner } = fx.people;
+  const { client, orgId } = fx;
+  const leaver = await person('Leaves Meanwhile');
+  const drive = await fx.insertDrive({ kind: 'private', name: 'Staff files' });
+  await fx.addDriveMember(drive, { user: member }, 'edit');
+  const page = await fx.insertDocument({ driveId: drive, title: 'Page' });
+  await fx.share(page, { user: leaver }, 'edit');
+  let removed!: Promise<Response>;
+  const { document: subPage } = await db.transaction(async (tx) => {
+    const made = await createDocumentInTx(tx, { orgId, userId: member, parentDocumentId: page, title: 'Sub-page' });
+    removed = Promise.resolve(fx!.request(owner, 'DELETE', `/api/members/${leaver}`, {}));
+    await waitForLockWaiters(1, 'the removal waits for the sub-page');
+    return made;
+  });
+  assert.equal((await removed).status, 200);
+  const { rows: [{ email }] } = await client.query('SELECT email FROM users WHERE id = $1', [leaver]);
+  try {
+    await call(owner, 'POST', '/api/members/invite', { email, role: 'guest' }, 201);
+    assert.deepEqual([await documentRoleFor(leaver, orgId, page), await documentRoleFor(leaver, orgId, subPage.id)], [null, null]);
+    assert.equal(await documentRoleFor(member, orgId, subPage.id), 'edit');
+  } finally {
+    await client.query('DELETE FROM invites WHERE org_id = $1', [orgId]);
+  }
 });
 
 test('two removals naming each other as replacement never answer 500: one commits, the other is retried and refused', async (t) => {

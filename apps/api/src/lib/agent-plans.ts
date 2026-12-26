@@ -16,13 +16,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, sql, type SQL } from 'drizzle-orm';
+import { eq, and, desc, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
 export { planCreatorKeepsRoomsSql };
 import { executeToolCall } from './agent-context.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction } from './agent-approval.js';
+import { APPROVAL_INTERRUPTED_ERROR } from './agent-action-execution-lease.js';
 import {
   executeActionDirect,
   isModuleTaskLinkWriteAction,
@@ -857,6 +858,25 @@ function getNestedValue(obj: any, path: string): any {
   return current;
 }
 
+/**
+ * The result of a step whose action was made before its worker stopped, as
+ * its later steps read it. An action keeps less than the step was given: a
+ * field that a later step names and the action doesn't have stops the plan.
+ */
+function keptStepResult(step: PlanStep, action: { result: unknown; after_state: unknown }, later: PlanStep[]): unknown {
+  let kept = action.result;
+  if (step.tool === 'create_task' && isPlainRecord(kept) && isPlainRecord(action.after_state)) {
+    kept = { ...kept, identifier: `${kept.prefix}-${kept.number}`, title: action.after_state.title };
+  }
+  const named = JSON.stringify(later.map(({ params, condition }) => [params, condition])).matchAll(/\$step\.([^.]+)\.result\.([^\s}"\\]+)/gu);
+  for (const [, stepId, path] of named) {
+    if (stepId === step.id && getNestedValue(kept, path!) === undefined) {
+      throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was done before it was interrupted, but its result no longer has '${path}'`);
+    }
+  }
+  return kept;
+}
+
 // ─── Condition Evaluation ───
 
 /**
@@ -1142,8 +1162,10 @@ async function executePlanUnlocked(
     // A step's result is stored under its id; a reserved context key would
     // overwrite what binds the plan to its rooms. Checked before anything
     // else about the step can fail or store a result (DFX3).
-    if (RESERVED_PLAN_CONTEXT_KEYS.has(step.id)) {
-      const reserved = `Plan step id '${step.id}' is reserved`;
+    // So would the result of a second step with the same id.
+    const reserved = RESERVED_PLAN_CONTEXT_KEYS.has(step.id) ? `Plan step id '${step.id}' is reserved`
+      : steps.some((other, index) => index !== i && other.id === step.id) ? PLAN_STEP_ID_ERROR : null;
+    if (reserved) {
       await db.update(agentPlans)
         .set({ status: 'paused', error: reserved, updated_at: new Date() })
         .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)));
@@ -1186,7 +1208,17 @@ async function executePlanUnlocked(
       }
     }
 
-    // Mark step running (announced only after the step's claim, below)
+    // Mark step running (announced only after the step's claim, below). The
+    // id of its action is stored with that, before anything runs. A worker of
+    // an older version kept no id: the last action it stored for a step it
+    // left running is the one that was cut short.
+    if (!step.action_id) {
+      const [older] = step.status === 'running' ? await db.select({ id: agentActions.id }).from(agentActions).where(and(
+        eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
+        eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), isNull(agentActions.runtime_request_key),
+      )).orderBy(desc(agentActions.created_at)).limit(1) : [];
+      step.action_id = older?.id ?? randomUUID();
+    }
     step.status = 'running';
     await updatePlanProgress(planId, steps, context, i);
 
@@ -1319,26 +1351,35 @@ async function executePlanUnlocked(
           const noProject = ownAction ? null : await noProjectForNewTask(orgId, userId, plan.agent_employee_id);
           if (noProject) throw new PlanApprovalBoundaryError(noProject);
         }
+        // A step that was reviewed goes on with that action, also when the
+        // trust level would let it run directly by now.
+        const [reviewed] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+          eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
+          eq(agentActions.source, 'plan'), isNotNull(agentActions.runtime_request_key),
+        )).limit(1);
         // A worker that stopped in the middle of this step may have run it
         // already: its action says so, and as long as the action has no
         // outcome the step never runs again, however often the plan is
         // resumed. Module writes find their own outcome by their key.
         const findsOwnOutcome = isModuleWriteAction(step.tool) || isModuleTaskLinkWriteAction(step.tool) || isModuleRecordBulkCreateAction(step.tool);
-        const [ranBefore] = step.action_id && !priorDecision
-          ? await db.select({ id: agentActions.id, executed_at: agentActions.executed_at, result: agentActions.result, error: agentActions.error })
-            .from(agentActions).where(and(eq(agentActions.id, step.action_id), eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId))).limit(1)
-          : [];
-        if (ranBefore && !ranBefore.executed_at && !ranBefore.error) {
+        const [ranBefore] = !step.action_id || priorDecision || reviewed || findsOwnOutcome ? [] : await db.select({
+          id: agentActions.id, executed_at: agentActions.executed_at, approver: agentActions.approved_by_user_id,
+          result: agentActions.result, after_state: agentActions.after_state, error: agentActions.error,
+        }).from(agentActions).where(and(eq(agentActions.id, step.action_id), eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId))).limit(1);
+        // An error can follow the write (its broadcast failed): the write stands. The error of an approved action says it was not made.
+        const written = Boolean(ranBefore?.executed_at) && !(ranBefore?.error && ranBefore.approver);
+        if (ranBefore && !written && (!ranBefore.error || ranBefore.error === APPROVAL_INTERRUPTED_ERROR)) {
           throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was interrupted and its execution outcome is unavailable`);
         }
-        const runsDirectly = !priorDecision && (autoExec || (!isDependency && !destructiveStep));
-        // Kept before the step runs. A failed attempt is tried again as a new action.
-        if (runsDirectly && !findsOwnOutcome && (!step.action_id || ranBefore?.error)) {
+        const runsDirectly = !priorDecision && !reviewed && !written && (autoExec || (!isDependency && !destructiveStep));
+        // A failed attempt is tried again as a new action.
+        const nextAttempt = async () => {
           step.action_id = randomUUID();
           await updatePlanProgress(planId, steps, context, i);
-        }
-        const execResult = ranBefore && !ranBefore.error
-          ? { actionId: ranBefore.id, success: true, result: ranBefore.result }
+        };
+        if (runsDirectly && ranBefore) await nextAttempt();
+        const execResult = ranBefore && written
+          ? { actionId: ranBefore.id, success: true, result: keptStepResult(step, ranBefore, steps.slice(i + 1)) }
           : priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
@@ -1370,10 +1411,11 @@ async function executePlanUnlocked(
             approvalTier: tier,
           });
 
-        if (runsDirectly && !execResult.success && !execResult.requiresApproval) {
-          // This attempt is known to have failed: the next one is a new action.
-          delete step.action_id;
-          await updatePlanProgress(planId, steps, context, i);
+        if (runsDirectly && !findsOwnOutcome && !execResult.success && !execResult.requiresApproval) {
+          // Known to have failed, so the step may run again; not when the failure came after the write.
+          const [failed] = await db.select({ executed_at: agentActions.executed_at }).from(agentActions)
+            .where(and(eq(agentActions.id, execResult.actionId), eq(agentActions.org_id, orgId))).limit(1);
+          if (!failed?.executed_at) await nextAttempt();
         }
         if (execResult.success) {
           completeStep(step, resolvedParams, execResult.result);

@@ -653,7 +653,7 @@ test('approved action with no durable execution outcome pauses fail closed witho
 
 test('a step that ran before its worker stopped is not run again', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
-  const run = async (title: string, outcome: 'known' | 'unknown') => {
+  const run = async (title: string, outcome: 'known' | 'unknown' | 'failed after the write' | 'kept by an older version') => {
     const planId = await createApprovedPlan(defty.employeeId, [{
       id: 'create-once', description: 'Create one task', tool: 'create_task', params: { title, project_name: projectName },
     }]);
@@ -664,6 +664,8 @@ test('a step that ran before its worker stopped is not run again', { skip: !canR
       [planId],
     );
     if (outcome === 'unknown') await client.query('UPDATE agent_actions SET executed_at = NULL, result = NULL WHERE plan_id = $1', [planId]);
+    if (outcome === 'failed after the write') await client.query(`UPDATE agent_actions SET error = 'not broadcast' WHERE plan_id = $1`, [planId]);
+    if (outcome === 'kept by an older version') await client.query(`UPDATE agent_plans SET steps = steps #- '{0,action_id}' WHERE id = $1`, [planId]);
     await handlePlanExecutor(planJob(planId));
     const { rows: [plan] } = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId]);
     const { rows: made } = await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title]);
@@ -671,9 +673,11 @@ test('a step that ran before its worker stopped is not run again', { skip: !canR
     return { planId, plan, taskId: made[0].id };
   };
 
-  const known = await run(`Made once ${suffix}`, 'known');
-  assert.equal(known.plan.status, 'completed');
-  assert.equal(known.plan.steps[0].result.task_id, known.taskId);
+  for (const outcome of ['known', 'failed after the write', 'kept by an older version'] as const) {
+    const known = await run(`Made once, ${outcome} ${suffix}`, outcome);
+    assert.equal(known.plan.status, 'completed', outcome);
+    assert.equal(known.plan.steps[0].result.task_id, known.taskId, outcome);
+  }
 
   const unknown = await run(`Outcome not stored ${suffix}`, 'unknown');
   assert.equal(unknown.plan.status, 'paused');
@@ -744,8 +748,8 @@ test('a step that is known to have failed runs again when the plan is resumed', 
     id: 'create-once', description: 'Create one task', tool: 'create_task', params: { title, project_name: later },
   }]);
   await handlePlanExecutor(planJob(planId));
-  const failed = await client.query('SELECT executed_at, error FROM agent_actions WHERE plan_id = $1', [planId]);
-  assert.deepEqual(failed.rows, [{ executed_at: null, error: null }], 'the refusal is kept with the step, not with its action');
+  const refused = await client.query(`SELECT steps->0->>'status' AS status, steps->0->>'error' AS error FROM agent_plans WHERE id = $1`, [planId]);
+  assert.deepEqual(refused.rows, [{ status: 'failed', error: 'Project not found' }]);
 
   await client.query('INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, $3, $4)', [randomUUID(), orgId, later, `T${suffix.slice(0, 5)}`]);
   // The same, whether a person resumes the plan or its worker stopped right after the refusal.
@@ -756,9 +760,66 @@ test('a step that is known to have failed runs again when the plan is resumed', 
   assert.equal((await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount, 1);
 });
 
+test('later steps read what an interrupted step made, and stop when a field of it is gone', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const run = async (name: string, field: string) => {
+    const planId = await createApprovedPlan(defty.employeeId, [
+      { id: 'first', description: 'Create a task', tool: 'create_task', params: { title: `${name} ${suffix}`, project_name: projectName } },
+      { id: 'second', description: 'Name it', tool: 'create_task', params: { title: `After $step.first.result.${field} ${name} ${suffix}`, project_name: projectName } },
+    ]);
+    const { rows: [before] } = await client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId]);
+    await handlePlanExecutor(planJob(planId));
+    const { rows: [first] } = await client.query('SELECT id, number FROM tasks WHERE org_id = $1 AND title = $2', [orgId, `${name} ${suffix}`]);
+    const { rows: [after] } = await client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId]);
+    await client.query(`UPDATE tasks SET title = 'Of the first run' WHERE org_id = $1 AND title LIKE $2`, [orgId, `After % ${name} ${suffix}`]);
+    // The first step is done and its worker stopped before it stored that; the second has not started.
+    await client.query(`UPDATE agent_plans SET status = 'executing', current_step = 0, context = '{}'::jsonb, steps = $2 WHERE id = $1`,
+      [planId, JSON.stringify([{ ...before.steps[0], status: 'running', action_id: after.steps[0].action_id }, before.steps[1]])]);
+    await handlePlanExecutor(planJob(planId));
+    const { rows: [plan] } = await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId]);
+    const { rows: named } = await client.query('SELECT title FROM tasks WHERE org_id = $1 AND title LIKE $2', [orgId, `After % ${name} ${suffix}`]);
+    return { plan, first, named: named.map((row) => row.title) };
+  };
+  const whole = await run('Read again', 'identifier');
+  assert.equal(whole.plan.status, 'completed', whole.plan.error);
+  assert.deepEqual(whole.named, [`After ${`DP${suffix.slice(0, 5)}`.toUpperCase()}-${whole.first.number} Read again ${suffix}`]);
+  const partly = await run('Partly gone', 'colour');
+  assert.equal(partly.plan.status, 'paused');
+  assert.match(partly.plan.error, /no longer has 'colour'/);
+  assert.deepEqual(partly.named, []);
+});
+
+test('a reviewed step goes on with its action after the trust level was raised', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const title = `Reviewed, then trusted ${suffix}`;
+  const planId = await createApprovedPlan(defty.employeeId, dependencySteps(title));
+  await handlePlanExecutor(planJob(planId));
+  const [action] = await planAction(planId);
+  assert.equal((await app.request(`/api/agent/actions/${action!.id}/approve`, { method: 'POST' })).status, 200);
+  const { rows: [{ trust_level: before }] } = await client.query('SELECT trust_level FROM agent_employees WHERE id = $1', [defty.employeeId]);
+  await client.query(`UPDATE agent_employees SET trust_level = 'autonomous' WHERE id = $1`, [defty.employeeId]);
+  try {
+    await resumePlan(planId);
+    await handlePlanExecutor(planJob(planId));
+  } finally {
+    await client.query('UPDATE agent_employees SET trust_level = $2 WHERE id = $1', [defty.employeeId, before]);
+  }
+  const { rows: [plan] } = await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal(plan.status, 'completed', plan.error);
+  assert.equal((await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount, 1);
+});
+
 test('no two steps of a plan share an id', { skip: !canRun }, async () => {
   const step = { id: 'twice', description: 'List projects', tool: 'list_projects', params: {} };
-  await assert.rejects(createApprovedPlan((await ensureDeftyEmployee(orgId)).employeeId, [step, step]), /no two steps share an id/);
+  const defty = await ensureDeftyEmployee(orgId);
+  await assert.rejects(createApprovedPlan(defty.employeeId, [step, step]), /no two steps share an id/);
+  // A plan stored before the rule stops at such a step.
+  const planId = await createApprovedPlan(defty.employeeId, [step]);
+  await client.query('UPDATE agent_plans SET steps = steps || steps WHERE id = $1', [planId]);
+  await handlePlanExecutor(planJob(planId));
+  const { rows: [plan] } = await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal(plan.status, 'paused');
+  assert.match(plan.error, /no two steps share an id/);
 });
 
 test('membership revocation blocks approved-result replay before plan continuation', { skip: !canRun }, async () => {
