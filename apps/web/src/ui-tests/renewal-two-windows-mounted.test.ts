@@ -109,7 +109,7 @@ const words = async (page: any) => (await box(page).innerText()).trim();
 const look = (page: any): Promise<number | string> => page.evaluate(() => (window as any).__look());
 
 /** Two signed-in windows with a draft each, whose access token has just run out. */
-async function twoWindows(t: test.TestContext, { locks = true } = {}) {
+async function twoWindows(t: test.TestContext, { locks = true, query = '' } = {}) {
   const server = standIn();
   const context = await browser.newContext();
   t.after(() => context.close());
@@ -124,7 +124,7 @@ async function twoWindows(t: test.TestContext, { locks = true } = {}) {
   }, server.first);
   for (const [page, text] of [[one, 'The lamps arrive on'], [two, 'Who has the ladder']] as const) {
     page.setDefaultTimeout(8000);
-    await page.goto(`${ORIGIN}/chat`);
+    await page.goto(`${ORIGIN}/chat${query}`);
     await box(page).click();
     await page.keyboard.type(text);
   }
@@ -164,7 +164,8 @@ for (const times of [1, 2]) {
   });
 
   test(`the answer is lost ${times === 1 ? 'once' : 'twice'} while a window opens: it reconnects and the draft is back`, async (t) => {
-    const f = await twoWindows(t);
+    // This address names no room, so no read goes out beside the sign-in check: refused first, it would renew too and use up an answer.
+    const f = await twoWindows(t, { query: '?space=' });
     f.state.fates = Array(times).fill('lost');
     await f.one.reload();
     const again = f.one.getByRole('button', { name: 'Try again' });
@@ -175,6 +176,7 @@ for (const times of [1, 2]) {
     }
     await again.click();
     await box(f.one).waitFor();
+    assert.equal(f.state.renewals, times + 1);
     assert.equal(await look(f.two), 200);
     await f.goOn();
   });

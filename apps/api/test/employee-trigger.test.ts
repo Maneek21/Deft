@@ -13,7 +13,8 @@
  *      `source='trigger'` and `action='trigger_dispatch'`.
  *   2. `trigger_kind`, goal, context, and target_space_id are persisted
  *      verbatim into the params payload.
- *   3. Employees over the daily action budget are skipped.
+ *   3. Employees over the daily action budget are skipped; a webhook's call
+ *      waits in the queue instead (tests 5 to 7).
  *   4. Inactive / missing employees are no-ops.
  */
 import { test, before, after } from 'node:test';
@@ -104,6 +105,7 @@ async function teardownFixtures() {
           OR action_id IN (SELECT id FROM agent_actions WHERE user_id = $2)`,
       [empIds, TEST_USER_ID],
     );
+    await c.query(`DELETE FROM job_queue WHERE data->>'employee_id' = ANY($1::text[])`, [empIds]);
     await c.query(
       `DELETE FROM agent_actions WHERE user_id = $1`,
       [TEST_USER_ID],
@@ -260,4 +262,99 @@ test('4. unknown employee id is a clean no-op', async () => {
   } as any);
   // Nothing else to assert — absence of throw is the contract.
   assert.ok(true);
+});
+
+const HOUR_MS = 60 * 60_000;
+const addHook = (slug: string, employeeId: string, enabled = true) => withClient((c) => c.query(
+  `INSERT INTO agent_webhooks (id, org_id, agent_employee_id, slug, secret_hash, enabled)
+   VALUES (gen_random_uuid()::text, $1, $2, $3, 'test', $4)
+   ON CONFLICT (slug) DO UPDATE SET enabled = EXCLUDED.enabled`, [ORG_ID, employeeId, slug, enabled]));
+const usedToday = (count: number) => withClient((c) => c.query(
+  `UPDATE agent_employees SET daily_action_count = $2, daily_action_reset_at = now() AT TIME ZONE 'UTC' WHERE id = $1`,
+  [BUDGET_EMP_ID, count]));
+const webhookRows = (employeeId: string) => withClient(async (c) => (await c.query(
+  `SELECT approval_status, params FROM agent_actions WHERE agent_employee_id = $1 AND params->>'trigger_kind' = 'webhook'`,
+  [employeeId])).rows);
+const queueRow = (id: string) => withClient(async (c) => (await c.query(
+  `SELECT status, attempts, extract(epoch FROM run_at - now()::timestamp) * 1000 AS in_ms FROM job_queue WHERE id = $1`, [id])).rows[0]);
+
+/** One webhook call, run as the worker runs it: claimed from the queue, put back when the handler asks for later. */
+async function runCall(id: string, employeeId: string, slug: string, age = '0 days'): Promise<'done' | 'waits'> {
+  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
+  const { RetryLaterJobError, deferJob } = await import('../src/lib/queues.js');
+  const data = {
+    employee_id: employeeId,
+    org_id: ORG_ID,
+    trigger_kind: 'webhook',
+    context: { webhook_slug: slug, webhook_label: 'Orders', payload: { order: 41 } },
+    goal: 'process the order',
+  };
+  await withClient((c) => c.query(
+    `INSERT INTO job_queue (id, org_id, queue, name, data, status, attempts, lock_token, locked_by, lock_expires_at, created_at)
+     VALUES ($1, $2, 'agent-jobs', 'employee-trigger', $3, 'running', 1, $1, 'test', now() + interval '1 minute', now() - $4::interval)
+     ON CONFLICT (id) DO UPDATE SET status = 'running', attempts = job_queue.attempts + 1, lock_token = $1, locked_by = 'test',
+       lock_expires_at = now() + interval '1 minute'`,
+    [id, ORG_ID, JSON.stringify(data), age]));
+  try {
+    await handleEmployeeTrigger({ id, name: 'employee-trigger', orgId: ORG_ID, lockToken: id, attempts: 1, data } as any);
+    return 'done';
+  } catch (err) {
+    if (!(err instanceof RetryLaterJobError)) throw err;
+    assert.equal(await deferJob(id, id, err.message, err.delayMs), true);
+    return 'waits';
+  }
+}
+
+test('5. a webhook call for an employee at the daily action cap waits in the queue, and is stored once', async () => {
+  await addHook('phase9-hook', BUDGET_EMP_ID);
+  await usedToday(5);
+  assert.equal(await runCall('test-job-5', BUDGET_EMP_ID, 'phase9-hook'), 'waits');
+  assert.equal((await webhookRows(BUDGET_EMP_ID)).length, 0, 'nothing is handed out while the employee is at its cap');
+  const waiting = await queueRow('test-job-5');
+  assert.equal(waiting.status, 'pending');
+  assert.equal(waiting.attempts, 0, 'waiting uses up no try');
+  assert.ok(Number(waiting.in_ms) <= HOUR_MS + 60_000, `looked at again after an hour at most, got ${waiting.in_ms}`);
+
+  await usedToday(0);
+  assert.equal(await runCall('test-job-5', BUDGET_EMP_ID, 'phase9-hook'), 'done');
+  assert.equal(await runCall('test-job-5', BUDGET_EMP_ID, 'phase9-hook'), 'done'); // once more, as after a lost answer of the database
+  const rows = await webhookRows(BUDGET_EMP_ID);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].approval_status, 'pending');
+  assert.deepEqual(rows[0].params.trigger_payload.payload, { order: 41 });
+});
+
+test('6. a waiting call is not delivered after its webhook was removed or switched off', async () => {
+  await addHook('phase9-hook', BUDGET_EMP_ID);
+  await addHook('phase9-hook-off', EMP_ID, false);
+  assert.equal(await runCall('test-job-6a', EMP_ID, 'phase9-hook-off'), 'done');
+  assert.equal(await runCall('test-job-6b', EMP_ID, 'phase9-hook-gone'), 'done');
+  assert.equal(await runCall('test-job-6c', EMP_ID, 'phase9-hook'), 'done'); // another employee's webhook
+  assert.equal((await webhookRows(EMP_ID)).length, 0);
+  await usedToday(5);
+  await addHook('phase9-hook-budget-off', BUDGET_EMP_ID, false);
+  assert.equal(await runCall('test-job-6d', BUDGET_EMP_ID, 'phase9-hook-budget-off'), 'done', 'it does not go on waiting either');
+});
+
+test('7. no more webhook calls wait than the employee may do in a day, and none longer than three days', async () => {
+  await addHook('phase9-hook', BUDGET_EMP_ID);
+  await usedToday(5);
+  const before = (await webhookRows(BUDGET_EMP_ID)).length;
+  for (let i = 1; i <= 5; i++) assert.equal(await runCall(`test-job-7-${i}`, BUDGET_EMP_ID, 'phase9-hook'), 'waits');
+  assert.equal(await runCall('test-job-7-6', BUDGET_EMP_ID, 'phase9-hook'), 'done', 'the sixth is not kept');
+  assert.equal(await runCall('test-job-7-1', BUDGET_EMP_ID, 'phase9-hook'), 'waits', 'one of the five keeps its place');
+  await withClient((c) => c.query(`DELETE FROM job_queue WHERE id = 'test-job-7-5'`));
+  assert.equal(await runCall('test-job-7-old', BUDGET_EMP_ID, 'phase9-hook', '73 hours'), 'done');
+  assert.equal(await runCall('test-job-7-new', BUDGET_EMP_ID, 'phase9-hook', '71 hours'), 'waits');
+  assert.equal((await webhookRows(BUDGET_EMP_ID)).length, before, 'none of them was handed out');
+});
+
+test('8. a call that could not be stored fails its job, so the queue tries again', async () => {
+  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
+  // PostgreSQL stores no NUL character, so this write is refused.
+  await assert.rejects(handleEmployeeTrigger({
+    id: 'test-job-8',
+    name: 'employee-trigger',
+    data: { employee_id: EMP_ID, org_id: ORG_ID, trigger_kind: 'cron:standup', context: {}, goal: 'a\u0000b' },
+  } as any));
 });
