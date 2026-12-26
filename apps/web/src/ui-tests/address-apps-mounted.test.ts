@@ -514,6 +514,10 @@ test('an owner sets it up: the address, what to type, a check, and then it is th
   assert.match(await dialog(page).innerText(), /The name must lead to your server, and your proxy must pass it on to Email\. How: the guide/);
   assert.match(await dialog(page).innerText(), /Email is told which member is looking\. It gets nothing else from Deft unless that member allows it\./);
   assert.equal(await dialog(page).getByRole('button', { name: /^Add it/ }).count(), 0, 'first the check');
+  await field.fill('https://api.team.example');
+  await field.press('Enter');
+  await dialog(page).getByText(/^This is an address of Deft itself\./).waitFor();
+  assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).count(), 0);
   await field.fill(` ${EMAIL()}/ `);
   assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).innerText(), [
     'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
@@ -621,6 +625,8 @@ test('an answer that comes late does not bring back what somebody else has remov
   state.holdWrite = new Promise((resolve) => { let_go = resolve; });
   await dialog(page).getByRole('button', { name: 'Save the address' }).click();
   await until(() => state.rows[0]?.origin, `https://post.team.example:${app.port}`, 'saved');
+  await dialog(page).getByLabel('Where will Email be?').press('Enter');
+  assert.equal(await dialog(page).getByText('Email answers.').count(), 1, 'no other check begins while it is being saved');
   state.rows = [];
   await deliver(page, 'address-app:changed');
   await page.getByText('Not added yet').waitFor();

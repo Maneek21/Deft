@@ -36,7 +36,8 @@ stay as they are. Every change is in the audit log, with the address before and 
   Deft. Two names at a free name service, such as `one.duckdns.org` and
   `two.duckdns.org`, are two sites. The app then opens in its own window.
 - It is only the address: no path, no user name, nothing after it. It is not an
-  address of Deft itself, and has a name of its own, not Deft's name with another port.
+  address of Deft itself, and has a name of its own: with Deft's name and another port
+  the app opens in its own window.
 - When Deft runs on your own computer (`http://localhost:3000`), the app can run
   there too. Type the address that it shows, such as `http://127.0.0.1:8790`. It
   opens in its own window.

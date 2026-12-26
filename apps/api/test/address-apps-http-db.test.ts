@@ -202,14 +202,14 @@ test('an address that cannot be one is refused with what to do', { skip }, async
 test('no address Deft answers at', { skip }, async () => {
   settings({ DEFT_PUBLIC_URL: 'https://deft.team.example/', NEXT_PUBLIC_APP_URL: 'https://web.team.example', NEXT_PUBLIC_API_URL: 'https://api.team.example/base', NEXT_PUBLIC_WS_URL: 'wss://live.team.example/socket' });
   assert.deepEqual(new Set(deftOrigins()), new Set(['https://deft.team.example', 'https://web.team.example', 'https://api.team.example', 'https://live.team.example',
-    'http://localhost:3000', 'http://127.0.0.1:3000', `http://localhost:${env.API_PORT}`, 'http://localhost:3001']));
+    ...['3000', '3001', env.API_PORT].flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`])]));
   for (const name of ['deft', 'web', 'api', 'live']) {
     const res = await put(owner, `https://${name}.team.example`);
     assert.deepEqual([res.status, res.body.code], [400, 'ADDRESS_REFUSED'], name);
     assert.match(res.body.error, /address of Deft itself/);
   }
   settings({ NEXT_PUBLIC_WS_URL: 'ws://localhost:3005' });
-  for (const address of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:3001', 'http://localhost:3005']) assert.match((await put(owner, address)).body.error, /address of Deft itself/, address);
+  for (const address of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:3001', 'http://127.0.0.1:3001', 'http://localhost:3005']) assert.match((await put(owner, address)).body.error, /address of Deft itself/, address);
   assert.equal((await put(owner, 'http://127.0.0.1:8790')).status, 200);
 });
 
