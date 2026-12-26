@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { closeDb } from '../src/lib/db.js';
+import { queryCompactTasks } from '../src/lib/task-compact-query.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -78,4 +79,9 @@ test('the task table sorted by title gives every task once over its pages', { sk
     cursor = page.next_cursor ? `&cursor=${encodeURIComponent(page.next_cursor)}` : '';
   } while (cursor && seen.length < 10);
   assert.deepEqual(seen, [parent, ...names.map((_, at) => idOf(5, at))]);
+});
+
+test('a task view and an agent’s task list sorted by title go by it too', { skip }, async () => {
+  const rows = await queryCompactTasks({ project_id: project, sort: { field: 'title', direction: 'asc' } }, { orgId: org, userId: user });
+  assert.deepEqual(rows.map((row) => row.id).filter((id) => id.includes('-8500-')), names.map((_, at) => idOf(5, at)));
 });
