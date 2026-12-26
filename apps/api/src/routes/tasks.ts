@@ -2570,159 +2570,159 @@ taskRoutes.patch('/:id', async (c) => {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expected || expectedUpdatedAt || afterTaskId !== undefined || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
-      updatedTask = await db.transaction(async (tx) => {
-        // The account before the task, as someone's removal holds them (membership-guard.ts).
-        await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
-        const column: typeof existingTask.status = updateData.status ?? existingTask.status;
-        const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
-          orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
-        });
-        // The column is not the one the person saw.
-        if (placed === null) return null;
-        const [lockedTask] = await tx.select()
-          .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-          .for('no key update');
-        if (!lockedTask || lockedTask.is_deleted) {
-          taskDeleted = true;
-          return null;
-        }
-        if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
-          return null;
-        }
-        if (expected) {
-          unexpectedNow = unexpectedTaskValues(lockedTask, expected, parsed.data);
-          if (unexpectedNow) return null;
-          // Of the same change sent twice at once, one is written.
-          for (const field of alreadyHeldFields(lockedTask, expected, parsed.data)) {
-            if (field === 'status' || field === 'assignee_id') continue; // Below.
-            delete updateData[field];
-            const at = activityEntries.findIndex((entry) => entry.field === field);
-            if (at >= 0) activityEntries.splice(at, 1);
-          }
-          for (const entry of activityEntries) {
-            const held = Object.hasOwn(expected, entry.field) ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
-            if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
-          }
-        }
-        // Moved to another column meanwhile, or a subtask, which has no place on the board.
-        if (placed && ((updateData.status ?? lockedTask.status) !== column || (updateData.parent_task_id ?? lockedTask.parent_task_id))) return null;
-        if (statusRequestedChange) {
-          if (updateData.status === lockedTask.status) {
-            delete updateData.status;
-            const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
-            if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
-          } else if (resolvedStatusConfig && !isValidTransition(lockedTask.status, updateData.status, resolvedStatusConfig)) {
-            invalidStatusTransition.value = {
-              current_status: lockedTask.status,
-              requested_status: updateData.status,
-              allowed_next_statuses: allowedNextStatuses(lockedTask.status, resolvedStatusConfig),
-            };
-            return null;
-          } else {
-            const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
-            if (statusEntry) statusEntry.old_value = lockedTask.status;
-          }
-        }
-        let revisionForUpdate: string | null = null;
-        if (assigneeRequestedChange) {
-          if (updateData.assignee_id === lockedTask.assignee_id) {
-            delete updateData.assignee_id;
-            assigneeActuallyChanged = false;
-            const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
-            if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
-          } else if (keptOnly) {
-            assigneeRefused = true;
-            return null;
-          } else {
-            const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
-            if (assignedEntry) assignedEntry.old_value = lockedTask.assignee_id ?? null;
-            revisionForUpdate = globalThis.crypto.randomUUID();
-            committedAssignmentRevisionId = revisionForUpdate;
-          }
-        }
-        if (metadataPatch !== undefined || revisionForUpdate !== null) {
-          // The merge and the audience check again, on the metadata as it is now.
-          const merged = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
-          if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
-            audienceRefused = true;
-            return null;
-          }
-          updateData.metadata = merged;
-        }
-        if (placed) {
-          updateData.sort_order = placed.place;
-          await writeMovedPlaces(tx, user.org_id, placed.moved);
-          movedOn = placed.moved;
-          movedOnSeen = await visibleMovedPlaces(tx, user.org_id, user.id, placed.moved);
-        }
-        if (Object.keys(updateData).length === 0 && !labelsChanged) {
-          // The current assignee sent again is answered with the task, as above.
-          noChange = Boolean(expected) && !keepsAssignee;
-          return lockedTask;
-        }
-        const [updated] = await tx.update(tasks)
-          .set(updateData)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          .returning(CHANGED_TASK);
-        if (!updated) {
-          taskDeleted = true;
-          return null;
-        }
-        if (publishDescription && typeof updated.description === 'string') {
-          await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-            { kind: 'task', id: taskId }, updated.description,
-            { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID(), previous: lockedTask.description });
-        }
-        if (labelsChanged && nextLabelIds) {
-          await tx.delete(taskLabels).where(eq(taskLabels.task_id, taskId));
-          if (nextLabelIds.length) {
-            await tx.insert(taskLabels).values(nextLabelIds.map((labelId) => ({ task_id: taskId, label_id: labelId })));
-          }
-        }
-        await writeActivity(tx);
-        // Finishing a repeating task and making the next one: both, or neither.
-        nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: updateData.status, actorUserId: user.id }, tx);
-        const ruleChanges: TaskRuleChange[] = [];
-        if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
-        if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
-        const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
-        if (typeof updateData.status === 'string') {
-          const jobId = await enqueueTaskStatusEffects(tx, {
-            org_id: user.org_id,
-            task_id: taskId,
-            actor_user_id: user.id,
-            old_status: lockedTask.status,
-            new_status: updateData.status,
-            assignee_id: updated.assignee_id,
-            activity_id: statusActivityId,
-            notice_id: statusNoticeId,
-            rules_started: true,
-          }, { hold });
-          if (hold) heldEffectsJobId = jobId;
-          statusLines = await writeTaskStatusLines(tx, {
-            org_id: user.org_id,
-            project_id: updated.project_id,
-            task_key: `${project?.prefix ?? ''}-${updated.number}`,
-            actor_user_id: user.id,
-            new_status: updateData.status,
-          });
-        }
-        const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
-        if (hold) heldRuleJobIds = ruleJobIds;
-        return updated;
+    updatedTask = await db.transaction(async (tx) => {
+      // The account before the task, as someone's removal holds them (membership-guard.ts).
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      const column: typeof existingTask.status = updateData.status ?? existingTask.status;
+      const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
+        orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
       });
-    } else {
-      const [updated] = await db.update(tasks)
+      // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
+      const stillTheirs = async () => {
+        const [open] = await tx.select({ id: tasks.id }).from(tasks)
+          .innerJoin(orgMembers, and(eq(orgMembers.org_id, tasks.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
+        return Boolean(open);
+      };
+      // The column is not the one the person saw.
+      if (placed === null) {
+        taskDeleted = !await stillTheirs();
+        return null;
+      }
+      const [lockedTask] = await tx.select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
+        // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+        .for('no key update');
+      if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
+        taskDeleted = true;
+        return null;
+      }
+      if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
+        return null;
+      }
+      if (expected) {
+        unexpectedNow = unexpectedTaskValues(lockedTask, expected, parsed.data);
+        if (unexpectedNow) return null;
+        // Of the same change sent twice at once, one is written.
+        for (const field of alreadyHeldFields(lockedTask, expected, parsed.data)) {
+          if (field === 'status' || field === 'assignee_id') continue; // Below.
+          delete updateData[field];
+          const at = activityEntries.findIndex((entry) => entry.field === field);
+          if (at >= 0) activityEntries.splice(at, 1);
+        }
+        for (const entry of activityEntries) {
+          const held = Object.hasOwn(expected, entry.field) ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
+          if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
+        }
+      }
+      // Moved to another column meanwhile, or a subtask, which has no place on the board.
+      if (placed && ((updateData.status ?? lockedTask.status) !== column || (updateData.parent_task_id ?? lockedTask.parent_task_id))) return null;
+      if (statusRequestedChange) {
+        if (updateData.status === lockedTask.status) {
+          delete updateData.status;
+          const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
+          if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
+        } else if (resolvedStatusConfig && !isValidTransition(lockedTask.status, updateData.status, resolvedStatusConfig)) {
+          invalidStatusTransition.value = {
+            current_status: lockedTask.status,
+            requested_status: updateData.status,
+            allowed_next_statuses: allowedNextStatuses(lockedTask.status, resolvedStatusConfig),
+          };
+          return null;
+        } else {
+          const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
+          if (statusEntry) statusEntry.old_value = lockedTask.status;
+        }
+      }
+      let revisionForUpdate: string | null = null;
+      if (assigneeRequestedChange) {
+        if (updateData.assignee_id === lockedTask.assignee_id) {
+          delete updateData.assignee_id;
+          assigneeActuallyChanged = false;
+          const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+          if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
+        } else if (keptOnly) {
+          assigneeRefused = true;
+          return null;
+        } else {
+          const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+          if (assignedEntry) assignedEntry.old_value = lockedTask.assignee_id ?? null;
+          revisionForUpdate = globalThis.crypto.randomUUID();
+          committedAssignmentRevisionId = revisionForUpdate;
+        }
+      }
+      if (metadataPatch !== undefined || revisionForUpdate !== null) {
+        // The merge and the audience check again, on the metadata as it is now.
+        const merged = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
+        if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
+          audienceRefused = true;
+          return null;
+        }
+        updateData.metadata = merged;
+      }
+      if (placed) {
+        updateData.sort_order = placed.place;
+        await writeMovedPlaces(tx, user.org_id, placed.moved);
+        movedOn = placed.moved;
+        movedOnSeen = await visibleMovedPlaces(tx, user.org_id, user.id, placed.moved);
+      }
+      if (Object.keys(updateData).length === 0 && !labelsChanged) {
+        // The current assignee sent again is answered with the task, as above.
+        noChange = Boolean(expected) && !keepsAssignee;
+        return lockedTask;
+      }
+      const [updated] = await tx.update(tasks)
         .set(updateData)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
         .returning(CHANGED_TASK);
-      if (!updated) taskDeleted = true;
-      else await writeActivity(db);
-      updatedTask = updated ?? null;
-    }
+      if (!updated) {
+        taskDeleted = true;
+        return null;
+      }
+      if (publishDescription && typeof updated.description === 'string') {
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'task', id: taskId }, updated.description,
+          { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID(), previous: lockedTask.description });
+      }
+      if (labelsChanged && nextLabelIds) {
+        await tx.delete(taskLabels).where(eq(taskLabels.task_id, taskId));
+        if (nextLabelIds.length) {
+          await tx.insert(taskLabels).values(nextLabelIds.map((labelId) => ({ task_id: taskId, label_id: labelId })));
+        }
+      }
+      await writeActivity(tx);
+      // Finishing a repeating task and making the next one: both, or neither.
+      nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: updateData.status, actorUserId: user.id }, tx);
+      const ruleChanges: TaskRuleChange[] = [];
+      if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
+      if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
+      const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
+      if (typeof updateData.status === 'string') {
+        const jobId = await enqueueTaskStatusEffects(tx, {
+          org_id: user.org_id,
+          task_id: taskId,
+          actor_user_id: user.id,
+          old_status: lockedTask.status,
+          new_status: updateData.status,
+          assignee_id: updated.assignee_id,
+          activity_id: statusActivityId,
+          notice_id: statusNoticeId,
+          rules_started: true,
+        }, { hold });
+        if (hold) heldEffectsJobId = jobId;
+        statusLines = await writeTaskStatusLines(tx, {
+          org_id: user.org_id,
+          project_id: updated.project_id,
+          task_key: `${project?.prefix ?? ''}-${updated.number}`,
+          actor_user_id: user.id,
+          new_status: updateData.status,
+        });
+      }
+      const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
+      if (hold) heldRuleJobIds = ruleJobIds;
+      return updated;
+    });
 
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.

@@ -211,3 +211,31 @@ test('a step back that is not allowed from the status by then is refused', async
   assert.deepEqual([answer.status, answer.body.code, answer.body.current_status], [400, 'INVALID_TRANSITION', 'cancelled']);
   assert.equal((await held()).status, 'cancelled');
 });
+
+test('whoever loses the task before their change holds it changes nothing, and hears what they would of a task that is not there', async () => {
+  const guest = randomUUID(), leaver = randomUUID();
+  for (const [id, role] of [[guest, 'guest'], [leaver, 'member']]) {
+    await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, 'Lena', 'human', false, 'hash')`, [id, `${id}@test.local`]);
+    await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)`, [org, id, role]);
+  }
+  const closed = JSON.stringify({ visibility: 'restricted', visible_user_ids: [jonas] });
+  const ways: Array<[string, string, [string, unknown[]], [string, unknown[]], Array<[string, unknown[]]>]> = [
+    ['restricted', outsider, TASK_ROW, ['UPDATE tasks SET metadata = $2 WHERE id = $1', [task, closed]], [["UPDATE tasks SET metadata = '{}' WHERE id = $1", [task]]]],
+    ['out of the room', guest, TASK_ROW, ['DELETE FROM space_members WHERE user_id = $1', [guest]], [["INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)", [room, guest]]]],
+    ['removed', leaver, ['SELECT id FROM users WHERE id = $1 FOR UPDATE', [leaver]], ['UPDATE org_members SET is_active = false WHERE user_id = $1', [leaver]], [['UPDATE org_members SET is_active = true WHERE user_id = $1', [leaver]]]],
+  ];
+  const { updated_at: version } = await held();
+  const changes: object[] = [
+    { title: 'Mine' }, { due_date: '2026-12-24' }, { title: 'Mine', expected: { title: ['Trim'] } }, { title: 'Mine', expected: { title: ['Other', 'Trim'] }, status: 'done' },
+    { description: '<p>Mine</p>', expected_updated_at: version.toISOString() }, { assignee_id: jonas }, { metadata: { paper: 'Matt' } }, { parent_task_id: null },
+  ];
+  for (const [way, person, hold, close, opens] of ways) for (const change of changes) {
+    for (const open of opens) await c.query(...open);
+    const was = await held();
+    const answer = await between(hold, close, () => patch(person, change));
+    assert.deepEqual([answer.status, answer.body], [404, { error: 'Task not found', code: 'NOT_FOUND' }], `${way}: ${JSON.stringify(change)}`);
+    const { metadata: _before, ...rest } = was, { metadata: _now, ...now } = await held();
+    assert.deepEqual(now, rest, way);
+    assert.deepEqual(await history(), [], way);
+  }
+});
