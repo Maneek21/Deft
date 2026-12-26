@@ -613,6 +613,8 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
         sourceType = 'notification';
         body = null;
       }
+      // In an update of a project: no message either. The notice's own rule asks who may read the updates.
+      if (!messageId && metadataString(metadata, 'project_update_id')) sourceType = 'notification';
       break;
     case 'message':
       lane = metadata.action_required === true || metadata.is_direct_message !== false ? 'needs_you' : 'updates';

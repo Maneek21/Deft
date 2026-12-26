@@ -16,6 +16,7 @@ import { humanProjectGet, humanProjectProgress, type HumanToolContext } from '..
 import { projectProgress } from '../src/lib/mcp-tools/reports.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { authMiddleware } from '../src/middleware/auth.js';
+import { attentionRoutes } from '../src/routes/attention.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { projectHealthRoutes, projectUpdateRoutes } from '../src/routes/project-updates.js';
@@ -42,6 +43,7 @@ function as(userId: string, orgId = org) {
   app.route('/api/projects', projectUpdateRoutes);
   app.route('/api/project-health', projectHealthRoutes);
   app.route('/api/inbox', inboxRoutes);
+  app.route('/api/attention', attentionRoutes);
   return app;
 }
 async function call(user: string, method: string, path: string, body?: unknown, options: { org?: string; key?: string } = {}) {
@@ -57,6 +59,8 @@ const list = (user: string, where = project, options: { org?: string; cursor?: s
   call(user, 'GET', at(where) + (options.cursor ? `?cursor=${options.cursor}` : ''), undefined, options);
 const marks = async (user: string, orgId = org) => (await call(user, 'GET', '/api/project-health', undefined, { org: orgId })).body.projects as any[];
 const mark = async (user: string, where = project) => (await marks(user)).find((row) => row.project_id === where)?.health ?? null;
+/** What the Inbox page lists. */
+const entries = async (user: string) => (await call(user, 'GET', '/api/attention')).body.items.map((item: any) => item.title) as string[];
 const notices = () => q(`SELECT * FROM notifications WHERE org_id = $1 ORDER BY created_at`, [org]);
 
 /** The text of every statement while `run` goes on; `after` is awaited when each has ended. */
@@ -424,6 +428,8 @@ test('a mention tells people who can read the update, once, and nobody else', as
     assert.deepEqual([n.type, n.title, n.link], ['mention', 'Lena Lead mentioned you in an update on Launch', `/tasks?project=${project}&updates=open`]);
     assert.ok(!n.body.includes('late'));
   }
+  for (const who of [P.member, P.guest, P.admin]) assert.deepEqual(await entries(who), ['Lena Lead mentioned you in an update on Launch']);
+  assert.deepEqual(await entries(P.guestLead), []);
   // A correction tells only the people it adds.
   await call(P.lead, 'PATCH', at(project, update.id), { health: 'at_risk', note: `${note}<p>${chip(P.owner)}</p>` });
   assert.deepEqual((await notices()).slice(3).map((n) => n.user_id), [P.owner]);
@@ -538,12 +544,14 @@ test('a mention in an update tells the guests who can read it, and its notice st
   assert.deepEqual((await notices()).map((n) => n.user_id).sort(), [P.guest, P.guestLead].sort());
   const inbox = async () => [(await call(P.guest, 'GET', '/api/inbox')).body.items.length, (await call(P.guest, 'GET', '/api/inbox?count_only=1')).body.unread_count];
   assert.deepEqual(await inbox(), [1, 1]);
+  assert.equal((await entries(P.guest)).length, 1);
   await q(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, P.guest]);
   await q(`INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [ownTask, P.guest]);
   try {
     // They still see the project through their task, and its other notices.
     assert.equal((await everywhere(P.guest)).name, 'Launch');
     assert.deepEqual(await inbox(), [0, 0]);
+    assert.deepEqual(await entries(P.guest), []);
     await q(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata) VALUES ($1, $2, $3, 'task_updated', 'Moved', $4, $5)`,
       [id(), org, P.guest, `/tasks?project=${project}`, JSON.stringify({ project_id: project })]);
     assert.deepEqual(await inbox(), [1, 1]);
@@ -558,12 +566,14 @@ test('a guest who loses the project loses its updates, its mark and the notice o
   await post(P.lead, 'at_risk', `<p>[[deft:person:${P.guest}]] please look</p>`);
   const inbox = async () => (await call(P.guest, 'GET', '/api/inbox')).body.items.map((item: any) => item.title);
   assert.deepEqual(await inbox(), ['Lena Lead mentioned you in an update on Launch']);
+  assert.deepEqual(await entries(P.guest), ['Lena Lead mentioned you in an update on Launch']);
   assert.equal(await mark(P.guest), 'at_risk');
   await q(`DELETE FROM project_spaces WHERE project_id = $1`, [project]);
   try {
     assert.equal((await list(P.guest)).status, 404);
     assert.deepEqual(await marks(P.guest), []);
     assert.deepEqual(await inbox(), []);
+    assert.deepEqual(await entries(P.guest), []);
     assert.equal((await call(P.guest, 'GET', '/api/inbox?count_only=1')).body.unread_count, 0);
   } finally {
     await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [project, room]);
