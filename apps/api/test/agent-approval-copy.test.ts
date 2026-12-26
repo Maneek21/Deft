@@ -139,10 +139,10 @@ test('where nobody can approve, no sentence says that something was prepared, se
 
 test('where nobody can approve, what others did stays', () => {
   for (const fact of [
-    'The task was created by Ana on Monday.', 'The task was created on Monday.', 'Ana sent the message to the harbour room.', 'The message was sent to the team room last week.',
+    'The task was created by Ana on Monday.', 'The task was created on Monday.', 'The task was created on 12 May.', 'The document was created in 2025.', 'Ana sent the message to the harbour room.', 'The message was sent to the team room last week.',
     'The request was submitted by Lina.', 'The task is waiting for Ana to approve it.', 'Lina drafted the rules and an admin approved them in May.', 'I found three open tasks.',
     'An owner or admin has to approve new members, says the handbook.', 'The board paid it after the council approved the budget.', 'The task will be done on Friday.',
-    'This room is for everybody.', 'The document needs two more paragraphs.', 'I read the plan: the task was created three days ago.',
+    'This room is for everybody.', 'The document needs two more paragraphs.', 'The tasks are assigned to you: HAR-1 and HAR-2.', 'Your event is scheduled for Monday at 10.', 'I read the plan: the task was created three days ago.',
   ]) assert.equal(nobodyApprovesCopy(fact), `${fact}\n\n${APPROVAL_BY_NOBODY_COPY}`, fact);
 });
 
@@ -153,9 +153,13 @@ test('beside a document change, what is said of that change stays', () => {
 });
 
 test('a long answer is read at once', () => {
-  for (const part of ['I already ', 'it is waiting ', 'the a ', 'once you ', 'for ', 'the task ', 'an admin will ', 'reply ', 'ly ']) {
+  for (const part of ['I already ', 'it is waiting ', 'the a ', 'once you ', 'for ', 'the task ', 'an admin will ', 'reply ', 'ly ', ' ', '\n', '\t ', '1', 'It was sent 1']) {
     const from = performance.now();
-    nobodyApprovesCopy(part.repeat(Math.ceil(16000 / part.length)));
+    const long = part.repeat(Math.ceil(16000 / part.length));
+    for (const text of [long, `It was sent ${long}x`]) {
+      nobodyApprovesCopy(text);
+      normalizeApprovalSurfaceCopy(text, true);
+    }
     const took = performance.now() - from;
     assert.ok(took < 1500, `${part}: ${took} ms`);
   }

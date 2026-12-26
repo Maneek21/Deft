@@ -45,7 +45,7 @@ const PROPOSED = String.raw`(?:it|this|that|them|(?:the|this|these)\s+(?:tasks?|
 const HAS_TO = String.raw`(?:has|have|needs?|will\s+(?:have|need))\s+to|must`;
 const OTHERS_APPROVE = String.raw`(?:${OWNER_OR_ADMIN}\s+(?:${HAS_TO})\s+approve\s+${PROPOSED}|${PROPOSED}\s+(?:${HAS_TO})\s+be\s+approved\s+by\s+${OWNER_OR_ADMIN}|${PROPOSED}\s+(?:needs?|requires?)\s+(?:the\s+)?approval\s+(?:from|by|of)\s+${OWNER_OR_ADMIN})(?:\s+first)?(?:\s+before\s+[^.!?\n]*)?`;
 const OTHERS_APPROVE_SENTENCE = new RegExp(String.raw`^\s*${OTHERS_APPROVE}\s*[.!]?\s*$`, 'i');
-const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`\s*[,;]?\s+(?:and|but|so)\s+${OTHERS_APPROVE}(?=\s*(?:[.!]|$))`, 'gi');
+const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`(?<!\s)(?:\s*[,;])?\s+(?:and|but|so)\s+${OTHERS_APPROVE}(?=\s*(?:[.!]|$))`, 'gi');
 
 // Defty is told before it writes that nobody can approve here (agent-runner.ts). What follows takes out what it says of a
 // proposal all the same: only Defty's own doings and the state of a proposal, never what somebody else did.
@@ -59,7 +59,7 @@ const APPROVER = String.raw`(?:owners?|admins?|administrators?|somebody|someone|
 const I_DID = new RegExp(String.raw`(?<![\p{L}\d])(?:I|we)(?:(?:['’]ve|\s+have)?${ADVERBS}\s+(?:${HANDED_IN}(?![\p{L}])|${MADE}\s[^.!?\n]{0,160}(?<![\p{L}])(?:${THING}|it|this|that|${APPROVER}|queue)(?![\p{L}]))`
   + String.raw`|(?:['’]ll|\s+will|(?:['’]m|\s+am)\s+going\s+to)${ADVERBS}\s+(?:draft|queue|prepare|propose|submit|create|set\s+up|send|forward|pass|hand|post|request|schedule|ask|notify|inform|let|tell)(?![\p{L}])`
   + String.raw`|(?:['’]m|\s+am)${ADVERBS}\s+(?:drafting|queu(?:e)?ing|preparing|submitting|creating|setting\s+up|sending|forwarding|passing|posting|requesting|asking|notifying)(?![\p{L}]))`, 'iu');
-const IT_WAS_DONE = new RegExp(String.raw`(?<![\p{L}\d])${SUBJECT}${IS}${ADVERBS}\s+(?:${HANDED_IN}|on\s+(?:its|their)\s+way|in\s+the\s+queue)(?![\p{L}])|^\s*(?:[-*]\s+)?${HANDED_IN}(?![\p{L}])`, 'iu');
+const IT_WAS_DONE = new RegExp(String.raw`(?<![\p{L}\d])${SUBJECT}${IS}${ADVERBS}\s+(?!(?:scheduled|assigned)(?![\p{L}]))(?:${HANDED_IN}|on\s+(?:its|their)\s+way|in\s+the\s+queue)(?![\p{L}])|^\s*(?:[-*]\s+)?${HANDED_IN}(?![\p{L}])`, 'iu');
 const IS_READY = /(?<![\p{L}])(?:it|draft|message|request|proposal|reminder)(?:['’]s|\s+is)(?:\s+now)?\s+ready(?![\p{L}])/iu;
 const ONLY_DONE = /^\s*(?:it['’]s\s+|all\s+)?(?:done|set|sent|posted|on\s+it|will\s+do)\s*[.!]*\s*$/i;
 const IT_WAITS = new RegExp(String.raw`(?<![\p{L}\d])${SUBJECT}(?:['’]s|\s+(?:is|are|was|has|have))?${ADVERBS}\s+(?:waits?|waiting|pending|awaits?|awaiting|needs?|requires?|up|under|with|has|have|must|will|can|should)(?![\p{L}])[^.!?\n]{0,160}(?<![\p{L}])(?:approv\p{L}*|review(?:ed|s)?|sign(?:ed)?[- ]?off|confirm\p{L}*|decision|go-ahead|owners?|admins?)(?![\p{L}])`, 'iu');
@@ -67,7 +67,7 @@ const THEY_DECIDE = new RegExp(String.raw`(?<![\p{L}])${APPROVER}(?![\p{L}])[^.!
 const ONCE_APPROVED = new RegExp(String.raw`(?<![\p{L}])(?:once|after|when|as\s+soon\s+as|until|before)\s[^.!?\n]{0,80}(?:(?<![\p{L}])(?:${APPROVER}|you)\s[^.!?\n]{0,80}(?<![\p{L}])approv|(?<![\p{L}])(?:it|this|that)(?:['’]s|\s+(?:is|has\s+been|gets))\s+approved)|^\s*(?:the\s+|your\s+)?approval\s+is\s`, 'iu');
 /** Somebody did it, or a day it was done on: a fact of the workspace. A day after "for" is one it is planned for. */
 const DAY = String.raw`(?:(?:on|in|at|since|last|around)\s+(?:the\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december|week|month|year|\d)|yesterday|earlier|[a-z\d]+\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\s+ago)`;
-const DONE_BY_OTHERS = new RegExp(String.raw`(?<![\p{L}])by\s+(?!(?:me|defty|an?|the|e-?mail|mail|now|then)(?![\p{L}]))[\p{L}@]|^(?:(?!\sfor\s).)*(?<![\p{L}])${DAY}(?![\p{L}])`, 'iu');
+const DONE_BY_OTHERS = new RegExp(String.raw`(?<![\p{L}])by\s+(?!(?:me|defty|an?|the|e-?mail|mail|now|then)(?![\p{L}]))[\p{L}@]|^(?:(?!\sfor\s).)*(?<![\p{L}\d])${DAY}(?![\p{L}])`, 'iu');
 const NAMES_APPROVER = /(?<![\p{L}])(?:for|by|from|until)\s+(?!(?:Defty|Owner|Admin)(?![\p{L}]))\p{Lu}/u;
 const OWNER_OR_ADMIN_WORD = /(?<![\p{L}])(?:owner|admin)/iu;
 
