@@ -70,6 +70,7 @@ import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, t
 import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, unexpectedTaskValues } from '../lib/task-expected.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
@@ -118,6 +119,8 @@ const createTaskWithProjectSchema = createTaskSchema.extend({
 
 const updateTaskSchema = z.object({
   expected_updated_at: z.string().min(1).optional(),
+  /** The change is written only while each of these fields holds one of its values, or the new one (lib/task-expected.ts). */
+  expected: expectedTaskValuesSchema.optional(),
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   status: z.string().optional(),
@@ -2322,6 +2325,15 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
+    // Checked again under the row lock of the write, below.
+    const expected = parsed.data.expected;
+    if (expected && !expectedFitsChange(expected, parsed.data)) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const fieldChanged = (current: Record<string, unknown>) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
+    const unexpected = expected && unexpectedTaskValues(existingTask, expected, parsed.data);
+    if (unexpected) return fieldChanged(unexpected);
+
     const updateData: Record<string, any> = {};
     const activityEntries: { action: string; field: string; old_value: string | null; new_value: string | null }[] = [];
 
@@ -2508,6 +2520,7 @@ taskRoutes.patch('/:id', async (c) => {
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
     let taskDeleted = false;
+    let unexpectedNow: Record<string, unknown> | null = null;
     let movedOn: PlacedTask[] = [];
     let movedOnSeen: PlacedTask[] = [];
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
@@ -2545,7 +2558,7 @@ taskRoutes.patch('/:id', async (c) => {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expectedUpdatedAt || afterTaskId !== undefined || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
+    if (expected || expectedUpdatedAt || afterTaskId !== undefined || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
         // The account before the task, as someone's removal holds them (membership-guard.ts).
         await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
@@ -2566,6 +2579,21 @@ taskRoutes.patch('/:id', async (c) => {
         }
         if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
           return null;
+        }
+        if (expected) {
+          unexpectedNow = unexpectedTaskValues(lockedTask, expected, parsed.data);
+          if (unexpectedNow) return null;
+          // Of the same change sent twice at once, one is written.
+          for (const field of alreadyHeldFields(lockedTask, expected, parsed.data)) {
+            if (field === 'status' || field === 'assignee_id') continue; // Below.
+            delete updateData[field];
+            const at = activityEntries.findIndex((entry) => entry.field === field);
+            if (at >= 0) activityEntries.splice(at, 1);
+          }
+          for (const entry of activityEntries) {
+            const held = entry.field in expected ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
+            if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
+          }
         }
         // Moved to another column meanwhile, or a subtask, which has no place on the board.
         if (placed && ((updateData.status ?? lockedTask.status) !== column || (updateData.parent_task_id ?? lockedTask.parent_task_id))) return null;
@@ -2694,6 +2722,11 @@ taskRoutes.patch('/:id', async (c) => {
     }
     if (!updatedTask) {
       const currentTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
+      if (unexpectedNow) {
+        // Who may see the task can have changed with it.
+        if (!currentTask) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+        return fieldChanged(unexpectedNow);
+      }
       return c.json({
         error: 'Task changed after it was loaded',
         code: 'TASK_STALE',
