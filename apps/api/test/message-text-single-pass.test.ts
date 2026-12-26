@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from '../../../packages/shared/test/helpers/chat-text-fixtures.js';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
-import { plainHandles } from '../src/lib/conversation-text.js';
+import { conversationText, plainHandles } from '../src/lib/conversation-text.js';
 import { keywordSearchText } from '../src/lib/keyword-text.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from '../src/lib/legacy-mention-tokens.js';
 import { parseMentions } from '../src/lib/mentions.js';
@@ -193,4 +193,15 @@ test('mentionSafeEnd and keywordSearchText stay fast on 15,000 unfinished native
     const elapsed = performance.now() - start;
     assert.ok(elapsed < 1_000, `${label} took ${elapsed.toFixed(2)} ms on 15,000 unfinished native tokens`);
   }
+});
+
+test('conversationText leaves out what is quoted, and reads a long line once', () => {
+  // Each text with what it leaves out, which becomes as many spaces.
+  for (const [text, out] of [
+    ['a “b” c “d', ['“b”']], ['“a "b" c', ['"b"']], ['“a “b” c', ['“a “b”']], ['=“a” "b ”c" “', ['"b ”c"']], ['“a\n"b” c"', ['"b” c"']],
+  ] as const) assert.equal(conversationText(text), out.reduce((left: string, part) => left.replace(part, ' '.repeat(part.length)), text));
+  const line = '“'.repeat(50_000);
+  const start = performance.now();
+  assert.equal(conversationText(line), line);
+  assert.ok(performance.now() - start < 1_000);
 });
