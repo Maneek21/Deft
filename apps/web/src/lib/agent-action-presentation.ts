@@ -19,6 +19,8 @@ export type AgentActionForPresentation = {
   created_at?: string;
   /** Where it lands, as the server says. Absent from a server that does not say. */
   target?: ApprovalTarget | null;
+  /** The guests a change to a Knowledge page concerns: of which room, and whether they read it afterwards. */
+  guest_readers?: { room_name: string | null; reads: boolean };
   /**
    * What the card has looked up for this reader (lib/agent-task-review-labels.ts), by `kind:id`. Never from the
    * proposal. Absent until the look-up has ended; a task that is not in it has no name this reader can be told.
@@ -883,6 +885,11 @@ export function approvalAudience(action: AgentActionForPresentation): string {
   // A task can be closed to part of its project, so a comment never says "the project".
   if (action.action === 'comment_on_task' || action.action === 'add_task_comment' || (action.action === 'task_update' && cleanText(objectValue(action.params.patch)?.comment))) {
     return 'people with access to this task will see it';
+  }
+  if (action.guest_readers && KNOWLEDGE_ACTIONS.has(action.action)) {
+    const room = cleanText(action.guest_readers.room_name);
+    const guests = room ? `guests in #${room}` : 'guests in the channel it came from';
+    return action.guest_readers.reads ? `everyone in the workspace and ${guests} will see it` : `everyone in the workspace will see it, but ${guests} no longer will`;
   }
   if (!target || !cleanText(target.name)) return '';
   if (KNOWLEDGE_ACTIONS.has(action.action)) {

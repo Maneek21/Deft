@@ -36,7 +36,8 @@ your workload. Capacity depends on your hardware and how people use Deft.
 In a test with two shared CPUs, 12 people worked at once without errors.
 With about 25 people active at once, Deft slowed down sharply after a few
 minutes. Give a busy workspace more CPU.
-Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
+Commands below use Bash. On Windows, use WSL or Git Bash with Docker Desktop; in
+Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands.
 
 ## First Boot
 
@@ -44,7 +45,7 @@ Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.171.3`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.171.4`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -58,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.171.3` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.171.4` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -79,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171.3
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171.4
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -171,7 +172,8 @@ For a hardened production overlay:
 pnpm selfhost:bootstrap --prod
 ```
 
-To validate `.env` before starting or rebuilding containers:
+To check `.env` for missing or placeholder values before starting or rebuilding
+containers (the length of the sign-in keys is checked when Deft starts):
 
 ```bash
 pnpm selfhost:bootstrap --prod --check-only
@@ -218,6 +220,10 @@ DEFT_SOURCE_CODE_URL=https://example.com/your-fork/tree/EXACT_COMMIT
 The empty `DEFT_APP_BIND_HOST` lets other devices reach ports 3000 and 3001. Keep
 it at `127.0.0.1` if a reverse proxy on the same server handles visitors. See
 [Who can reach the web and API ports](#who-can-reach-the-web-and-api-ports).
+
+Copy buttons, the microphone, calls and browser notifications work only over
+`https` (or on `localhost`), so we recommend `https` with a
+[reverse proxy](./self-hosting-vps-domain-https.md#3-reverse-proxy).
 
 Official images default this source offer to the exact upstream release. If
 you expose a modified Deft server to users over a network, set
@@ -351,7 +357,9 @@ Reset safety notes:
 
 - `--force` is required for any real reset.
 - `--force-production-reset` is also required when URLs or overlays look public.
-- Backups are written to `./backups` unless `--backup-dir` is supplied.
+- Backups are written to `./backups` unless `--backup-dir` is supplied. The reset
+  backup holds the database only. Uploaded files are deleted without a copy: run
+  `pnpm selfhost:backup` first if you may want them back.
 - Use `--skip-build` only when you intentionally want to reuse the existing
   Docker images.
 - The command never deletes Docker volumes or reverse-proxy state.
@@ -371,7 +379,8 @@ docker compose -f docker-compose.yml -f compose.prod.yml run --rm smoke
 ```
 
 If default local ports are already occupied, change these values in `.env`
-before building:
+before building, and set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL` and
+`NEXT_PUBLIC_WS_URL` to the same ports:
 
 ```bash
 DEFT_WEB_PORT=3000
@@ -419,7 +428,12 @@ an owner or admin), but only the owner can change, remove, re-invite or recover 
 person who is or was an owner or admin, a pending admin invite included. The same
 applies to an agent that is or was an owner or admin: only the owner resets its
 keys, manages its API keys and webhooks, pauses or resumes it, or edits, clones or
-deletes it. Admins can manage member-level agents.
+deletes it. Admins can manage member-level agents, except an agent on someone's own
+Claude Code or Codex: they can pause it, and only that person can change it. A
+[Claude or Codex that a member connected](agent-bridge.md#your-own-claude-and-codex)
+has fixed settings; admins can pause, resume or delete it. The first
+account stays the owner: this release has no way to hand that role to someone else, so
+create it for the person who will keep it.
 
 If the owner has forgotten their password, an operator with shell access to the
 server prints a one-time recovery URL (valid 24 hours):
@@ -434,13 +448,16 @@ of their recovery codes. Signing in with a recovery code signs out every session
 person has and gives no session of its own: they must first set up a new authenticator
 (30 minutes from the sign-in, in the same browser tab), which replaces the old one and
 their recovery codes. Until then the old authenticator and the unused recovery codes
-still work.
+still work. If someone loses both, a recovery URL does not help, so ask everyone, the
+owner first, to keep their recovery codes somewhere safe.
 
 ## MCP Access And Agents
 
 Defty is seeded by `docker compose run --rm init`. It becomes active once a
-usable AI provider is configured. Without a provider, Defty and AI features stay
-off while chat, tasks, notes, calendar, wiki, and the dashboard continue to work.
+usable AI provider is configured. Without a provider, Defty does not answer
+and AI features stay off. Two jobs still run: the daily standup, and saving clear
+decisions from channels as Knowledge pages. Chat, tasks, notes, calendar, wiki, and the
+dashboard continue to work.
 
 In **Settings → Personal AI connections**, select your AI client.
 Create a personal token, choose the permissions it needs, and paste the
@@ -450,8 +467,9 @@ created them. Writes create tasks, messages, and wiki pages under that user's
 identity. With the corresponding scopes, personal clients can also manage the
 user's notes, native calendar events, inbox state, assigned approvals, projects,
 saved task views, and bounded agent-employee state. Initial authentication,
-connector authorization, member administration, credentials, billing, and
-irreversible deletion remain UI-only. In that sense Deft is operationally
+connector authorization, member administration, and credentials remain UI-only. A
+personal client can archive a project or move a document to the trash, and cancelling
+one of the user's own calendar events deletes it for good. In that sense Deft is operationally
 headless after setup, not a UI-free product.
 
 ### AI client compatibility
@@ -560,16 +578,18 @@ Standard also permits `quick`, and Autonomous also permits `full`. No trust leve
 auto-runs a call classed as destructive (admin tools, `delete_*` tools, module
 archive and unlink, bulk record creation, or a delete, pause or revoke mode); those
 always wait for approval. Individual workflows can require stricter review.
-Task creation is normally `quick`; posting a message is `full`. A task proposal
+Task creation is normally `quick`; posting a message is `full`. An agent employee's
+own chat messages, and some edits to Knowledge pages of spaces it can open, go through at
+every trust level. A task proposal
 in the walkthrough is not a promise that every configured task write pauses.
 
-Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review. Workspace trust also governs approved plans and background work.
+Defty asks before creating tasks or posting messages in chat. Defty changes an existing document only for someone who can edit it. At Standard or Autonomous trust the edit can go straight in, when the request or that person's setting allows it and the drive accepts direct edits. Otherwise, and always in a document that guests can open, it is a suggestion for that person to review. Workspace trust also governs approved plans and background work.
 
 An agent employee can normally post, reply and send direct messages without
 approval at any trust level. Room membership, visibility, limits on repeated
-replies and the daily action cap still apply. If Deft stops the agent after
-repeated errors, it can read but cannot make changes until a workspace owner
-or admin restarts it. Other writes follow the agent's own trust level.
+replies and the daily action cap still apply. If Deft stops an agent on a schedule because
+it keeps repeating the same task or message, it can read but cannot make changes
+until a workspace owner or admin restarts it. Other writes follow the agent's own trust level.
 
 Passive task-candidate extraction from chat is disabled by default; operators can enable it with `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`. Defty does not manage agent employees, connections or triggers. A connected tool that declares itself
 destructive always needs approval. Only an action's requester, or an owner or
@@ -592,8 +612,8 @@ scheduled work or start a connection test or certification.
 Requests under `/api` need a web session (CORS preflight is answered by the CORS
 policy) unless the path is one of the
 routes that use their own authentication or are intentionally public (auth, MCP,
-Agent Channel, webhooks, invites, metrics, App developer pairing, App runtime and
-public App routes, `POST /api/agent-webhooks/:slug` and ICS feed URLs). Link previews are fetched only from public internet
+MCP Drive uploads, Agent Channel, webhooks, invites, metrics, browser error reports, App
+developer pairing, App runtime and public App routes, `POST /api/agent-webhooks/:slug` and ICS feed URLs). Link previews are fetched only from public internet
 addresses. Calendar feeds are too, except the exact URLs an operator lists in
 `DEFT_CALENDAR_PRIVATE_URL_ALLOWLIST`.
 
@@ -638,10 +658,17 @@ already-created task. Wiki editing and version history support human correction.
 
 #### AI data flow
 
-With a provider enabled, classification/extraction can send chat content to the
-configured model, and Defty can send prompts, retrieved messages, tasks, knowledge,
-and tool results needed for a request. Embedding and transcription features can
-send text or audio to their separately configured providers. Personal MCP clients
+With a provider enabled, Deft sends the messages of public channels to the
+configured model to sort them, each with up to six earlier messages of the same
+conversation. It sorts messages in private channels and direct messages itself.
+To save decisions and facts as Knowledge pages, it also sends discussions from
+public channels, and from private channels Defty was added to. Shortly before a
+meeting it can send recent channel messages from the attendees to prepare the
+meeting brief; direct messages are left out. Defty can send prompts, tasks, knowledge, tool results
+and messages found in any chat the person asking can open, their direct messages
+included, when a request needs them. Embedding and transcription features can
+send text or audio to their separately configured providers. The text of a voice clip
+can also go to the configured model to be summarized, in direct messages too. Personal MCP clients
 and external employee runtimes receive the records returned by their permitted
 tools and have their own provider, retention, and cost policies. Self-hosting the
 workspace does not by itself keep model traffic local.
@@ -710,7 +737,7 @@ search off at once, and the key can be deleted.
 | `OPENAI_API_KEY` | No | Optional AI provider/embedding/transcription fallback | none |
 | `OPENROUTER_API_KEY` | No | Optional AI provider fallback | none |
 | `OLLAMA_URL` | No | Optional local Ollama endpoint; set only when running | none |
-| `R2_ENDPOINT` / `R2_ACCESS_KEY` / `R2_SECRET_KEY` / `R2_BUCKET` | No | Cloudflare R2 uploads | local uploads volume |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | For browser notifications | Key pair for web push; create it once with `pnpm --filter @deft/api exec web-push generate-vapid-keys` and keep it | none; browser notifications stay off |
 | `GITHUB_WEBHOOK_SECRET` | No | Secret for `POST /api/webhooks/github`; unset disables that endpoint (503). GitHub PR-to-Done runs through the scheduled per-workspace GitHub sync and does not use it | none |
 | `DEFT_GITHUB_SYNC_INTERVAL_MIN` | No | Minutes between scheduled syncs of each connected GitHub account (at most 10 connections queued per minute; failures back off, rate limits wait for GitHub's reset). `0` or `off` disables the schedule; manual sync still works | `10` |
 | `DEFT_PROJECT_DOCS_ENABLED` | No | A project's Docs tab and a task's linked docs; `false` or `0` switches them off and hides every link without deleting it. A link is a pointer and never gives anyone access to a drive or a document | on |
@@ -855,8 +882,9 @@ work. The setting is read once, when the API process starts. While paused:
   required, enrolment), token refresh and logout;
 - the agent channel (except its static contract), the calendar feeds and the few reads
   that change shared state are refused, and realtime connections are refused;
-- the API process makes no outbound call: AI and embedding providers, transcription,
-  outside tool servers, the App Runtime, URL fetches and web push are all refused;
+- the API process does not call AI and embedding providers, transcription, outside tool
+  servers, the App Runtime, web push or any web address. If you set up a call relay, Deft
+  can still ask Cloudflare for relay credentials;
 - signed-in people see a notice with the reason from `DEFT_PAUSED_REASON`.
 
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
@@ -1056,8 +1084,9 @@ split-control drain/pause behavior, and the exact rollback-floor rules.
 ## Telemetry
 
 Self-hosted Deft sends one thing to the Deft project: an anonymous install
-ping. Nothing else leaves your server: no error reports, no usage data, no
-problem reports.
+ping. It sends the project no error reports, no usage data and no problem reports.
+Some features do contact others: Deft opens links posted in chat to show a preview,
+and browsers in a call use public Google and Twilio servers to find each other.
 
 **What is sent.** A `POST` to `https://get.deft.ing/v1/installs/ping` with
 exactly four fields:
@@ -1090,8 +1119,9 @@ the hosted Deft service. Sending never delays signup or an invite: it is one
 attempt with a five-second limit, and a failure is dropped. The setup screen
 says this in one line while the ping is on.
 
-**Turn it off.** Add `DEFT_TELEMETRY=off` to `.env` and restart the stack
-(`docker compose up -d`). Nothing is sent from then on.
+**Turn it off.** Add `DEFT_TELEMETRY=off` to `.env` and recreate the app with the
+Compose files you started it with, for example `docker compose -f docker-compose.yml
+-f compose.prod.yml -f compose.release.yml up -d deft`. No more pings are sent.
 
 **Browser errors.** The web app reports errors in the page to your own API
 server (`POST /api/telemetry/client-error`). A self-hosted server keeps
@@ -1146,6 +1176,9 @@ file's older versions are deleted with it. Deft empties the trash by itself afte
 
 ## Backups
 
+Deft takes no backups by itself on your own server. Schedule one of the commands below,
+at a quiet hour because it stops the app for a moment, and keep a copy on another machine.
+
 Persistent data lives in Docker volumes:
 
 | Volume | Contents |
@@ -1168,9 +1201,11 @@ pnpm selfhost:backup
 The backup command briefly stops the app and writes a timestamped recovery
 directory under `./backups`. It contains the database, persistent uploads,
 any legacy uploads found in the running container writable layer, `.env`
-(including keyrings), Compose configuration, and the running image identity.
-The uploads are stored uncompressed (`uploads.tar`), so the backup needs as much
-free space as the uploads take. For the production overlay:
+(including keyrings), the standard Compose files, and the running image identity. Copy
+your own overlay and reverse-proxy files into it yourself. The uploads are stored
+uncompressed (`uploads.tar`), so the backup needs as much free space as the uploads
+take.
+For the production overlay:
 
 ```bash
 pnpm selfhost:backup --prod
@@ -1180,7 +1215,11 @@ For a recoverable release deployment, capture one stopped recovery point. This
 keeps the database and local uploads at the same point in time and preserves the
 configuration, App Run keyrings, and immutable image selection needed to decrypt
 and verify retained data. Run these commands from the downloaded release-asset
-directory. Choose and keep a stable Compose project name for the deployment:
+directory. Use the Compose project name this install already has: `docker compose ls`
+shows it, and unless you chose one it is the folder's name in lower case. Set it in the
+first line below. Afterwards check that the database dump is whole:
+`gunzip -c "$RECOVERY/database.sql.gz" | tail -n 8` must show
+`PostgreSQL database dump complete`. If it does not, do not upgrade; run the backup again:
 
 ```bash
 export COMPOSE_PROJECT_NAME=deft
@@ -1218,21 +1257,26 @@ chmod 600 "$RECOVERY/.env" "$RECOVERY/database.sql.gz" "$RECOVERY/uploads.tar"
 Store that directory together as a protected recovery artifact. `.env` contains
 authentication secrets, provider credentials, and `DEFT_APP_RUN_KEYRINGS` when
 configured. Losing a retained App Run key makes its encrypted payload or receipt
-unrecoverable. If uploads use R2 or another external canonical store, back up and
-restore that store with its provider tools instead of the local `uploads` volume;
-the command above covers local uploads only. Keep the release manifest and
+unrecoverable. Uploads are always in the local `uploads` volume, so keep it in every
+backup. Keep the release manifest and
 `SHA256SUMS` beside the recovery artifact when available.
 
 Restore into a new empty directory and a new, empty Compose project first. Do not
-run `init` and do not restore over an initialized application database:
+run `init` and do not restore over an initialized application database. A restored copy
+starts its reminders, syncs and alerts at once. To look first, set
+`DEFT_PAUSED_START=true` in its `.env`, and remove it before you run smoke or put the copy
+to work:
 
 ```bash
 mkdir deft-restore && cd deft-restore
 cp /secure/recovery/.env /secure/recovery/docker-compose.yml \
   /secure/recovery/compose.prod.yml /secure/recovery/compose.release.yml .
 export COMPOSE_PROJECT_NAME=deft-restore
+# First set DEFT_IMAGE in .env to the exact prior repo digest recorded in
+# running-image-repo-digests.json. On a machine that still runs Deft, use
+# docs/examples/operations/restore-release.sh instead: it picks other ports.
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml pull
-docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml up -d postgres
+docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml up -d --wait postgres
 gunzip -c /secure/recovery/database.sql.gz \
   | docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml \
       exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres deft
@@ -1246,8 +1290,6 @@ docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/target" \
   -v /secure/recovery/legacy-container-uploads:/legacy:ro alpine:3.22 \
   cp -a /legacy/. /target/
-# Set DEFT_IMAGE in .env to the exact prior repo digest recorded in
-# running-image-repo-digests.json before pulling or starting the restored app.
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml up -d deft
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml run --rm doctor
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml run --rm smoke
@@ -1306,7 +1348,8 @@ does not replace testing the previous application release on the new schema.
 
 #### Dumps taken before schema `0.3.0-preview.148`
 
-`pnpm db:upgrade --status` shows the schema a database is at. A dump taken at
+`pnpm db:upgrade --status`, run from a current release, lists the upgrades a database
+still lacks: if `0.3.0-preview.148` is listed, its dump is an older dump. A dump taken at
 `0.3.0-preview.137` or earlier, in either format, can fail to restore when the
 workspace holds App connection or consent records: rows in
 `app_connection_sessions`, `app_connection_forms`, `app_data_consents`,
@@ -1368,8 +1411,8 @@ workspace export command; it works while the app is stopped. See
 [workspace export](workspace-export.md).
 
 Smaller exports also exist: wiki JSON/Markdown/CSV (`GET /api/wiki/export`,
-with `format=md` or `format=csv`), note Markdown download, and calendar ICS
-feeds. None of these is a restorable backup. Use Postgres, uploads, and
+with `format=md` or `format=csv`), a single Drive document as Markdown or Word, and
+calendar ICS feeds. None of these is a restorable backup. Use Postgres, uploads, and
 configuration backups for recovery.
 
 ## Upgrading
@@ -1377,8 +1420,8 @@ configuration backups for recovery.
 ### Moving from 170 to 171
 
 Use the upgrade flow below. When upgrading from 170, `pnpm db:upgrade`
-makes no database changes. Check that `/health` reports `0.3.0-preview.171.3` as the release
-and `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`.
+adds a column, an index and entries in the history of Knowledge pages. Check that `/health`
+reports `0.3.0-preview.171.4` as the release and for both `schema_head` and `schema_applied`.
 
 - Tell guests they will see company Knowledge only from their own rooms.
   They can add tasks only to projects they lead or that link to their rooms.
@@ -1393,7 +1436,7 @@ and `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`.
 - The person who asked now decides on the proposal. Owners and admins step
   in only when that person cannot decide or nobody asked. Guests cannot
   approve or reject proposals.
-- `DEFT_MCP_COMPACT_PROFILES` defaults to on. Turn it off to restore the full tool list.
+- `DEFT_MCP_COMPACT_PROFILES` defaults to on. It gives a shorter tool list only to apps that ask for one with `?profile=core` or `?profile=work`. Turn it off to give everyone the full list.
 - `DEFT_AGENT_THREAD_FOLLOW` defaults to on. Turn it off to require explicit mentions in threads.
 - `DEFT_EXTERNAL_DECISION_CARDS` defaults to off. Turn it on to accept decision cards from connected agents. See the [switches and their effects](mcp-client-compatibility-matrix.md#3-feature--rollback-flags).
 
@@ -1487,7 +1530,7 @@ See [current limitations](current-limitations.md) before upgrading production.
 
 ## Checking For Rows Stamped With The Wrong Org
 
-Every table carries an `org_id`. The audit script lists rows whose `org_id`
+Most tables carry an `org_id`; the others belong to a row that does. The audit script lists rows whose `org_id`
 differs from the org of the space, task, note or other row they belong to, and users who hold a
 grant or authorship column (space member, task assignee or watcher, note share,
 token, OAuth grant, agent employee and workflow rule owners and similar) without
@@ -1537,10 +1580,10 @@ optional; the app still requires a network connection. Phones need HTTPS;
 localhost is sufficient for desktop development. The icons reuse the existing
 Deft logo; the maskable variant keeps it within the central safe circle.
 
-Set `PUSH_MESSAGE_PREVIEWS_ENABLED=true` at API startup to include a sender and
-up to 100 characters of plain chat text in browser notifications. This changes
+Set `PUSH_MESSAGE_PREVIEWS_ENABLED=true` at API startup to include up to
+100 characters of plain chat text in browser notifications. This changes
 lock-screen text for existing subscribed devices too. Without the setting,
-existing subscribers continue to see "Open Deft to review." Browser notification
+the alert still names the sender and the channel, and says "Open Deft to review." Browser notification
 configuration, user preferences and quiet hours still apply. Message previews
 are checked against the recipient's current workspace and space access at send
 time. Deleted messages, unavailable sources, private Defty messages and non-chat

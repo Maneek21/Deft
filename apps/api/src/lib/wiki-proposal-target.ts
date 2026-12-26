@@ -29,6 +29,7 @@ import { db } from './db.js';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
+import { requestSpaceId } from './mcp-tools/request-space.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
@@ -329,11 +330,16 @@ export async function executeWikiWriteAction(input: {
           }
         }
 
+        // The step of a plan names the room its text came from (request-space.ts), so the page's guests are held to it.
+        const asked = await requestSpaceId(tx, { org_id: orgId }, actionId);
         await tx.insert(wikiOpsLog).values({
           org_id: orgId,
           operation: 'update',
           page_id: locked.id,
-          details: { updated_fields: Object.keys(updates), by_agent: true },
+          details: {
+            updated_fields: Object.keys(updates), by_agent: true,
+            ...(asked ? { changed_fields: ['title', 'content', 'summary'].filter((field) => field in updates), source_space_id: asked } : {}),
+          },
           performed_by: userId,
         });
         const notices = await saveAgentMentions(tx, orgId, input.employeeId, [{

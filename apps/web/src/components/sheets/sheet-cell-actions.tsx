@@ -83,7 +83,7 @@ export function SheetCellActions({
   onSelectAll: () => void;
   /** Only when the selected cell carries a comment. */
   onOpenComment?: () => void;
-  onColumnMenu: () => void;
+  onColumnMenu: (button: HTMLButtonElement) => void;
   onRowMenu: (button: HTMLButtonElement) => void;
 }) {
   const [more, setMore] = useState(false);
@@ -138,7 +138,7 @@ export function SheetCellActions({
       {/* Off while editing: moving the selection would send the text being typed to another cell. */}
       <Action label="Select all" text="Select all" icon={<Grid2x2Check size={15} />} onClick={onSelectAll} disabled={editing || !hasCell} />
       {onOpenComment && <Action label="Open comment" text="Open comment" icon={<MessageSquare size={15} />} onClick={onOpenComment} />}
-      <Action label="Column menu" text="Column menu" icon={<Columns3 size={15} />} onClick={onColumnMenu} disabled={!hasCell} popup="dialog" />
+      <Action label="Column menu" text="Column menu" icon={<Columns3 size={15} />} onClick={(event) => onColumnMenu(event.currentTarget)} disabled={!hasCell} popup="dialog" />
       {canEdit && <Action label="Row menu" text="Row menu" icon={<Rows3 size={15} />} onClick={(event) => onRowMenu(event.currentTarget)} disabled={!hasCell} popup="menu" />}
     </div>
   );

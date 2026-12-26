@@ -19,7 +19,8 @@ import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
 import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
-import { agentActions, agentEmployees, messages, spaces, tasks } from '@deft/db/schema';
+import { QUEUE_NAMES, RetryLaterJobError } from '../../lib/queues.js';
+import { agentActions, agentEmployees, agentWebhooks, messages, spaces, tasks } from '@deft/db/schema';
 import { unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { currentEmployeeMessageAuthoritySql } from '../../lib/agent-channel-authority.js';
 import { toPlainText } from '../../lib/plain-text.js';
@@ -44,6 +45,28 @@ export type TriggerInvocation = {
   /** Optional target space to post the result into. */
   target_space_id?: string;
 };
+
+/** At most this many webhook calls wait for one employee, and never more than its limit for a day. */
+const MAX_WAITING_WEBHOOK_CALLS = 100;
+/** A waiting call is looked at again this often, because an admin can raise the limit during the day. */
+const WAITING_CALL_MS = 60 * 60_000;
+
+/**
+ * How long a webhook's call waits in the queue for the employee's daily reset, or null when it is not kept: enough
+ * calls wait already, or this one has waited three days. The time is the database's, as in the daily limit. The
+ * waiting calls are found by the note that the queue keeps with them, without reading their payloads.
+ */
+async function webhookCallWaitMs(jobId: string, orgId: string, note: string, maxDailyActions: number): Promise<number | null> {
+  const { rows } = await db.execute<{ waiting: number; expired: boolean; until_reset_ms: number }>(sql`SELECT
+    (SELECT count(*)::int FROM job_queue WHERE status = 'pending' AND queue = ${QUEUE_NAMES.AGENT_JOBS}
+      AND org_id = ${orgId} AND error = ${note}) AS waiting,
+    EXISTS (SELECT 1 FROM job_queue WHERE id = ${jobId} AND created_at < now() - interval '3 days') AS expired,
+    (extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day' - now() AT TIME ZONE 'UTC') * 1000)::float8 AS until_reset_ms`);
+  const { waiting, expired, until_reset_ms } = rows[0]!;
+  if (expired || waiting >= Math.min(MAX_WAITING_WEBHOOK_CALLS, maxDailyActions)) return null;
+  // Spread over a minute, so that the calls of all employees do not run in the same moment.
+  return Math.min(WAITING_CALL_MS, until_reset_ms) + Math.random() * 60_000;
+}
 
 export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   const invocation = job.data as TriggerInvocation;
@@ -95,8 +118,27 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
     }
   }
 
-  // 2. Action budget gate — matches the existing chat-mention behavior.
+  // A call can wait below, so its webhook may have been removed or switched off since it was accepted.
+  const webhookSlug = trigger_kind === 'webhook' && typeof context?.webhook_slug === 'string' ? context.webhook_slug : null;
+  if (webhookSlug) {
+    const [hook] = await db.select({ id: agentWebhooks.id }).from(agentWebhooks).where(and(
+      eq(agentWebhooks.slug, webhookSlug), eq(agentWebhooks.org_id, orgId),
+      eq(agentWebhooks.agent_employee_id, employee.id), eq(agentWebhooks.enabled, true),
+    )).limit(1);
+    if (!hook) {
+      console.warn("[employee-trigger] webhook of <redacted> is gone or off; skipping");
+      return;
+    }
+  }
+
+  // 2. Action budget gate. The sender of a webhook's call was told it is accepted and does not send it again,
+  // so the call waits in the queue.
   if (employee.daily_action_count >= employee.max_daily_actions) {
+    if (webhookSlug) {
+      const note = `waits for the daily limit of agent ${employee.id}`;
+      const waitMs = await webhookCallWaitMs(job.id, orgId, note, employee.max_daily_actions);
+      if (waitMs !== null) throw new RetryLaterJobError(note, waitMs);
+    }
     console.warn("[employee-trigger] Employee <redacted> has exhausted daily action budget"
     );
     return;
@@ -138,6 +180,8 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
     await db.transaction(async tx => {
       if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
       await tx.insert(agentActions).values({
+        // The job's own id: a job that runs again after it was stored adds nothing.
+        id: job.id,
         org_id: employee.org_id,
         // Triggers fire without a human in the loop; attribute to the
         // employee's shadow user so the action shows up under the agent
@@ -155,11 +199,12 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
         },
         approval_tier: 'auto',
         approval_status: 'pending',
-      });
+      }).onConflictDoNothing({ target: agentActions.id });
       return true;
     });
   } catch (err) {
     console.error("[employee-trigger] failed to queue <redacted> for <redacted>:"
     );
+    throw err; // the queue tries again
   }
 }

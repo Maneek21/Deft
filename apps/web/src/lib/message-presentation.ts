@@ -1,9 +1,38 @@
+import { NativeMentionKindSchema, nativeMentionChipsToTokens, nativeMentionPlaceholder, type NativeMentionKind } from '@deft/shared/native-mentions';
+import { stripHtml } from './strip-html';
 import { formatMessageTime } from './time';
 
+const QUOTED_LENGTH = 200;
+const REFERENCE = new RegExp(`\\[\\[deft:(${NativeMentionKindSchema.options.join('|')}):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\\]\\]`);
+
+/** `content`: plain words. A person, task or page named in them is its token: each reader's page asks for the name itself. */
 export type QuotedMessage = {
   userName: string;
   content: string;
 };
+
+export type QuotePart = string | { kind: NativeMentionKind; id: string };
+
+/** The words of a quote and what is named among them, in the order written. */
+export function quoteParts(content: string): QuotePart[] {
+  const pieces = content.split(REFERENCE);
+  return pieces.flatMap((piece, i): QuotePart[] => (
+    i % 3 === 0 ? (piece ? [piece] : []) : i % 3 === 1 ? [{ kind: piece as NativeMentionKind, id: pieces[i + 1]! }] : []
+  ));
+}
+
+/** The start of a message, as a quote keeps it. */
+export function quoteText(content: string): string {
+  let room = QUOTED_LENGTH;
+  let text = '';
+  for (const part of quoteParts(stripHtml(nativeMentionChipsToTokens(content)))) {
+    const shown = typeof part === 'string' ? part.slice(0, room) : nativeMentionPlaceholder(part.kind);
+    if (room < shown.length || room <= 0) break;
+    text += typeof part === 'string' ? shown : `[[deft:${part.kind}:${part.id}]]`;
+    room -= shown.length;
+  }
+  return text;
+}
 
 function escapeHtmlText(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -57,7 +86,9 @@ export function serializeQuotedMessage(quote: QuotedMessage): string {
     '<strong>',
     escapeHtmlText(quote.userName),
     '</strong><br/>',
-    escapeHtmlText(quote.content),
+    // Inside a quote a reference tells nobody again.
+    ...quoteParts(quote.content).map((part) => (typeof part === 'string' ? escapeHtmlText(part)
+      : `<span data-deft-ref-kind="${part.kind}" data-deft-ref-id="${part.id}">${nativeMentionPlaceholder(part.kind)}</span>`)),
     '</blockquote>',
   ].join('');
 }

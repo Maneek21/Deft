@@ -197,6 +197,18 @@ function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string |
   return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
 }
 
+/** What a row and its profile say of where else the agent works, and for whom: ids, and how many. */
+const WORKS_ELSEWHERE = ['space_ids', 'project_ids', 'mcp_connection_ids', 'trigger_subscriptions', 'heartbeat_config', 'heartbeat_overrides', 'connection_notes'];
+const PROFILE_ELSEWHERE = ['allowed_user_ids', 'allowed_team_ids', 'invoke_summary', 'resource_summary', 'legacy_broad_project_access'];
+
+/** An agent as a guest gets it: they share a room with it, and may work with one customer of several. Their own stays whole. */
+function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
+  const { access_profile: profile } = row as { access_profile?: { owner_user_id?: string | null } };
+  if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
+  const without = (source: object, fields: string[]) => Object.fromEntries(Object.entries(source).filter(([field]) => !fields.includes(field)));
+  return { ...without(row, WORKS_ELSEWHERE), ...(profile && { access_profile: without(profile, PROFILE_ELSEWHERE) }) } as T;
+}
+
 // ═══ TEMPLATES ═══
 
 // GET /templates — pre-built role templates read from DB.
@@ -206,15 +218,14 @@ function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string |
 agentEmployeeRoutes.get('/templates', async (c) => {
   const user = c.get('user');
 
+  // A template saved from an agent has its name and description. The agent may
+  // work in rooms a guest is not in, so a guest gets the built-in ones only.
+  const { guest } = await peopleViewer(user.org_id, user.id);
+  const builtIn = isNull(agentEmployeeTemplates.org_id);
   const rows = await db
     .select()
     .from(agentEmployeeTemplates)
-    .where(
-      or(
-        eq(agentEmployeeTemplates.org_id, user.org_id),
-        isNull(agentEmployeeTemplates.org_id),
-      ),
-    )
+    .where(guest ? builtIn : or(eq(agentEmployeeTemplates.org_id, user.org_id), builtIn))
     .orderBy(asc(agentEmployeeTemplates.source), asc(agentEmployeeTemplates.name));
 
   // An organisation template saved from an employee carries that employee's
@@ -305,7 +316,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }));
       });
 
-    if (!rows.length || (!wantsStats && !wantsSidebar && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer).map((row) => personalAgentForOthers(row, user)));
+    if (!rows.length || (!wantsStats && !wantsSidebar && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer).map((row) => agentForGuest(personalAgentForOthers(row, user), viewer)));
 
     const channelRows = await db
       .select({
@@ -337,7 +348,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }),
       };
     });
-    if (!wantsStats && !wantsSidebar) return c.json(employees.map(agentForViewer).map((row) => personalAgentForOthers(row, user)));
+    if (!wantsStats && !wantsSidebar) return c.json(employees.map(agentForViewer).map((row) => agentForGuest(personalAgentForOthers(row, user), viewer)));
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -347,7 +358,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         pending_action_count: pendingMap.get(emp.id) ?? 0,
         channel_status: channelMap.get(emp.id)?.status ?? null,
         channel_last_seen_at: channelMap.get(emp.id)?.last_seen_at ?? null,
-      })).map((row) => personalAgentForOthers(row, user)));
+      })).map((row) => agentForGuest(personalAgentForOthers(row, user), viewer)));
     }
 
     // 24h session turn stats: count, last_turn_at, avg latency.
@@ -433,7 +444,7 @@ agentEmployeeRoutes.get('/', async (c) => {
       };
     });
 
-    return c.json(enriched.map(agentForViewer).map((row) => personalAgentForOthers(row, user)));
+    return c.json(enriched.map(agentForViewer).map((row) => agentForGuest(personalAgentForOthers(row, user), viewer)));
   } catch (err) {
     console.error('Failed to list agent employees:');
     return c.json({ error: 'Failed to list agent employees', code: 'INTERNAL_ERROR' }, 500);
@@ -774,14 +785,14 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
     const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
-    return c.json(personalAgentForOthers({
+    return c.json(agentForGuest(personalAgentForOthers({
       ...agentForViewer(employeeForViewer(employee, user, ownerLeft)),
       personal_agent: personalAgentMark(employee.heartbeat_overrides),
       can_have_schedules: canHaveSchedules(employee),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
       access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
-    }, user));
+    }, user), viewer));
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);

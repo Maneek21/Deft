@@ -43,7 +43,13 @@ export function useTimesInView(openFor: string | null, selector: string) {
     if (!first || !menu) return;
     const sized = new ResizeObserver(() => first.scrollIntoView({ block: 'nearest' }));
     sized.observe(menu);
-    return () => sized.disconnect();
+    // From the first scroll on, the person moves the list themselves.
+    const stop = () => {
+      sized.disconnect();
+      for (const move of ['wheel', 'touchmove']) menu.removeEventListener(move, stop);
+    };
+    for (const move of ['wheel', 'touchmove']) menu.addEventListener(move, stop, { passive: true });
+    return stop;
   }, [openFor, selector]);
 }
 

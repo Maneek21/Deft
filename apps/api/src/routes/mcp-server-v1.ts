@@ -442,13 +442,47 @@ function hasModernEnvelopeClaim(c: Context, method: string, body: JsonRpcRequest
   const bodyProtocolVersion = meta?.[PROTOCOL_VERSION_META_KEY];
   const headerProtocolVersion = c.req.header('MCP-Protocol-Version');
 
+  // Mcp-Method and Mcp-Name say nothing about the protocol: connection tools add them to the requests of older clients too.
   if (method === 'server/discover') return true;
   if (typeof bodyProtocolVersion === 'string') return true;
-  if (c.req.header('Mcp-Method') || c.req.header('Mcp-Name')) return true;
   return Boolean(
     headerProtocolVersion &&
       !(LEGACY_PROTOCOL_VERSIONS as readonly string[]).includes(headerProtocolVersion),
   );
+}
+
+function checkMethodHeader(c: Context, method: string): void {
+  const headerMethod = c.req.header('Mcp-Method');
+  if (!headerMethod) {
+    throw new McpJsonRpcError(-32020, 'Header mismatch: missing Mcp-Method header', 400);
+  }
+  if (headerMethod !== method) {
+    throw new McpJsonRpcError(
+      -32020,
+      `Header mismatch: Mcp-Method header value '${headerMethod}' does not match body value '${method}'`,
+      400,
+    );
+  }
+}
+
+/** Of a tools/call: the tool named in the header is the one in the body. */
+function checkNameHeader(c: Context, body: JsonRpcRequestBody): void {
+  const headerName = c.req.header('Mcp-Name');
+  if (!headerName) {
+    throw new McpJsonRpcError(-32020, 'Header mismatch: missing Mcp-Name header', 400);
+  }
+  const decodedHeaderName = decodeMirroredHeader(headerName);
+  if (decodedHeaderName === null) {
+    throw new McpJsonRpcError(-32020, 'Header mismatch: malformed Mcp-Name header', 400);
+  }
+  const bodyName = isRecord(body.params) ? body.params.name : undefined;
+  if (typeof bodyName !== 'string' || decodedHeaderName !== bodyName) {
+    throw new McpJsonRpcError(
+      -32020,
+      `Header mismatch: Mcp-Name header value '${headerName}' does not match body value '${String(bodyName ?? '')}'`,
+      400,
+    );
+  }
 }
 
 function validateRequestProtocolMetadata(
@@ -457,6 +491,9 @@ function validateRequestProtocolMetadata(
   method: string,
 ): RequestProtocolMetadata {
   if (!hasModernEnvelopeClaim(c, method, body)) {
+    // An older client needs no routing headers; those that came with its request must say what the request says.
+    if (c.req.header('Mcp-Method')) checkMethodHeader(c, method);
+    if (method === 'tools/call' && c.req.header('Mcp-Name')) checkNameHeader(c, body);
     return {
       era: 'legacy',
       protocolVersion: c.req.header('MCP-Protocol-Version'),
@@ -467,7 +504,6 @@ function validateRequestProtocolMetadata(
   const meta = params && isRecord(params._meta) ? params._meta : undefined;
   const bodyProtocolVersion = meta?.[PROTOCOL_VERSION_META_KEY];
   const headerProtocolVersion = c.req.header('MCP-Protocol-Version');
-  const headerMethod = c.req.header('Mcp-Method');
 
   if (!headerProtocolVersion) {
     throw new McpJsonRpcError(-32020, 'Header mismatch: missing MCP-Protocol-Version header', 400);
@@ -486,35 +522,8 @@ function validateRequestProtocolMetadata(
       400,
     );
   }
-  if (!headerMethod) {
-    throw new McpJsonRpcError(-32020, 'Header mismatch: missing Mcp-Method header', 400);
-  }
-  if (headerMethod !== method) {
-    throw new McpJsonRpcError(
-      -32020,
-      `Header mismatch: Mcp-Method header value '${headerMethod}' does not match body value '${method}'`,
-      400,
-    );
-  }
-
-  if (method === 'tools/call') {
-    const headerName = c.req.header('Mcp-Name');
-    if (!headerName) {
-      throw new McpJsonRpcError(-32020, 'Header mismatch: missing Mcp-Name header', 400);
-    }
-    const decodedHeaderName = decodeMirroredHeader(headerName);
-    if (decodedHeaderName === null) {
-      throw new McpJsonRpcError(-32020, 'Header mismatch: malformed Mcp-Name header', 400);
-    }
-    const bodyName = params?.name;
-    if (typeof bodyName !== 'string' || decodedHeaderName !== bodyName) {
-      throw new McpJsonRpcError(
-        -32020,
-        `Header mismatch: Mcp-Name header value '${headerName}' does not match body value '${String(bodyName ?? '')}'`,
-        400,
-      );
-    }
-  }
+  checkMethodHeader(c, method);
+  if (method === 'tools/call') checkNameHeader(c, body);
 
   if (bodyProtocolVersion !== MODERN_PROTOCOL_VERSION) {
     throw new McpJsonRpcError(
