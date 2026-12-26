@@ -28,6 +28,7 @@ import { isOwnAgent } from './agent-personal-program.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { workspaceAgentNames } from './agent-names.js';
 import { keyIsOnSql, recordOlderKeysEndedInTx } from './mcp-token.js';
 import type { PendingAccessLoss } from './document-access-change.js';
@@ -118,7 +119,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
  * and on the agent's own row, with one hash; it is counted once.
  */
 export async function previewDepartureOfAgents(orgId: string, memberId: string) {
-  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name, userId: agentEmployees.user_id }).from(agentEmployees)
+  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name, userId: agentEmployees.user_id, personal: personalAgentRowSql }).from(agentEmployees)
     .where(and(agentsEndingWith(orgId, memberId), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), ne(agentEmployees.user_id, memberId)))
     .orderBy(agentEmployees.name, agentEmployees.id);
   const theirs = db.select({ id: agentEmployees.id }).from(agentEmployees).where(agentsEndingWith(orgId, memberId));
@@ -144,7 +145,7 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
   const count = (rows: Array<{ total: number }>) => Number(rows[0]?.total ?? 0);
   const protectedUsers = agents.length ? await ownerOnlyAgentUsers(orgId) : new Set<string>();
   return {
-    agents: agents.map(({ userId, ...agent }) => ({ ...agent, owner_only: protectedUsers.has(userId) })),
+    agents: agents.map(({ userId, personal, ...agent }) => ({ ...agent, owner_only: protectedUsers.has(userId), ...(personal && { personal }) })),
     mcpTokens: count(mcp) + count(older), apiKeys: count(api), channelKeys: count(channel),
   };
 }

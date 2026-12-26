@@ -12,6 +12,7 @@ import { files, icsSubscriptions, messages, scheduledMessages, spaces, tasks } f
 import { closeDb, db } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
+import { PERSONAL_AGENT_MARK } from '../src/lib/personal-agent-rule.js';
 import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
@@ -138,4 +139,13 @@ test('the next copy of a repeating task goes to nobody when its assignee has lef
   await remove(gone);
   assert.equal(await next(gone), null);
   assert.equal(await next(stays), stays);
+});
+
+test('the removal preview says which of their agents are personal ones', options, async () => {
+  const person = await ws.person('Lena');
+  const own = await ws.agent('Claude (Lena)', person);
+  await ws.agent('Robin', person);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify({ [PERSONAL_AGENT_MARK]: 'claude' })}::jsonb WHERE id = ${own.id}`);
+  const preview = await request('GET', `/members/${person}/offboarding-preview`);
+  assert.deepEqual(preview.body.revoke_now.agents.map((agent: { name: string; personal?: true }) => [agent.name, agent.personal === true]), [['Claude (Lena)', true], ['Robin', false]]);
 });
