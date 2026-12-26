@@ -212,6 +212,34 @@ test('text asked for in a task or a document comment is not of the page\'s room,
   }
 });
 
+test('a decision about something outside, which names no place, has the place of the request it was made for', { skip }, async () => {
+  const [employee] = (await q('SELECT id FROM agent_employees WHERE user_id = $1', [fx.people.agentUser])).rows;
+  for (const [name, args, change] of CHANGES) {
+    for (const from of [{ room: staff }, { task: await task(false) }, { document: await documentFor(false) }, null] as Array<Asked | null>) {
+      const request = from && await inHand(from), action = randomUUID(), decision = randomUUID();
+      // The request is done; what is in hand is the answer to its question.
+      if (request) await q("UPDATE agent_channel_events SET status = 'replied', completed_at = now(), claim_owner = NULL, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = $1", [request]);
+      await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, approval_tier, approval_status)
+        VALUES ($1, $2, $3, $4, $5, 'external_decision', 'external_decision', '{}', 'full', 'approved')`, [action, fx.orgId, fx.people.agentUser, employee.id, request]);
+      await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, payload, idempotency_key, status, claim_owner, claim_token, claimed_at, lease_expires_at)
+        VALUES ($1, $2, $3, 'approval.resolved', 'external_decision', $4, $5, '{}', $6, 'delivered', 'worker', 'worker', now(), now() + interval '5 minutes')`,
+      [decision, fx.orgId, employee.id, action, fx.people.member, `approval.resolved:${action}:approved`]);
+      const label = `${name}, ${from ? Object.keys(from)[0] : 'nobody asked'}`;
+      const now = await page(fx.spaces.team);
+      worked(await change(args(now) as any, await working(), { skipReceipt: true }));
+      assert.equal((await lastEntry(now.id)).source_space_id, from ? Object.values(from)[0] : fx.spaces.team, label);
+      assert.equal(await guestReads(now.slug), !from, label);
+
+      const later = await page(fx.spaces.team);
+      const id = await waiting(name, args(later), null, 'pending');
+      await q('UPDATE agent_actions SET channel_event_id = $2 WHERE id = $1', [id, decision]);
+      assert.equal((await guestReaders(id))?.reads, !from, `${label}: the card`);
+      await q('DELETE FROM agent_actions WHERE id = ANY($1)', [[id, action]]);
+      await q('DELETE FROM agent_channel_events WHERE id = ANY($1)', [[request, decision].filter(Boolean)]);
+    }
+  }
+});
+
 test('with several requests in hand and none named, the text may be from any of them', { skip }, async () => {
   for (const [name, args, change] of CHANGES) {
     for (const [label, from, names, place] of [

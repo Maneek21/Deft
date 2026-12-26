@@ -1,15 +1,31 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQLWrapper } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { agentActions, agentChannelEvents } from '@deft/db/schema';
 import type { db } from '../db.js';
+import { askingRequestIdSql } from '../agent-channel-authority.js';
 import { documentCommentAudience, taskAudience } from '../defty-audience.js';
 import type { RequestPlace, ToolContext } from './types.js';
 
-/** On agent_channel_events: the room a request came from. A blank column never hides the room the payload names. */
-export const requestSpaceSql = sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`;
-/** Its document, when it came from a comment. A decision on what a comment asked for names the comment alone, so its document is looked up; '' when that is gone. */
-export const requestDocumentSql = sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${agentChannelEvents.payload}->>'document_id'), ''), (
-    SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${agentChannelEvents.source_id} AND comment.org_id = ${agentChannelEvents.org_id}), '') END`;
-export const requestTaskSql = sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`;
+/** Where a request says it came from itself. */
+const placeNamedBy = (request: Record<'org_id' | 'space_id' | 'source_kind' | 'source_id' | 'payload', SQLWrapper>) => ({
+  // A blank column never hides the room the payload names.
+  space: sql<string | null>`coalesce(nullif(btrim(${request.space_id}), ''), nullif(btrim(${request.payload}->>'space_id'), ''))`,
+  // A decision on what a comment asked for names the comment alone, so its document is looked up; '' when that is gone.
+  document: sql<string | null>`CASE WHEN ${request.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${request.payload}->>'document_id'), ''), (
+    SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${request.source_id} AND comment.org_id = ${request.org_id}), '') END`,
+  task: sql<string | null>`coalesce(CASE WHEN ${request.source_kind} = 'task' THEN ${request.source_id} END, nullif(btrim(${request.payload}->>'task_id'), ''))`,
+});
+const itself = placeNamedBy(agentChannelEvents);
+const asking = placeNamedBy(alias(agentChannelEvents, 'asking'));
+/** A decision about something outside Deft names no place itself: it has the place of the request it was made for. */
+const placeSql = (part: keyof typeof itself) => sql<string | null>`coalesce(${itself[part]}, CASE WHEN ${agentChannelEvents.kind} = 'approval.resolved'
+  AND ${itself.space} IS NULL AND ${itself.document} IS NULL AND ${itself.task} IS NULL THEN (
+    SELECT ${asking[part]} FROM agent_channel_events asking WHERE asking.id = ${askingRequestIdSql(agentChannelEvents.id)}) END)`;
+/** On agent_channel_events: the room a request came from. */
+export const requestSpaceSql = placeSql('space');
+/** Its document, when it came from a comment. */
+export const requestDocumentSql = placeSql('document');
+export const requestTaskSql = placeSql('task');
 
 /**
  * On agent_actions, with its request (agent_channel_events) joined when there is one: the room the action was asked for

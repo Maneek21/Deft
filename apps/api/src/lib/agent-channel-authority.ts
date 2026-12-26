@@ -495,6 +495,12 @@ export function askingRequestSql(eventId: SQLWrapper): SQL {
     from asked where ${askingKindSql(sql`asked.kind`)} order by asked.asked_depth limit 1)`;
 }
 
+/** The id of that request alone. */
+export function askingRequestIdSql(eventId: SQLWrapper): SQL {
+  return sql`(${askedChainSql(sql`select ${askedColumns('asking_event')} from agent_channel_events asking_event where asking_event.id = ${eventId}`)}
+    select asked.id from asked where ${askingKindSql(sql`asked.kind`)} order by asked.asked_depth limit 1)`;
+}
+
 /**
  * The person who asked may still ask. `currentAgentChannelEventAuthoritySql`
  * says whether the source still exists for a reader, and people read finished
