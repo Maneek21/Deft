@@ -464,6 +464,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }, [revalidate, loseAccess]);
   const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, onStatus);
   useEffect(() => { if (lostAccess) dropDocumentSession(scope, documentId); }, [lostAccess, scope, documentId]);
+  // What is said when changes are lost after the page has closed names the document.
+  useEffect(() => { if (collab && document) collab.session.title = document.title; }, [collab, document]);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null; kind?: string | null; avatar_url?: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).

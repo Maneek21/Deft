@@ -73,10 +73,13 @@ import { createRoot } from 'react-dom/client';
 import DocumentRoute from ${JSON.stringify(page)};
 import { AuthProvider } from ${JSON.stringify(auth)};
 import { usePathname } from 'next/navigation';
+import { Toasts } from ${JSON.stringify(path.join(web, 'src/components/toast.tsx'))};
+import { LostChangesNotice } from ${JSON.stringify(path.join(web, 'src/components/documents/lost-changes-notice.tsx'))};
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen)));`,
+// The app's messages, as its layout shows them around every page.
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360 } }, createElement(Toasts), createElement(LostChangesNotice))));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -176,7 +179,7 @@ type Collab =
   | { mode: 'close'; code: number; reason: string }
   | { mode: 'sync'; doc: Y.Doc; scope?: 'read-write' | 'readonly'; awareness?: () => Array<{ clientId: number; clock: number; state: unknown }>;
       /** While true, or a close code, a connection opens and is closed at its first message. */
-      down?: () => boolean | number };
+      down?: () => boolean | number | { code: number; reason: string } };
 
 /**
  * Plays /collab for one tab: closes with a code, or authenticates, sends the
@@ -194,7 +197,7 @@ async function playCollab(tab: any, collab: Collab) {
     }
     const down = collab.down?.();
     if (down) {
-      ws.onMessage(() => ws.close({ code: down === true ? 1011 : down }));
+      ws.onMessage(() => ws.close(typeof down === 'object' ? down : { code: down === true ? 1011 : down }));
       return;
     }
     const onUpdate = (update: Uint8Array, origin: unknown) => { if (origin !== ws) ws.send(frames.update(name, update)); };
@@ -2674,6 +2677,43 @@ test('leaving a document with nothing typed keeps no connection, and neither doe
       const settled = sockets.length;
       await tab.waitForTimeout(3_000);
       assert.equal(sockets.length, settled, `${after}: no further tries`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('words typed offline that can’t be saved after the page has closed are said, with the document’s name, and can be copied where it can be read', async () => {
+  const browser = await launch();
+  try {
+    for (const [end, copies] of [[{ code: 4503, reason: 'paused' }, true], [{ code: 4413, reason: '' }, true], [{ code: 4403, reason: '' }, false]] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      let down: boolean | { code: number; reason: string } = false;
+      const { tab, errors, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down }, permissions: ['clipboard-read', 'clipboard-write'],
+      });
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText(/You’re offline\./).waitFor();
+      await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+      await tab.keyboard.press('End');
+      await tab.keyboard.type(' Typed offline.');
+      await LEAVE.link!(tab);
+      await tab.getByText('Another page').waitFor();
+      const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+      assert.equal(await said.count(), 0, 'nothing is lost yet');
+      down = end;
+      await said.getByText('The last changes to “Launch spec” were not saved, and can’t be saved any more.').waitFor({ timeout: 40_000 });
+      assert.equal(await asksBeforeClosing(tab), false, 'nothing is kept');
+      const copy = said.getByRole('button', { name: 'Copy its text' });
+      assert.equal(await copy.count(), copies ? 1 : 0, String(end.code));
+      if (copies) {
+        await copy.click();
+        await said.waitFor({ state: 'detached' });
+        assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'Ship the checkout redesign. Typed offline.');
+      }
+      assert.deepEqual(errors, []);
       await tab.close();
     }
   } finally {
