@@ -294,7 +294,8 @@ async function callAnthropic(
     createParams.tools = params.tools;
   }
 
-  const response = await client.messages.create(createParams);
+  // The SDK's own timeout covers neither the wait before its retry nor the answer's body.
+  const response = await client.messages.create(createParams, { signal: AbortSignal.timeout(60_000) });
 
   // Extract text blocks
   const textBlocks = response.content.filter((b: any) => b.type === 'text');
