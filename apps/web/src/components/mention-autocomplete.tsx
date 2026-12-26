@@ -59,16 +59,18 @@ export function buildMentionPickerModel(params: {
   groups?: MentionGroup[];
   peopleOnly?: boolean;
   noBroadcast?: boolean;
+  /** Left out of the list: Defty, where a mention of it is answered by nothing. */
+  withoutUserId?: string | null;
 }): MentionPickerModel {
   const lowerQuery = params.query.trim().replace(/^@+/, '').toLowerCase();
   const peopleOnly = Boolean(params.peopleOnly);
   const noBroadcast = Boolean(params.noBroadcast);
 
-  const filtered = params.members.filter((m) =>
+  const filtered = params.members.filter((m) => m.id !== (params.withoutUserId ?? undefined) && (
     m.name.toLowerCase().includes(lowerQuery)
     || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false)
-    || normalizedMemberAliases(m).some((alias) => alias.includes(lowerQuery)),
-  );
+    || normalizedMemberAliases(m).some((alias) => alias.includes(lowerQuery))
+  ));
 
   // Partition by kind: humans first, agents second (incl. Defty + connected agents), groups, special last.
   const humans = filtered.filter((m) => m.kind !== 'agent');
@@ -124,7 +126,7 @@ type Props = {
   onOptionCountChange?: (count: number) => void;
   /**
    * People only (a document comment, 6b final review I2): no groups and no @here or @all, which mean
-   * nothing there. The people are the same list either way.
+   * nothing there, nor Defty, which answers no comment on a document. The people are the same list otherwise.
    */
   peopleOnly?: boolean;
   /** A direct message or group DM (M2): no @here or @all; people and groups as usual. */
@@ -289,6 +291,7 @@ export function MentionAutocomplete({
     groups,
     peopleOnly,
     noBroadcast,
+    withoutUserId: peopleOnly ? deftyUserId : null,
   });
   const unboundAiHandle = members ? suggestedHandle : null;
   const select = useCallback((selection: MentionSelection) => {

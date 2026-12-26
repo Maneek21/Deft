@@ -10,8 +10,9 @@
 // 404, as everywhere else. Each check runs in the transaction that writes.
 //
 // A thread whose block is no longer in the document (after a restore, for
-// example) is still listed, marked `orphaned`; the blocks are read from the
-// current state, live edits included.
+// example), or whose words were deleted from it (lib/comment-words.ts), is
+// still listed, marked `orphaned`; both are read from the current state, live
+// edits included.
 //
 // Who is told (owner review (a)): each write queues a `document-notice` job in
 // its own transaction (lib/document-notices.ts), with the people worked out
@@ -47,6 +48,8 @@
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
 import { THREAD_TURN_LIMIT } from './thread-turns.js';
+import { threadsWithoutTheirWords } from './comment-words.js';
+import { nullCharacterRefusal } from './null-character.js';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
@@ -104,6 +107,11 @@ export class CommentRefusal extends Error {
 
 const notFound = () => new CommentRefusal(404, 'NOT_FOUND', 'Document not found');
 const commentNotFound = () => new CommentRefusal(404, 'COMMENT_NOT_FOUND', 'Comment not found');
+/** Refuses a comment that can't be stored (lib/null-character.ts). */
+function requireStorable(value: unknown): void {
+  const refused = nullCharacterRefusal(value);
+  if (refused) throw new CommentRefusal(400, refused.code, refused.error);
+}
 const cannotComment = () => new CommentRefusal(403, 'FORBIDDEN_ROLE', 'You can only view this document');
 
 const idSchema = z.string().trim().min(1).max(200);
@@ -322,6 +330,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
   const sheet = kind === 'spreadsheet' && threads.some((thread) => thread.block_id !== null || isStoredSheetRangeAnchor(thread.anchor))
     ? await readCurrentSheetAxes(orgId, documentId) : null;
   const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await liveBlockIds(orgId, documentId) : null;
+  const wordless = blocks ? await threadsWithoutTheirWords(orgId, documentId, threads.filter((thread) => thread.block_id && blocks.has(thread.block_id))) : null;
   const repliesOf = new Map<string, CommentReplyView[]>();
   for (const reply of replies) {
     const list = repliesOf.get(reply.comment_id) ?? [];
@@ -344,7 +353,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
         orphaned = !sheet || !parsed || !sheet.rows.includes(parsed.rowId) || !sheet.cols.includes(parsed.colId);
       }
     } else {
-      orphaned = thread.block_id !== null && !(blocks?.has(thread.block_id) ?? false);
+      orphaned = thread.block_id !== null && (!(blocks?.has(thread.block_id) ?? false) || (wordless?.has(thread.id) ?? false));
     }
     return {
       id: thread.id, block_id: thread.block_id, anchor, body_json: thread.body_json,
@@ -368,6 +377,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
 export async function createComment(userId: string, orgId: string, documentId: string,
   input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null },
   options: { requestKey?: string | null } = {}): Promise<{ id: string; agent_access_notice?: string }> {
+  requireStorable(input);
   await requireRole(db, userId, orgId, documentId, 'comment');
   const resolvedTarget = await resolveBlockOrCellForWrite(orgId, documentId, input.block_id, input.anchor ?? null);
   const id = randomUUID();
@@ -405,6 +415,7 @@ export async function replyToComment(
   userId: string, orgId: string, documentId: string, commentId: string, body: Body,
   options?: { replyId?: string; channelEventId?: string },
 ): Promise<{ id: string; agent_access_notice?: string }> {
+  requireStorable(body);
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
@@ -453,6 +464,7 @@ export async function replyToComment(
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
   input: z.infer<typeof updateCommentSchema>): Promise<void> {
+  requireStorable(input.body_json);
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
   const editResult = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
@@ -653,6 +665,7 @@ export async function preparePendingComment(i: {
   const parsed = agentCommentSchema.safeParse(i.params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
   const { document_id: documentId, block_id: blockId, cell_ref: cellRef, range, quote, body_markdown: markdown } = parsed.data;
+  requireStorable(parsed.data);
   const executor = i.executor ?? db;
   const people = await agentCommentPeople(executor, i.orgId, i.askerId, i.agentEmployeeId);
   const role = await documentRoleFor(people.authorUserId, i.orgId, documentId, executor);

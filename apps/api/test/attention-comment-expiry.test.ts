@@ -72,6 +72,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('module-action-visibility', { MODULE_WRITE_ACTION_NAMES: [] });
   stub('module-action-terminalization', { terminalizePendingModuleActions: mock.fn() });
   stub('thread-turns', { THREAD_TURN_LIMIT: 50 });
+  stub('comment-words', { threadsWithoutTheirWords: mock.fn() });
   stub('employee-thread-follow', { commentFollowUserId: mock.fn() });
   stub('agent-access-hint', { agentAccessNotice: mock.fn() });
   stub('agent-owner-rule', { ownerOfPersonalAccount: mock.fn() });
