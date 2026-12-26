@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
+import { mcpClientManager, type MCPToolDiscovery } from '@deft/mcp';
 import { Hono } from 'hono';
 import pg from 'pg';
 
@@ -22,6 +23,8 @@ import {
 } from '../src/lib/module-service.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { agentPlanRoutes } from '../src/routes/agent-plans.js';
+import { CONNECTED_TOOL_UNAVAILABLE_ERROR, workspaceConnectedCallAccess } from '../src/lib/connected-tool-access.js';
+import { FAIL_APPROVAL_FINAL_MARKER, FORCED_FINAL_FAILURE_ERROR, TEST_FAILURE_SWITCHES_SETTING } from '../src/lib/test-failure-switches.js';
 import { WIKI_PAGE_CHANGED_ERROR } from '../src/lib/wiki-proposal-target.js';
 import { handlePlanExecutor } from '../src/workers/handlers/plan-executor.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -202,6 +205,7 @@ after(async () => {
     await client.query('DELETE FROM attention_items WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM job_queue WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM module_mutation_receipts WHERE org_id = $1', [orgId]);
+    await client.query('DELETE FROM agent_action_approvers WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM agent_actions WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM module_records WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM module_versions WHERE org_id = $1', [orgId]);
@@ -224,6 +228,7 @@ after(async () => {
     await client.query('DELETE FROM wiki_pages WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM tasks WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM projects WHERE org_id = $1', [orgId]);
+    await client.query('DELETE FROM mcp_connections WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM agent_employees WHERE org_id = ANY($1::text[])', [[orgId, otherOrgId]]);
     await client.query('DELETE FROM org_members WHERE org_id = ANY($1::text[])', [[orgId, otherOrgId]]);
     await client.query('DELETE FROM orgs WHERE id = ANY($1::text[])', [[orgId, otherOrgId]]);
@@ -828,6 +833,112 @@ test('a step whose approved change was refused because the page changed is not r
     const plan = (await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId])).rows[0];
     assert.deepEqual({ page: page.content, ...plan, actions: await actions() },
       { page: 'Text of a person', status: 'failed', error: WIKI_PAGE_CHANGED_ERROR, actions: settled }, way);
+  }
+});
+
+test('a step refused for good after its approval keeps that answer when it needs no approval', { skip: !canRun }, async (t) => {
+  const defty = await ensureDeftyEmployee(orgId);
+
+  // A connected tool. No service is called.
+  const connectionId = randomUUID();
+  const connectionSlug = `plancrm${suffix.slice(0, 8)}`;
+  const toolName = `mcp__${connectionSlug}__update_contact`;
+  await client.query(`INSERT INTO mcp_connections (id, org_id, name, slug, server_url, transport, auth_type, is_active, default_trust_tier, enabled_tools, created_by)
+    VALUES ($1, $2, 'Plan CRM', $3, 'https://api.example.com/mcp', 'streamable-http', 'none', true, 'full', '{update_contact}', $4)`, [connectionId, orgId, connectionSlug, ownerId]);
+  const connectedEmployeeId = randomUUID();
+  await client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, runtime_kind, mcp_connection_ids, trust_level, max_daily_actions, created_by, is_active, is_deleted, is_byoa)
+    VALUES ($1, $2, $3, 'Connected employee', $4, 'custom', 'connected', 'custom_mcp', ARRAY[$5]::text[], 'standard', 50, $3, true, false, true)`, [connectedEmployeeId, orgId, ownerId, `connected-${suffix}`, connectionId]);
+  const rawTool = { name: 'update_contact', description: 'Contacts', inputSchema: { type: 'object' as const, properties: {} }, annotations: { destructiveHint: false } };
+  const discovered = { providerTools: [rawTool], tools: [{ name: toolName, originalName: rawTool.name, description: 'Contacts', inputSchema: rawTool.inputSchema,
+    connectionId, connectionSlug, isWrite: true, approvalTier: 'auto-execute', annotations: rawTool.annotations, rawTool }] } as unknown as MCPToolDiscovery;
+  let calls = 0;
+  const { allows } = workspaceConnectedCallAccess;
+  const { getCachedToolDiscovery, executeTool } = mcpClientManager;
+  mcpClientManager.getCachedToolDiscovery = async () => discovered;
+  mcpClientManager.executeTool = async () => { calls += 1; return { success: true, content: [{ type: 'text', text: 'saved' }], rawResult: {}, durationMs: 1 }; };
+  t.after(async () => {
+    Object.assign(mcpClientManager, { getCachedToolDiscovery, executeTool });
+  });
+
+  const trust = {
+    employee: async (id: string) => (await client.query('SELECT trust_level FROM agent_employees WHERE id = $1', [id])).rows[0].trust_level as string,
+    org: (await client.query('SELECT trust_level FROM orgs WHERE id = $1', [orgId])).rows[0].trust_level,
+  };
+  const setTrust = async (employeeId: string, employee: string, org: string) => {
+    await client.query('UPDATE agent_employees SET trust_level = $2 WHERE id = $1', [employeeId, employee]);
+    await client.query('UPDATE orgs SET trust_level = $2 WHERE id = $1', [orgId, org]);
+  };
+  const setRole = (role: string) => client.query('UPDATE org_members SET role = $3 WHERE org_id = $1 AND user_id = $2', [orgId, ownerId, role]);
+  const count = async (query: string, value: string) => Number((await client.query(query, [orgId, value])).rows[0].count);
+
+  for (const way of ['edited', 'trusted'] as const) {
+    const linked = `plan-linked-${way}-${suffix}`;
+    const title = `Refused ${way} ${suffix}`;
+    const cases = [
+      {
+        name: 'a page with a link to no page', tool: 'wiki_write', params: { title, content: 'Text', type: 'concept', related_slugs: [linked] }, plan: 'failed', error: null, employeeId: defty.employeeId,
+        during: async () => {},
+        // The page exists by the time the plan runs again.
+        after: () => client.query("INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content) VALUES ($1, $2, 'org', 'concept', 'Linked', $3, 'Text')", [randomUUID(), orgId, linked]),
+        done: () => count('SELECT count(*) FROM wiki_pages WHERE org_id = $1 AND title = $2', title),
+      },
+      {
+        name: 'a document', tool: 'create_document', params: { title, markdown: `Text ${FAIL_APPROVAL_FINAL_MARKER}` }, plan: 'failed', error: FORCED_FINAL_FAILURE_ERROR, employeeId: defty.employeeId,
+        during: async () => { process.env[TEST_FAILURE_SWITCHES_SETTING] = 'on'; },
+        after: async () => { delete process.env[TEST_FAILURE_SWITCHES_SETTING]; },
+        done: () => count('SELECT count(*) FROM documents WHERE org_id = $1 AND title = $2', title),
+      },
+      {
+        name: 'a connected tool', tool: toolName, params: { id: 'c-1' }, plan: 'paused', error: CONNECTED_TOOL_UNAVAILABLE_ERROR, employeeId: connectedEmployeeId,
+        // The person is a guest at the moment the call is checked.
+        during: async () => {
+          workspaceConnectedCallAccess.allows = async (...call) => {
+            await setRole('guest');
+            try { return await allows(...call); } finally { await setRole('owner'); }
+          };
+        },
+        after: async () => { workspaceConnectedCallAccess.allows = allows; },
+        done: async () => calls,
+      },
+    ];
+    for (const item of cases) await t.test(`${item.name}, ${way}`, async () => {
+      const steps = [
+        { id: 'change', description: 'Make the change', tool: item.tool, params: item.params },
+        { id: 'list-after', description: 'List visible projects', tool: 'list_projects', params: {}, depends_on: ['change'] },
+      ];
+      const planId = await createApprovedPlan(item.employeeId, steps);
+      await handlePlanExecutor(planJob(planId));
+      const actions = async () => (await client.query(
+        'SELECT id, approval_status, error, executed_at, result FROM agent_actions WHERE org_id = $1 AND plan_id = $2 ORDER BY created_at', [orgId, planId])).rows;
+      const [action] = await actions();
+      assert.equal(action?.approval_status, 'pending');
+      await item.during();
+      try {
+        const approval = await app.request(`/api/agent/actions/${action.id}/approve`, { method: 'POST' });
+        const answer = await approval.json() as { status?: string };
+        assert.equal(answer.status, 'failed', `${JSON.stringify(answer)}`);
+      } finally { await item.after(); }
+      const settled = await actions();
+      assert.ok(settled[0].executed_at);
+      if (item.error) assert.equal(settled[0].error, item.error);
+
+      // What people read of it is the refusal, and its receipt holds no result.
+      const shown = await (await app.request(`/api/agent/actions/${action.id}`)).json() as { error?: string };
+      assert.equal(shown.error, settled[0].error);
+      const receipts = (await client.query('SELECT result_json FROM action_receipts WHERE action_id = $1', [action.id])).rows;
+      assert.ok(receipts.every((receipt) => receipt.result_json === null));
+
+      await client.query(`UPDATE agent_plans SET status = 'approved', current_step = 0, context = '{}'::jsonb, steps = $2::jsonb WHERE id = $1`,
+        [planId, JSON.stringify(way === 'edited' ? [steps[0]] : steps)]);
+      const before = await trust.employee(item.employeeId);
+      if (way === 'trusted') await setTrust(item.employeeId, 'autonomous', 'autonomous');
+      try { await handlePlanExecutor(planJob(planId)); } finally { await setTrust(item.employeeId, before, trust.org); }
+
+      const plan = (await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId])).rows[0];
+      assert.deepEqual({ done: await item.done(), ...plan, actions: await actions() },
+        { done: 0, status: item.plan, error: settled[0].error, actions: settled });
+      assert.deepEqual(settled[0].result, { terminal_refusal: true });
+    });
   }
 });
 
