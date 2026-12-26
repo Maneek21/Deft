@@ -296,31 +296,84 @@ test('what began with the settings of before leaves the new ones alone, whether 
   assert.equal(await manager.connect(connectionConfig), renewed);
 });
 
-test('a connection closed to make room for another is still good when it comes through, and the limit holds', async (t) => {
+/** A workspace that may keep one connection, to servers a and b that answer when told to: `arrive[n]` lets the n-th attempt through. */
+function onePlace(t: { after(done: () => unknown): void }) {
   const manager = new MCPClientManager();
-  t.after(() => manager.shutdown());
   const limit = process.env.MCP_MAX_CONNECTIONS_PER_ORG;
   process.env.MCP_MAX_CONNECTIONS_PER_ORG = '1';
-  t.after(() => { if (limit === undefined) delete process.env.MCP_MAX_CONNECTIONS_PER_ORG; else process.env.MCP_MAX_CONNECTIONS_PER_ORG = limit; });
-  const closed: string[] = [];
-  const arrive: Array<() => void> = [];
+  t.after(async () => {
+    if (limit === undefined) delete process.env.MCP_MAX_CONNECTIONS_PER_ORG; else process.env.MCP_MAX_CONNECTIONS_PER_ORG = limit;
+    await manager.shutdown();
+  });
+  const closed: string[] = [], arrive: Array<() => void> = [];
   (manager as any).connectFreshClient = (config: { connectionId: string }) => new Promise((resolve) => {
-    const name = `${config.connectionId === connectionConfig.connectionId ? 'a' : 'b'}${arrive.length}`;
+    const name = `${config.connectionId}${arrive.length}`;
     arrive.push(() => resolve({ name, close: async () => { closed.push(name); } }));
   });
-  const turn = () => new Promise((resolve) => setImmediate(resolve));
-  const first = manager.connect(connectionConfig), second = manager.connect(connectionConfig);
+  const connect = (id: string) => manager.connect({ ...connectionConfig, connectionId: id }).then((client) => (client as any).name as string, (error: Error) => error.message);
+  return { manager, closed, arrive, connect, turn: () => new Promise((resolve) => setImmediate(resolve)) };
+}
+
+test('a connection closed to make room for another is still good when it comes through', async (t) => {
+  const { closed, arrive, connect, turn } = onePlace(t);
+  const first = connect('a'), second = connect('a');
   await turn();
   arrive[0]!();
-  assert.equal(((await first) as any).name, 'a0');
-  const other = manager.connect({ ...connectionConfig, connectionId: 'other' });
+  assert.equal(await first, 'a0');
+  const other = connect('b');
   await turn();
   arrive[2]!();
-  assert.equal(((await other) as any).name, 'b2');
+  assert.equal(await other, 'b2');
   arrive[1]!();
-  assert.equal(((await second) as any).name, 'a1');
-  assert.deepEqual(closed, ['a0', 'b2'], 'one at a time');
-  assert.equal(((await manager.connect(connectionConfig)) as any).name, 'a1');
+  assert.equal(await second, 'a1');
+  assert.deepEqual(closed, ['a0'], 'the other is in use as well');
+  assert.equal(await connect('a'), 'a1');
+});
+
+test('a connection whose settings changed meanwhile takes nobody\'s place', async (t) => {
+  const { manager, closed, arrive, connect, turn } = onePlace(t);
+  const old = connect('a');
+  await turn();
+  await manager.disconnect('a');
+  const other = connect('b');
+  await turn();
+  arrive[1]!();
+  assert.equal(await other, 'b1');
+  arrive[0]!();
+  assert.match(await old, /changed meanwhile/);
+  assert.deepEqual(closed, ['a0']);
+  assert.equal(await connect('b'), 'b1');
+});
+
+test('two connections that come through in the same moment can both be used, and the next one makes room', async (t) => {
+  const { closed, arrive, connect, turn } = onePlace(t);
+  const both = [connect('a'), connect('b')];
+  await turn();
+  arrive[0]!();
+  arrive[1]!();
+  assert.deepEqual(await Promise.all(both), ['a0', 'b1']);
+  assert.deepEqual(closed, []);
+  const next = connect('c');
+  await turn();
+  arrive[2]!();
+  assert.equal(await next, 'c2');
+  assert.deepEqual(closed, ['a0']);
+});
+
+test('a connection that is being closed is given to nobody', async (t) => {
+  const manager = new MCPClientManager();
+  let closedAtLast = () => {};
+  const isClosed = new Promise<void>((resolve) => { closedAtLast = resolve; });
+  t.after(() => { closedAtLast(); return manager.shutdown(); });
+  const slow = { close: () => isClosed }, renewed = { close: async () => undefined };
+  (manager as any).connectFreshClient = async () => slow;
+  assert.equal(await manager.connect(connectionConfig), slow);
+  const closing = manager.disconnect(connectionConfig.connectionId);
+  (manager as any).connectFreshClient = async () => renewed;
+  assert.equal(await manager.connect(connectionConfig), renewed);
+  closedAtLast();
+  await closing;
+  assert.equal(await manager.connect(connectionConfig), renewed, 'nor does its end take the new one away');
 });
 
 test('a tool server that never answers is given up after the limit, whichever way it hangs', async (t) => {

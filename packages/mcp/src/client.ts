@@ -280,13 +280,10 @@ export class MCPClientManager {
     }
 
     const begun = this.closingsOf(config.connectionId);
-    // Enforce per-org limit, evict LRU if needed
+    // Enforce per-org limit, evict LRU if needed. Those that come through at the same time are all kept: each is about to be used.
     await this.enforceOrgLimit(config.orgId);
 
     const client = await this.connectFreshClient(config, `deft-mcp-${config.connectionSlug}`, to);
-
-    // Others may have connected meanwhile, or this one was closed to make room for them.
-    if (!this.pool.has(config.connectionId)) await this.enforceOrgLimit(config.orgId);
 
     // Its settings changed while it connected: it was made with the old ones.
     if (this.closingsOf(config.connectionId) !== begun) {
@@ -321,25 +318,20 @@ export class MCPClientManager {
     await this.closeKept(connectionId, true);
   }
 
-  /** Closes the kept connection. With the same settings it can be made again at any time. */
+  /** Gives up the kept connection, then closes it. With the same settings it can be made again at any time. */
   private async closeKept(connectionId: string, clearHealth: boolean): Promise<void> {
     const entry = this.pool.get(connectionId);
-    if (!entry) {
-      this.toolCache.invalidate(connectionId);
-      if (clearHealth) this.health.delete(connectionId);
-      return;
-    }
+    this.toolCache.invalidate(connectionId);
+    if (clearHealth) this.health.delete(connectionId);
+    if (!entry) return;
 
+    this.pool.delete(connectionId);
+    this.removeOrgConnection(entry.config.orgId, connectionId);
     try {
       await entry.client.close();
     } catch {
       // Ignore close errors
     }
-
-    this.pool.delete(connectionId);
-    this.removeOrgConnection(entry.config.orgId, connectionId);
-    this.toolCache.invalidate(connectionId);
-    if (clearHealth) this.health.delete(connectionId);
   }
 
   private closingsOf(connectionId: string): number {
