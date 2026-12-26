@@ -594,9 +594,21 @@ taskRoutes.patch('/bulk', async (c) => {
 /**
  * Deletes tasks that this person may delete. Their subtasks stay: whoever deletes a task may not be allowed to delete
  * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
+ * Asked again with the tasks held: `lost` are those that are not this person's to delete any more, and stay.
  */
-async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, userId: string): Promise<void> {
-  const { gone, kept } = await db.transaction(async (tx) => {
+async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ lost: string[] }> {
+  const { gone, kept, lost } = await db.transaction(async (tx) => {
+    await holdAccount(tx, userId);
+    // With their subtasks, in id order: this and a change of many wait for each other instead of deadlocking.
+    const held = await tx.select({ id: tasks.id }).from(tasks)
+      .where(and(or(inArray(tasks.id, asked), inArray(tasks.parent_task_id, asked)), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+      .orderBy(tasks.id).for('no key update');
+    const there = asked.filter((id) => held.some((task) => task.id === id));
+    const open = await tasksStillOpen(tx, orgId, userId, there);
+    if ([...open.values()].some((task) => task.project_deleted)) throw new ProjectDeletedError();
+    const taskIds = there.filter((id) => { const task = open.get(id); return task && canDeleteTask({ id: userId }, task, task.role); });
+    const lost = there.filter((id) => !taskIds.includes(id));
+    if (taskIds.length === 0) return { gone: [], kept: [], lost };
     const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
       .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
       .returning({ id: tasks.id, project_id: tasks.project_id });
@@ -607,11 +619,12 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
     if (activity.length > 0) {
       await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
     }
-    return { gone: deleted, kept: subtasks.map(({ id }) => id) };
+    return { gone: deleted, kept: subtasks.map(({ id }) => id), lost };
   });
   for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
   // A guest reads these tasks again without being told that they had a parent.
   if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] }, undefined, { task_ids: kept });
+  return { lost };
 }
 
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
@@ -637,10 +650,15 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: 'You cannot delete every selected task', code: 'FORBIDDEN' }, 403);
     }
 
-    await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
+    const { lost } = await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
+    if (lost.length === taskIds.length) {
+      return c.json({ error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' }, 404);
+    }
+    const deleted = taskIds.filter((id) => !lost.includes(id));
 
-    return c.json({ success: true, deleted: taskIds.length, deleted_ids: taskIds });
+    return c.json({ success: true, deleted: deleted.length, deleted_ids: deleted });
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to bulk delete tasks:');
     return c.json({ error: 'Failed to bulk delete tasks', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2912,10 +2930,12 @@ taskRoutes.delete('/:id', async (c) => {
       return c.json({ error: 'Only the person who made this task, its assignee, or an owner or admin can delete it', code: 'FORBIDDEN' }, 403);
     }
 
-    await deleteTasksKeepingSubtasks([taskId], user.org_id, user.id);
+    const { lost } = await deleteTasksKeepingSubtasks([taskId], user.org_id, user.id);
+    if (lost.length > 0) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
     return c.json({ success: true });
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to delete task:');
     return c.json({ error: 'Failed to delete task', code: 'INTERNAL_ERROR' }, 500);
   }
