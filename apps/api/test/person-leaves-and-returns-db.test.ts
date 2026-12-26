@@ -124,3 +124,16 @@ test('someone invited back who still has a password is active at once, with no i
   assert.equal(listed.find((member) => member.email === 'new@returns.test.invalid')?.lifecycle_status, 'pending');
   assert.equal((await request('GET', `/members/${person}/detail`)).body.member.lifecycle_status, 'active');
 });
+
+test('a calendar feed is read only while its person is in the workspace', options, async () => {
+  const person = await ws.person('Max');
+  for (const userId of [person, owner]) {
+    await db.insert(icsSubscriptions).values({ org_id: ws.orgId, user_id: userId, ics_url: `https://calendar.test.invalid/${userId}.ics` });
+  }
+  const due = async () => (await ws.run(sql`SELECT user_id FROM ics_subscriptions WHERE org_id = ${ws.orgId} AND ${calendarFeedDueSql()}`)).rows.map((row) => row.user_id).sort();
+  assert.deepEqual(await due(), [person, owner].sort());
+  await remove(person);
+  assert.deepEqual(await due(), [owner]);
+  await inviteBack(person);
+  assert.deepEqual(await due(), [person, owner].sort());
+});

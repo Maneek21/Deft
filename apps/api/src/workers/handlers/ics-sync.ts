@@ -23,9 +23,11 @@ import { fetchCalendarFeedText } from '../../lib/public-http-fetch.js';
 import { WorkspaceLimitError } from '../../lib/workspace-limits.js';
 import type { JobData } from '../types.js';
 
-/** An active feed that is due. NULL last_synced_at counts as due (first-run case). */
+/** An active feed that is due, of someone who is in the workspace. NULL last_synced_at counts as due (first-run case). */
 export function calendarFeedDueSql(): SQL {
   return sql`is_active = true
+      AND EXISTS (SELECT 1 FROM org_members seat WHERE seat.org_id = ics_subscriptions.org_id
+        AND seat.user_id = ics_subscriptions.user_id AND seat.is_active = true)
       AND (
         last_synced_at IS NULL
         OR last_synced_at < (now() - (sync_interval_min || ' minutes')::interval)
