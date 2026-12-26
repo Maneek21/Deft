@@ -18,7 +18,9 @@
     reverse_proxy deft:3001
   }
 
-  handle /oauth/* {
+  # /oauth/authorize is a page of the web app
+  @oauth_api path /oauth/register /oauth/token /oauth/revoke
+  handle @oauth_api {
     reverse_proxy deft:3001
   }
 

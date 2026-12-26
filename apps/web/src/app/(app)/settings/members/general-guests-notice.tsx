@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import ConfirmDialog from '@/components/confirm-dialog';
+import { GuestStillNamed, useGuestStillNamed } from '@/components/guest-still-named';
 import { PersonAvatar } from '@/components/person-avatar';
 import { api } from '@/lib/api';
 import { bringIntoView, read, send } from '@/lib/settings-request';
@@ -29,6 +30,7 @@ export function GeneralGuestsNotice({ people, onRemoved }: {
   const [shown, setShown] = useState<GeneralGuests | null>(null);
   // The guest and the room the question was opened for, whatever the list says by now.
   const [asking, setAsking] = useState<{ guest: Guest; room: Room } | null>(null);
+  const stillNamed = useGuestStillNamed(asking?.room.id, asking?.guest.id);
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState('');
   const [done, setDone] = useState('');
@@ -143,7 +145,10 @@ export function GeneralGuestsNotice({ people, onRemoved }: {
           danger
           onConfirm={() => { void remove(asking.guest, asking.room); setAsking(null); }}
           onCancel={() => setAsking(null)}
-        />
+          waiting={stillNamed.loading}
+        >
+          <GuestStillNamed name={asking.guest.name} state={stillNamed} />
+        </ConfirmDialog>
       )}
     </>
   );

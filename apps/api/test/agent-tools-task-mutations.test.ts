@@ -321,15 +321,24 @@ test('reopen_task refuses an open task even when a normal transition to todo is 
   });
 });
 
-test('only close_task can move a task directly from todo to done', async () => {
+test('update_task_status and close_task both move an open task straight to done', async () => {
   const { executeActionDirect } = await import('../src/lib/agent-actions.js');
   await withClient(async (c) => {
-    await c.query("UPDATE tasks SET status='todo' WHERE id=$1", [TASK_B_ID]);
-    const update = await executeActionDirect('update_task_status', { task_identifier: TASK_B_ID, new_status: 'done' },
+    const to = (status: string) => executeActionDirect('update_task_status', { task_identifier: TASK_B_ID, new_status: status },
       ORG_ID, CALLER_USER_ID, null, 'auto', { agentEmployeeId: EMP_ID });
-    assert.equal(update.success, false);
-    assert.match(update.error ?? '', /Invalid status transition from todo to done/);
-    assert.equal((await c.query('SELECT status FROM tasks WHERE id=$1', [TASK_B_ID])).rows[0].status, 'todo');
+    const now = async () => (await c.query('SELECT status FROM tasks WHERE id=$1', [TASK_B_ID])).rows[0].status;
+    await c.query("UPDATE tasks SET status='cancelled' WHERE id=$1", [TASK_B_ID]);
+    const refused = await to('done');
+    assert.equal(refused.success, false);
+    assert.match(refused.error ?? '', /Invalid status transition from cancelled to done/);
+    assert.equal(await now(), 'cancelled');
+    for (const from of ['backlog', 'todo']) {
+      await c.query('UPDATE tasks SET status=$2 WHERE id=$1', [TASK_B_ID, from]);
+      const moved = await to('done');
+      assert.equal(moved.success, true, JSON.stringify(moved));
+      assert.equal(await now(), 'done');
+    }
+    await c.query("UPDATE tasks SET status='todo' WHERE id=$1", [TASK_B_ID]);
   });
   const r = await executeActionDirect(
     'close_task',

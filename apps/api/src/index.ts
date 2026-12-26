@@ -204,6 +204,8 @@ const corsPolicy = cors({
     'MCP-Protocol-Version',
     'Mcp-Method',
     'Mcp-Name',
+    // The version of an uploaded app that an update of it replaces (routes/modules.ts).
+    'If-Match',
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   // Retry-After: the web app waits as a 429 asks (lib/api.ts refresh back-off).
@@ -213,6 +215,9 @@ const corsPolicy = cors({
     'X-Content-Type-Options',
     'X-Deft-Error-Reference',
     'X-Deft-Picture',
+    // Which showing of an app a file or a picture belongs to (routes/app-experiences.ts); the web app keeps no other.
+    'X-Deft-Exposure-Id',
+    'X-Deft-Exposure-Epoch',
     'Retry-After',
     'WWW-Authenticate',
     'Mcp-Session-Id',

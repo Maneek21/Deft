@@ -1,6 +1,6 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, desc, inArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -21,6 +21,7 @@ import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
+import { tagForGuest, tagIdsToldToGuest } from './tags.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
@@ -397,11 +398,24 @@ searchRoutes.get('/', async (c) => {
 
     // Search tags (by name, only if query starts with # or matches tag names)
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
-    const tagsRead = read(() => db.select({
-      id: tags.id, name: tags.name, color: tags.color,
-    }).from(tags)
-      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`)))
-      .limit(5));
+    const tagsRead = read(async () => {
+      const pattern = `%${escapeSearchLike(tagQuery)}%`;
+      const matching = and(eq(tags.org_id, user.org_id), ilike(tags.name, pattern));
+      // One row, when the workspace has tags: the ones found, or for a guest what kinds of item its tags are on, whatever was asked.
+      const [first] = await db.select({
+        answer: sql<{ found: Array<{ id: string; name: string; color: string | null }>; kinds?: never } | { found?: never; kinds: string[] }>`
+          CASE WHEN ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)}
+          THEN json_build_object('found', (SELECT coalesce(json_agg(hit), '[]'::json)
+            FROM (SELECT ${tags.id}, ${tags.name}, ${tags.color} FROM ${tags} WHERE ${matching} LIMIT 5) hit))
+          ELSE json_build_object('kinds', ARRAY(SELECT DISTINCT used.entity_type::text FROM entity_tags used WHERE used.org_id = ${user.org_id})) END`,
+      }).from(tags).where(eq(tags.org_id, user.org_id)).limit(1);
+      if (!first) return [];
+      if (first.answer.found) return first.answer.found;
+      // A guest finds only tags on something they can see, by name: the order they were made in would tell which was there before.
+      const told = await tagIdsToldToGuest(user, first.answer.kinds);
+      return told.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
+        .where(and(matching, inArray(tags.id, told))).orderBy(tags.name).limit(5)).map(tagForGuest);
+    });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
     // clients that still read it.

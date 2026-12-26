@@ -1,13 +1,17 @@
 // Folders in drives (spec 5.1; plan Task F5). Folders only organise and carry
 // no access of their own: creating, changing and deleting one needs edit on
 // its drive, and a drive the caller can't see is a 404. Deleting a folder
-// moves its contents up to its parent folder, or to the drive root. DELETE
+// moves its contents up to its parent folder, or to the drive root; sending
+// it to the trash takes them along, and a restore brings all of it back. DELETE
 // takes no body: a malformed one is a 400 before anything changes. The rules
 // and the lock order are in lib/documents.ts.
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { DocFolderRow } from '@deft/db/documents';
-import { createFolder, deleteFolder, DocumentRefusal, updateFolder } from '../lib/documents.js';
+import { db } from '../lib/db.js';
+import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
+import { createFolder, deleteFolder, DocumentRefusal, folderContents, restoreFolder, trashFolder, updateFolder } from '../lib/documents.js';
+import { anyFileHasWorkingLink } from '../lib/drive-file-links.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
 
 export const docFolderRoutes = new Hono();
@@ -88,5 +92,42 @@ docFolderRoutes.delete('/:id', async (c) => {
     return c.json({ success: true });
   } catch (error) {
     return failed(c, error, 'delete the folder');
+  }
+});
+
+// GET /api/doc-folders/:id/contents (needs edit on the drive): what is inside, at every depth, and the chats it concerns.
+docFolderRoutes.get('/:id/contents', async (c) => {
+  try {
+    const user = c.get('user');
+    return c.json(await folderContents({ orgId: user.org_id, userId: user.id, folderId: c.req.param('id') }));
+  } catch (error) {
+    return failed(c, error, 'read the folder');
+  }
+});
+
+// POST /api/doc-folders/:id/trash (needs edit on the drive): the folder and everything in it go to the drive's trash.
+docFolderRoutes.post('/:id/trash', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await noBodyOrJson(c))) return invalid(c);
+    return c.json({ contents: await trashFolder({ orgId: user.org_id, userId: user.id, folderId: c.req.param('id') }) });
+  } catch (error) {
+    return failed(c, error, 'delete the folder');
+  }
+});
+
+// POST /api/doc-folders/:id/restore (needs edit on the drive): the folder and everything deleted with it come back.
+// `links_work_again`: people without an account can open something in it again through its links.
+docFolderRoutes.post('/:id/restore', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await noBodyOrJson(c))) return invalid(c);
+    const { documentIds, fileIds } = await restoreFolder({ orgId: user.org_id, userId: user.id, folderId: c.req.param('id') });
+    // The restore has committed: failing to ask never makes it fail.
+    const linksWorkAgain = await (async () => (await workingDocumentLinkIds(db, user.org_id, documentIds)).length > 0
+      || anyFileHasWorkingLink(user.org_id, fileIds))().catch(() => false);
+    return c.json({ success: true, links_work_again: linksWorkAgain });
+  } catch (error) {
+    return failed(c, error, 'restore the folder');
   }
 });

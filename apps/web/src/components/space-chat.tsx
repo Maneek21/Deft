@@ -1,7 +1,9 @@
 'use client';
 import { NativeMentionMarkdown } from './native-mention-markdown';
+import { isComposingKey } from '@/lib/composing-key';
 import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
+import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { SentBySchedule } from '@/components/sent-by-schedule';
@@ -15,7 +17,6 @@ import { useRouter } from 'next/navigation';
 import { api, hasReadAhead } from '@/lib/api';
 import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
-import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
@@ -58,7 +59,7 @@ import {
   Forward,
   ScrollText,
 } from 'lucide-react';
-import { dateKeyInUserTimezone, formatMessageTime, getUserTimezone, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
+import { dateKeyInUserTimezone, formatDateTime, formatMessageTime, getUserTimezone, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -69,7 +70,7 @@ import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type SendTurn } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { PinnedBar } from './pinned-messages';
-import { MenuKeys, moveInToolbar } from './message-tools';
+import { MenuKeys, moveInToolbar, useTimesInView } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
 import { usePins, type PinnedMessage } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
@@ -117,7 +118,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-outbox';
+import { postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -135,7 +136,8 @@ import {
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useArrivalMotion } from '@/lib/motion';
 
@@ -464,7 +466,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false, answer?: Record<string, unknown>) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -478,7 +480,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     </ForwardedAnswer>;
   }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? text : renderSimpleMarkdown(text), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -486,15 +488,14 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
+    resolvePicture={answer?.is_agent_reply === true ? (href) => resolveAgentCitationLink(href, answer.citations as AgentCitation[] | undefined, Boolean(answer.web_search)) : undefined} /></div>;
 }
 
 /** Extract embedded files from message content markers */
 function getEmbeddedFiles(content: string): FileAttachment[] {
   return parseFileMarkers(content).files;
 }
-
-const plainMessageText = (content: string) => stripHtml(content);
 
 const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
@@ -642,8 +643,6 @@ export function SpaceChat({
   // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
   const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
-  // One per room: a message can leave for a room after it was left.
-  const messageIntents = useRef(new Map<string, ReturnType<typeof createNativeCreateIntent>>());
   const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
   const [taskFormAwaited, setTaskFormAwaited] = useState(false);
@@ -809,12 +808,9 @@ export function SpaceChat({
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
-  // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
-  useEffect(() => {
-    if (!reminderMenuId) return;
-    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [reminderMenuId]);
+  // The times of "Remind me" are closed again when the menu opens the next time.
+  useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
+  useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {
     const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
@@ -1467,7 +1463,7 @@ export function SpaceChat({
     '<@$2|$1>'
   );
 
-  const handleScheduleSend = async (scheduledFor: string, html: string, text: string, at: number) => {
+  const handleScheduleSend = async (scheduledFor: string, html: string, text: string, turn: SendTurn) => {
     // Scheduled messages don't carry documents yet (the composer also turns scheduling off while any are attached).
     if (pendingDocuments.length > 0) throw new Error(SCHEDULE_WITH_DOCUMENTS);
     const requestSpaceId = spaceId;
@@ -1480,21 +1476,28 @@ export function SpaceChat({
       );
       content = content + '\n' + fileLines.join('\n');
     }
-    // They leave the box with the text, and come back with it.
-    outbox.change(() => ({ files: [] }));
+    const path = '/api/scheduled-messages';
+    const post = { space_id: requestSpaceId, content: content || '(attached files)', scheduled_for: scheduledFor };
+    const id = `sending:${turn.at}`;
+    // They leave the box with the text, and come back with it. Another time does not make it another message.
+    const before = outbox.schedule(id, JSON.stringify(['scheduled', post.content]), { quote: null, files, documents: [] }, turn.at, { ...turn, path, post });
+    const { key, kept } = outbox.leave(id, []);
+    let scheduled: { scheduled_for: string };
     try {
-      const response = await api.post('/api/scheduled-messages', {
-        space_id: requestSpaceId,
-        content: content || '(attached files)',
-        scheduled_for: scheduledFor,
-      }, { requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS });
+      const response = await postMessage(path, post, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
       }
+      scheduled = await response.json() as { scheduled_for: string };
     } catch (error) {
-      outbox.change(filesBack(files, at));
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(id, null);
+      outbox.fail(id, deleted ? null : key);
       throw error;
     }
+    outbox.accept(id, null);
+    // It had been scheduled the first time, for the time chosen then.
+    if (before && Date.parse(scheduled.scheduled_for) !== Date.parse(scheduledFor)) toast({ message: `This message is already scheduled for ${formatDateTime(scheduled.scheduled_for)}` });
   };
 
   // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
@@ -1529,8 +1532,6 @@ export function SpaceChat({
       file_ids: files.map((file) => file.id),
       ...(documents.length > 0 ? { document_ids: documents.map((doc) => doc.id) } : {}),
     };
-    const intent = messageIntents.current.get(requestSpaceId) ?? createNativeCreateIntent(`message:${requestSpaceId}`);
-    messageIntents.current.set(requestSpaceId, intent);
     const sentAs = `sending:${turn.at}`;
     const row = normalizeLiveMessage({
       id: sentAs, space_id: spaceId, parent_id: null, content: body.content,
@@ -1540,30 +1541,32 @@ export function SpaceChat({
       metadata: documents.length > 0 ? { documents: documents.map((doc) => ({ id: doc.id })) } : null,
     });
     noteArrival(sentAs);
-    let intentKey = outbox.begin(row, JSON.stringify(body), { quote, files, documents }, shown(), turn.at);
+    const path = `/api/messages/${requestSpaceId}`;
+    const before = outbox.begin(row, JSON.stringify(body), { quote, files, documents }, shown(), turn.at, { ...turn, path, post: body });
+    let postedUnder = before;
     setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
     let createdMessage: Message;
     try {
       // One post per room at a time, in the order they were sent.
       await turn.come();
-      intentKey = await outbox.leave(sentAs, shown(), intentKey, () => intent.keyFor(body));
-      const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
-        headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS,
-      });
+      const { key, kept } = outbox.leave(sentAs, shown());
+      postedUnder = key;
+      const response = await postMessage(path, body, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send message'));
       }
       createdMessage = await response.json() as Message;
     } catch (error) {
       // Not sent: the row goes, and the room's box has the words and attachments again.
-      outbox.fail(sentAs, intentKey, rowSavedAs(sentAs));
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(sentAs, null);
+      outbox.fail(sentAs, deleted ? null : postedUnder, rowSavedAs(sentAs));
       goOnAs(sentAs, rowSavedAs(sentAs));
       throw error;
     }
     if (onScreen() && !rowSavedAs(sentAs) && !shownRowIds.current.has(createdMessage.id)) rowKeys.current.set(createdMessage.id, sentAs);
     outbox.accept(sentAs, createdMessage);
     goOnAs(sentAs, rowSavedAs(sentAs) ?? createdMessage.id);
-    intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
     void sayAgentsNotInRoom(createdMessage, requestSpaceId, toast, { text, html, members: orgMembers });
@@ -1718,6 +1721,7 @@ export function SpaceChat({
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={async (e) => {
+                  if (isComposingKey(e)) return;
                   if (e.key === 'Enter' && renameValue.trim()) {
                     e.preventDefault();
                     const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
@@ -1860,7 +1864,7 @@ export function SpaceChat({
                   <X size={16} strokeWidth={1.7} />
                 </button>
               </div>
-              <div className="max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
+              <div className="message-content max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}><NativeMentionMarkdown content={recapSummary} chat linkifyTasks broadcasts={false} ownPicturesOnly /></div>
             </div>
           )}
           <div className={clearOfPanel}>
@@ -1913,7 +1917,6 @@ export function SpaceChat({
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-            const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
             const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
@@ -2031,7 +2034,7 @@ export function SpaceChat({
             style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
@@ -2050,6 +2053,7 @@ export function SpaceChat({
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
+          onEmptied={outbox.emptied}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
@@ -2263,7 +2267,7 @@ export function SpaceChat({
               icon={<Quote size={18} strokeWidth={1.7} />}
               label="Quote"
               onClick={() => {
-                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: quoteText(mobileActionMsg.content) });
                 setMobileActionMsg(null);
               }}
             />
@@ -2539,7 +2543,7 @@ const MessageRow = memo(function MessageRow({
           >
             {settledNote
               ? <span className="message-content">{settledNote}</span>
-              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty)}
+              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty, msgMeta)}
           </span>
         </div>
       )}
@@ -2703,8 +2707,7 @@ const MessageRow = memo(function MessageRow({
                     <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
                   </button>
                   <button type="button" role="menuitem" onClick={() => {
-                    const plain = plainMessageText(msg.content).slice(0, 200);
-                    setQuotedMessage({ userName: msg.user_name, content: plain });
+                    setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) });
                     setMoreMenuId(null);
                   }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                     <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
@@ -2812,7 +2815,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
@@ -2984,7 +2987,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}

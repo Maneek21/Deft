@@ -34,9 +34,10 @@ test('web session HTTP and database rotation/revocation boundaries', { skip: !da
   const post = (route: string, body: unknown) => app.request(`/api/auth/${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const probe = (token: string) => app.request('/api/probe', { headers: { Authorization: `Bearer ${token}` } });
 
+  // The token replaced last is answered for a minute (web-session-renewal-retry-db.test.ts); an older one never.
   await t.test('one-use rotation revokes descendants and access on replay', async () => {
     const initial = await createWebSession(identity);
-    const rotated = await rotateWebSession(initial.refreshToken);
+    const rotated = await rotateWebSession((await rotateWebSession(initial.refreshToken)).refreshToken);
     assert.notEqual(rotated.refreshToken, initial.refreshToken);
     assert.equal((await probe(rotated.accessToken)).status, 200);
     assert.equal((await post('refresh', { refreshToken: initial.refreshToken })).status, 401);
@@ -44,11 +45,11 @@ test('web session HTTP and database rotation/revocation boundaries', { skip: !da
     assert.equal((await probe(initial.accessToken)).status, 401);
     assert.equal((await probe(rotated.accessToken)).status, 401);
   });
-  await t.test('concurrent use rotates at most once then fails closed for the family', async () => {
+  await t.test('concurrent use rotates once: every caller gets the same replacement', async () => {
     const initial = await createWebSession(identity);
-    const results = await Promise.allSettled([rotateWebSession(initial.refreshToken), rotateWebSession(initial.refreshToken)]);
-    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
-    for (const result of results) if (result.status === 'fulfilled') await assert.rejects(() => verifyWebAccess(result.value.accessToken));
+    const results = await Promise.all([rotateWebSession(initial.refreshToken), rotateWebSession(initial.refreshToken)]);
+    assert.equal(results[0].refreshToken, results[1].refreshToken);
+    for (const result of results) await verifyWebAccess(result.accessToken);
   });
   await t.test('logout revokes access and refresh; repeated logout is idempotent', async () => {
     const pair = await createWebSession(identity);

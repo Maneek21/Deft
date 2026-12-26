@@ -32,9 +32,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
+import { orgs } from '@deft/db/schema';
 import { documentSpreadsheets, documents, type DocumentKind } from '@deft/db/documents';
 import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
-import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
+import { removeNullCharacters, SHEET_LIMITS, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { finishStoredValuesSoon } from '../lib/sheet-values.js';
 import { writeBackBlockIds } from './block-ids.js';
@@ -162,11 +163,13 @@ export type DocumentStateRow = {
   json: JSONContent;
   state: Uint8Array | null;
   sheetSnapshot: SheetSnapshotV1 | null;
+  /** For a spreadsheet: the workspace's, for TODAY() and NOW(). */
+  timeZone?: string;
 };
 
 function stateRow(
   row: { org_id: string; drive_id: string; kind: DocumentKind; revision: number; is_deleted: boolean; content_json: unknown; ydoc_state: Buffer | null },
-  sheetRow?: { ydoc_state: Buffer | null; snapshot_json: unknown; computed_revision: number } | null,
+  sheetRow?: { ydoc_state: Buffer | null; snapshot_json: unknown; computed_revision: number; time_zone: string } | null,
 ): DocumentStateRow {
   const isSheet = row.kind === 'spreadsheet';
   const rawState = isSheet ? (sheetRow?.ydoc_state ?? null) : row.ydoc_state;
@@ -180,6 +183,7 @@ function stateRow(
     json: row.content_json as JSONContent,
     state: rawState ? new Uint8Array(rawState) : null,
     sheetSnapshot: isSheet && sheetRow ? (sheetRow.snapshot_json as SheetSnapshotV1) : null,
+    timeZone: sheetRow?.time_zone,
   };
 }
 
@@ -187,6 +191,20 @@ const stateColumns = {
   org_id: documents.org_id, drive_id: documents.drive_id, kind: documents.kind, revision: documents.revision, is_deleted: documents.is_deleted,
   content_json: documents.content_json, ydoc_state: documents.ydoc_state,
 };
+
+/** The zone comes with the sheet, in one query; a locked read of the sheet does not lock the workspace. */
+const sheetColumns = (orgId: string) => ({
+  ydoc_state: documentSpreadsheets.ydoc_state,
+  snapshot_json: documentSpreadsheets.snapshot_json,
+  computed_revision: documentSpreadsheets.computed_revision,
+  time_zone: sql<string>`(${db.select({ timezone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId))})`,
+});
+
+/** The workspace's time zone as it is now; undefined when the workspace is gone. */
+export async function readTimeZone(orgId: string): Promise<string | undefined> {
+  const [row] = await db.select({ workspaceTimeZone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+  return row?.workspaceTimeZone;
+}
 
 /**
  * The document's kind and the encoded size of its live state, read without
@@ -215,11 +233,7 @@ export async function readDocumentState(documentId: string, orgId: string, reade
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
   if (!row) return null;
   if (row.kind === 'spreadsheet') {
-    const [sheetRow] = await reader.select({
-      ydoc_state: documentSpreadsheets.ydoc_state,
-      snapshot_json: documentSpreadsheets.snapshot_json,
-      computed_revision: documentSpreadsheets.computed_revision,
-    }).from(documentSpreadsheets)
+    const [sheetRow] = await reader.select(sheetColumns(orgId)).from(documentSpreadsheets)
       .where(and(eq(documentSpreadsheets.document_id, documentId), eq(documentSpreadsheets.org_id, orgId)))
       .limit(1);
     return stateRow(row, sheetRow ?? null);
@@ -235,11 +249,7 @@ export async function lockDocumentState(tx: Tx, documentId: string, orgId: strin
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).for('update');
   if (!row) return null;
   if (row.kind === 'spreadsheet') {
-    const [sheetRow] = await tx.select({
-      ydoc_state: documentSpreadsheets.ydoc_state,
-      snapshot_json: documentSpreadsheets.snapshot_json,
-      computed_revision: documentSpreadsheets.computed_revision,
-    }).from(documentSpreadsheets)
+    const [sheetRow] = await tx.select(sheetColumns(orgId)).from(documentSpreadsheets)
       .where(and(eq(documentSpreadsheets.document_id, documentId), eq(documentSpreadsheets.org_id, orgId)))
       .for('update');
     return stateRow(row, sheetRow ?? null);
@@ -251,6 +261,7 @@ export async function lockDocumentState(tx: Tx, documentId: string, orgId: strin
 export function applyRowToDoc(doc: Y.Doc, row: DocumentStateRow): void {
   if (row.state) {
     Y.applyUpdate(doc, row.state);
+    if (row.kind === 'spreadsheet') removeNullCharacters(doc, SYSTEM_ORIGIN);
     return;
   }
   if (row.kind === 'spreadsheet') {
@@ -347,10 +358,10 @@ export function deriveContent(doc: Y.Doc): DerivedContent {
 }
 
 /** Format-aware derivation: delegates rich-text documents to `deriveContent`
- * and spreadsheets to `deriveSpreadsheetContent`. */
-export function deriveContentForKind(doc: Y.Doc, kind: DocumentKind): DerivedContent {
+ * and spreadsheets to `deriveSpreadsheetContent`, in the workspace's `timeZone`. */
+export function deriveContentForKind(doc: Y.Doc, kind: DocumentKind, timeZone?: string): DerivedContent {
   if (kind === 'spreadsheet') {
-    const derived = deriveSpreadsheetContent(doc);
+    const derived = deriveSpreadsheetContent(doc, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
     return {
       json: derived.shellJson as unknown as JSONContent,
       text: derived.text,

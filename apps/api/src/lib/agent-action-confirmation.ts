@@ -27,11 +27,17 @@ function documentLink(result: Record<string, any>): string {
   return id ? ` [Open it](/d/${id})` : '';
 }
 
-/** The note and canvas aliases and create_document: their outcomes never name the document (fix round 5). */
-const DRAFT_TOOL_FAILURES: Readonly<Record<string, string>> = {
+/**
+ * The note and canvas aliases and create_document: their outcomes never name
+ * the document (fix round 5), and those of a Knowledge page never name the page.
+ */
+const UNNAMED_FAILURES: Readonly<Record<string, string>> = {
   create_document: 'Create document did not complete.',
   create_note: 'Create note did not complete.',
   write_canvas: 'Write canvas did not complete.',
+  wiki_write: 'Wiki write did not complete.',
+  add_knowledge: 'Add knowledge did not complete.',
+  note_to_wiki: 'Note to wiki did not complete.',
 };
 
 export function summarizeConfirmedAction(action: ConfirmedAction) {
@@ -66,12 +72,13 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
       return `Posted the message in #${String(result.space ?? params.space_name ?? 'the selected space').replace(/^#/, '')}.`;
     case 'post_thread_reply':
       return 'Posted the reply in the selected thread.';
-    case 'wiki_write': {
-      const verb = result.action === 'updated' ? 'Updated' : 'Created';
-      return `${verb} wiki page${title ? ` "${title}"` : result.slug ? ` "${result.slug}"` : ''}.`;
-    }
+    // A page is said without its title, and without its slug, which is the title.
+    case 'wiki_write':
+      return `${result.action === 'updated' ? 'Updated' : 'Created'} a wiki page.`;
     case 'add_knowledge':
-      return `Saved${title ? ` "${title}"` : ' the item'} to knowledge.`;
+      return 'Saved the item to knowledge.';
+    case 'note_to_wiki':
+      return 'Published the document to Knowledge for the whole workspace.';
     // M7: posted in the chat, so none of these names the document (rule C4,
     // fix round 5 for the note and canvas aliases): the link opens it only for
     // the people who can, and its title is theirs to read there.
@@ -83,9 +90,6 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
       return `Added the comment.${documentLink(result)}`;
     case 'edit_document':
       return result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.';
-    case 'note_to_wiki':
-      // Published: the page, and so its title, is the whole workspace's to read now.
-      return `Published${title ? ` "${title}"` : ' the document'} to Knowledge for the whole workspace.`;
     case 'write_canvas':
       return `Updated the canvas.${documentLink(result)}`;
     case 'create_reminder':
@@ -107,7 +111,7 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
 export function summarizeFailedAction(action: ConfirmedAction) {
   const params = record(action.params);
   // M7: a document's title is never posted in the chat (rule C4; the note and canvas aliases since fix round 5).
-  if (Object.hasOwn(DRAFT_TOOL_FAILURES, action.action)) return DRAFT_TOOL_FAILURES[action.action]!;
+  if (Object.hasOwn(UNNAMED_FAILURES, action.action)) return UNNAMED_FAILURES[action.action]!;
   if (action.action === 'edit_document') return 'Edit document did not complete.';
   const target = typeof params.title === 'string' && params.title.trim()
     ? params.title.trim()

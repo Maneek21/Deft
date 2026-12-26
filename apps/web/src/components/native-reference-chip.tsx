@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { FileText } from 'lucide-react';
-import { nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
+import { nativeMentionPlaceholder, nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { nativeMentionSessionKey, watchNativeReference, type NativeProjection, type NativeReferenceAnswer } from '@/lib/native-mentions';
 import { UserProfileCard } from './user-profile-card';
 import { useChatContext } from '@/lib/chat-context';
@@ -54,11 +54,11 @@ export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id:
   </NativeReferenceLabel>;
 }
 
-/** The name alone, for a line that is itself a link: nothing to press, and the same answer to who may read it. */
-export function NativeReferenceName({ kind, id }: { kind: NativeMentionKind; id: string }) {
+/** The name alone, for a line that is itself a link: nothing to press, and the same answer to who may read it. In a quote someone who may not reads the general word. */
+export function NativeReferenceName({ kind, id, quoted = false }: { kind: NativeMentionKind; id: string; quoted?: boolean }) {
   const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
   const [resolved, setResolved] = useState<NativeReferenceAnswer | null>(null);
   useEffect(() => watchNativeReference(ref, setResolved), [ref]);
   const item = resolved?.key === nativeMentionSessionKey() ? resolved.item : null;
-  return <>{!item ? '@…' : item.state === 'available' ? `@${item.label}` : 'Unavailable reference'}</>;
+  return <>{!item ? '@…' : item.state === 'available' ? `@${item.label}` : quoted ? nativeMentionPlaceholder(kind) : 'Unavailable reference'}</>;
 }

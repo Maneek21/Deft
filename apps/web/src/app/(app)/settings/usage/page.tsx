@@ -129,7 +129,7 @@ function Defty({ defty }: { defty: WorkspaceUsage['defty'] }) {
             })}
           </dl>
           <details className="mt-4">
-            <summary className="cursor-pointer py-1 text-[13px] font-medium text-[var(--on-surface)]">Each day as a table</summary>
+            <summary className="cursor-pointer py-1 max-[720px]:min-h-11 max-[720px]:py-3 pointer-coarse:min-h-11 pointer-coarse:py-3 text-[13px] font-medium text-[var(--on-surface)]">Each day as a table</summary>
             <NumbersTable caption="Defty’s answers and tokens for each day" first="Day" rows={days.map((each) => ({ ...each, name: formatUsageDay(each.date) })).reverse()} />
           </details>
           <h3 className="mt-5 text-[13px] font-medium text-[var(--on-surface)]">By model</h3>

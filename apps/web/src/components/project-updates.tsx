@@ -40,7 +40,7 @@ type ProjectUpdate = {
 };
 type UpdatesPage = { updates?: ProjectUpdate[]; next_cursor?: string | null; can_post?: boolean };
 
-const READERS = 'Everyone who can open this project can read this, guests too.';
+const READERS = 'Members can read this. A guest can when they lead this project or are in a chat linked to it.';
 const OFFLINE = 'Deft could not be reached. What you wrote is still here.';
 const QUIET = 'text-[12px] leading-4 text-[var(--outline)]';
 

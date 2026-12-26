@@ -163,7 +163,7 @@ function LeftOutList({ report }: { report: DocumentImportReport }) {
 function ZipHelp() {
   return (
     <details className="text-[13px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
-      <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1">How to get a zip of your docs</summary>
+      <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 max-[720px]:py-3 pointer-coarse:py-3">How to get a zip of your docs</summary>
       <dl className="mt-1 flex flex-col gap-2">
         <div>
           <dt className="font-medium" style={{ color: 'var(--on-surface)' }}>Google Docs</dt>

@@ -329,7 +329,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
           {inPart(true).length > 0 && <ColumnRows check={check} at={inPart(true)} onChange={changeColumn} disabled={busy === 'importing'} prefix={ids} />}
           {loose.length > 0 && (
             <details className="mt-2" open={guessed.size === 0 || undefined}>
-              <summary className={`cursor-pointer rounded-[var(--radius-sm)] py-1 [overflow-wrap:anywhere] ${QUIET}`}>
+              <summary className={`cursor-pointer rounded-[var(--radius-sm)] py-1 [overflow-wrap:anywhere] max-[720px]:py-3 pointer-coarse:py-3 ${QUIET}`}>
                 Ignored: {ignored.length > 0 ? ignored.join(', ') : 'none'}
               </summary>
               <div className="mt-1.5"><ColumnRows check={check} at={loose} onChange={changeColumn} disabled={busy === 'importing'} prefix={ids} /></div>

@@ -308,6 +308,7 @@ mock.module(new URL('../src/lib/defty-audience.ts', import.meta.url).href, {
     DOCUMENT_HELD_READS: new Set(),
     projectVisibleToAudience: async () => true,
     projectVisibleToAudienceSql: () => undefined,
+    projectUpdatesVisibleToAudienceSql: () => undefined,
     peopleVisibleToAudience: async () => new Set(),
     teamVisibleToAudienceSql: () => undefined,
     personVisibleToAudienceSql: () => undefined,

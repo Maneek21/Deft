@@ -51,6 +51,7 @@ import { canReadTask } from './attachments.js';
 import { roomToolRefusal } from './room-writes.js';
 import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
+import { askedInValues } from './request-space.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
 import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
@@ -546,7 +547,7 @@ export async function requestHumanApproval(
   const [row] = await db
     .insert(agentActions)
     .values({
-      ...(frozenWikiTarget ? frozenWikiTarget.values : {}),
+      ...(frozenWikiTarget || normalized.action === 'memory_update' ? askedInValues(ctx, frozenWikiTarget?.values.before_state) : {}),
       ...await taskBasisValues(db, normalized.action, normalized.params, ctx.org_id),
       org_id: ctx.org_id,
       user_id: emp.user_id,

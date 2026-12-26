@@ -338,21 +338,28 @@ test('the rest of the menu: quote goes with the next reply, remind, save, forwar
   } finally { await close(); }
 });
 
-test('Remind me brings its first time into view in a low window', async () => {
+for (const smaller of [false, true]) test(`Remind me brings its first time into view in a low window${smaller ? ', also when the list got smaller meanwhile' : ''}`, async () => {
   const { page, errors, close } = await open({ height: 420 });
   try {
     await openMenu(page, 'r2');
     const remind = menuOf(page).getByRole('menuitem', { name: 'Remind me', exact: true });
     // At the very bottom of the menu, so that the times open under its edge.
     await remind.evaluate((el: HTMLElement) => el.scrollIntoView({ block: 'end' }));
+    // As when the box under the list grows: the menu has another size once the times are in it.
+    if (smaller) await reply(page, 'r2').evaluate((el: HTMLElement) => {
+      let list = el.parentElement!;
+      while (!/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement!;
+      const box = document.createElement('div');
+      box.style.cssText = 'height:60px;flex:none';
+      list.after(box);
+    });
     await remind.click();
     const first = menuOf(page).getByRole('menuitem', { name: 'In 20 minutes', exact: true });
     await first.waitFor();
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    assert.equal(await first.evaluate((el: HTMLElement) => {
+    await page.waitForFunction((el: HTMLElement) => {
       const { left, top, width, height } = el.getBoundingClientRect();
       return [top + 2, top + height - 2].every((y) => el.contains(document.elementFromPoint(left + width / 2, y)));
-    }), true);
+    }, await first.elementHandle());
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

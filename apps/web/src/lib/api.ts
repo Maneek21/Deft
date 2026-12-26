@@ -1,7 +1,10 @@
 import { calmPausedRefusal } from './paused-notice';
 import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
+import { noteUnsentWrite } from './unsent-write';
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
+import { forgetChatDraftOwner } from './chat-drafts';
+import { rememberReturnAddress } from './return-address';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 /**
  * Asks lists for a short photo address instead of the photo itself
@@ -16,20 +19,22 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
 
 /**
  * After a session ends: remember where to come back to and load the sign-in
- * page. On the MCP authorization page the whole request (its query) is kept,
- * and `from=oauth` keeps the sign-in page without COOP (next.config.ts), so
- * an outside client's pop-up keeps its opener.
+ * page. `session` is a token of the session that ended: the address is only
+ * for that person. A request on the MCP authorization page belongs to the
+ * outside client, whoever signs in, and `from=oauth` keeps the sign-in page
+ * without COOP (next.config.ts), so the client's pop-up keeps its opener.
  */
-function sendToLoginAfterExpiry() {
+function sendToLoginAfterExpiry(session: string | null) {
   const oauth = window.location.pathname === '/oauth/authorize';
-  sessionStorage.setItem('deft-redirect-after-login', oauth ? `${window.location.pathname}${window.location.search}` : window.location.pathname);
+  rememberReturnAddress(oauth ? null : webSessionIdentity(session)?.split(':')[0] ?? null);
   window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1';
 }
 
 // ── Concurrency-guarded token refresh ────────────────────────────────────────
 // A burst of concurrent 401 responses must only trigger ONE refresh call.
-// Subsequent callers await the same in-flight promise and share the result.
-let _refreshPromise: Promise<string | null> | null = null;
+// Subsequent callers await the same in-flight promise and share the result,
+// as long as they are of the same session (`of`: its refresh token).
+let _refresh: { of: string | null; promise: Promise<string | null> } | null = null;
 const RATE_LIMITED = Symbol('refresh-rate-limited');
 
 /** The server could not establish session status; this is not a logout. */
@@ -155,8 +160,13 @@ function webSessionIdentity(token: string | null): string | null {
 }
 
 // The request reads this again on each send because a different tab may have signed out.
-export function readStoredAccessToken(): string | null {
-  return typeof window === 'undefined' ? null : localStorage.getItem('deft-access-token');
+export const readStoredAccessToken = (): string | null => readStoredToken('deft-access-token');
+export const readStoredRefreshToken = (): string | null => readStoredToken('deft-refresh-token');
+
+/** Null too where the browser refuses storage: nobody is signed in there. */
+function readStoredToken(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try { return localStorage.getItem(key); } catch { return null; }
 }
 
 export function isSameWebSession(first: string | null, second: string | null): boolean {
@@ -164,20 +174,42 @@ export function isSameWebSession(first: string | null, second: string | null): b
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
 }
 
-function hasWebSessionChanged(
+/**
+ * Whether what is stored now is no longer the session of `anchor`: both tokens are gone, or one of them is of another
+ * session (they are stored one after the other). Without an anchor there is nothing to compare.
+ */
+export function hasWebSessionChanged(
   anchor: string | null,
   currentAccessToken: string | null,
   currentRefreshToken: string | null,
 ): boolean {
   if (!anchor) return false;
-  const current = currentAccessToken ?? currentRefreshToken;
-  return current !== anchor && !isSameWebSession(anchor, current);
+  const stored = [currentAccessToken, currentRefreshToken].filter((token) => token !== null);
+  // A token that names no session is only the same as itself.
+  if (!webSessionIdentity(anchor)) return !stored.includes(anchor);
+  return !stored.length || stored.some((token) => !isSameWebSession(anchor, token));
+}
+
+/** The same for the two tokens in this browser's storage. With nobody signed in before, any sign-in is a change. */
+export function hasStoredSessionChanged(anchor: string | null): boolean {
+  if (typeof window === 'undefined') return false;
+  let access: string | null;
+  let refresh: string | null;
+  try {
+    [access, refresh] = [localStorage.getItem('deft-access-token'), localStorage.getItem('deft-refresh-token')];
+  } catch {
+    // Storage is refused: there is nothing to compare with.
+    return false;
+  }
+  return anchor ? hasWebSessionChanged(anchor, access, refresh) : Boolean(access ?? refresh);
 }
 
 /**
  * Silently refresh the access token using the stored refresh token.
  * Updates both the in-memory ApiClient singleton and localStorage.
- * Returns the new access token, or null for missing/denied authority.
+ * Returns the new access token, or null for missing/denied authority. Null also
+ * means that another session is signed in by now: callers must check that
+ * before they end a session (hasWebSessionChanged).
  * Throws SessionRefreshUnavailableError for unavailable transport or an
  * unconfirmed response. Callers must not turn that uncertainty into logout.
  * A 429 is waited out (Retry-After, jittered exponential back-off) before
@@ -186,10 +218,8 @@ function hasWebSessionChanged(
  * Exported so socket.ts can import it directly without coupling to the class.
  */
 export async function refreshAccessToken(): Promise<string | null> {
-  if (_refreshPromise) return _refreshPromise;
-  const observedRefresh = typeof window !== 'undefined'
-      ? localStorage.getItem('deft-refresh-token')
-      : null;
+  const observedRefresh = readStoredRefreshToken();
+  if (_refresh && (_refresh.of === observedRefresh || isSameWebSession(_refresh.of, observedRefresh))) return _refresh.promise;
   let announcedWaiting = false;
   const announceWaiting = () => {
     if (announcedWaiting) return;
@@ -210,15 +240,19 @@ export async function refreshAccessToken(): Promise<string | null> {
       }
     }
   };
+  // Another window has stored other tokens meanwhile. They are used only when both belong to the session this call is
+  // for: it may have signed out, and someone else in, even between the two reads. Otherwise nothing changes here.
+  const takeStoredRenewal = (refresh: string | null): string | null => {
+    const access = readStoredAccessToken();
+    if (!refresh || !access || !isSameWebSession(observedRefresh, refresh) || !isSameWebSession(observedRefresh, access)) return null;
+    api.useStoredTokens(access, refresh);
+    return access;
+  };
   const rotateOnce = async (): Promise<string | null | typeof RATE_LIMITED> => {
-    const refresh = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : null;
+    const refresh = readStoredRefreshToken();
     if (!refresh) return null;
     // Another tab may have rotated while this caller waited for the lock.
-    if (refresh !== observedRefresh) {
-      const access = localStorage.getItem('deft-access-token');
-      if (access) api.setTokens(access, refresh);
-      return access;
-    }
+    if (refresh !== observedRefresh) return takeStoredRenewal(refresh);
     try {
       const r = await fetch(`${API_URL}/api/auth/refresh`, {
         method: 'POST',
@@ -241,7 +275,10 @@ export async function refreshAccessToken(): Promise<string | null> {
       const j = await r.json();
       if (typeof j.accessToken !== 'string' || typeof j.refreshToken !== 'string') throw new SessionRefreshUnavailableError();
       // Logout or a new login during the request must not resurrect this session.
-      if (localStorage.getItem('deft-refresh-token') !== refresh) return null;
+      const stored = localStorage.getItem('deft-refresh-token');
+      if (stored !== refresh) return takeStoredRenewal(stored);
+      // The access token of a new sign-in is stored before its refresh token.
+      if (hasStoredSessionChanged(refresh)) return null;
       // Mirror into the singleton instance and localStorage.
       // `api` is initialised before this closure ever runs (module-level const).
       api.setTokens(j.accessToken, j.refreshToken);
@@ -254,11 +291,12 @@ export async function refreshAccessToken(): Promise<string | null> {
   // Another tab may hold the lock while it waits out a 429: say so now, not
   // only once this tab gets the lock.
   if (sharedRefreshNotBefore() > Date.now()) announceWaiting();
-  _refreshPromise = locks ? locks.request('deft-web-session-refresh', rotate) : rotate();
+  const mine = { of: observedRefresh, promise: locks ? locks.request('deft-web-session-refresh', rotate) : rotate() };
+  _refresh = mine;
   try {
-    return await _refreshPromise;
+    return await mine.promise;
   } finally {
-    _refreshPromise = null;
+    if (_refresh === mine) _refresh = null;
     if (announcedWaiting) announceRefreshWaiting(false);
   }
 }
@@ -283,12 +321,8 @@ class ApiClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      try {
-        this.accessToken = readStoredAccessToken();
-        this.refreshToken = localStorage.getItem('deft-refresh-token');
-      } catch {
-        // Storage is refused: the app still starts, signed out.
-      }
+      this.accessToken = readStoredAccessToken();
+      this.refreshToken = readStoredRefreshToken();
     }
   }
 
@@ -299,17 +333,41 @@ class ApiClient {
     localStorage.setItem('deft-refresh-token', refresh);
   }
 
-  clearTokens() {
+  /** Takes over what another window stored. Never written back: storage may have moved on since it was read. */
+  useStoredTokens(access: string | null, refresh: string | null) {
+    this.accessToken = access;
+    this.refreshToken = refresh;
+  }
+
+  /** `keepDrafts`: the session ended by itself, so chat drafts wait for the same person. Otherwise it is a sign-out. */
+  clearTokens({ keepDrafts = false }: { keepDrafts?: boolean } = {}) {
+    // Before the tokens: another tab that hears of the sign-out must already see that no draft may stay.
+    if (!keepDrafts) forgetChatDraftOwner();
     this.accessToken = null;
     this.refreshToken = null;
-    localStorage.removeItem('deft-access-token');
-    localStorage.removeItem('deft-refresh-token');
+    try {
+      localStorage.removeItem('deft-access-token');
+      localStorage.removeItem('deft-refresh-token');
+    } catch { /* storage is refused: nothing was stored */ }
     // Every sign-out, sign-in and session end passes here: what was kept for that person goes too.
-    clearSessionLocalData();
+    clearSessionLocalData({ keepDrafts });
   }
 
   getAccessToken() {
     return this.accessToken;
+  }
+
+  /** Renews the session for a request of `method`: when the server is not reached here, the request is not sent either. */
+  private async refreshFor(method: string | undefined): Promise<string | null> {
+    try {
+      return await refreshAccessToken();
+    } catch (error) {
+      if (!(error instanceof SessionRefreshUnavailableError)) throw error;
+      // Requests at the same moment wait for one renewal and get one error. Each gets its own, so a read's says nothing of a change.
+      const own = error instanceof SessionRefreshRateLimitedError ? new SessionRefreshRateLimitedError(error.retryAfterMs) : new SessionRefreshUnavailableError();
+      noteUnsentWrite(method, own);
+      throw own;
+    }
   }
 
   private async fetchWithRetry(url: string, options: RequestInit, timeoutMs?: number, once = false): Promise<Response> {
@@ -327,7 +385,10 @@ class ApiClient {
         }
       } catch (err) {
         // Only retry safe reads after network errors, never ambiguous writes.
-        if (attempt === retries || !(err instanceof TypeError)) throw err;
+        if (attempt === retries || !(err instanceof TypeError)) {
+          if (!options.signal?.aborted) noteUnsentWrite(method, err); // called off by the page: no news
+          throw err;
+        }
         await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
       }
     }
@@ -345,7 +406,7 @@ class ApiClient {
     const { requestTimeoutMs, ahead = false, once = ahead, ...options } = requestOptions;
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
-      this.refreshToken = localStorage.getItem('deft-refresh-token');
+      this.refreshToken = readStoredRefreshToken();
     }
     const headers = new Headers(options.headers);
     if (!headers.has('Accept')) headers.set('Accept', ACCEPT);
@@ -355,7 +416,7 @@ class ApiClient {
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
     if (!this.accessToken && this.refreshToken) {
-      await refreshAccessToken();
+      await this.refreshFor(options.method);
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
       this.accessToken = currentAccessToken;
@@ -382,36 +443,30 @@ class ApiClient {
     // Attempt a silent refresh (concurrency-guarded) and retry the original
     // request exactly once. Only an explicitly denied refresh clears tokens.
     if (response.status === 401 && !SESSION_REFRESH_EXEMPT_PATHS.has(path)) {
-      const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-      if (currentAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, currentAccessToken)) {
-        return response;
-      }
+      if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       // Another request already refreshed this session: use its token before
       // asking for one more.
+      const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
       if (currentAccessToken && currentAccessToken !== requestAccessToken) {
         headers.set('Authorization', `Bearer ${currentAccessToken}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
-        const stillSignedIn = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-        if (response.status !== 401 || !isSameWebSession(requestAccessToken, stillSignedIn)) {
+        if (response.status !== 401 || hasStoredSessionChanged(requestSessionAnchor)) {
           if (!ahead) noteApiResponse(method, path, response);
           return calmPausedRefusal(response, method);
         }
       }
-      const fresh = await refreshAccessToken();
+      const fresh = await this.refreshFor(options.method);
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
       } else {
-        const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-        if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
-          return response;
-        }
-        this.clearTokens();
+        if (hasStoredSessionChanged(requestSessionAnchor)) return response;
+        this.clearTokens({ keepDrafts: true });
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
           console.warn('[auth] Session expired, redirecting to login');
-          sendToLoginAfterExpiry();
+          sendToLoginAfterExpiry(requestSessionAnchor);
         }
       }
     }
@@ -423,7 +478,7 @@ class ApiClient {
 
   /** Asks for `path` now, once, for the first `get` of it. */
   readAhead(path: string): void {
-    const token = readStoredAccessToken() ?? localStorage.getItem('deft-refresh-token');
+    const token = readStoredAccessToken() ?? readStoredRefreshToken();
     if (!token || !isSameWebSession(token, token)) return;
     const waiting = readsAhead.get(path);
     if (waiting && isSameWebSession(waiting.token, token)) return;
@@ -461,9 +516,10 @@ class ApiClient {
     return this.fetch(path);
   }
 
-  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number }) {
+  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean }) {
     return this.fetch(path, {
       method: 'POST',
+      ...(options?.keepalive ? { keepalive: true } : {}),
       requestTimeoutMs: options?.requestTimeoutMs,
       body: body ? JSON.stringify(body) : undefined,
       headers: options?.headers,
@@ -496,7 +552,7 @@ class ApiClient {
   async upload(path: string, file: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }): Promise<Response> {
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
-      this.refreshToken = localStorage.getItem('deft-refresh-token');
+      this.refreshToken = readStoredRefreshToken();
     }
     const headers = new Headers();
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
@@ -505,7 +561,7 @@ class ApiClient {
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
     if (!this.accessToken && this.refreshToken) {
-      await refreshAccessToken();
+      await this.refreshFor('POST');
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
       this.accessToken = currentAccessToken;
@@ -533,22 +589,16 @@ class ApiClient {
 
     // Reactive 401 interceptor (same pattern as fetch() above)
     if (response.status === 401) {
-      const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-      if (currentAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, currentAccessToken)) {
-        return response;
-      }
-      const fresh = await refreshAccessToken();
+      if (hasStoredSessionChanged(requestSessionAnchor)) return response;
+      const fresh = await this.refreshFor('POST');
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { method: 'POST', headers, body: formData });
       } else {
-        const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-        if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
-          return response;
-        }
-        this.clearTokens();
-        if (typeof window !== 'undefined') sendToLoginAfterExpiry();
+        if (hasStoredSessionChanged(requestSessionAnchor)) return response;
+        this.clearTokens({ keepDrafts: true });
+        if (typeof window !== 'undefined') sendToLoginAfterExpiry(requestSessionAnchor);
       }
     }
 

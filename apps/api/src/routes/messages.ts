@@ -1,3 +1,4 @@
+import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
@@ -9,6 +10,7 @@ import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardE
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
@@ -39,6 +41,7 @@ import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { roomMessageDeleted, roomMessageEdited } from '../lib/room-notices.js';
 import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
 import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 
@@ -190,12 +193,6 @@ function withoutForwardLabels(original: { content: string; metadata: unknown }):
   return original.content.replace(/<p><em>Forwarded from (?:(?!<\/p>).)*<\/em><\/p>/gs, '');
 }
 
-/** Whether a message's text is an answer of Defty, also one that was forwarded before. A forward of it is drawn as one. */
-function isAnswer(original: { by_defty: unknown; metadata: unknown }): boolean {
-  const metadata = original.metadata as { is_agent_reply?: unknown; forwarded_answer?: unknown } | null;
-  return original.by_defty === true || metadata?.is_agent_reply === true || metadata?.forwarded_answer === true;
-}
-
 // POST /forward — forward a message to another space (must be before /:spaceId)
 messageRoutes.post('/forward', async (c) => {
   try {
@@ -206,7 +203,7 @@ messageRoutes.post('/forward', async (c) => {
       return c.json({ error: 'message_id and target_space_id required', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const [original] = await db.select({
+    const [found] = await db.select({
       content: messages.content,
       user_id: messages.user_id,
       space_id: messages.space_id,
@@ -219,16 +216,17 @@ messageRoutes.post('/forward', async (c) => {
 
     // A source the caller cannot read answers exactly like a missing one, so
     // the response never confirms that a foreign or private message id exists.
-    if (!original || !await requireSpaceMembership(original.space_id, user.id, user.org_id)) {
+    if (!found || !await requireSpaceMembership(found.space_id, user.id, user.org_id)) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
 
     const isTargetMember = await requireSpaceMembership(target_space_id, user.id, user.org_id);
     if (!isTargetMember) return c.json({ error: 'No access to target space', code: 'FORBIDDEN' }, 403);
-    if (await isPrivateDeftySpace(user.org_id, original.space_id) || await isPrivateDeftySpace(user.org_id, target_space_id)) {
+    if (await isPrivateDeftySpace(user.org_id, found.space_id) || await isPrivateDeftySpace(user.org_id, target_space_id)) {
       return c.json({ error: 'Private context messages cannot be forwarded', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
     }
 
+    const [original] = await withForwardedAnswers(user.org_id, [found]) as [typeof found];
     const forwardedContent = `<blockquote>${withoutForwardLabels(original)}</blockquote>${await forwardLabel(user, original, target_space_id)}`;
 
     const forwarded = await db.transaction(tx => createNativeChatForward(tx, user, {
@@ -530,7 +528,13 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     let messageAttachments: MessageAttachment[] = [];
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { value: message, replayed } = await nativeCreate({
+    // A change of the sender's place in the workspace at the same moment can end the transaction as a deadlock: it runs
+    // again, if they may still post here.
+    const { value: message, replayed } = await againAfterDeadlock(async (attempt) => {
+      if (attempt > 1 && !(await requireSpaceMembership(spaceId, user.id, user.org_id))) {
+        throw new NativeCreateError('Not a member of this space', 'FORBIDDEN', 403);
+      }
+      return nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `message:${spaceId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(messages).where(and(eq(messages.id, id), eq(messages.org_id, user.org_id), eq(messages.space_id, spaceId), eq(messages.user_id, user.id), eq(messages.is_deleted, false))).limit(1))[0],
@@ -602,7 +606,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         const claimedById = new Map(claimedFiles.map((file) => [file.id, file]));
         messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
         return insertedMessage;
-    } });
+    } }); });
     // Read again with files: their pictures' sizes come with them.
     if (replayed || messageAttachments.length > 0) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
 
@@ -720,15 +724,13 @@ messageRoutes.patch('/:id', async (c) => {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
 
-  // Save previous version before editing
-  await db.insert(messageVersions).values({
-    message_id: messageId,
-    content: existing.content,
-    edited_at: existing.edited_at || existing.created_at,
-  });
-
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
-  const updated = await db.transaction(async tx => {
+  const updated = await againAfterDeadlock(() => db.transaction(async tx => {
+    // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
+    const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false))).for('no key update');
+    if (!before) return undefined;
+    await tx.insert(messageVersions).values({ message_id: messageId, content: before.content, edited_at: before.edited_at || before.created_at });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id))).returning();
     await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -737,14 +739,16 @@ messageRoutes.patch('/:id', async (c) => {
       id: messageId, orgId: user.org_id, spaceId: existing.space_id, parentId: existing.parent_id, content, mentionedUserIds,
     });
     return row;
-  });
+  }));
+  if (!updated) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  if (!existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
-  if (io && updated) {
+  if (io) {
     await emitMessageToSpaceViewers(io, { orgId: user.org_id, spaceId: existing.space_id, event: 'message:edited', message: updated });
   }
 
-  const [projected] = updated ? await projectMessagesForViewer(user, [updated]) : [updated];
+  const [projected] = await projectMessagesForViewer(user, [updated]);
   return c.json(projected);
 });
 
@@ -765,7 +769,8 @@ messageRoutes.delete('/:id', async (c) => {
   const { deleted, closedProposals } = await db.transaction(async (tx) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
+      // Of two deletes at once, only one takes the message from the Inbox entries that count it.
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .returning({
         parent_id: messages.parent_id,
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
@@ -775,6 +780,7 @@ messageRoutes.delete('/:id', async (c) => {
   });
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
+  if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
   if (io) {

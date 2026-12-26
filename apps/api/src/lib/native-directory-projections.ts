@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { orgMembers, teamMembers, teams, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { teamNamedSql } from './guest-names.js';
 import { canSeeTeam } from './mcp-tools/team-context.js';
 import { visibleLiveMemberForOrg } from './member-visibility.js';
 import { peopleViewer, personVisibleSql } from './people-visibility.js';
@@ -44,6 +45,7 @@ export async function resolveNativeTeamDisplay(
   subject: NativeResourceSubject,
   id: string,
 ): Promise<NativeResourceDisplay | null> {
+  const viewer = await peopleViewer(subject.org_id, subject.user_id);
   const [team] = await db.select({
     name: teams.name,
     updated_at: teams.updated_at,
@@ -63,7 +65,7 @@ export async function resolveNativeTeamDisplay(
       eq(teamMembers.team_id, teams.id),
       eq(teamMembers.user_id, subject.user_id),
     ))
-    .where(and(eq(teams.org_id, subject.org_id), eq(teams.id, id)))
+    .where(and(eq(teams.org_id, subject.org_id), eq(teams.id, id), teamNamedSql(viewer)))
     .limit(1);
   if (!team || !canSeeTeam(
     { org_id: subject.org_id, user_id: subject.user_id, role: team.org_role },

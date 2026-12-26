@@ -451,7 +451,7 @@ const PEOPLE = [...EMPLOYEES.map(agentPerson), person('ines', 'Ines'), person('l
 const invite = { id: 'i1', email: 'new@example.test', role: 'member', status: 'pending', expires_at: null, inviter_name: 'Viewer', user_id: null };
 
 /** `writes` answers what the page sends; `left` is what a leaving member leaves behind. */
-function people(writes: (call: Call) => unknown, left: Record<string, unknown> = {}, drive = false) {
+function people(writes: (call: Call) => unknown, left: Record<string, unknown> = {}, drive = false, leaves: string | null = null) {
   return mount('settings/members', 'admin', (call) => {
     const { method, path: at } = call;
     if (method !== 'GET') return writes(call);
@@ -461,7 +461,7 @@ function people(writes: (call: Call) => unknown, left: Record<string, unknown> =
     if (at.endsWith('/offboarding-preview')) {
       const answered = writes(call);
       return answered ?? {
-        personal_drive_with_documents: drive, cannot_hold_drive_ids: drive ? ['ines'] : [],
+        leaves_as_guest: leaves, personal_drive_with_documents: drive, cannot_hold_drive_ids: drive ? ['ines'] : [],
         revoke_now: { spaces: [], teams: [], groups: [], secondary_task_assignments: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
         needs_reassignment: { primary_open_tasks: [], led_projects: [], led_teams: [] },
         counts: { spaces: 0, teams: 0, groups: 0, primary_open_tasks: 0, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0, ...left },
@@ -511,6 +511,24 @@ test('People: a refused role change, recovery link or invite says why beside wha
   await seen(tab, 'Only the person who sent it can revoke it.');
   assert.equal(await row.getByRole('alert').count(), 1);
   await tab.close();
+});
+
+test('People: before somebody becomes a guest, it says which room they leave', async () => {
+  for (const [room, said] of [['general', 'They leave #general and see only the rooms they are in.'], [null, 'They see only the rooms they are in.']] as const) {
+    const asked: string[] = [];
+    const { tab } = await people(({ method, path: at }) => { if (method !== 'GET') asked.push(`${method} ${at}`); return undefined; }, {}, false, room);
+    await select(tab, 'Ines');
+    await adminActions(tab).locator('xpath=..').getByRole('button', { name: 'Member', exact: true }).click();
+    await button(tab, 'Guest').click();
+    const question = tab.getByRole('dialog', { name: 'Make Ines a guest?' });
+    await question.getByText(said, { exact: true }).waitFor();
+    assert.deepEqual(asked, [], 'nothing changes before the answer');
+    await question.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await question.waitFor({ state: 'detached' });
+    await tab.waitForTimeout(100);
+    assert.deepEqual(asked, ['PATCH /api/members/ines']);
+    await tab.close();
+  }
 });
 
 test('People: someone else’s personal agent has no role or Remove, one line says why; its owner’s and shared ones do', async () => {

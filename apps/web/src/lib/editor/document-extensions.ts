@@ -22,7 +22,8 @@
 //   read-only.
 
 import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
-import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
 import Placeholder from '@tiptap/extension-placeholder';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type * as Y from 'yjs';
@@ -128,13 +129,47 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
 });
 
 /**
+ * Opening a document changes nothing in it. Some extensions complete a document after any transaction: an empty line
+ * after a last block that is no paragraph (TrailingNode), a table's missing cells (Table). After the first load, another
+ * person's change or a moved cursor, that would be saved as an edit by someone who only reads. So what `extension`
+ * appends to a document is kept only after a change this person made.
+ */
+function onlyAfterOwnChange(extension: AnyExtension): AnyExtension {
+  return (extension as Extension).extend({
+    addProseMirrorPlugins() {
+      return (this.parent?.() ?? []).map((plugin) => {
+        const append = plugin.spec.appendTransaction;
+        if (!append) return plugin;
+        return new Plugin({
+          ...plugin.spec,
+          appendTransaction(transactions, oldState, newState) {
+            const added = append.call(this, transactions, oldState, newState);
+            return added?.docChanged && !transactions.some((tr) => tr.docChanged && !isChangeOrigin(tr)) ? null : added;
+          },
+        });
+      });
+    },
+  });
+}
+
+/** StarterKit with its trailing line only after this person's own change (onlyAfterOwnChange). */
+function quietTrailingLine(starterKit: AnyExtension): AnyExtension {
+  return (starterKit as Extension).extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).map((child) => (child.name === 'trailingNode' ? onlyAfterOwnChange(child) : child));
+    },
+  });
+}
+
+/**
  * The document schema with the editor's own views: images through the
  * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
  * (TipTap's advice for Collaboration); a read-only copy never writes ids.
  */
 function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void, embedsAsLinks = false): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
-    if (mode === 'live' && extension.name === 'starterKit') return stripInheritedHeadingShortcuts(extension);
+    if (mode === 'live' && extension.name === 'starterKit') return quietTrailingLine(stripInheritedHeadingShortcuts(extension));
+    if (mode === 'live' && extension.name === 'table') return onlyAfterOwnChange(extension);
     if (extension.name === 'image') return embedsAsLinks ? DocumentImageWithView.configure({ embedsAsLinks }) : DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
@@ -241,6 +276,71 @@ export function refreshCarets(editor: Editor | null): void {
   }
 }
 
+/** Adds an empty paragraph after a last block that is no paragraph, with the cursor in it. */
+function writeBelow(view: EditorView): void {
+  const { tr, schema, doc } = view.state;
+  const end = doc.content.size;
+  tr.insert(end, schema.nodes.paragraph!.create());
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView());
+}
+
+const endsWithParagraph = (state: EditorState): boolean => state.doc.lastChild?.type.name === 'paragraph';
+
+/**
+ * True when the selection is the selected last block, or an empty cursor in the document's last text; in a table that is
+ * the last text of any cell that reaches its last row.
+ */
+function atLastBlock({ selection, doc }: EditorState): boolean {
+  if (selection instanceof NodeSelection) return selection.to === doc.content.size;
+  const { $head } = selection;
+  if (!selection.empty || !$head.parent.isTextblock) return false;
+  for (let depth = $head.depth - 1; depth >= 0; depth -= 1) {
+    const around = $head.node(depth);
+    if (around.type.name === 'tableRow') continue;
+    const rows = around.type.name === 'table' ? Number($head.node(depth + 2).attrs.rowspan ?? 1) : 1;
+    if ($head.index(depth) + rows < around.childCount) return false;
+  }
+  return true;
+}
+
+/** A click below a last block that is no paragraph, or the down arrow in it, starts a line there (onlyAfterOwnChange). */
+const WriteBelowLastBlock = Extension.create({
+  name: 'writeBelowLastBlock',
+  // Before the table's own arrow keys. No menu is open here: typing its sign is a change, so the line is there already.
+  priority: 1000,
+
+  addKeyboardShortcuts() {
+    return {
+      ArrowDown: ({ editor: { state, view, isEditable } }) => {
+        if (!isEditable || endsWithParagraph(state) || !atLastBlock(state)) return false;
+        if (!(state.selection instanceof NodeSelection) && !view.endOfTextblock('down')) return false;
+        writeBelow(view);
+        return true;
+      },
+    };
+  },
+
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: new PluginKey('writeBelowLastBlock'),
+      props: {
+        handleDOMEvents: {
+          mousedown: (view, event) => {
+            if (!view.editable || event.button !== 0 || event.shiftKey || event.target !== view.dom || endsWithParagraph(view.state)) return false;
+            const { doc } = view.state;
+            const last = view.nodeDOM(doc.content.size - (doc.lastChild?.nodeSize ?? 0));
+            if (!(last instanceof HTMLElement) || event.clientY <= last.getBoundingClientRect().bottom) return false;
+            event.preventDefault();
+            writeBelow(view);
+            view.focus();
+            return true;
+          },
+        },
+      },
+    })];
+  },
+});
+
 /**
  * The live document editor: the document schema, the Yjs document as the
  * content (Collaboration, the fragment the API stores), other people's carets
@@ -296,6 +396,7 @@ export function createDocumentExtensions(i: {
     AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()), onChange: i.onAgentEdit }),
     SuggestionPreview,
     DocumentEmbeds.configure({ onOpen: i.onOpenEmbedForm, onOffer: i.onEmbedOffer }),
+    WriteBelowLastBlock,
   ];
 }
 

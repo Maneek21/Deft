@@ -23,6 +23,7 @@ import {
   letterToColIndex,
   evaluateSheet,
   formatA1Ref,
+  holdsNullCharacter,
   parseA1Ref,
   parseCellKey,
   rewriteDeletedRangeEndpoints,
@@ -196,6 +197,9 @@ export function parseSheetEditOps(value: unknown): SheetEditOp[] {
   const parsed = sheetEditOpsSchema.safeParse(value);
   if (!parsed.success) {
     throw new SheetEditRefused('INVALID_OPS', 'One or more spreadsheet operations are invalid');
+  }
+  if (holdsNullCharacter(parsed.data)) {
+    throw new SheetEditRefused('INVALID_OPS', 'Text in a spreadsheet can\'t hold the character U+0000');
   }
   let totalSetCells = 0;
   for (const op of parsed.data) {
@@ -408,6 +412,7 @@ export function applySheetOpsToSnapshot(
   base: SheetSnapshotV1,
   ops: readonly SheetEditOp[],
   idSeed: string,
+  timeZone?: string,
 ): AppliedSheetOpsResult {
   const next: SheetSnapshotV1 = {
     meta: { ...base.meta },
@@ -575,8 +580,8 @@ export function applySheetOpsToSnapshot(
   }
 
   // Evaluate both base & proposed once for display strings in suggestion payloads.
-  const baseComputed = evaluateSheet(base, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const nextComputed = evaluateSheet(next, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const baseComputed = evaluateSheet(base, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const nextComputed = evaluateSheet(next, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
 
   const baseRowIdx = new Map(base.rows.map((id, i) => [id, i]));
   const baseColIdx = new Map(base.cols.map((id, i) => [id, i]));

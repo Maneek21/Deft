@@ -733,6 +733,7 @@ test('cross path: cached on the gateway path, then a revoked first-class row for
   // Keep the employee hash the gateway entry was verified against, so only
   // the new first-class row can change the answer.
   await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${target.hash} WHERE id = ${target.employeeId}`);
+  await db.execute(sql`DELETE FROM mcp_tokens WHERE token_hash = ${target.hash}`); // the issue recorded it as ended
   await db.execute(sql`UPDATE mcp_tokens SET revoked_at = now() WHERE id = ${issued.tokenId}`);
 
   start = counters();
@@ -753,6 +754,7 @@ test('cross path: cached on the gateway path, then a live first-class row for th
   const issued = await tokens.issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: target.employeeId, rawToken: target.raw, bcryptRounds: 10 });
   rememberSecretHash(issued.tokenHash);
   await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${target.hash} WHERE id = ${target.employeeId}`);
+  await db.execute(sql`DELETE FROM mcp_tokens WHERE token_hash = ${target.hash}`); // the issue recorded it as ended
 
   let start = counters();
   const principal = await tokens.resolveMcpPrincipal(target.raw);

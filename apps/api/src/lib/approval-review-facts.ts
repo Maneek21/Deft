@@ -17,20 +17,21 @@ import { agentOwnerLeftSql } from './agent-management.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
 import { loadActionRequesterIds, requesterActionColumns } from './agent-action-requester.js';
-import { ONE_SNAPSHOT, readActionRuleScope, type ActionRuleScope } from './agent-action-rule-scope.js';
+import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
 import { parseProjectTaskIdentifier } from './agent-actions.js';
 import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type ToolAnnotations } from './agent-approval.js';
 import { canonicalDeftyEmployeeCondition, DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleDocumentCondition, visibleDriveCondition } from './document-access-sql.js';
 import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
-import { actionContentVisibleSql } from './module-action-visibility.js';
+import { actionRowVersion, readActionContentAnswers, type ActionContentAnswers } from './action-content.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { toPlainText } from './plain-text.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { guestReadersOfWaiting } from './wiki-guest-readers.js';
 
 /** `card`: decided on the card. `open`: read in full first. `confirm`: read in full, then confirmed. */
 export type ApprovalReviewLevel = 'card' | 'open' | 'confirm';
@@ -66,6 +67,11 @@ export type ApprovalReviewFacts = {
   requested_by_name: string | null;
   /** True when this reader is the person who asked, by the same rule. */
   requested_by_viewer: boolean;
+  /**
+   * Only on a waiting change to a page of the whole workspace that guests of one room read, or will read: that room,
+   * null when this reader may not open it, and whether its guests still read the page once the change is made.
+   */
+  guest_readers?: { room_name: string | null; reads: boolean };
   /**
    * Only on a decision about something outside Deft: whether this reader may
    * confirm what the agent reported, by the rule of its verify route
@@ -345,38 +351,6 @@ const rowsOf = <T>(result: unknown): T[] =>
 const unique = (ids: Iterable<string | null | undefined>): string[] => [...new Set([...ids].filter((id): id is string => Boolean(id)))];
 const idList = (ids: readonly string[]) => sql.join(ids.map((id) => sql`${id}`), sql`, `);
 
-/** Whether the reader reads each action's content, and the stored version of the row it was asked of. */
-export type ActionContentAnswers = ReadonlyMap<string, { visible: boolean; version: string }>;
-
-/** Selected beside `content_visible` by a list that hands its answers on (`contentAnswersOf`). */
-export const actionRowVersion = () => sql<string>`agent_actions.xmin::text`;
-
-/**
- * The content answers of a list that selected `content_visible`
- * (`actionContentVisibleSql` for the same reader, before anything else hides a
- * row) and `row_version`, and its rows without the version.
- */
-export function contentAnswersOf<T extends { id: string; content_visible: unknown; row_version: unknown }>(
-  listed: readonly T[],
-): { rows: Array<Omit<T, 'row_version'>>; answers: ActionContentAnswers } {
-  return {
-    rows: listed.map(({ row_version: _version, ...row }) => row),
-    answers: new Map(listed.map((row) => [row.id, { visible: row.content_visible === true, version: String(row.row_version) }])),
-  };
-}
-
-/** The content answers for `viewer` of the actions with these ids, on the snapshot of `tx` (`ONE_SNAPSHOT`). */
-export async function readActionContentAnswers(
-  tx: Pick<typeof db, 'select' | 'execute'>, viewer: Viewer, ids: readonly string[],
-): Promise<ActionContentAnswers> {
-  const named = and(inArray(agentActions.id, [...ids]), eq(agentActions.org_id, viewer.org_id))!;
-  const scope = ids.length === 0 ? null : await readActionRuleScope(tx, sql`FROM ${agentActions} WHERE ${named}`);
-  return contentAnswersOf(!scope ? [] : await tx.select({
-    id: agentActions.id, row_version: actionRowVersion(),
-    content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }, scope),
-  }).from(agentActions).where(named)).answers;
-}
-
 /**
  * The facts of each of these actions, for this reader. Read from the stored
  * action, so a caller that selects fewer columns or has already hidden some
@@ -393,7 +367,7 @@ export async function approvalReviewFacts(
   const ids = unique(actionIds);
   if (ids.length === 0) return new Map();
   const named = and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id))!;
-  const read = async (reader: Pick<typeof db, 'select'>, scope: ActionRuleScope | null) => reader.select({
+  const read = async (reader: Pick<typeof db, 'select'>) => reader.select({
     ...requesterActionColumns,
     action: agentActions.action,
     result: agentActions.result,
@@ -408,18 +382,14 @@ export async function approvalReviewFacts(
     employee_user_id: agentEmployees.user_id,
     employee_state: approvalEmployeeStateSql(viewer.org_id),
     row_version: actionRowVersion(),
-    content_visible: scope
-      ? actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }, scope) : sql<boolean>`false`,
   })
     .from(agentActions)
     .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
     .where(named);
-  const stored = answers ? await read(db, null) : await db.transaction(async (tx) => {
-    const scope = await readActionRuleScope(tx, sql`FROM ${agentActions} WHERE ${named}`);
-    return scope ? read(tx, scope) : [];
-  }, ONE_SNAPSHOT);
-  const rows = !answers ? stored : stored.map((row) => {
-    const answer = answers.get(row.id);
+  const [stored, known] = answers ? [await read(db), answers] : await db.transaction(
+    async (tx) => [await read(tx), await readActionContentAnswers(tx, viewer, ids)] as const, ONE_SNAPSHOT);
+  const rows = stored.map((row) => {
+    const answer = known.get(row.id);
     return { ...row, content_visible: answer?.version === row.row_version && answer.visible };
   });
 
@@ -434,6 +404,12 @@ export async function approvalReviewFacts(
     row.action === 'comment_on_document' ? text(record(row.params).document_id) : null;
   const openDocuments = await documentsFor(viewer, unique(rows.map(commentedOn)));
   const targets = await approvalTargets(viewer, rows.filter((row) => row.content_visible !== false), openDocuments);
+  const guestReaders = await guestReadersOfWaiting(viewer.org_id, rows.filter((row) => row.approval_status === 'pending' && row.content_visible !== false));
+  const guestRooms = await roomsFor(viewer, [...guestReaders.values()].map((entry) => entry.space_id));
+  const guestsOf = (id: string) => {
+    const entry = guestReaders.get(id);
+    return entry ? { guest_readers: { room_name: guestRooms.get(entry.space_id)?.name ?? null, reads: entry.reads } } : {};
+  };
   const askedBy = await loadActionRequesterIds(rows);
   const asker = (row: { id: string; user_id: string; employee_user_id: string | null }) => {
     const id = askedBy.get(row.id) ?? row.user_id;
@@ -446,6 +422,7 @@ export async function approvalReviewFacts(
     content_withheld: approvalContentWithheld(row, viewer.id)
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
     target: targets.get(row.id) ?? null,
+    ...guestsOf(row.id),
     proposer: approvalProposer(row),
     ...(row.employee_state && reviewers?.get(row.id)?.viewer_can_reject ? { employee_state: row.employee_state } : {}),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,

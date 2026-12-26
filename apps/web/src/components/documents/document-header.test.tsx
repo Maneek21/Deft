@@ -178,5 +178,5 @@ test('the ⋯ menu exposes Export items for any reader when exportEnabled is tru
     onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
     onExportMarkdown: noop, onExportDocx: noop, onPrintPdf: noop,
   });
-  assert.deepEqual(spreadsheet.map((item) => item.label), ['Copy link', 'Move…', 'Save as template', 'Delete']);
+  assert.deepEqual(spreadsheet.map((item) => item.label), ['Copy link', 'Move…', 'Delete'], 'a spreadsheet is no template either');
 });

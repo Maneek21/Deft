@@ -25,6 +25,7 @@ import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
 import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { readUploadForm, streamOf, UploadFormTooLargeError, type FormFile } from '../lib/upload-form.js';
+import { discardUnrecordedFile } from '../lib/drive-files.js';
 import { isDiskFullError, storageFullError, WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { unattachedFileSql } from '../lib/task-attachments.js';
 import { fileAddedToSignedTask } from '../lib/task-sign-offs.js';
@@ -268,7 +269,7 @@ uploadRoutes.post(
         return row;
       });
     } catch (error) {
-      await discardDriveFile(storageKey);
+      await discardUnrecordedFile(user.org_id, storageKey).catch(() => undefined);
       throw error;
     }
 
@@ -317,7 +318,7 @@ fileServingRoutes.delete('/:id', async (c) => {
   if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
 
   try {
-    await localFileStore.delete(deleted.storage_key);
+    await discardUnrecordedFile(user.org_id, deleted.storage_key);
     return c.json({ success: true, storage_cleanup: 'complete' });
   } catch (error) {
     console.warn('Attachment row deleted but storage cleanup must be retried:');

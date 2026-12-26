@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AskAdminForLink } from '@/components/ask-admin-for-link';
-import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
+import { AuthAlert, AuthCard, AuthScreen, AuthStatus, LINK_TARGET } from '@/components/auth-screen';
 import { ANSWER_WITHIN_MS, postOrSay } from '@/lib/auth-request';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -48,11 +48,15 @@ function ForgotPasswordForm() {
     <AuthScreen>
       <AuthCard>
         <h1 className="deft-page-title text-[var(--on-surface)]">Reset your password</h1>
-        {sent ? (
-          <>
-            <AuthAlert tone="done" role="status">
+        <AuthStatus>
+          {sent && (
+            <AuthAlert tone="done">
               If this address is confirmed in this workspace, an email is on its way. Otherwise ask an owner or admin for a recovery link.
             </AuthAlert>
+          )}
+        </AuthStatus>
+        {sent ? (
+          <>
             <p className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">The link in the email works once, for 60 minutes.</p>
             <Link href="/login" className="deft-btn deft-btn-primary w-full">Back to sign in</Link>
           </>

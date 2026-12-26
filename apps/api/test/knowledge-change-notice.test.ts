@@ -47,6 +47,7 @@ test('the author hears only when they may open the page and read the chat; else 
     const asked: unknown[] = [];
     await deliverKnowledgeChange('knowledge:updated', 'room-1', page, 'm-1', {
       authorMayHear: async (pageId, orgId, userId, spaceId) => { asked.push([pageId, orgId, userId, spaceId]); return may; },
+      guestsMayHear: async () => { throw new Error('not asked'); },
       send: (to, event, notice) => { sent.push([to, event, notice]); },
     });
     assert.deepEqual(asked, [['p', 'org-1', 'owner-1', 'room-1']], 'the author is checked against the page and the chat');
@@ -56,9 +57,27 @@ test('the author hears only when they may open the page and read the chat; else 
   const sent: unknown[] = [];
   await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org', origin_space_id: 'room-1' }, null, {
     authorMayHear: async () => { throw new Error('not asked'); },
+    guestsMayHear: async () => true,
     send: (to, event, notice) => { sent.push([to, event, notice]); },
   });
   assert.deepEqual(sent, [['space:room-1', 'knowledge:created', { id: 'q', space_id: 'room-1', source_message_id: null }]]);
+});
+
+test('a workspace page with text of another room is told to the members in its room, not to the guests', async () => {
+  const notice = { id: 'q', space_id: 'room-1', source_message_id: null };
+  for (const [page, heard] of [
+    [{ id: 'q', org_id: 'org-1', scope: 'org', origin_space_id: 'room-1' }, [['space:room-1', 'knowledge:updated', notice, 'org-1']]],
+    [{ id: 'q', scope: 'org', origin_space_id: 'room-1' }, []],
+  ] as const) {
+    const sent: unknown[] = [], asked: unknown[] = [];
+    await deliverKnowledgeChange('knowledge:updated', 'room-1', page, null, {
+      authorMayHear: async () => { throw new Error('not asked'); },
+      guestsMayHear: async (...args) => { asked.push(args); return false; },
+      send: (...args) => { sent.push(args); },
+    });
+    assert.deepEqual(asked, [['q', 'room-1']]);
+    assert.deepEqual(sent, heard, 'org_id' in page ? 'members only' : 'a page whose workspace is not known: nobody');
+  }
 });
 
 test('a failed author check or send never rejects: nothing is sent, and the warning names no content', async (t) => {
@@ -68,11 +87,13 @@ test('a failed author check or send never rejects: nothing is sent, and the warn
   const sent: unknown[] = [];
   await deliverKnowledgeChange('knowledge:created', 'room-1', page, 'm-1', {
     authorMayHear: async () => { throw new Error('connection reset: Budget freeze'); },
+    guestsMayHear: async () => true,
     send: (to, event, notice) => { sent.push([to, event, notice]); },
   });
   assert.deepEqual(sent, [], 'nothing is sent');
   await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org', origin_space_id: 'room-1' }, null, {
     authorMayHear: async () => true,
+    guestsMayHear: async () => true,
     send: () => { throw new Error('socket closed'); },
   });
   assert.equal(warned.length, 2, 'each failure is warned about once');

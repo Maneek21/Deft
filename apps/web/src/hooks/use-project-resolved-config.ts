@@ -56,8 +56,8 @@ export type ResolvedConfig = {
 const HARDCODED: ResolvedConfig = {
   statuses: TASK_STATUS_COLUMNS,
   allowed_transitions: {
-    backlog: ['todo', 'in_progress', 'cancelled'],
-    todo: ['in_progress', 'backlog', 'cancelled'],
+    backlog: ['todo', 'in_progress', 'done', 'cancelled'],
+    todo: ['in_progress', 'done', 'backlog', 'cancelled'],
     in_progress: ['in_review', 'done', 'backlog', 'cancelled'],
     in_review: ['in_progress', 'done', 'cancelled'],
     done: ['in_progress', 'backlog'],

@@ -1201,6 +1201,15 @@ test('a frame between an access-loss commit and finishAccessLoss is refused', { 
   assert.ok(!owner.text().includes('Between the commit and the finish'));
 });
 
+test('the server confirms every change, so a page knows when nothing of it is left to send', { skip: !url && SKIP }, async (t) => {
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Confirmed' });
+  const editor = await open(t, doc, fx!.people.member);
+  await pollUntil(() => !editor.provider.hasUnsyncedChanges, 'nothing typed: nothing left to send');
+  editor.typeText('Typed');
+  assert.equal(editor.provider.hasUnsyncedChanges, true);
+  await pollUntil(() => !editor.provider.hasUnsyncedChanges, 'the change is confirmed');
+});
+
 test('a change stored inside the derive window is derived when the window ends', { skip: !url && SKIP }, async (t) => {
   collabTestSeams.derivedEveryMs = 6_000;
   t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });

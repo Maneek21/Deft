@@ -556,7 +556,9 @@ test('outsiders have their own few parallel downloads, and never use a member’
   for (const release of [...mine, other]) release!();
   // A member's full house doesn't stop an outsider either.
   const members: Array<() => void> = [];
-  for (let slot = takeDriveDownloadSlot(); slot; slot = takeDriveDownloadSlot()) members.push(slot);
+  for (const person of ['one', 'two', 'three']) {
+    for (let slot = takeDriveDownloadSlot(person); slot; slot = takeDriveDownloadSlot(person)) members.push(slot);
+  }
   try { await assertWorks(token); } finally { for (const release of members) release(); }
   // Every slot was given back.
   for (let i = 0; i < MAX_PUBLIC_FILE_DOWNLOADS * 2; i += 1) await assertWorks(token);

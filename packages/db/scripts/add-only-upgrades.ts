@@ -7,6 +7,7 @@
  * real data shows.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -421,6 +422,13 @@ export function findAddOnlyViolations(sql: string): AddOnlyViolation[] {
   return violations;
 }
 
+/** Files with statements this gate cannot judge, each read by a reviewer: the path, and the SHA-256 of
+ * its bytes. Any change to a file takes it off the list. Keep it short; add a file only after review. */
+const REVIEWED_FILES: ReadonlyMap<string, string> = new Map([
+  // One index, one ANALYZE, and one INSERT that only adds rows to wiki_ops_log.
+  ['packages/db/upgrades/0.3.0-preview.171.4-page-history-start.sql', '9cb1be817e7f53524cce77c82cbbde7f38f3cff1e761aa9b6139c2b0a13b4402'],
+]);
+
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 function gitAt(directory: string, ...args: string[]) {
   return execFileSync('git', args, { cwd: directory, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -443,8 +451,11 @@ export function checkAddedUpgradeFiles(input: {
       violations.push({ file, rule: 'unsupported', statement: 'Released upgrade removed or modified' });
   }
   const checkedFiles = input.currentFiles.filter((file) => !history.has(file));
-  for (const file of checkedFiles) for (const violation of findAddOnlyViolations(input.read(file)))
-    violations.push({ file, ...violation });
+  for (const file of checkedFiles) {
+    const text = input.read(file);
+    if (REVIEWED_FILES.get(file) === createHash('sha256').update(text).digest('hex')) continue;
+    for (const violation of findAddOnlyViolations(text)) violations.push({ file, ...violation });
+  }
   return { checkedFiles, violations };
 }
 

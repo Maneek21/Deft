@@ -1,3 +1,5 @@
+import { splitStepsNote } from './agent-refused-writes.js';
+
 /** Where else a waiting approval is listed. Added to a reply that already points at its card. */
 export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications under Needs you.';
 /** What Defty writes under a reply that has an approval card. */
@@ -31,7 +33,9 @@ export function normalizeApprovalSurfaceCopy(text: string): string {
 }
 
 /** Reconcile presentation only; execution status must come from persisted actions. */
-export function reconcileApprovalReplyText(proposal: string, outcome: string): string {
+export function reconcileApprovalReplyText(reply: string, outcome: string): string {
+  // The steps that have no card stay as they are: this decision was not about them.
+  const [proposal, note] = splitStepsNote(reply);
   // Generated prose varies. Remove sentences that describe an approval
   // dependency, keeping the surrounding task details and grounding intact.
   // The caller preserves the original proposal in message metadata for audit.
@@ -48,5 +52,5 @@ export function reconcileApprovalReplyText(proposal: string, outcome: string): s
     })
     .join('')
     .replace(/\n{3,}/gu, '\n\n').trim();
-  return [facts, outcome].filter(Boolean).join('\n\n');
+  return [facts, note, outcome].filter(Boolean).join('\n\n');
 }

@@ -10,7 +10,7 @@ import {
 } from '@deft/db/schema';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
-import { classifyMessage, isSelfContainedDecision, namesAgent } from '../../lib/classifier.js';
+import { classifyMessage, classifyMessageLocally, isSelfContainedDecision, namesAgent } from '../../lib/classifier.js';
 import type { ClassificationContextMessage, ClassificationResult } from '../../lib/classifier.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import {
@@ -33,6 +33,11 @@ type ObserveChatMessageJobData = {
   userId: string;
   observationVersion?: number;
 };
+
+// The only rooms whose messages are sorted with the AI provider. Everything
+// else (private channels, direct messages, agent conversations) uses Deft's
+// own rules.
+const AI_SORTED_ROOM_TYPES = ['public'];
 
 const EXPLICIT_KNOWLEDGE_UPDATE_CAPTURE_DELAY_MS = 30_000;
 
@@ -375,8 +380,8 @@ export async function loadClassificationContext(input: {
 }
 
 /**
- * Whether the model's reading of a message could change anything. Its results
- * have three uses, and the call is left out only when none can apply:
+ * Whether sorting a message could change anything. Its results have three
+ * uses, and it is left out only when none can apply:
  * - knowledge: the Knowledge job (chat-knowledge-batch.ts) reads the facts and
  *   decisions of public rooms and of private rooms Defty is in;
  * - a blocked alert, which also needs a concrete blocked signal in the text;
@@ -452,8 +457,10 @@ export async function handleObserveChatMessage(job: JobData): Promise<void> {
       parent_id: messages.parent_id,
       created_at: messages.created_at,
       from_hook: HOOK_POST,
+      room_type: spaces.type,
     })
     .from(messages)
+    .leftJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, orgId)))
     .where(and(
       eq(messages.id, messageId),
       eq(messages.org_id, orgId),
@@ -568,14 +575,15 @@ export async function handleObserveChatMessage(job: JobData): Promise<void> {
     return;
   }
 
-  const context = await loadClassificationContext({
-    orgId,
-    spaceId: message.space_id,
-    requesterId: message.user_id,
-    parentId: message.parent_id,
-    createdAt: message.created_at,
-  });
-  const classification = await classifyMessage(message.content, orgId, context);
+  const classification = message.room_type && AI_SORTED_ROOM_TYPES.includes(message.room_type)
+    ? await classifyMessage(message.content, orgId, await loadClassificationContext({
+      orgId,
+      spaceId: message.space_id,
+      requesterId: message.user_id,
+      parentId: message.parent_id,
+      createdAt: message.created_at,
+    }))
+    : classifyMessageLocally(message.content);
   await db.insert(messageClassifications).values({
     org_id: orgId,
     message_id: messageId,

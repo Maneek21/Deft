@@ -387,7 +387,10 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
       assert.equal(note.user_id, f.owner);
 
       // Each run inserts a fresh row. Check its full delivery before comparing content across runs.
-      const emitted = deliveries.filter((d) => d.orgId === f.org);
+      const emitted = deliveries.filter((d) => d.orgId === f.org).map(({ payload, ...to }) => {
+        const { id: sent, user_id, type, title, body } = payload as Record<string, unknown>;
+        return { ...to, payload: { id: sent, user_id, type, title, body } };
+      });
       assert.deepEqual(emitted, [{
         orgId: f.org,
         userId: f.owner,

@@ -15,6 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import test, { after, before, mock } from 'node:test';
 import { closeDb } from '../src/lib/db.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
@@ -41,6 +42,11 @@ const { calendarRoutes } = await import('../src/routes/calendar.js');
 const { documentRoutes } = await import('../src/routes/documents.js');
 const { notificationRoutes } = await import('../src/routes/notifications.js');
 const { generateMeetingPrep } = await import('../src/lib/meeting-prep-automation.js');
+const { getIO, setupSocket } = await import('../src/socket.js');
+// What is sent live.
+const emitted: unknown[] = [];
+if (!getIO()) setupSocket(createServer());
+mock.method(getIO()!, 'to', () => ({ emit: (event: string, data: unknown) => { emitted.push({ event, data }); } }));
 const { canSeePerson, peopleViewer, visiblePersonIds } = await import('../src/lib/people-visibility.js');
 
 const url = safeTestDatabaseUrl();
@@ -73,7 +79,7 @@ async function withModel<T>(reply: string | null, during: (() => Promise<void>) 
 after(async () => {
   try {
     if (fx) {
-      for (const table of ['document_event_links', 'meeting_briefs', 'automation_runs', 'events']) {
+      for (const table of ['document_event_links', 'meeting_briefs', 'automation_runs', 'events', 'tasks', 'projects']) {
         await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[fx.orgId, fx.otherOrgId]]);
       }
     }
@@ -399,7 +405,7 @@ test('a briefing that cites notes is hidden once the recipient loses them: the n
   assert.doesNotMatch(JSON.stringify(saved), /REVOKE-EXCERPT|Board sync notes/);
 });
 
-test('notes the recipient loses while the briefing is written are left out of it: no excerpt, citation or item that cites them', async (t) => {
+test('notes the recipient loses while the briefing is written are left out of it: it is made from its other sources, without the model', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member } = fx.people;
   const { notes, meeting } = await notesForNextMeeting('Retro', 'Retro notes', 'DELAYED-EXCERPT from the last retro', 35);
@@ -410,8 +416,13 @@ test('notes the recipient loses while the briefing is written are left out of it
       { text: 'Plan the retro', source_ids: [`event:${meeting}`] },
     ],
     decisions: [],
-    updates: [],
+    // Words of the notes in an item that names the meeting only.
+    updates: [{ text: 'Another delayed echo for the retro', source_ids: [`event:${meeting}`] }],
   });
+  const [project, task] = [randomUUID(), 'Retro board to set up'];
+  await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Meetings', 'MTG')`, [project, fx.orgId]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by) VALUES ($1, $2, $3, 1, $4, 'todo', $5)`,
+    [randomUUID(), fx.orgId, project, task, member]);
   const revoke = async () => {
     await fx!.client.query(`DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2`, [notes, member]);
   };
@@ -419,15 +430,78 @@ test('notes the recipient loses while the briefing is written are left out of it
 
   assert.deepEqual(result.citations, []);
   const text: string = result.brief.brief_text;
-  assert.match(text, /Plan the retro/, 'the rest of the briefing is delivered');
-  assert.doesNotMatch(text, /DELAYED-EXCERPT|Retro notes|Delayed echo/);
+  const ofTheModel = /DELAYED-EXCERPT|Retro notes|delayed echo|Plan the retro/i;
+  assert.doesNotMatch(text, ofTheModel);
+  assert.ok(text.includes(task), 'the rest of the briefing is delivered');
   const delivered = await briefingNotification(meeting);
   assert.equal(delivered.metadata.document_id, undefined);
   assert.deepEqual(delivered.metadata.citations, []);
-  assert.doesNotMatch(delivered.body, /DELAYED-EXCERPT|Delayed echo/);
+  assert.equal(delivered.body, text);
   const output = await storedRun(meeting);
   assert.deepEqual(output.citations, []);
-  assert.doesNotMatch(JSON.stringify(output), /DELAYED-EXCERPT|Delayed echo/);
+  assert.doesNotMatch(JSON.stringify(output), ofTheModel);
+  assert.deepEqual([result.run.generator, delivered.metadata.generator, output.model], ['fallback', 'fallback', null]);
+});
+
+test('a briefing that cites notes, for a meeting that was moved: hidden without the notes, also while its first run works again', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const { notes, meeting } = await notesForNextMeeting('Moved sync', 'Moved sync notes', 'MOVED-EXCERPT from last time', 45);
+  const move = (minutes: number) => fx!.client.query(`UPDATE events SET timestamp = timestamp + $2 * interval '1 minute' WHERE id = $1`, [meeting, minutes]);
+  const unshare = () => fx!.client.query(`DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2`, [notes, member]);
+  const briefs = async () => JSON.stringify((await call(member, 'GET', `/api/calendar/briefs?event_ids=${meeting}`, undefined, 200)).briefs);
+  const first = await generateMeetingPrep(meeting) as any;
+  assert.deepEqual(first.citations, []);
+  await fx.client.query(`UPDATE automation_runs SET status = 'failed' WHERE id = $1`, [first.run.id]);
+  await fx.share(notes, { user: member }, 'view');
+  await move(5);
+  await generateMeetingPrep(meeting);
+  assert.match(await briefs(), /MOVED-EXCERPT/);
+
+  await move(-5);
+  await unshare();
+  let meanwhile = '';
+  const stop = async () => { meanwhile = await briefs(); throw new Error('not now'); };
+  await assert.rejects(withModel(null, stop, () => generateMeetingPrep(meeting)), /not now/);
+  assert.deepEqual([meanwhile, await briefs()], ['[]', '[]']);
+});
+
+test('a brief that two runs name, one of which cites notes: hidden without the notes, whichever run is the latest', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const { notes, meeting } = await notesForNextMeeting('Twice sync', 'Twice sync notes', 'TWICE-EXCERPT from last time', 55);
+  const briefs = async () => JSON.stringify((await call(member, 'GET', `/api/calendar/briefs?event_ids=${meeting}`, undefined, 200)).briefs);
+  await generateMeetingPrep(meeting);
+  await fx.share(notes, { user: member }, 'view');
+  await fx.client.query(`UPDATE events SET timestamp = timestamp + interval '5 minutes' WHERE id = $1`, [meeting]);
+  const { brief } = await generateMeetingPrep(meeting) as any;
+  // As it was stored before a brief had one writer.
+  const { rows: runs } = await fx.client.query('UPDATE automation_runs SET result_entity_id = $2 WHERE subject_id = $1 RETURNING id', [meeting, brief.id]);
+  assert.equal(runs.length, 2);
+  assert.match(await briefs(), /TWICE-EXCERPT/);
+  await fx.client.query(`DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2`, [notes, member]);
+  for (const { id } of runs) {
+    await fx.client.query(`UPDATE automation_runs SET updated_at = now() - CASE WHEN id = $2 THEN interval '0' ELSE interval '1 hour' END WHERE subject_id = $1`, [meeting, id]);
+    assert.equal(await briefs(), '[]');
+  }
+});
+
+test('notes the recipient can\'t open once the notice is made: neither live event is sent', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const { notes, meeting } = await notesForNextMeeting('Late sync', 'Late sync notes', 'LATE-EXCERPT from last time', 50);
+  await fx.share(notes, { user: member }, 'view');
+  const at = `notes_at_notice_${meeting.replaceAll('-', '')}`;
+  await fx.client.query(`CREATE FUNCTION ${at}() RETURNS trigger AS $$ BEGIN
+    IF NEW.metadata->>'event_id' = '${meeting}' THEN DELETE FROM document_shares WHERE document_id = '${notes}'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+  await fx.client.query(`CREATE TRIGGER ${at} AFTER INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION ${at}()`);
+  emitted.length = 0;
+  try { await generateMeetingPrep(meeting); } finally {
+    await fx.client.query(`DROP TRIGGER ${at} ON notifications`);
+    await fx.client.query(`DROP FUNCTION ${at}()`);
+  }
+  assert.match((await briefingNotification(meeting)).body, /LATE-EXCERPT/);
+  assert.doesNotMatch(JSON.stringify(emitted), /LATE-EXCERPT/);
 });
 
 test('the stored run details keep no text from the notes when the model quotes them', async (t) => {

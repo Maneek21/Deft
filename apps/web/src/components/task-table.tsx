@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { ChevronDown, ChevronUp, ArrowUpDown, Check, Loader2, Tags, AlertCircle, OctagonMinus, Plus } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { askForAccess } from '@/lib/agent-access';
@@ -332,6 +333,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
           }}
           onChange={(event) => setNewTask({ key, title: event.target.value })}
           onKeyDown={async (event) => {
+            if (isComposingKey(event)) return;
             if (event.key === 'Escape') setNewTask(null);
             if (event.key === 'Enter' && newTask?.title.trim()) {
               event.preventDefault();
@@ -581,6 +583,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       onChange={(event) => setEditingTitle({ taskId: task.id, value: event.target.value })}
                       onBlur={() => void commitTitle(task)}
                       onKeyDown={async (event) => {
+                        if (isComposingKey(event)) return;
                         if (event.key === 'Escape') setEditingTitle(null);
                         if (event.key === 'Enter') {
                           event.preventDefault();

@@ -8,6 +8,7 @@ import { emojiFiles } from '../lib/uploaded-media.js';
 
 import { detectEmojiImage, emojiStoredFilename } from '../lib/emoji-image.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
+import { peopleViewer } from '../lib/people-visibility.js';
 
 export const emojiFileRoutes = new Hono();
 export const emojiRoutes = new Hono();
@@ -15,9 +16,11 @@ export const emojiRoutes = new Hono();
 const NAME_REGEX = /^[a-zA-Z0-9_]+$/;
 const MAX_SIZE = 256 * 1024; // 256KB
 
-// GET /api/emoji — list all custom emoji for org
+// GET /api/emoji — list all custom emoji for org. They belong to no room, so a
+// guest gets none by name; an image in a message they can read still loads.
 emojiRoutes.get('/', async (c) => {
   const user = c.get('user');
+  if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
   const emoji = await db.select()
     .from(customEmoji)
@@ -108,6 +111,8 @@ emojiRoutes.delete('/:id', async (c) => {
 
   const membership = await getActiveOrgMembership(user.org_id, user.id);
   const canModerate = membership?.role === 'owner' || membership?.role === 'admin';
+  // A guest is not told that there is such an emoji.
+  if (membership?.role === 'guest' && emoji.uploaded_by !== user.id) return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
   if (!membership || (emoji.uploaded_by !== user.id && !canModerate)) {
     return c.json({ error: 'Only the creator, an owner, or an admin can delete this emoji', code: 'FORBIDDEN' }, 403);
   }

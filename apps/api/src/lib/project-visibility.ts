@@ -52,11 +52,13 @@ export function projectAliasColumns(alias: string): ProjectVisibilityColumns {
  * connected to something `userId` may see (a visible live task of it, a
  * linked room they are in, or they lead it). Never NULL. Use it only behind
  * the role check (`visibleProjectSql`), or where the caller is known to be a
- * guest.
+ * guest. `throughTask`: when a task of the project counts (always, unless given).
  */
-export function guestVisibleProjectSql(userId: string | SQLWrapper, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL {
+export function guestVisibleProjectSql(
+  userId: string | SQLWrapper, project: ProjectVisibilityColumns = TABLE_COLUMNS, throughTask?: SQL,
+): SQL {
   return sql`(${guestOwnProjectSql(userId, project)}
-    OR COALESCE((SELECT true FROM ${tasks} connected_task
+    OR ${throughTask ? sql`(${throughTask}) AND ` : sql``}COALESCE((SELECT true FROM ${tasks} connected_task
         WHERE connected_task.project_id = ${project.id}
           AND connected_task.org_id = ${project.orgId}
           AND connected_task.is_deleted = false
@@ -85,6 +87,24 @@ function guestOwnProjectSql(userId: string | SQLWrapper, project: ProjectVisibil
 export function canAddTasksToProjectSql(userId: string | SQLWrapper, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL<boolean> {
   return sql<boolean>`COALESCE((${fullWorkspaceViewSql(userId, project.orgId)}
     OR ${guestOwnProjectSql(userId, project)}), false)`;
+}
+
+/**
+ * True when `userId` may read the updates of the project (project-updates.ts):
+ * the rule of canAddTasksToProjectSql. Always for an owner, admin, member or
+ * agent, and for a guest only in a project linked to one of their rooms or
+ * that they lead. Never NULL.
+ */
+export function readsProjectUpdatesSql(userId: string | SQLWrapper, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL<boolean> {
+  return canAddTasksToProjectSql(userId, project);
+}
+
+/**
+ * `readsProjectUpdatesSql` for a query that itself says the project's org_id
+ * is `orgId`: the role is read once in the statement.
+ */
+export function readsListedProjectUpdatesSql(userId: string, orgId: string, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL<boolean> {
+  return sql<boolean>`(CASE WHEN ${fullWorkspaceViewSql(userId, sql`${orgId}`)} THEN true ELSE ${guestOwnProjectSql(userId, project)} END)`;
 }
 
 /**

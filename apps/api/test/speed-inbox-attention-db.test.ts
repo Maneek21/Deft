@@ -311,10 +311,14 @@ const paths: Array<[string, () => Promise<string>]> = [
     });
     app.route('/api/work-intents', workIntentRoutes);
     const source = await message(people.requester, 'Please book the van.');
-    const intentId = randomUUID();
-    await q(`INSERT INTO work_intents(id,org_id,space_id,source_message_id,source_user_id,kind,status,title,proposed_action,proposed_params,dedupe_key)
-      VALUES($1,$2,$3,$4,$5,'task_candidate','failed','Book the van','task_create',$6,$7)`,
-    [intentId, orgId, spaceId, source, people.requester, JSON.stringify({ title: 'Book the van', project_id: projectId }), `speed-retry-${run}`]);
+    const [intentId, failedId] = [randomUUID(), randomUUID()];
+    const params = { title: 'Book the van', project_id: projectId };
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,approval_status,source,message_id,error)
+      VALUES($1,$2,$3,'task_create',$4,'quick','approved','defty_capture',$5,'Not made')`,
+    [failedId, orgId, people.requester, JSON.stringify({ ...params, work_intent_id: intentId, source_message_id: source, source_space_id: spaceId, source_user_id: people.requester }), source]);
+    await q(`INSERT INTO work_intents(id,org_id,space_id,source_message_id,source_user_id,kind,status,title,proposed_action,proposed_params,dedupe_key,converted_action_id)
+      VALUES($1,$2,$3,$4,$5,'task_candidate','failed','Book the van','task_create',$6,$7,$8)`,
+    [intentId, orgId, spaceId, source, people.requester, JSON.stringify(params), `speed-retry-${run}`, failedId]);
     return made(async () => {
       const response = await app.request(`/api/work-intents/${intentId}/retry`, { method: 'POST' });
       assert.equal(response.status, 200, await response.clone().text());

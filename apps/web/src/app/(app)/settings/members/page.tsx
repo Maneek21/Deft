@@ -50,9 +50,10 @@ type DirectoryStats = {
   assigned_tasks_total: number;
   led_projects: number;
   wiki_pages: number;
-  active_mcp_tokens: number;
-  active_api_keys: number;
-  active_oauth_grants: number;
+  /** Not for a guest, except their own. */
+  active_mcp_tokens?: number;
+  active_api_keys?: number;
+  active_oauth_grants?: number;
 };
 
 type AgentMeta = {
@@ -142,6 +143,8 @@ type OffboardingPreview = {
   personal_drive_with_documents?: boolean;
   /** The links outside that outlive the membership: those that work, those that don't while their file or doc is in the trash or blocked, and whether links are on for the workspace. */
   links_outside?: { kept: number; waiting: number; on: boolean };
+  /** The general room they are in: they leave it when they become a guest. */
+  leaves_as_guest?: string | null;
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -202,6 +205,10 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }
     return `${list.format(names)} will pause. ${next}`;
   };
   return [message(false), message(true)].filter(Boolean).join(' ');
+}
+
+function becomingGuestText({ leaves_as_guest: room }: OffboardingPreview): string {
+  return room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.';
 }
 
 function counted(count: number, label: string) {
@@ -751,8 +758,9 @@ export default function MembersPage() {
     }
   };
 
-  // Use the same preview as removal for changes that also pause agents.
-  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void, inviteId?: string) => {
+  // Use the same preview as removal for changes that also pause agents. `also`
+  // says what else the change does; without it, nothing to pause asks nothing.
+  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void, { inviteId, also }: { inviteId?: string; also?: (preview: OffboardingPreview) => string } = {}) => {
     const request = ++previewNumber.current;
     setRefusal(null);
     const asked = api.get(`/api/members/${memberId}/offboarding-preview`);
@@ -763,14 +771,15 @@ export default function MembersPage() {
       return setRefusal({ at: inviteId ?? memberId, reason: answer.reason });
     }
     const agents = answer.data.revoke_now.agents ?? [];
-    if (!agents.length) return confirm();
-    setAgentConfirmation({ title, message: stoppingAgentsText(agents, user?.role === 'owner'), confirm });
+    const message = [also?.(answer.data) ?? '', stoppingAgentsText(agents, user?.role === 'owner')].filter(Boolean).join(' ');
+    if (!message) return confirm();
+    setAgentConfirmation({ title, message, confirm });
   };
 
   const handleRoleChange = async (memberId: string, newRole: string, confirmed = false) => {
     if (newRole === 'guest' && !confirmed && detail?.member.role !== 'guest') {
       setRoleDropdown(null);
-      return confirmAgentPause(memberId, `Make ${detail?.member.name} a guest?`, () => void handleRoleChange(memberId, newRole, true));
+      return confirmAgentPause(memberId, `Make ${detail?.member.name} a guest?`, () => void handleRoleChange(memberId, newRole, true), { also: becomingGuestText });
     }
     setRefusal(null);
     setRoleDropdown(null);
@@ -887,7 +896,7 @@ export default function MembersPage() {
   const handleRevokeInvite = async (invite: InviteRow, confirmed = false) => {
     const invited = members.find(member => invite.user_id ? member.id === invite.user_id : member.email === invite.email);
     if (!confirmed && invited?.is_active) {
-      return confirmAgentPause(invited.id, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true), invite.id);
+      return confirmAgentPause(invited.id, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true), { inviteId: invite.id });
     }
     setWorkingInviteId(invite.id);
     setRefusal(null);
@@ -1249,7 +1258,9 @@ export default function MembersPage() {
                   <StatCard icon={Briefcase} label="Open tasks" value={detail.member.stats.assigned_tasks_open} />
                   <StatCard icon={Users} label="Spaces" value={detail.member.stats.spaces} />
                   <StatCard icon={Activity} label="Knowledge pages" value={detail.member.stats.wiki_pages} />
-                  <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + detail.member.stats.active_oauth_grants} />
+                  {detail.member.stats.active_mcp_tokens !== undefined && (
+                    <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + (detail.member.stats.active_oauth_grants ?? 0)} />
+                  )}
                 </div>
 
                 <div className="rounded-xl bg-[var(--surface-container-low)] p-3">

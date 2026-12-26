@@ -2,28 +2,28 @@ import { and, eq, sql } from 'drizzle-orm';
 import { jobQueue, messageObservations } from '@deft/db/schema';
 import { db } from './db.js';
 import { MESSAGE_NOTICES } from './message-notice.js';
-import { toPlainText } from './plain-text.js';
+import { straightApostrophes, toPlainText } from './plain-text.js';
 import { queueWakeReturning } from './queue-wake-sql.js';
 
 export const CHAT_OBSERVATION_VERSION = 1;
 export const OBSERVE_CHAT_MESSAGE_JOB = 'observe-chat-message';
 
 export function hasNoTaskDirective(content: string): boolean {
-  const plain = toPlainText(content).toLowerCase().replace(/\s+/g, ' ').trim();
+  const plain = straightApostrophes(toPlainText(content)).toLowerCase().replace(/\s+/g, ' ').trim();
   return /\b(no task|no tasks|not a task|no actual task|not tasks?|do not create (?:a |any |individual )?(?:tasks?|todos?|tickets?)|don't create (?:a |any |individual )?(?:tasks?|todos?|tickets?)|dont create (?:a |any |individual )?(?:tasks?|todos?|tickets?))\b/.test(plain) ||
     /\b(?:hold off|wait|not yet|later|after this is settled|once this is settled)\b.{0,80}\b(?:tasks?|todos?|tickets?)\b/.test(plain) ||
     /\b(?:tasks?|todos?|tickets?)\b.{0,80}\b(?:not yet|later|after this is settled|once this is settled|hold off)\b/.test(plain);
 }
 
 export function hasNoKnowledgeDirective(content: string): boolean {
-  const plain = toPlainText(content).toLowerCase().replace(/\s+/g, ' ').trim();
+  const plain = straightApostrophes(toPlainText(content)).toLowerCase().replace(/\s+/g, ' ').trim();
   return /\b(don't save|dont save|do not save|no one should save|no memory|no company memory|don't remember|dont remember|do not remember|nothing to capture|nothing to save|do not capture|don't capture|dont capture)\b/.test(plain) ||
     /\b(?:keep|leave)\s+(?:this|that|it)?\s*(?:only\s+)?in\s+chat\b/.test(plain) ||
     /\bignore\s+(?:this|that|the)\s+(?:for\s+)?(?:knowledge|memory|wiki|context)\b/.test(plain);
 }
 
 export function explicitObservationIgnoreReason(content: string): string | null {
-  const plain = toPlainText(content).toLowerCase().replace(/\s+/g, ' ').trim();
+  const plain = straightApostrophes(toPlainText(content)).toLowerCase().replace(/\s+/g, ' ').trim();
   if (!plain) return 'empty_content';
 
   if (

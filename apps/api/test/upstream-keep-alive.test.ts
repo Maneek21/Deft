@@ -10,6 +10,7 @@ import {
   UPSTREAM_HEADERS_TIMEOUT_MS,
   UPSTREAM_KEEP_ALIVE_TIMEOUT_MS,
   applyUpstreamKeepAlive,
+  closeUpstreamServer,
 } from '../src/lib/upstream-keep-alive.js';
 
 // The reverse proxy in front of the API (Caddy) keeps an idle upstream
@@ -84,5 +85,33 @@ test('an idle keep-alive connection is still open, and still answers, after the 
     socket.destroy();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('at a stop the server waits for the answer it is giving, not for the proxy to drop the kept connection', async () => {
+  const app = new Hono();
+  let arrived = () => {};
+  const inside = new Promise<void>((resolve) => { arrived = resolve; });
+  app.get('/slow', async (c) => {
+    arrived();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return c.text('ok');
+  });
+  const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }) as unknown as Server;
+  applyUpstreamKeepAlive(server);
+  if (!server.listening) await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const socket = net.connect(port, '127.0.0.1');
+  try {
+    await once(socket, 'connect');
+    socket.write(request('/slow'));
+    await inside;
+    const closed = closeUpstreamServer(server).then(() => 'closed');
+    assert.match(await readResponse(socket), /^HTTP\/1\.1 200[\s\S]*\r\n\r\nok$/);
+    const late = new Promise((resolve) => setTimeout(resolve, 2_000, 'still open'));
+    assert.equal(await Promise.race([closed, late]), 'closed');
+  } finally {
+    socket.destroy();
+    server.closeAllConnections();
   }
 });

@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   agentActions,
   agentChannelEvents,
@@ -14,7 +14,8 @@ import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql, c
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import { readableSpaceSql } from './space-membership.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
-import { actionContentVisibleSql, REDACTED_ACTION_ERROR, visibleModuleActionSql } from './module-action-visibility.js';
+import { withContentVisible } from './action-content.js';
+import { REDACTED_ACTION_ERROR, visibleModuleActionSql } from './module-action-visibility.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 
 export type AgentActivityItem = {
@@ -250,15 +251,13 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       eq(agentChannelEvents.org_id, params.orgId),
       eq(agentChannelEvents.agent_employee_id, params.employeeId),
     )).orderBy(desc(agentChannelEvents.created_at)).limit(perSource),
-    db.select({
-      ...getTableColumns(agentActions),
-      content_visible: actionContentVisibleSql(params.viewer.role, { userId: params.viewer.id, orgId: params.orgId }),
-    }).from(agentActions).where(and(
+    db.select().from(agentActions).where(and(
       eq(agentActions.org_id, params.orgId),
       eq(agentActions.agent_employee_id, params.employeeId),
       visibleCaptureActionSql({ id: params.viewer.id, org_id: params.orgId }),
       visibleModuleActionSql(params.viewer.role, { userId: params.viewer.id, orgId: params.orgId }),
-    )).orderBy(desc(agentActions.created_at)).limit(perSource),
+    )).orderBy(desc(agentActions.created_at)).limit(perSource)
+      .then((rows) => withContentVisible({ ...params.viewer, org_id: params.orgId }, rows)),
     db.select().from(agentMcpCallAudit).where(and(
       eq(agentMcpCallAudit.org_id, params.orgId),
       eq(agentMcpCallAudit.employee_id, params.employeeId),

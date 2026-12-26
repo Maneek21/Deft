@@ -2,7 +2,7 @@
  * Text typed into a block that somebody else replaces (collab/replaced-blocks.ts),
  * through the live editing server and real providers: with a page offline on
  * either side, after a restart, at the end of the document, with the credit for the text and for the
- * people tagged in it, near the size limit, and when moving the text fails.
+ * people tagged in it, near the size limit, when memory is short, and when moving the text fails.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/collab-replaced-blocks-db.test.ts
  */
@@ -270,6 +270,39 @@ test('moved text counts in the size, and stays out when the document has no room
   assert.deepEqual([a.closes, b.closes.filter((one) => one.code === 4413)], [[], []]);
   assert.equal(blocks(a)[0], `paragraph#a Alpha ${'x'.repeat(200)}`);
   bounded();
+});
+
+test('when memory is short, what is kept of replaced blocks goes first and nobody is refused', { skip }, async (t) => {
+  const long = 'Alpha '.repeat(20_000).trim();
+  const documentId = await newDocument('Memory', p('a', long), p('b', 'Bravo'), p('c', 'Charlie'));
+  const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
+  const held = () => collabStateForTest().reservedBytes;
+  const offline = await away(b);
+  type(b, 'c', 7, '!');
+  changeKind(a, 'a', 'heading');
+  await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
+  await offline.back(true);
+  // The first change has the document measured, which gives back what the frames before it were charged too much.
+  const restore = setCollabLimitsForTest({ memoryBudgetBytes: held() });
+  t.after(restore);
+  type(b, 'b', 5, '!');
+  await settled([a, b], [`heading#a ${long}`, 'paragraph#b Bravo!', 'paragraph#c Charlie!']);
+  // The next one needs more than that gives, and less than the copy of the long block takes.
+  const before = held();
+  setCollabLimitsForTest({ memoryBudgetBytes: before + 1_000 });
+  const more = 'x'.repeat(2_000);
+  (block(b.ydoc, 'b').get(0) as Y.XmlText).insert(6, more);
+  await settled([a, b], [`heading#a ${long}`, `paragraph#b Bravo!${more}`, 'paragraph#c Charlie!']);
+  assert.ok(held() < before - long.length, `${before} before, ${held()} after`);
+  assert.deepEqual([a.closes, b.closes], [[], []]);
+  // What is replaced from then on keeps its text again.
+  restore();
+  const again = await away(b);
+  type(b, 'c', 8, ' typed offline');
+  changeKind(a, 'c', 'heading');
+  await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
+  await again.back(true);
+  await settled([a, b], [`heading#a ${long}`, `paragraph#b Bravo!${more}`, 'heading#c Charlie! typed offline']);
 });
 
 test('somebody who can only read changes nothing by replacing a block', { skip }, async (t) => {

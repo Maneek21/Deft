@@ -1,5 +1,6 @@
 import { withoutUnverifiableReplyText } from './reply-notification-text.js';
 import { withoutHiddenRequesters } from './access-request-notice-people.js';
+import { withoutUnreadablePreps } from './meeting-prep-access.js';
 import { withMentionNames } from './mention-preview-text.js';
 import { and, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import {
@@ -17,8 +18,10 @@ import {
   users,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { againAfterDeadlock } from './deadlock.js';
 import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
+import { isRoomEntry } from './room-notice-ids.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import {
   EVERY_NOTICE, nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving, noticeShapeColumns, noticeShapeOf, type NoticeShape,
@@ -443,18 +446,12 @@ export async function writeAttentionWithSourceTypes<T>(
   nothingLocked: T,
 ): Promise<T> {
   if (!where) throw new Error('writeAttentionWithSourceTypes needs a filter');
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await db.transaction(async (tx) => {
-        const rows = await tx.select({ id: attentionItems.id, source_type: attentionItems.source_type }).from(attentionItems)
-          .where(where).orderBy(attentionItems.id).for('no key update');
-        if (rows.length === 0) return nothingLocked;
-        return write(tx, attentionSourceTypesOf(rows), rows.map((row) => row.id));
-      });
-    } catch (error) {
-      if (attempt >= 3 || !isDeadlock(error)) throw error;
-    }
-  }
+  return againAfterDeadlock(() => db.transaction(async (tx) => {
+    const rows = await tx.select({ id: attentionItems.id, source_type: attentionItems.source_type }).from(attentionItems)
+      .where(where).orderBy(attentionItems.id).for('no key update');
+    if (rows.length === 0) return nothingLocked;
+    return write(tx, attentionSourceTypesOf(rows), rows.map((row) => row.id));
+  }));
 }
 
 /**
@@ -463,14 +460,6 @@ export async function writeAttentionWithSourceTypes<T>(
  */
 export function lockedAttentionIdsSql(lockedIds: readonly string[]): SQL {
   return sql`${attentionItems.id} = ANY(${sql.param([...lockedIds])}::text[])`;
-}
-
-function isDeadlock(error: unknown): boolean {
-  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; depth += 1) {
-    if ((current as { code?: unknown }).code === '40P01') return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
 }
 
 /**
@@ -495,7 +484,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
-  org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; body: string | null; metadata: unknown;
+  org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
 /**
@@ -538,7 +527,7 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
  * reader may be told, or as its kind (lib/mention-preview-text.ts).
  */
 export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
-  return withMentionNames((await withoutHiddenRequesters(await withReaderDraftItemBodies(items))).map(projectAttentionItem));
+  return withMentionNames((await withoutUnreadablePreps(await withoutHiddenRequesters(await withReaderDraftItemBodies(items)))).map(projectAttentionItem));
 }
 
 type LegacyNotification = typeof notifications.$inferSelect;
@@ -1197,9 +1186,9 @@ async function scheduleVisibleNotificationItems(items: Array<typeof attentionIte
  * Of `items`, just made for any number of people, the current rows their
  * owners may see: each row is checked for its own `user_id`, all in one
  * statement, which plans only the checks these rows need
- * (readAttentionWithSourceTypes). A row that changed since is left out.
+ * (readAttentionWithSourceTypes). A row that changed since the version named is left out.
  */
-export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
+export async function filterVisibleAttentionItemsForDelivery(items: Array<{ id: string; org_id: string; user_id: string; version?: number }>) {
   if (items.length === 0) return [];
   const theseRows = lockedAttentionIdsSql(items.map((item) => item.id));
   const rows = await readAttentionWithSourceTypes(theseRows, async (tx, scope) => scope.types.length === 0 ? []
@@ -1207,7 +1196,7 @@ export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof
   const visible = new Map(rows.map((row) => [row.id, row]));
   return items.flatMap((item) => {
     const row = visible.get(item.id);
-    return row && row.org_id === item.org_id && row.user_id === item.user_id && row.version === item.version ? [row] : [];
+    return row && row.org_id === item.org_id && row.user_id === item.user_id && (item.version === undefined || row.version === item.version) ? [row] : [];
   });
 }
 
@@ -1290,18 +1279,18 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
   });
 }
 
-async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; user_id: string; version: number }) {
+async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; user_id: string; version?: number }) {
   const thisVersion = and(
     eq(attentionItems.id, item.id), eq(attentionItems.org_id, item.org_id), eq(attentionItems.user_id, item.user_id),
-    eq(attentionItems.version, item.version),
+    item.version === undefined ? undefined : eq(attentionItems.version, item.version),
   );
   const [row] = await readAttentionWithSourceTypes(thisVersion, async (tx, scope) => scope.types.length === 0 ? []
     : tx.select().from(attentionItems).where(and(thisVersion, visibleAttentionCondition(item.user_id, scope))).limit(1));
   return row;
 }
 
-/** Whether this version is still readable, including immediately before a push. */
-export async function attentionItemStillVisible(item: { id: string; org_id: string; user_id: string; version: number; source_type: string }) {
+/** Whether this version (with none, the item as it is) is still readable, including immediately before a push. */
+export async function attentionItemStillVisible(item: { id: string; org_id: string; user_id: string; version: number | undefined; source_type: string }) {
   const row = await loadVisibleAttentionSnapshot(item);
   return Boolean(row);
 }
@@ -1498,9 +1487,13 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
       eq(attentionEvents.event_type, 'source_event'),
       inArray(attentionEvents.source_event_id, windowRows.map((row) => row.sourceEventId)),
     ))).map((row) => row.source_event_id));
-  for (const { notification, sourceEventId } of windowRows) {
-    if (alreadyProjected.has(sourceEventId)) continue;
-    await syncNotificationToAttention(notification, { deliver: false });
+  // The yearly clean-up takes an entry and marks its notices read in one commit (attention-maintenance.ts), maybe since
+  // the list above was read: only what is unread now is raised.
+  const missing = windowRows.filter((row) => !alreadyProjected.has(row.sourceEventId)).map((row) => row.notification);
+  const unread = missing.length === 0 ? new Set<string>() : new Set((await db.select({ id: notifications.id }).from(notifications)
+    .where(and(inArray(notifications.id, missing.map((row) => row.id)), eq(notifications.is_read, false)))).map((row) => row.id));
+  for (const notification of missing) {
+    if (unread.has(notification.id)) await syncNotificationToAttention(notification, { deliver: false });
   }
 
   // Approval items closed because the user lost access open again once the
@@ -1649,6 +1642,8 @@ export async function transitionAttentionItem(params: {
       resolution: terminal ? params.resolution ?? null : null,
       // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
       body: terminal ? draftItemBodySql() : undefined,
+      // What a room entry goes back to once the room is read (room-notices.ts): this choice takes its place.
+      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'` : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })
@@ -1662,9 +1657,17 @@ export async function transitionAttentionItem(params: {
         : sql`${attentionItems.source_event_id} IS DISTINCT FROM ${params.exceptSourceEventId}`,
     ))
     .returning();
+  // A closed room entry's notice counts as read, in the same commit: the next message makes it unread again (room-notices.ts).
+  const settle = async (executor: Pick<typeof db, 'update'>, viewerSourceTypes: AttentionSourceScope, lockedIds?: string[]) => {
+    const changed = await change(executor, viewerSourceTypes, lockedIds);
+    const noticeId = changed[0] && isRoomEntry(changed[0]) ? changed[0].metadata.legacy_notification_id : null;
+    if (terminal && typeof noticeId === 'string') await executor.update(notifications).set({ is_read: true })
+      .where(and(eq(notifications.id, noticeId), eq(notifications.org_id, params.orgId), eq(notifications.user_id, params.userId)));
+    return changed;
+  };
   const [item] = params.viewerId
-    ? await writeAttentionWithSourceTypes(itemWhere, (tx, sourceTypes, lockedIds) => change(tx, sourceTypes, lockedIds), [])
-    : await change(db, 'all');
+    ? await writeAttentionWithSourceTypes(itemWhere, (tx, sourceTypes, lockedIds) => settle(tx, sourceTypes, lockedIds), [])
+    : terminal ? await db.transaction((tx) => settle(tx, 'all')) : await change(db, 'all');
   if (!item) return null;
   await db.insert(attentionEvents).values({
     org_id: params.orgId,

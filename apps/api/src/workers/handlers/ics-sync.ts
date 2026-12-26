@@ -17,7 +17,7 @@ import { eq, and, inArray, notExists, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../lib/db.js';
 import { icsSubscriptions, events, meetingBriefs } from '@deft/db/schema';
 import { documentEventLinks } from '@deft/db/documents';
-import { humanizeIcsError, occurrenceKey, readICSFeed, type ParsedEvent } from '../../lib/ics.js';
+import { assertCalendarText, humanizeIcsError, occurrenceKey, readICSFeed, type ParsedEvent, type ParsedFeed } from '../../lib/ics.js';
 import { rescheduleEventReminders } from '../../lib/event-reminders.js';
 import { fetchCalendarFeedText } from '../../lib/public-http-fetch.js';
 import { WorkspaceLimitError } from '../../lib/workspace-limits.js';
@@ -76,16 +76,22 @@ export async function handleIcsSync(_job: JobData): Promise<void> {
   }
 }
 
+async function readFeed(url: string): Promise<ParsedFeed> {
+  const text = await fetchCalendarFeedText(url);
+  assertCalendarText(text);
+  return readICSFeed(text);
+}
+
+/** Stores what the calendar has now; `read` is what it has when it was just read. */
 export async function syncOne(sub: {
   id: string;
   org_id: string;
   user_id: string;
   ics_url: string;
   label: string | null;
-}): Promise<{ count: number }> {
-  const text = await fetchCalendarFeedText(sub.ics_url);
+}, read?: ParsedFeed): Promise<{ count: number }> {
+  const feed = read ?? await readFeed(sub.ics_url);
   const now = new Date();
-  const feed = readICSFeed(text, now);
 
   const wanted = new Map<string, StoredEvent>();
   for (const ev of feed.events) wanted.set(externalId(sub.id, ev.uid, ev.occurrence), storedEvent(sub, ev));

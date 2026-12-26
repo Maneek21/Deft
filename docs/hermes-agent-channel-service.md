@@ -1,5 +1,9 @@
 # Legacy Hermes Agent Channel bridge service
 
+> This page is for releases that include a certified Hermes bundle. Current preview
+> releases do not, and Deft makes no Hermes compatibility claim for them. See
+> [Product status](product-status.md).
+
 This Windows service wrapper is the rollback adapter for a Hermes agent employee.
 Fresh profiles use the native `deft-platform` plugin and direct HTTP MCP from
 the immutable integration bundle linked on the employee's Developer page.
@@ -21,8 +25,9 @@ the template in the matched bundle's `legacy/bridge/README.md`, then run:
 
 The installer creates:
 
-- an at-logon trigger;
-- a five-minute watchdog trigger that starts a stopped service;
+- an at-startup trigger;
+- no watchdog: after `-Action Stop` it stays stopped until the computer starts again or
+  you run `-Action Start` or `-Action Repair`;
 - up to 999 Task Scheduler restart attempts;
 - one supervised bridge process (`MultipleInstances=IgnoreNew`);
 - a rotating 10 MB log with one retained previous file.

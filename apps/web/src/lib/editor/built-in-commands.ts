@@ -96,7 +96,8 @@ const commands: SlashCommand[] = [
     label: 'Task list',
     description: 'Checkboxes',
     keywords: ['todo', 'checkbox'],
-    surfaces: COMMON_SURFACES,
+    // Only a document's editor has tick boxes.
+    surfaces: ['document'],
     icon: CheckSquare,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).toggleTaskList().run();

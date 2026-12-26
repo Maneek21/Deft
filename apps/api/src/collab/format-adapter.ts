@@ -42,7 +42,7 @@ export type SheetDerivedContent = {
  * violates schema or dimension/cell caps. */
 export function deriveSpreadsheetContent(
   doc: Y.Doc,
-  limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs'> = { maxDurationMs: SHEET_LIMITS.maxServerEvalMs },
+  limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'> = { maxDurationMs: SHEET_LIMITS.maxServerEvalMs },
 ): SheetDerivedContent {
   validateSheetYDoc(doc);
   const snapshot = yDocToSnapshot(doc);

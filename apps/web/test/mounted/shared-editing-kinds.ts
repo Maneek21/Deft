@@ -33,12 +33,19 @@ function withError<T>(at: number, work: () => T): T {
 export type Failing = { at(): number; repaired(before: string, after: string, failed: boolean): void };
 
 /** The API's repair around each update, as apps/api/src/collab/server.ts runs it. */
-export function repairing(server: Y.Doc, failing: Failing | null = null): Repairing & { restart(): void } {
+export function repairing(server: Y.Doc, failing: Failing | null = null): Repairing & { restart(): void; stop(): void } {
   let blocks = new ReplacedBlocks(server, server.getXmlFragment('default'));
+  let isOff = false;
   return {
+    /** From here on nothing is repaired. */
+    stop() { isOff = true; },
     /** The server forgets everything but the document. */
     restart() { blocks = new ReplacedBlocks(server, server.getXmlFragment('default')); },
     receive(update, user, apply, whole) {
+      if (isOff) {
+        apply();
+        return;
+      }
       const frame = blocks.before(Y.decodeUpdate(update), { user, whole });
       apply();
       if (failing) {
@@ -53,10 +60,12 @@ export function repairing(server: Y.Doc, failing: Failing | null = null): Repair
   };
 }
 
-export type Group = 'two' | 'three' | 'undo' | 'everyone' | 'formatted' | 'restart';
-export const GROUPS: readonly Group[] = ['two', 'three', 'undo', 'everyone', 'formatted', 'restart'];
+/** `inline`: with mentions and line breaks anywhere in a text, where the editor writes what stands behind them anew. */
+export type Group = 'two' | 'three' | 'undo' | 'everyone' | 'formatted' | 'restart' | 'inline';
+export const GROUPS: readonly Group[] = ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline'];
 
-type Problem = 'dropped' | 'lost' | 'doubled' | 'returned' | 'order' | 'place' | 'format' | 'twice' | 'apart' | 'broken';
+/** `tag`: a mention is missing. In the middle of a text the repair leaves it out, as the document does without it. */
+type Problem = 'dropped' | 'lost' | 'tag' | 'doubled' | 'returned' | 'order' | 'place' | 'format' | 'twice' | 'apart' | 'broken';
 type Problems = Partial<Record<Problem, number>>;
 export type Outcome = {
   seed: number; problems: Problems; log?: string;
@@ -126,24 +135,36 @@ function textBlocks(doc: Node): Array<{ id: string; kind: string; letters: Array
   return blocks;
 }
 
+/** From which round on nothing is repaired, and from which on nobody changes a kind or moves a block. */
+export type Until = { off?: number; still?: number };
+
 /** One trial. The same seed always does the same. */
-export function trial(seed: number, group: Group, repaired: boolean, verbose = false, failing: { count: number } | null = null): Outcome {
+export function trial(seed: number, group: Group, repaired: boolean, verbose = false, failing: { count: number } | null = null, { off = Infinity, still = Infinity }: Until = {}): Outcome {
   const below = random(seed);
   const chance = (percent: number) => below(100) < percent;
   let next = 0x4e00;
   let word = 0;
   const letters = new Map<string, Letter>();
+  const letterOf = (one: Partial<Letter>): Letter => ({ by: '', block: '', word, marks: '', fate: 'stays', beside: [], deletedBy: new Set(), splitBy: new Set(), joinedBy: new Set(), ...one });
   const fresh = (count: number) => Array.from({ length: count }, () => String.fromCharCode(next++)).join('');
   // Half the trials also use spaces and full stops, which blocks have in common as real text does.
   const common = chance(50);
   const start = () => {
     const text = fresh(3 + below(6));
     word += 1;
-    for (const letter of text) letters.set(letter, { by: '', block: '', word, marks: '', fate: 'stays', beside: [], deletedBy: new Set(), splitBy: new Set(), joinedBy: new Set() });
+    for (const letter of text) letters.set(letter, letterOf({}));
     return common ? `${text.slice(0, 2)} ${text.slice(2)}.` : text;
   };
+  const tagged = (): Array<string | JSONContent> => {
+    const text = start();
+    if (group !== 'inline' || chance(50)) return [text];
+    if (chance(40)) return [text.slice(0, 2), { type: 'hardBreak' }, text.slice(2)];
+    const id = `u-${next++}`;
+    letters.set(id, letterOf({ word: word += 1 }));
+    return [text.slice(0, 2), { type: 'nativeMention', attrs: { kind: 'person', id } }, text.slice(2)];
+  };
   const content: JSONContent[] = [
-    paragraph('a', start()),
+    paragraph('a', ...tagged()),
     chance(50) ? { type: 'heading', attrs: { id: 'b', level: 1 }, content: [{ type: 'text', text: start() }] } : paragraph('b', start()),
     chance(60)
       ? { type: chance(50) ? 'bulletList' : 'orderedList', attrs: { id: 'list' }, content: ['c', 'd', 'e'].map((id) => item('listItem', id, start())) }
@@ -205,7 +226,7 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
         const kind = KINDS[group === 'formatted' && what === 6 ? 0 : what]!;
         if (kind === 'codeBlock') code = true;
         log.push(`${person.mark} ${kind} ${target.id}`);
-        changeKind(person, target.id, kind);
+        if (rounds.length < still) changeKind(person, target.id, kind);
       } else if (what === 9) {
         log.push(`${person.mark} joins ${target.id}`);
         moves = true;
@@ -217,12 +238,21 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
       } else {
         const to = below(person.editor.state.doc.childCount);
         log.push(`${person.mark} moves ${target.id} to ${to}`);
-        person.moveBlock(target.id, to);
+        if (rounds.length < still) person.moveBlock(target.id, to);
       }
     } else if (dice < 72) {
       const at = below(target.letters.length + 1);
       const count = Math.min(at, 1 + below(3));
-      if (count > 0) {
+      let sign = -1;
+      if (group === 'inline' && chance(50)) {
+        person.at(target.id, 0);
+        person.editor.state.selection.$from.parent.forEach((child, offset) => { if (sign < 0 && !child.isText) sign = offset; });
+      }
+      if (sign >= 0) {
+        log.push(`${person.mark} deletes the sign at ${sign} in ${target.id}`);
+        deletes = true;
+        person.at(target.id, sign, sign + 1).backspace();
+      } else if (count > 0) {
         log.push(`${person.mark} deletes ${count} before ${at} in ${target.id}`);
         deletes = true;
         person.at(target.id, at - count, at).backspace();
@@ -249,13 +279,30 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
       if (marks !== 'link' || target.kind === 'codeBlock') person.type(text);
       log.push(`${person.mark} types ${text} at ${at} in ${target.id} ${marks}`);
       const now = new Map(textBlocks(person.editor.state.doc).flatMap((block) => block.letters));
-      for (const letter of typed) letters.set(letter, { by: person.mark, block: target.id, word, marks: now.get(letter)!, fate: 'stays', beside, deletedBy: new Set(), splitBy: new Set(), joinedBy: new Set() });
-      // At the end of the block: anywhere else it splits the text for the editor, as Enter does.
+      const own = { by: person.mark, block: target.id, beside };
+      for (const letter of typed) letters.set(letter, letterOf({ ...own, marks: now.get(letter)! }));
+      const sign = group === 'inline' && target.kind !== 'codeBlock' ? below(10) : 9;
+      if (sign < 4) {
+        // "@" and the start of a name, then the person chosen from the list (lib/editor/native-mention-extension.tsx).
+        const [name, id] = [fresh(2), `u-${next++}`];
+        log.push(`${person.mark} types @${name} and chooses ${id}`);
+        person.type(`@${name}`);
+        const to = person.ends().head;
+        person.editor.commands.insertContentAt({ from: to - 3, to }, [{ type: 'nativeMention', attrs: { kind: 'person', id } }, { type: 'text', text: ' ' }]);
+        for (const letter of name) letters.set(letter, letterOf({ ...own, fate: 'gone', deletedBy: new Set([person.mark]) }));
+        letters.set(id, letterOf(own));
+      } else if (sign < 7) {
+        const more = fresh(1 + below(4));
+        log.push(`${person.mark} types a line break and ${more}`);
+        person.lineBreak().type(more);
+        for (const letter of more) letters.set(letter, letterOf(own));
+      }
+      // At the end of the block: the group `inline` has them anywhere.
       if (group === 'formatted' && target.kind !== 'codeBlock' && at === target.letters.length) {
         const id = `u-${next++}`;
         log.push(`${person.mark} mentions ${id}`);
         person.mention(id);
-        letters.set(id, { by: person.mark, block: target.id, word, marks: '', fate: 'stays', beside, deletedBy: new Set(), splitBy: new Set(), joinedBy: new Set() });
+        letters.set(id, letterOf(own));
       }
     }
     const after = shown(person);
@@ -291,7 +338,7 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
       // Two people who each move a letter to another block by Enter, or by Enter and a join, or take back a deletion, double it without any repair.
       const copied = one.splitBy.size > 0 && one.splitBy.size + one.joinedBy.size > (group === 'undo' ? 0 : 1);
       if (places.length > 1 && !copied && one.fate !== 'either') report('doubled', letter);
-      if (places.length === 0 && one.fate === 'stays' && !(mention && code) && !deleted.has(one.block)) report('lost', letter);
+      if (places.length === 0 && one.fate === 'stays' && !(mention && code) && !deleted.has(one.block)) report(mention ? 'tag' : 'lost', letter);
       if (places.length > 0 && one.fate === 'gone' && one.splitBy.size === 0) report('returned', letter);
       const place = places[0];
       if (places.length !== 1 || !place) continue;
@@ -309,6 +356,7 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
   try {
     for (let round = 1 + below(3); round > 0; round -= 1) {
       const from = log.length;
+      if (rounds.length >= off) (api as ReturnType<typeof repairing> | null)?.stop();
       const away = doc.people.filter(() => chance(75));
       for (const person of away) person.away();
       const turns = doc.people.flatMap((person, i) => Array.from({ length: 1 + below(4) }, () => ({ person, changer: i === 0 || group === 'everyone' || (group === 'undo' && i === 1 && chance(30)) })));
@@ -343,19 +391,32 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
 
 const total = (problems: Problems) => Object.values(problems).reduce((sum, count) => sum + count, 0);
 
-export type Compared = { seed: number; without: Problems; repaired: Problems; worse: boolean };
+/** `round`: the first one in which more went wrong with the repair, with what went wrong then and what without it. */
+type Worse = { round: number; now: Problems; before: Problems };
+export type Compared = { seed: number; without: Problems; repaired: Problems; worse: Worse | null };
 
 /**
- * `count` trials from `from`, each without and with the repair. After a round that the repair changed people see other
- * documents and do other things; `worse` is what went wrong with it and not without it as long as they did the same.
+ * `count` trials from `from`, each without and with the repair. `worse` looks at each round by itself: from the same
+ * document people do the same, once with and once without the repair in that round, and no more may be lost or go wrong
+ * with it. Two people who write the same words anew, around mentions and line breaks, leave them twice, in another place, or
+ * with what somebody else deleted, also when nobody changes a kind in that round; that doesn't count.
  */
 export function compare(from: number, count: number, group: Group): Compared[] {
   return Array.from({ length: count }, (_, i) => {
     const seed = from + i;
     const [without, repaired] = [trial(seed, group, false), trial(seed, group, true)];
-    let worse = Boolean(repaired.problems.broken);
-    for (let round = 0; round < repaired.rounds.length && repaired.rounds[round]!.actions === without.rounds[round]?.actions; round += 1) {
-      worse ||= total(repaired.rounds[round]!.problems) > total(without.rounds[round]!.problems);
+    let worse: Worse | null = repaired.problems.broken ? { round: -1, now: repaired.problems, before: without.problems } : null;
+    for (let round = 0; round < repaired.rounds.length && !worse; round += 1) {
+      const upTo = (until: Until) => trial(seed, group, true, false, null, until).rounds[round];
+      const { actions, problems: now } = repaired.rounds[round]!;
+      if (total(now) === 0) continue;
+      const other = upTo({ off: round });
+      if (!other || other.actions !== actions) continue;
+      const before = other.problems;
+      if (total(now) <= total(before) && (now.lost ?? 0) <= (before.lost ?? 0)) continue;
+      const anyway = group === 'inline' ? upTo({ off: round, still: round })?.problems ?? {} : {};
+      const excused = (['doubled', 'returned', 'order', 'place'] as const).reduce((sum, one) => sum + Math.min(now[one] ?? 0, anyway[one] ?? 0), 0);
+      if ((now.lost ?? 0) > (before.lost ?? 0) || total(now) - excused > total(before)) worse = { round, now, before };
     }
     return { seed, without: without.problems, repaired: repaired.problems, worse };
   });

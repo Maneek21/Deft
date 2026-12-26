@@ -217,7 +217,9 @@ function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, write
 }
 
 /** Check the block in its document context, including allowed children and marks. */
-export function checkedBlockDocument(block: JSONContent) {
+export function checkedBlockDocument(
+  block: JSONContent,
+): ReturnType<ReturnType<typeof getDocumentSchema>['nodeFromJSON']> {
   const root = getDocumentSchema().nodeFromJSON({ type: 'doc', content: [withoutFileImageSources(block)] });
   root.check();
   return root;

@@ -57,7 +57,10 @@ function fake(name: string, namedExports: Record<string, unknown>) {
   mock.module(new URL(`../src/${name}.ts`, import.meta.url).href, { namedExports });
 }
 fake('lib/db', { db });
-fake('socket', { emitToUser: (...event: typeof events[number]) => events.push(event) });
+// The live notice is sent by its id: the rule for who still gets it is read then (leader-notices-db.test.ts).
+fake('lib/notification-delivery', { emitVisibleNotifications: async (targets: Notice[]) => {
+  for (const { id, org_id, user_id } of targets) events.push([org_id, user_id, 'notification:new', saved.find((notice) => notice.id === id)!]);
+} });
 // The Inbox entry is made before the live notice, so the badge read it sets off counts it.
 fake('lib/attention', {
   syncNotificationToAttention: async (notice: Notice, options: unknown) => { inbox.push([notice.id, events.length, options]); },
@@ -101,10 +104,9 @@ for (const [name, run] of [
     assert.equal(events.length, 1);
     assert.deepEqual(inbox, [[saved[0]!.id, 0, { deliver: false }]]);
     const [orgId, userId, event, payload] = events[0]!;
-    const { id, user_id, type, title, body } = saved[0]!;
+    const { id, user_id } = saved[0]!;
     assert.deepEqual([orgId, userId, event], [org.id, manager.userId, 'notification:new']);
     assert.deepEqual([payload.id, payload.user_id], [id, user_id]);
-    if (name !== 'weekly digest') assert.deepEqual(payload, { id, user_id, type, title, body });
     assert.equal(notificationToastFor(payload, context)?.id, id);
     assert.equal(notificationToastFor(payload, { ...context, userId: member.userId }), null);
     assert.equal(notificationToastFor(payload, { ...context, doNotDisturb: true }), null);

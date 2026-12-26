@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { plural } from '@/lib/calendar';
-import { timePartsInUserTimezone } from '@/lib/time';
+import { eventDayKey, plural, type CalEvent } from '@/lib/calendar';
+import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 
 export const ROW_HEIGHT = 60;
 /** Room above the first hour shown for its label, which sits above the hour line. */
@@ -61,13 +61,25 @@ export function boxPlacement(place: { column: number; columns: number }) {
   };
 }
 
-/** Where a timed event starts in its day and how long it lasts, in the account's zone; never under 30 minutes. */
-export function eventSpan(metadata: { start: string; end?: string }): { startMin: number; durationMin: number } {
+const minuteOf = (instant: Date) => { const { hour, minute } = timePartsInUserTimezone(instant); return hour * 60 + minute; };
+
+/**
+ * Where a timed event starts on `day` and how long it lasts there, in the account's zone; never under 30 minutes. One
+ * that goes over midnight takes the part of each day it is on.
+ */
+export function eventSpan(metadata: { start: string; end?: string }, day: string): { startMin: number; durationMin: number } {
   const start = new Date(metadata.start);
   const end = metadata.end ? new Date(metadata.end) : new Date(start.getTime() + 3600000);
-  const parts = timePartsInUserTimezone(metadata.start);
-  return { startMin: parts.hour * 60 + parts.minute, durationMin: Math.max(30, (end.getTime() - start.getTime()) / 60000) };
+  const first = dateKeyInUserTimezone(start);
+  const last = end > start ? dateKeyInUserTimezone(new Date(end.getTime() - 1)) : first;
+  if (first === last) return { startMin: minuteOf(start), durationMin: Math.max(30, (end.getTime() - start.getTime()) / 60000) };
+  const startMin = first === day ? minuteOf(start) : 0;
+  const endMin = dateKeyInUserTimezone(end) === day ? minuteOf(end) : 24 * 60;
+  return { startMin, durationMin: Math.max(30, endMin - startMin) };
 }
+
+/** The time an event in the hours of `day` has there from: midnight for one that began on an earlier day. */
+export const startOnDay = (event: CalEvent, day: string) => eventDayKey(event) === day ? formatEventTime(event.metadata.start) : '12:00 AM';
 
 /*
  * One rule for a narrow event box, in Week and in Day, decided by the box's own width (a container query): the title,

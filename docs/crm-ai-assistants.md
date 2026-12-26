@@ -7,7 +7,7 @@ shared workers use **Settings → Agent employees**. Choose the smallest scopes
 needed, and keep the token in the client environment rather than
 in a prompt or checked-in file.
 
-The Module's **Agent access** setting controls Defty and agent employees.
+The **Defty and agents** setting on the app's card controls Defty and agent employees.
 The existing personal Codex connection acts as its authorizing user with the
 connection's explicit scopes; that setting does not revoke its access.
 Revoke or restrict a personal connection in **Personal AI connections**. CRM

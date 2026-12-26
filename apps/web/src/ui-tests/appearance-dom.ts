@@ -21,12 +21,14 @@ export type Page = {
   fillStorage(): void;
   /** Makes this page's `window`, `document` and storage the current ones again (for tests with two tabs). */
   activate(): void;
-  /** Gives this page the `storage` events for what other tabs have written since it last looked. */
-  deliver(): void;
+  /** Gives this page the `storage` events for what other tabs have written since it last looked, or the first `limit` of them. */
+  deliver(limit?: number): void;
+  /** Those events never reach this page. */
+  miss(): void;
   close(): void;
 };
 
-type Written = { key: string; oldValue: string | null; newValue: string | null };
+type Written = { key: string | null; oldValue: string | null; newValue: string | null };
 
 /** The browser's storage as two tabs share it: a write by one is an event, later, for the other. */
 export function sharedStorage() {
@@ -62,6 +64,11 @@ export function openPage({ dark = false, path = '/chat', shared }: {
     getItem: (key: string) => (blocked ? refuse() : real.getItem(key)),
     setItem: (key: string, value: string) => (blocked || full ? refuse() : write(key, () => real.setItem(key, value))),
     removeItem: (key: string) => (blocked ? refuse() : write(key, () => real.removeItem(key))),
+    clear() {
+      if (blocked) refuse();
+      real.clear();
+      for (const tab of shared?.tabs ?? []) if (tab !== unseen) tab.push({ key: null, oldValue: null, newValue: null });
+    },
   };
 
   const globals: Record<string, unknown> = {
@@ -99,9 +106,10 @@ export function openPage({ dark = false, path = '/chat', shared }: {
       storageEvent({ key, oldValue, newValue: value });
     },
     activate,
-    deliver() {
-      for (const written of unseen.splice(0)) storageEvent(written);
+    deliver(limit = Infinity) {
+      for (const written of unseen.splice(0, limit)) storageEvent(written);
     },
+    miss() { unseen.length = 0; },
     deviceDark(value) {
       prefersDark = value;
       for (const listener of [...deviceListeners]) listener();

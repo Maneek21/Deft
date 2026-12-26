@@ -128,8 +128,9 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   // from chat goes straight in only under the chat exception
   // (lib/agent-document-write-tools.ts: Standard or Autonomous workspace
   // trust, an asker who can edit, a direct setting or request, a drive that
-  // takes edits, and a call that isn't destructive); otherwise it is a
-  // suggestion only its asker reviews. Background work never edits.
+  // takes edits, no guest can open it, and a call that isn't destructive);
+  // otherwise it is a suggestion only its asker reviews. Background work never
+  // edits.
   create_document: 'quick',
   edit_document: 'quick',
   write_sheet_cells: 'quick',

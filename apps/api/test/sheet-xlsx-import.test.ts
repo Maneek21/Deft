@@ -63,6 +63,20 @@ test('dates: the 1904 calendar, times, durations, ISO dates and days before Marc
   assert.deepEqual(grid(last)[0], ['9999-12-31', 2957004]);
 });
 
+test('no row is fixed unless the file fixes rows itself', async () => {
+  const file = oneTab(xlsxRow(1, num('A1', 1)) + xlsxRow(2, num('A2', 2)));
+  assert.equal((await load(file)).meta.frozenRows, 0);
+  assert.equal((await load(file, false)).meta.frozenRows, 0);
+  const fixed = (pane: string) => oneTab(xlsxRow(1, num('A1', 1)) + xlsxRow(2, num('A2', 2)) + xlsxRow(3, num('A3', 3)), {}, '', `<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>`);
+  const rows = async (pane: string) => [(await load(fixed(pane), false)).meta.frozenRows, (await load(fixed(pane))).meta.frozenRows];
+  assert.deepEqual(await rows('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'), [1, 0], 'the column names are always in view');
+  assert.deepEqual(await rows('<pane xSplit="1" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="frozen"/>'), [2, 1]);
+  assert.deepEqual(await rows('<pane ySplit="500" state="frozen"/>'), [3, 2], 'no more than there are');
+  assert.deepEqual(await rows('<pane xSplit="1" state="frozen"/>'), [0, 0]);
+  assert.deepEqual(await rows('<pane ySplit="2400" state="split"/>'), [0, 0], 'divided, not fixed');
+  assert.deepEqual(await rows('<pane ySplit="-3" state="frozen"/>'), [0, 0]);
+});
+
 test('money and units written with letters are amounts, not dates', async () => {
   const s = await load(oneTab(xlsxRow(1, num('A1', 1500, 1), num('B1', 1500, 2), num('C1', 1500, 3)), { styles: ['USD #,##0.00', 'SEK 0', '#,##0 days'] }), false);
   assert.deepEqual(grid(s)[0], [1500, 1500, 1500]);

@@ -8,6 +8,8 @@ import { collabStatusFromClose, collabUrl, createDocumentProvider, type CollabSt
 // each test can read the token the client sent and close the socket with the
 // server's code.
 
+const jwt = (who: string, jti: string) => `h.${btoa(JSON.stringify({ id: who, org_id: 'org', sid: `${who}-1`, jti }))}.s`;
+
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Reads a lib0 varUint. */
@@ -127,7 +129,7 @@ function fakeServer() {
 function session(
   server: ReturnType<typeof fakeServer>,
   token: { current: string },
-  options: { readOnlyRetryMs?: number; refresh?: () => Promise<string | null> } = {},
+  options: { readOnlyRetryMs?: number; tokenSyncMs?: number; refresh?: () => Promise<string | null> } = {},
 ) {
   const statuses: CollabStatus[] = [];
   const created = createDocumentProvider({
@@ -140,9 +142,10 @@ function session(
       refreshAccessToken: options.refresh ?? (async () => token.current),
       reconnectDelayMs: 5,
       readOnlyRetryMs: options.readOnlyRetryMs ?? 60_000,
+      tokenSyncMs: options.tokenSyncMs,
     },
   });
-  return { statuses, destroy: () => created.destroy() };
+  return { statuses, provider: created.provider, destroy: () => created.destroy() };
 }
 
 test('collabStatusFromClose maps 4403→no_access, 4409→connecting, 4413→too_large, 4429→busy, 4430→crowded, 4503→live_off', () => {
@@ -169,19 +172,19 @@ test('collabStatusFromClose maps 4401 to connecting after a refresh and 4503 pau
   // 4401: the client refreshes its token and reconnects without a word.
   {
     const server = fakeServer();
-    const token = { current: 'stale-token' };
+    const token = { current: jwt('ana', 'stale') };
     let refreshes = 0;
-    const s = session(server, token, { refresh: async () => { refreshes += 1; token.current = 'fresh-token'; return token.current; } });
+    const s = session(server, token, { refresh: async () => { refreshes += 1; token.current = jwt('ana', 'fresh'); return token.current; } });
     try {
       const first = await server.socket(0);
       assert.equal(first.url, 'ws://collab.test/collab');
       first.open();
-      assert.deepEqual(await first.token(), { name: 'doc:doc-1', token: 'stale-token' });
+      assert.deepEqual(await first.token(), { name: 'doc:doc-1', token: jwt('ana', 'stale') });
       first.serverClose(4401, 'unauthenticated');
       assert.deepEqual(s.statuses, ['connecting']);
       const second = await server.socket(1);
       second.open();
-      assert.deepEqual(await second.token(), { name: 'doc:doc-1', token: 'fresh-token' });
+      assert.deepEqual(await second.token(), { name: 'doc:doc-1', token: jwt('ana', 'fresh') });
       assert.equal(refreshes, 1, 'one refresh for one 4401');
       assert.deepEqual(s.statuses, ['connecting'], 'no offline or error state on the way');
     } finally {
@@ -204,6 +207,56 @@ test('collabStatusFromClose maps 4401 to connecting after a refresh and 4503 pau
     } finally {
       s.destroy();
     }
+  }
+});
+
+/** Every token the client has sent on any of its connections. */
+const tokensSent = (server: ReturnType<typeof fakeServer>) => server.sockets.flatMap((socket) => socket.sent.map((frame) => authFrame(frame)?.token).filter((token) => token !== undefined));
+
+for (const [when, refresh] of [
+  ['the renewal brings someone else’s token', async () => jwt('ben', 'fresh')],
+  ['there is no renewal, and someone else is signed in', async () => null],
+] as const) {
+  test(`a document stops when, after a refused token, ${when}`, async () => {
+    const server = fakeServer();
+    const token = { current: jwt('ana', 'stale') };
+    const s = session(server, token, { readOnlyRetryMs: 20, refresh });
+    try {
+      const first = await server.socket(0);
+      first.open();
+      await first.token();
+      token.current = jwt('ben', 'theirs');
+      first.serverClose(4401, 'unauthenticated');
+      (await server.socket(1)).open();
+      await delay(100);
+      assert.deepEqual(tokensSent(server).filter(Boolean), [jwt('ana', 'stale')]);
+      assert.equal(server.sockets.length, 2, 'it does not try again');
+      assert.equal(s.statuses.at(-1), 'offline');
+    } finally {
+      s.destroy();
+    }
+  });
+}
+
+test('an open document does not send the token of someone who signed in since, and closes', async () => {
+  const server = fakeServer();
+  const token = { current: jwt('ana', 'first') };
+  const s = session(server, token, { tokenSyncMs: 20 });
+  try {
+    const socket = await server.socket(0);
+    socket.open();
+    await socket.token();
+    s.provider.isAuthenticated = true;
+    await delay(50);
+    assert.ok(tokensSent(server).length > 1, 'its own token is sent again and again');
+    token.current = jwt('ben', 'theirs');
+    await delay(80);
+    assert.deepEqual([...new Set(tokensSent(server))], [jwt('ana', 'first')]);
+    assert.equal(socket.readyState, 3);
+    assert.equal(server.sockets.length, 1);
+    assert.equal(s.statuses.at(-1), 'offline');
+  } finally {
+    s.destroy();
   }
 });
 

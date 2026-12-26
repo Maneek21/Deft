@@ -402,7 +402,7 @@ mock.module('../src/lib/agent-channel.js', {
     AGENT_CHANNEL_MAX_LEASE_MS: 600_000,
     DEFT_BUILD_COMMIT: 'test',
     DEFT_RELEASE_VERSION: '0.3.0-preview.171',
-    DEFT_SCHEMA_HEAD: '0.3.0-preview.170.1',
+    DEFT_SCHEMA_HEAD: '0.3.0-preview.171.4',
     getActiveAgentChannelRuntimeCorrelation: async () => null,
     channelEventTextAudienceSql: () => ({}),
     issueAgentChannelToken: async () => ({}),

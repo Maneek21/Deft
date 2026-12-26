@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const route = read('../../api/src/routes/spaces.ts');
 const chat = read('../src/components/space-chat.tsx');
+const composing = read('../src/lib/composing-key.ts').match(/export (function isComposingKey\()event: .+(\): )boolean( \{[\s\S]*?\n\})/);
 const header = read('../src/components/space-chat-header.tsx');
 const projection = route.match(/const enriched = (orgSpaces\.map[\s\S]*?);/)[1];
 const flags = ['isDm', 'canRename']
@@ -31,14 +32,16 @@ function channel(type, creator, save) {
     setRenameValue(value) { context.renameValue = value; },
     sayFailed(message) { state.notices.push(message); },
     refreshSpaces() { state.name = state.saved; },
+    isComposingKey: runInNewContext('(' + composing[1] + 'event)' + composing[3] + ')'),
   };
   const onStartRename = runInNewContext(flags + '\n(' + start + ')', context);
   state.title = runInNewContext(title, { name: state.name, onStartRename });
   state.start = onStartRename;
-  state.submit = name => {
-    context.renameValue = name;
-    return runInNewContext('(' + enter + ')', context)({ key: 'Enter', preventDefault() {} });
-  };
+  state.press = (key, nativeEvent = { isComposing: false, keyCode: key === 'Enter' ? 13 : 27 }) =>
+    runInNewContext('(' + enter + ')', context)({ key, nativeEvent, preventDefault() {} });
+  state.type = name => { context.renameValue = name; };
+  state.typed = () => context.renameValue;
+  state.submit = name => { state.type(name); return state.press('Enter'); };
   return state;
 }
 
@@ -64,6 +67,19 @@ test('a creator can rename a channel and the chat refreshes its name', async () 
   assert.equal(chat.name, 'Orchard');
   assert.equal(chat.editing, false);
   assert.deepEqual(chat.notices, []);
+});
+
+test('the Enter and the Escape of an input method keep the editor open with what was typed', async () => {
+  const chat = channel('public', 'ivy', async () => { throw new Error('nothing is saved yet'); });
+  chat.start();
+  chat.type('果樹園');
+  for (const nativeEvent of [{ isComposing: true, keyCode: 229 }, { isComposing: false, keyCode: 229 }]) {
+    await chat.press('Enter', nativeEvent);
+    await chat.press('Escape', nativeEvent);
+    assert.deepEqual([chat.editing, chat.typed(), chat.notices.length], [true, '果樹園', 0]);
+  }
+  await chat.press('Escape');
+  assert.deepEqual([chat.editing, chat.typed()], [false, 'Garden']);
 });
 
 for (const [reason, save] of [

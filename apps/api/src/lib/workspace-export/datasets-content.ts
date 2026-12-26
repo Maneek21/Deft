@@ -1,10 +1,11 @@
 import { sql, type SQL } from 'drizzle-orm';
+import { labelNamedSql } from '../guest-names.js';
 import { readableSpaceSql } from '../space-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
 import { col, type Dataset } from './datasets.js';
 import { unmovedLegacySourceSql } from './datasets-documents.js';
-import { memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
+import { exportPeopleViewer, memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
 
 const PRIVATE_ASSISTANT = 'deft.private_defty_message.v1';
 
@@ -95,8 +96,13 @@ export const MESSAGES_AND_TASKS: readonly Dataset[] = [
       ORDER BY export_project.created_at, export_project.id`,
   },
   {
+    // For a guest member, only the labels on their tasks (../guest-names.ts).
     path: 'data/labels.jsonl',
-    query: (ctx) => sql`SELECT id, name, color, created_at FROM labels WHERE org_id = ${ctx.orgId} ORDER BY created_at, id`,
+    query: (ctx) => {
+      const viewer = exportPeopleViewer(ctx);
+      return sql`SELECT id, name, color, created_at FROM labels
+        WHERE org_id = ${ctx.orgId} AND ${viewer ? labelNamedSql(viewer) : sql`true`} ORDER BY created_at, id`;
+    },
   },
   {
     path: 'data/tasks.jsonl',

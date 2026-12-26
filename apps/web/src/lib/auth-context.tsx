@@ -1,8 +1,8 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
-import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
+import { api, isSameWebSession, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
+import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
 import { firstReadsFor } from './first-reads';
@@ -18,7 +19,10 @@ import { browserZone } from './time-zones';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { parseMailSettings, type MailSettings } from './mail-settings';
-import { oauthMarkerQuery } from './oauth-popup-marker';
+import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker';
+import { forgetReturnAddress, keepReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
+
+export { safePostLoginDestination } from './return-address';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -151,11 +155,15 @@ export type SessionTicket = { generation: number; identity: string | null };
 /** The signed-in session in shared storage (user, workspace, session), or null. */
 export function storedSessionIdentity(): string | null {
   try {
-    return sessionIdentity(localStorage.getItem('deft-refresh-token'));
+    // The access token first: it is what a request is sent with.
+    return sessionIdentity(localStorage.getItem('deft-access-token') ?? localStorage.getItem('deft-refresh-token'));
   } catch {
     return null;
   }
 }
+
+/** Whose session is in shared storage, or null. */
+export const signedInUserId = (): string | null => storedSessionIdentity()?.split(':')[0] ?? null;
 
 /**
  * A session handed back by a slow request (finishing two-step setup) is
@@ -209,34 +217,6 @@ export async function revokeWebSessionBestEffort(
 
 /** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
 export const AuthContext = createContext<AuthContextType | null>(null);
-const AUTH_PAGE_PATHS = new Set([
-  '/login',
-  '/two-step-setup',
-  '/signup',
-  '/forgot-password',
-  '/reset-password',
-  '/confirm-email',
-  '/stop-emails',
-]);
-
-export function safePostLoginDestination(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) {
-    return null;
-  }
-
-  try {
-    const base = new URL('https://deft.local');
-    const destination = new URL(value, base);
-    const normalizedPath = destination.pathname.replace(/\/+$/, '') || '/';
-    if (destination.origin !== base.origin || AUTH_PAGE_PATHS.has(normalizedPath.toLowerCase())) {
-      return null;
-    }
-    return `${destination.pathname}${destination.search}${destination.hash}`;
-  } catch {
-    return null;
-  }
-}
-
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
@@ -267,6 +247,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);
+  /** The session this window shows or is asking about, as sessionIdentity gives it; null once signed out. */
+  const shownSession = useRef<string | null>(null);
+  /** Sign-ins of this window that are under way. */
+  const ownSignIns = useRef(0);
 
   const { mutate: mutateCache } = useSWRConfig();
   /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
@@ -278,19 +262,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearSessionCacheScope = useCallback(() => {
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
-    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
-    clearSessionLocalData();
+    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens. A sign-out, here or in
+    // another tab, has already said that no draft may stay.
+    clearSessionLocalData({ keepDrafts: true });
     setSessionCacheScope(null);
     if (!hadSession) return;
     cacheDropped.current = true;
     void mutateCache(() => true, undefined, { revalidate: false });
   }, [mutateCache]);
 
+  /** Nothing of the session shown until now stays on the page. */
+  const leaveSession = useCallback(() => {
+    shownSession.current = null;
+    sessionCacheEpoch.current += 1;
+    disconnectSocket();
+    clearSessionCacheScope();
+    setUser(null);
+    setOrg(null);
+    setPaused(null);
+  }, [clearSessionCacheScope]);
+
   const fetchMe = useCallback(async () => {
     const generation = authGeneration.current.capture();
     // An invitation accepted over a signed-in browser changes the session without a new generation: an answer counts
     // only for the session that asked, and the new one asks for itself.
     const asked = storedSessionIdentity();
+    if (asked && asked !== shownSession.current) {
+      if (shownSession.current) {
+        leaveSession();
+        setLoading(true);
+      }
+      shownSession.current = asked;
+    }
     const request = `${generation}:${asked}`;
     if (identityRequest.current === request) return;
     identityRequest.current = request;
@@ -320,6 +323,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setActiveSessionCacheScope(cacheScope);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
+        resumeKeptSends({ orgId: data.org.id, userId: data.user.id }, cacheScope, data.user.avatar_url ?? null);
         adoptAppearanceFor(data.user.id, data.user.appearance);
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {
@@ -328,6 +332,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cacheDropped.current = false;
           void mutateCache(() => true);
         }
+        sessionSeen();
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
@@ -341,10 +346,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else if (res.status === 401 || res.status === 403) {
         setConnectionInterrupted(false);
         setQuietRetryMs(null);
-        clearSessionCacheScope();
-        setUser(null);
-        setOrg(null);
-        setPaused(null);
+        if (expired) {
+          // Nothing is stored any more: nothing of that session stays in this window either.
+          api.useStoredTokens(null, null);
+          leaveSession();
+        } else {
+          clearSessionCacheScope();
+          setUser(null);
+          setOrg(null);
+          setPaused(null);
+        }
       } else {
         api.dropReadsAhead();
         setConnectionInterrupted(true);
@@ -371,7 +382,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (identityRequest.current === request) identityRequest.current = null;
       if (authGeneration.current.isCurrent(generation) && !retryingQuietly && !superseded) setLoading(false);
     }
-  }, [clearSessionCacheScope, mutateCache]);
+  }, [clearSessionCacheScope, leaveSession, mutateCache]);
 
   useEffect(() => {
     let token: string | null = null;
@@ -414,56 +425,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [connectionInterrupted, fetchMe]);
 
-  useEffect(() => {
-    const handleStorage = (event: StorageEvent) => {
-      if (event.storageArea !== localStorage || event.key !== 'deft-refresh-token') return;
-      if (!isCurrentRefreshStorageEvent(event.newValue, localStorage.getItem('deft-refresh-token'))) return;
-      if (event.newValue === null) {
-        setConnectionInterrupted(false);
-        authGeneration.current.advance();
-        sessionCacheEpoch.current += 1;
-        api.clearTokens();
-        disconnectSocket();
-        clearSessionCacheScope();
-        setUser(null);
-        setOrg(null);
-        setPaused(null);
-        setLoading(false);
-        // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
-        router.replace(`/login${oauthMarkerQuery()}`);
-        return;
-      }
-      const accessToken = localStorage.getItem('deft-access-token');
-      if (!accessToken) return;
-      api.setTokens(accessToken, event.newValue);
-      if (!isCrossTabSessionReplacement(event.oldValue, event.newValue)) return;
-      authGeneration.current.advance();
+  /** Goes by the two stored tokens, whichever events this window has heard. They are stored one after the other. */
+  const followStorage = useCallback(() => {
+    if (ownSignIns.current) return;
+    let stored: (string | null)[];
+    // Storage is refused: nobody is signed in here.
+    try { stored = ['deft-access-token', 'deft-refresh-token'].map((key) => localStorage.getItem(key)); } catch { return; }
+    const [accessToken = null, refreshToken = null] = stored;
+    if (!refreshToken) {
+      // Memory only: the other window has emptied storage, and the next sign-in may be on its way there.
+      api.useStoredTokens(null, null);
+      if (!shownSession.current) return;
       setConnectionInterrupted(false);
-      sessionCacheEpoch.current += 1;
-      disconnectSocket();
-      clearSessionCacheScope();
-      setUser(null);
-      setOrg(null);
-      setPaused(null);
-      setLoading(true);
-      void fetchMe();
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [clearSessionCacheScope, fetchMe, router]);
+      authGeneration.current.advance();
+      leaveSession();
+      setLoading(false);
+      // Signed out in another tab: nobody comes back to an address kept here, except to a setup or an outside
+      // client's request that is still under way.
+      if (signedOutDestination() === '/login' && !returnsToOAuthAuthorize()) forgetReturnAddress();
+      // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
+      router.replace(`${signedOutDestination()}${oauthMarkerQuery()}`);
+      return;
+    }
+    // Until both are of one session, the event for the other one follows.
+    if (!isSameWebSession(accessToken, refreshToken)) return;
+    // Into memory only: storage may have moved on.
+    api.useStoredTokens(accessToken, refreshToken);
+    if (sessionIdentity(refreshToken) === shownSession.current) return;
+    authGeneration.current.advance();
+    setConnectionInterrupted(false);
+    setLoading(true);
+    void fetchMe();
+  }, [fetchMe, leaveSession, router]);
 
-  const login = async (email: string, password: string) => {
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      // No key: storage was cleared.
+      if (event.storageArea === localStorage && [null, 'deft-access-token', 'deft-refresh-token'].includes(event.key)) followStorage();
+    };
+    // Events can be missed while the window is in the background or in the back/forward cache.
+    const onVisible = () => { if (!document.hidden) followStorage(); };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) followStorage(); };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [followStorage]);
+
+  /** A sign-in in this window is not disturbed by what other windows store; once it is over, that counts again. */
+  const ownSignIn = async <T,>(signIn: () => Promise<T>): Promise<T> => {
+    ownSignIns.current += 1;
+    try {
+      return await signIn();
+    } finally {
+      ownSignIns.current -= 1;
+      followStorage();
+    }
+  };
+
+  const login = (email: string, password: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    sessionCacheEpoch.current += 1;
-    api.clearTokens();
-    disconnectSocket();
-    clearSessionCacheScope();
-    setUser(null);
-    setOrg(null);
-    setPaused(null);
+    // Drafts wait: /me says whose they are (fetchMe).
+    api.clearTokens({ keepDrafts: true });
+    leaveSession();
     setLoading(true);
     try {
       const res = await api.post('/api/auth/login', { email, password });
@@ -487,11 +518,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       api.setTokens(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
-      const redirect = safePostLoginDestination(
-        sessionStorage.getItem('deft-redirect-after-login'),
-      );
-      sessionStorage.removeItem('deft-redirect-after-login');
-      router.push(redirect ?? '/dashboard');
+      router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
     } catch (error) {
       if (authGeneration.current.isCurrent(generation)) {
         clearSessionCacheScope();
@@ -502,15 +529,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       throw error;
     }
-  };
+  });
 
   const sessionTicket = (): SessionTicket => ({ generation: authGeneration.current.capture(), identity: storedSessionIdentity() });
   const adoptSession = (ticket: SessionTicket, accessToken: string, refreshToken: string) => adoptSessionIfCurrent(authGeneration.current, ticket, storedSessionIdentity(), () => {
     sessionCacheEpoch.current += 1;
     api.setTokens(accessToken, refreshToken);
+    shownSession.current = storedSessionIdentity();
   });
 
-  const verifyTwoStep = async (challengeToken: string, proof: { code: string } | { recovery_code: string }) => {
+  const verifyTwoStep = (challengeToken: string, proof: { code: string } | { recovery_code: string }) => ownSignIn(async () => {
     const generation = authGeneration.current.advance();
     const session = await exchangeTwoStepChallenge(challengeToken, proof);
     if (!authGeneration.current.isCurrent(generation)) return;
@@ -525,24 +553,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     await fetchMe();
     if (!authGeneration.current.isCurrent(generation)) return;
-    const redirect = safePostLoginDestination(
-      sessionStorage.getItem('deft-redirect-after-login'),
-    );
-    sessionStorage.removeItem('deft-redirect-after-login');
-    router.push(redirect ?? '/dashboard');
-  };
+    router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
+  });
 
-  const signup = async (name: string, email: string, password: string, orgName: string, setupToken?: string) => {
+  const signup = (name: string, email: string, password: string, orgName: string, setupToken?: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    sessionCacheEpoch.current += 1;
     api.clearTokens();
-    disconnectSocket();
-    clearSessionCacheScope();
-    setUser(null);
-    setOrg(null);
-    setPaused(null);
+    leaveSession();
     setLoading(true);
     try {
       // Hosted workspaces: the one-time setup token goes in the body, never in a URL.
@@ -555,7 +574,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/setup-ai');
+        keepReturnAddress('/setup-ai');
         router.push('/two-step-setup');
         return;
       }
@@ -573,21 +592,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       throw error;
     }
-  };
+  });
 
   const logout = async (options: LogoutOptions = {}) => {
     setConnectionInterrupted(false);
     setQuietRetryMs(null);
     clearEnrolToken();
-    const refreshToken = localStorage.getItem('deft-refresh-token');
+    forgetReturnAddress();
+    const refreshToken = readStoredRefreshToken();
     authGeneration.current.advance();
-    sessionCacheEpoch.current += 1;
     api.clearTokens();
-    disconnectSocket();
-    clearSessionCacheScope();
-    setUser(null);
-    setOrg(null);
-    setPaused(null);
+    leaveSession();
     router.replace(options.destination ?? '/login');
     if (refreshToken && options.revokeServer !== false) {
       await revokeWebSessionBestEffort(refreshToken);
@@ -596,7 +611,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const replaceUser = useCallback((nextUser: User) => {
     // A profile saved under a sign-in that has since gone is not the person now here.
-    const signedInAs = storedSessionIdentity()?.split(':')[0];
+    const signedInAs = signedInUserId();
     if (signedInAs && signedInAs !== nextUser.id) return;
     setUser(nextUser);
     adoptAppearanceFor(nextUser.id, nextUser.appearance);

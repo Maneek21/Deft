@@ -223,6 +223,39 @@ test('legacy notifications/initialized remains a response-free accepted notifica
   assert.equal(await response.text(), '');
 });
 
+test('an older client whose connection tool adds the routing headers is answered as before', async () => {
+  const send = (method: string, headers: Record<string, string>, params?: Record<string, unknown>) => postJson(
+    { jsonrpc: '2.0', ...(method.startsWith('notifications/') ? {} : { id: 4 }), method, ...(params ? { params } : {}) }, headers,
+  );
+  const initialize = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'older-client', version: '1.0.0' } };
+
+  const started = await send('initialize', { 'Mcp-Method': 'initialize' }, initialize);
+  assert.equal(started.status, 200);
+  const { result } = await started.json() as any;
+  assert.equal(result.protocolVersion, '2025-11-25');
+  assert.equal(result.resultType, undefined);
+  assert.equal((await send('notifications/initialized', { 'Mcp-Method': 'notifications/initialized', 'MCP-Protocol-Version': '2025-11-25' })).status, 202);
+
+  // Tools need a key, so an answer about the key is an answer to the request itself.
+  const call = { name: 'platform_context', arguments: {} };
+  for (const [method, headers, params] of [
+    ['tools/list', { 'Mcp-Method': 'tools/list' }, {}],
+    ['tools/call', { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'platform_context' }, call],
+  ] as const) {
+    assert.equal((await send(method, { ...headers, 'MCP-Protocol-Version': '2025-11-25' }, params)).status, 401, method);
+  }
+
+  // A header that names another request is refused for an older client too.
+  for (const [method, headers, params] of [
+    ['initialize', { 'Mcp-Method': 'tools/list' }, initialize],
+    ['tools/call', { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'task_query' }, call],
+  ] as const) {
+    const refused = await send(method, { ...headers }, params);
+    assert.equal(refused.status, 400, method);
+    assert.equal((await refused.json() as any).error.code, -32020);
+  }
+});
+
 test('server/discover advertises modern support and stamps complete private metadata', async () => {
   const response = await modernPost('server/discover');
   assert.equal(response.status, 200);

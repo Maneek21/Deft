@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { useToast } from './toast';
 import { api } from '@/lib/api';
@@ -58,7 +59,8 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
   const changeTag = async (tag: Tag, add: boolean) => {
     const path = `/api/tags/${tag.id}/apply`;
     const body = { entity_type: entityType, entity_id: entityId };
-    const result = await (add ? api.post(path, body)
+    // The name lets a guest add a tag that was there before they made it.
+    const result = await (add ? api.post(path, { ...body, name: tag.name })
       : api.fetch(path, { method: 'DELETE', body: JSON.stringify(body) })).catch(() => null);
     if (!result?.ok) {
       toast({ message: await deletedProjectText(result) ?? 'The tag change could not be saved. Try again.', tone: 'error' });
@@ -99,7 +101,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && canCreate) createAndApply(); }}
+            onKeyDown={e => { if (e.key === 'Enter' && canCreate && !isComposingKey(e)) createAndApply(); }}
             aria-label="Search or create tag"
             placeholder="Search or create tag..."
             className="deft-input min-h-8 px-2 text-[13px]"

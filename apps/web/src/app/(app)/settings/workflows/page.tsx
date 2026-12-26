@@ -482,7 +482,7 @@ function ActionRow({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3 p-2 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)]">
-      <label className="flex items-center gap-2 min-w-[130px] flex-shrink-0 cursor-pointer">
+      <label className="flex items-center gap-2 min-w-[130px] flex-shrink-0 cursor-pointer max-[720px]:min-h-11 pointer-coarse:min-h-11">
         <input type="checkbox" checked={enabled} onChange={onToggle} />
         <span className="text-[12px] text-[var(--on-surface)]">{label}</span>
       </label>

@@ -71,7 +71,7 @@ type Answer = { status?: number; body: unknown };
 type Server = Record<string, (token: string) => Answer | Promise<Answer>>;
 
 /** Opens `at` signed in. `asked` lists every request, `server` answers the ones a test names; the rest are empty. `kept` is what the browser keeps from before. */
-async function open(t: any, at: string, server: Server, tokens: { access: string | null; refresh: string } = { access: session('one'), refresh: session('one') }, kept: Record<string, string> = {}) {
+async function open(t: any, at: string, server: Server, tokens: { access: string | null; refresh: string | null } = { access: session('one'), refresh: session('one') }, kept: Record<string, string> = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
   t.after(() => context.close());
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -95,9 +95,9 @@ async function open(t: any, at: string, server: Server, tokens: { access: string
     return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
   });
   await page.goto(`${ORIGIN}${at}`);
-  await page.evaluate(({ access, refresh, kept }: { access: string | null; refresh: string; kept: Record<string, string> }) => {
+  await page.evaluate(({ access, refresh, kept }: { access: string | null; refresh: string | null; kept: Record<string, string> }) => {
     if (access) localStorage.setItem('deft-access-token', access);
-    localStorage.setItem('deft-refresh-token', refresh);
+    if (refresh) localStorage.setItem('deft-refresh-token', refresh);
     for (const [key, value] of Object.entries(kept)) localStorage.setItem(key, value);
   }, { ...tokens, kept });
   await page.addScriptTag({ content: js });
@@ -336,6 +336,12 @@ test('a revoked session tries one refresh and leaves for the sign-in page once',
     assert.equal(count('/api/auth/refresh'), 1, `one refresh when ${last} is refused last`);
     assert.equal(left.length, 1, `one way out when ${last} is refused last`);
   }
+});
+
+test('a room link opened signed out is kept whole for after the sign-in', async (t) => {
+  const { page, asked } = await open(t, '/chat?space=room-1&message=m1#m1', {}, { access: null, refresh: null });
+  await page.waitForFunction(() => sessionStorage.getItem('deft-redirect-after-login') === '/chat?space=room-1&message=m1#m1');
+  assert.deepEqual(asked, []);
 });
 
 test('a revoked session with only a refresh token does no more than the check alone', async (t) => {

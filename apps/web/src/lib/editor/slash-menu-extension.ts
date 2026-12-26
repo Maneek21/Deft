@@ -21,11 +21,11 @@ export type SlashMenuOptions = {
    */
   onChatCommand?: ChatCommandHandler;
   /**
-   * Fired when the popup opens / closes. The chat composer uses this to know
-   * when to *not* swallow Enter in its own `editorProps.handleKeyDown` — so
-   * the Suggestion plugin gets a chance to dispatch the selected command.
+   * Told whether the popup is open with something to pick. The chat composer uses
+   * this to know when to *not* swallow Enter in its own `editorProps.handleKeyDown` —
+   * so the Suggestion plugin gets a chance to dispatch the selected command.
    */
-  onMenuStateChange?: (open: boolean) => void;
+  onMenuStateChange?: (takesKeys: boolean) => void;
 };
 
 /** True when the slash is at the very first character of the document. */
@@ -84,7 +84,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
 
           return {
             onStart: (props: SuggestionProps<SlashCommand, SlashCommand>) => {
-              onMenuStateChange?.(true);
+              onMenuStateChange?.(props.items.length > 0);
               const renderer = new ReactRenderer<SlashMenuRef, PopupProps>(SlashMenuPopup, {
                 props: { items: props.items, command: props.command },
                 editor: props.editor,
@@ -105,6 +105,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
               });
             },
             onUpdate: (props: SuggestionProps<SlashCommand, SlashCommand>) => {
+              onMenuStateChange?.(props.items.length > 0);
               component?.updateProps({ items: props.items, command: props.command });
               if (!props.clientRect) return;
               popup[0]?.setProps({
@@ -113,6 +114,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
             },
             onKeyDown: (props: SuggestionKeyDownProps) => {
               if (props.event.key === 'Escape') {
+                props.event.stopPropagation();
                 popup[0]?.hide();
                 return true;
               }

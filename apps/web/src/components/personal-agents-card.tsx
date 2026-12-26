@@ -221,7 +221,7 @@ function SetupSteps({ open, label, children }: { open: boolean; label: string; c
   useEffect(() => setShown(open), [open]);
   return (
     <details open={shown} onToggle={(event) => setShown(event.currentTarget.open)} className="mt-3 border-t border-[var(--ghost-border)] pt-3">
-      <summary className="cursor-pointer py-1 text-sm font-medium text-[var(--on-surface)]">{label}</summary>
+      <summary className="cursor-pointer py-1 max-[720px]:py-3 pointer-coarse:py-3 text-sm font-medium text-[var(--on-surface)]">{label}</summary>
       <div className="mt-3">{children}</div>
     </details>
   );

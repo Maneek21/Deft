@@ -31,7 +31,7 @@ export default function YourDataPage() {
   });
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
         <div className="mb-6 border-b border-[var(--border)] pb-6">
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">Download your data</h1>

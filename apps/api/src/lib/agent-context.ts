@@ -1,9 +1,12 @@
 import { employeeOwnerSql } from './agent-owner-rule.js';
+import { cutText } from './plain-text.js';
+import { nameOrderSql } from './name-order.js';
 import { signOffForAgent } from './task-sign-offs.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
@@ -78,7 +81,8 @@ import {
   employeeModuleActor,
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { actionContentVisibleSql, redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { withContentVisible } from './action-content.js';
+import { redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -248,7 +252,7 @@ async function executeToolCallFor(
 
   // A document tool's response, held to the conversation's readers before the
   // model sees it (lib/document-audience.ts): what not every reader can open
-  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`;
+  // comes back as `{ id, withheld: true }`, or not at all in a list, and is listed in `withheldDocuments`;
   // `withheld` is set when the hold took anything out (review C1).
   const holdDocuments = async (response: { result: any; citations: Citation[] }): Promise<ToolCallResponse> => {
     const { withheld, leftOut, ...held } = await holdDocumentToolResponse({
@@ -558,7 +562,7 @@ async function executeToolCallFor(
             or(publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId), sql`${spaceMembers.id} IS NOT NULL`),
             ...(audience ? [roomReadableByAudienceSql(audience, spaces.id, spaces.org_id)] : []),
             params.space_id ? eq(spaces.id, String(params.space_id)) : ilike(spaces.name, `%${escapeSearchLike(String(params.space_name))}%`)))
-          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), spaces.name, spaces.id).limit(51);
+          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), nameOrderSql(spaces.name), spaces.id).limit(51);
         const exact = rows.filter(r => r.name.toLowerCase() === String(params.space_name).toLowerCase());
         const matches = exact.length ? exact : rows;
         if (matches.length !== 1) return { result: { error: matches.length ? 'Room name is ambiguous; choose a room from list_spaces.' : 'Readable room not found.',
@@ -1237,7 +1241,7 @@ async function executeToolCallFor(
             new_value: a.new_value,
             at: a.created_at,
           })),
-          // The project above is one the asker and everyone who reads the answer can open.
+          // Null too when the asker, or someone who reads the answer, may not read the updates of the project.
           // Defty reads as the asker; any other agent reads as itself.
           latest_update: await latestProjectUpdateText({ orgId, userId: _userId }, project.id,
             { audience, employeeId: await answersAsDefty(orgId, agentEmployeeId) ? undefined : agentEmployeeId }),
@@ -1373,7 +1377,7 @@ async function executeToolCallFor(
           .limit(20);
 
         allDecisions.forEach((d) => {
-          citations.push({ type: 'decision', id: d.id, title: d.title.slice(0, 80) });
+          citations.push({ type: 'decision', id: d.id, title: cutText(d.title, 80) });
         });
 
         const formatted = allDecisions.map((d) => ({
@@ -1438,7 +1442,7 @@ async function executeToolCallFor(
         .filter((r): r is NonNullable<typeof r> => r !== undefined);
 
       orderedRows.forEach((d) => {
-        citations.push({ type: 'decision', id: d.id, title: d.title.slice(0, 80) });
+        citations.push({ type: 'decision', id: d.id, title: cutText(d.title, 80) });
       });
 
       const formatted = orderedRows.map((d) => ({
@@ -1920,7 +1924,8 @@ async function executeToolCallFor(
     }
 
     case 'add_knowledge': {
-      if (isKnowledgePageTooLong(params.content || params.title)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
+      const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, (params.content as string) || (params.title as string) || '');
+      if (isKnowledgePageTooLong(text)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
       const spaceName = params.space_name as string;
       const [space] = await db.select({ id: spaces.id })
         .from(spaces)
@@ -1964,7 +1969,7 @@ async function executeToolCallFor(
         type: wikiType,
         title,
         slug,
-        content: (params.content as string) || title,
+        content: text,
         confidence: 1.0,
       }).returning();
 
@@ -2408,7 +2413,8 @@ async function executeToolCallFor(
 
     case 'wiki_write': {
       if (!params || typeof params !== 'object' || Array.isArray(params)) return { result: { error: 'Invalid action target' }, citations: [] };
-      const { slug: existingSlug, title, content, type: pageType, summary, related_slugs } = params;
+      const { slug: existingSlug, title, type: pageType, summary, related_slugs } = params;
+      let content = params.content;
       const optionalText = (v: unknown) => v === undefined || v === null || typeof v === 'string';
       if (![existingSlug, title, content, pageType, summary].every(optionalText) || !(related_slugs === undefined
         || related_slugs === null || (Array.isArray(related_slugs) && related_slugs.every((s) => typeof s === 'string')))) {
@@ -2452,6 +2458,7 @@ async function executeToolCallFor(
           }).from(wikiPages)
             .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false))).for('no key update');
           if (!current) return { notFoundSlug: existingSlug as string };
+          if (content) content = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, content, current.content);
           if (content && content !== current.content) {
             if (isKnowledgePageTooLong(content, current.content)) return { tooLong: true as const };
             updates.content = content;
@@ -2479,6 +2486,7 @@ async function executeToolCallFor(
         if (!title || !content || !pageType) {
           return { result: { error: 'title, content, and type are required to create a wiki page' }, citations: [] };
         }
+        content = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, content);
         if (isKnowledgePageTooLong(content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if (relatedSlugs.length > 0 && !reader) return notFound(relatedSlugs[0]!);
         const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);
@@ -2654,8 +2662,6 @@ async function executeToolCallFor(
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
-          // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
-          content_visible: actionContentVisibleSql(contentRole, contentRole ? { userId: _userId, orgId } : undefined),
         })
         .from(agentActions)
         .where(and(...conditions))
@@ -2666,7 +2672,10 @@ async function executeToolCallFor(
       // who asked for it; an owner or admin reading others' actions gets its size.
       // D-003 last, so it always wins: content from rooms or targets the
       // reader can't read is redacted (redactActionContent).
-      const actions = rows.map((row) => {
+      // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
+      const read = contentRole ? await withContentVisible({ id: _userId, org_id: orgId, role: contentRole }, rows)
+        : rows.map((row) => ({ ...row, content_visible: true }));
+      const actions = read.map((row) => {
         const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId));
         return shown;
       });
@@ -2779,7 +2788,7 @@ async function executeToolCallFor(
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };
       return holdDocuments({
         result: { space: room.name, canvas, exists: true },
-        citations: [{ type: 'document', id: canvas.id, title: `${room.name} canvas`.slice(0, 80), url: canvas.url }],
+        citations: [{ type: 'document', id: canvas.id, title: cutText(`${room.name} canvas`, 80), url: canvas.url }],
       });
     }
 
@@ -2793,7 +2802,7 @@ async function executeToolCallFor(
       const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
       return holdDocuments({
         result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
+        citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
       });
     }
 
@@ -2807,7 +2816,7 @@ async function executeToolCallFor(
       return holdDocuments({
         result: { id: row.id, document_id: row.id, title: row.title, content: row.content, content_format: row.content_format,
           updated_at: row.updated_at, url: row.url },
-        citations: [{ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url }],
+        citations: [{ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url }],
       });
     }
 

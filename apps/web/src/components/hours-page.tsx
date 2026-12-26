@@ -134,7 +134,7 @@ export function HoursPage() {
       </div>
 
       <div id={PANEL_ID} {...(scopes.length > 1 ? { role: 'tabpanel', 'aria-labelledby': segmentedTabId(PANEL_ID, scope) } : {})}
-        className="flex-1 bg-[var(--surface-container-low)] px-4 py-4 max-md:flex-shrink-0 md:min-h-0 md:overflow-y-auto md:px-6">
+        className="relative flex-1 bg-[var(--surface-container-low)] px-4 py-4 max-md:flex-shrink-0 md:min-h-0 md:overflow-y-auto md:px-6">
         {choices.error && !filters && !ready ? (
           <LoadFailed what="the hours" onRetry={() => void choices.mutate()} />
         ) : noProject ? (
