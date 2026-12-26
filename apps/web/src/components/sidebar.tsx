@@ -326,7 +326,7 @@ function ChatSidebarContent({
               .filter((m): m is NonNullable<typeof m> => Boolean(m));
             // A chat whose other people have all left, or are paused, keeps their names.
             const others: Array<{ id: string; name: string; kind?: (typeof orgMembers)[number]['kind']; avatar_url?: string | null }> = present.length > 0
-              ? present : (space.past_members ?? []).filter((m) => m.id !== user?.id);
+              ? present : (space.past_members ?? []).filter((m) => m.id !== user?.id).map((m) => (employeeUserIds.has(m.id) ? { ...m, kind: 'agent' as const } : m));
             const active = activeSpaceId === space.id && pathname.startsWith('/chat');
             const unread = unreadCounts.get(space.id) || 0;
             const mentions = mentionCounts.get(space.id) || 0;
@@ -416,7 +416,9 @@ function ChatSidebarContent({
           {listedEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             // Its conversation is not listed under Direct messages, so what is new in it shows here.
-            const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));
+            // `member_ids` leaves a paused agent out.
+            const conversation = dmSpaces.find((space) => space.type === 'dm'
+              && ((space.member_ids ?? []).includes(employee.user_id) || (space.past_members ?? []).some((m) => m.id === employee.user_id)));
             const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
             const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
             const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));
