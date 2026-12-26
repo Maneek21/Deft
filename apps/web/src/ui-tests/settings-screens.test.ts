@@ -235,6 +235,32 @@ test('revoking a webhook asks in Deft’s own box, naming it and saying what sto
   await page.until('the webhook is revoked', () => page.calls.some((call) => call.method === 'DELETE' && call.path === '/api/agent-webhooks/h1'));
 });
 
+test('active webhooks are the ones that take calls; ended ones stand apart, with nothing to press', async () => {
+  const hook = (id: string, label: string, enabled: boolean) => ({ id, agent_employee_id: 'e1', slug: `slug-${id}`, label, enabled, last_fired_at: null, fire_count: 3, created_at: '2026-01-01T00:00:00.000Z', schedules: null });
+  const open = (webhooks: unknown[]) => show('app/(app)/settings/agent-employees/[id]/webhooks/page.tsx', {
+    params: { id: 'e1' },
+    api: (method, at) => at === '/api/agent-webhooks' ? { body: { webhooks } } : undefined,
+  });
+  const section = (page: Awaited<ReturnType<typeof open>>, name: string) =>
+    [...page.document.querySelectorAll('section')].find((one: any) => one.getAttribute('aria-label') === name) as any;
+  const page = await open([hook('h1', 'Stripe events', true), hook('h2', 'Old CRM', false)]);
+  await page.until('the webhooks are shown', () => Boolean(section(page, 'Ended webhooks')));
+  const [active, ended] = [section(page, 'Active webhooks'), section(page, 'Ended webhooks')];
+  assert.match(active.textContent, /Stripe events/);
+  assert.doesNotMatch(active.textContent, /Old CRM/);
+  assert.match(ended.textContent, /Old CRM.*Its calls are refused/s);
+  assert.doesNotMatch(ended.textContent, /Stripe events/);
+  assert.equal(active.querySelectorAll('button').length, 2, 'copy and revoke');
+  assert.equal(ended.querySelectorAll('button').length, 0);
+
+  const over = await open([hook('h2', 'Old CRM', false)]);
+  await over.until('the ended one is shown', () => Boolean(section(over, 'Ended webhooks')));
+  assert.match(section(over, 'Active webhooks').textContent, /No active webhooks/);
+  const none = await open([hook('h1', 'Stripe events', true)]);
+  await none.until('the active one is shown', () => /Stripe events/.test(section(none, 'Active webhooks').textContent));
+  assert.equal(section(none, 'Ended webhooks'), undefined);
+});
+
 test('a new webhook shows the address of the API, not of the web app', async () => {
   const hook = { id: 'h1', label: null, slug: 'abc', fire_count: 0, last_fired_at: null, created_at: '2026-12-01T00:00:00Z' };
   const page = await show('app/(app)/settings/agent-employees/[id]/webhooks/page.tsx', {
