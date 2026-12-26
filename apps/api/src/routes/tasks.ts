@@ -296,6 +296,8 @@ async function dispatchMentionNotifications(params: {
   taskPrefix: string;
   taskNumber: number;
   surface: 'description' | 'comment';
+  /** Whom a name picked from the list tells already. */
+  toldAlready?: (userId: string) => Promise<boolean>;
 }): Promise<{ named: string[]; told: string[] }> {
   const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface } = params;
   const mentionedIds = await resolveMentions(content, orgId, authorId);
@@ -312,7 +314,7 @@ async function dispatchMentionNotifications(params: {
       // (a restricted task names its people: lib/task-visibility.ts).
       const [seen] = await db.select({ id: tasks.id }).from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), visibleTaskSql(userId))).limit(1);
-      if (!seen) continue;
+      if (!seen || await params.toldAlready?.(userId)) continue;
       const notification = await createNotificationIfAllowed({
         org_id: orgId,
         user_id: userId,
@@ -1590,6 +1592,8 @@ taskRoutes.post('/:id/comments', async (c) => {
       const taskId_str = `${prefix}-${number}`;
 
       // Task 6.4 — mention notifications for this comment.
+      const pickedReaches = async (userId: string) => mentionsQueued
+        && nativeMentionReaches({ orgId: user.org_id, userId: user.id }, { kind: 'task_comment', id: comment!.id }, parsed.data.content, userId);
       let told: string[] = [];
       if (commentedTask) {
         ({ named: resolvedPlainMentionIds, told } = await dispatchMentionNotifications({
@@ -1601,13 +1605,14 @@ taskRoutes.post('/:id/comments', async (c) => {
           taskPrefix: prefix,
           taskNumber: number,
           surface: 'comment',
+          toldAlready: pickedReaches,
         }));
       }
 
       if (commentedTask?.assignee_id && commentedTask.assignee_id !== user.id
         // One notice per comment: the mention says more.
         && !told.includes(commentedTask.assignee_id)
-        && !(mentionsQueued && await nativeMentionReaches({ orgId: user.org_id, userId: user.id }, parsed.data.content, commentedTask.assignee_id))) {
+        && !await pickedReaches(commentedTask.assignee_id)) {
         const notification = await createNotificationIfAllowed({
           org_id: user.org_id,
           user_id: commentedTask.assignee_id,

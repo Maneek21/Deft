@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
-import { useAuth } from '@/lib/auth-context';
+import { signedInUserId, useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
@@ -18,6 +18,7 @@ import { AppHeaderProvider, useAppHeaderContext } from '@/components/app-header-
 import { ExperienceNavigationProvider } from '@/components/apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
+import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
@@ -58,6 +59,7 @@ import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { callParts } from '@/lib/call-parts';
 import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toast';
+import { answerCallWorker } from '@/lib/call-ring';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
@@ -200,6 +202,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
+  useEffect(answerCallWorker, []);
   const showToast = useToast();
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
@@ -208,7 +211,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!loading && !user) {
       // Mid-setup (a recovery-code sign-in, or an owner or admin who must
       // enrol): back to setup. A dead token there offers sign-in.
-      router.push(signedOutDestination());
+      const destination = signedOutDestination();
+      // An unfinished setup already knows where it ends.
+      if (destination === '/login') rememberLinkAddress(signedInUserId());
+      router.push(destination);
     }
   }, [user, loading, router]);
 

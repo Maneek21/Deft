@@ -1,10 +1,10 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
-import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql, wikiPageTextFromOwnRoomsSql } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
-import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
+import { guestTaskScopeSql, memberProjectOrNamedTaskSql, restrictedTaskRuleSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
 import { signOffNoticeVisibleSql } from './task-sign-off-sql.js';
 import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
@@ -54,7 +54,8 @@ const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
 // never needs it.
 //
 // `planOnce` ends each branch's EXISTS in OFFSET 0 (see planOnceSql), for the
-// mention-delivery rule inside the Inbox and notification rules: it changes no
+// mention-delivery rule inside the Inbox and notification rules and for the
+// mentioned pages of a text (resolveNativeMentions): it changes no
 // result, only how many times PostgreSQL plans the branches.
 export function nativeSourceAccessSql(
   userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
@@ -77,11 +78,12 @@ export function nativeSourceAccessSql(
         AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR EXISTS (
+        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR (EXISTS (
             SELECT 1 FROM space_members gsm JOIN spaces gs ON gs.id = gsm.space_id
             WHERE gsm.user_id = ${userId} AND gs.org_id = w.org_id AND (gs.id = w.space_id OR gs.id = w.origin_space_id)
               AND EXISTS (SELECT 1 FROM org_members gom WHERE gom.org_id = w.org_id
-                AND gom.user_id = ${userId} AND gom.is_active = true))))
+                AND gom.user_id = ${userId} AND gom.is_active = true))
+            AND ${wikiPageTextFromOwnRoomsSql(userId, { org_id: sql`w.org_id`, id: sql`w.id`, origin_space_id: sql`w.origin_space_id`, origin_message_id: sql`w.origin_message_id` })})))
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id
@@ -186,6 +188,8 @@ export function planOnceSql(condition: SQL): SQL {
  * at a role that depends on the row (visibleDocumentIdViewOrEditSql).
  * A notice about a sign-off of a task (`metadata.sign_off_id`) is shown only
  * while the reader may see that task (signOffNoticeVisibleSql), in every role.
+ * A notice of a plain "@Name" in a task or a comment on one is shown only
+ * while the reader may see that task (taskMentionVisibleSql), in every role.
  * These checks stand outside the mention/source CASE, so they hold whichever
  * branch the notification takes, a mention delivery included. A notification
  * that names none of these (reminders without a source, system notices) is
@@ -204,11 +208,11 @@ export function nativeNotificationAccessSql(
  * names nothing outside the shape, and false on any other (fail closed). Read the shape first, on the snapshot the
  * rule runs on or on rows locked until it has run: `noticeShapeColumns`, `noticeShapeOf`.
  */
-export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'signOff' | 'leaders', boolean>>;
+export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'taskMention' | 'signOff' | 'leaders', boolean>>;
 
 /** Any notice: the whole rule. */
 export const EVERY_NOTICE: NoticeShape = Object.freeze({
-  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, signOff: true, leaders: true,
+  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, taskMention: true, signOff: true, leaders: true,
 });
 
 /**
@@ -231,9 +235,28 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
       SELECT bool_or(right(noticed_key, 7) = 'task_id' OR right(noticed_key, 10) = 'project_id'
         OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
       FROM jsonb_object_keys(${noticeObjectSql(metadata)}) noticed_key), false))`,
+    taskMention: taskMentionSql(metadata, type),
     signOff: sql<boolean>`(${named.signOffId} IS NOT NULL)`,
     leaders: noticeForLeadersSql(metadata),
   };
+}
+
+/** Whether a notice is of a plain "@Name" in a task or a comment on one (routes/tasks.ts). Never null. */
+export function taskMentionSql(metadata: SQL, type: SQL): SQL<boolean> {
+  return sql<boolean>`COALESCE(${type} = 'mention' AND ${metadata}->>'task_id' IS NOT NULL, false)`;
+}
+
+/**
+ * Such a notice is shown while its task is there and `userId`, an active member, may see it (visibleTaskSql), as when
+ * it was made. That rule is the restricted one, asked here, and a guest's, which every notice naming a task is asked
+ * (noticeNamesGuestHiddenTaskSql); together they are planned once. Never null.
+ */
+export function taskMentionVisibleSql(userId: string | SQL, metadata: SQL, orgId: SQL): SQL {
+  return sql`COALESCE((SELECT ${restrictedTaskRuleSql(userId, taskAliasColumns('mention_task'))}
+      AND (SELECT NOT mention_project.is_deleted FROM projects mention_project WHERE mention_project.id = mention_task.project_id)
+      AND (SELECT mention_reader.is_active FROM org_members mention_reader WHERE mention_reader.org_id = ${orgId} AND mention_reader.user_id = ${userId})
+    FROM tasks mention_task
+    WHERE mention_task.id = ${metadata}->>'task_id' AND mention_task.org_id = ${orgId} AND mention_task.is_deleted = false), false)`;
 }
 
 /** Whether a notice is a team pulse, a strain alert or a weekly team digest. Never null. */
@@ -252,7 +275,7 @@ export function noticeShapeOf(rows: ReadonlyArray<Record<keyof NoticeShape, unkn
   const names = (part: keyof NoticeShape) => rows.some((row) => row[part] !== false);
   return Object.freeze({
     wiki: names('wiki'), delivery: names('delivery'), space: names('space'), message: names('message'),
-    document: names('document'), drive: names('drive'), work: names('work'), signOff: names('signOff'), leaders: names('leaders'),
+    document: names('document'), drive: names('drive'), work: names('work'), taskMention: names('taskMention'), signOff: names('signOff'), leaders: names('leaders'),
   });
 }
 
@@ -361,8 +384,10 @@ function noticeAccessSql(
     AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``})`;
   const withSignOff = !shape.signOff ? named
     : sql`(${named} AND (${signOffId} IS NULL OR ${signOffNoticeVisibleSql(userId, signOffId, orgId)}))`;
-  const condition = !shape.leaders ? withSignOff
-    : sql`(${withSignOff} AND (NOT ${names.leaders} OR ${leadsWorkspaceSql(userId, orgId)}))`;
+  const withTaskMention = !shape.taskMention ? withSignOff
+    : sql`(${withSignOff} AND (NOT ${names.taskMention} OR ${taskMentionVisibleSql(userId, metadata, orgId)}))`;
+  const condition = !shape.leaders ? withTaskMention
+    : sql`(${withTaskMention} AND (NOT ${names.leaders} OR ${leadsWorkspaceSql(userId, orgId)}))`;
   return {
     condition,
     left: {

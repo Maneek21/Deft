@@ -41,10 +41,13 @@ export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENAB
 /** The people named by a native mention: the durable native publication owns their notice. */
 export const nativeMentionRecipients = (content: string): string[] => (nativeMentionsEnabled() ? extractNativeMentions(content)
   .filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id) : []);
-/** Whether `personId` is named in `content` by an author who may tell them (the people rule, as publication applies it). */
-export async function nativeMentionReaches(author: { orgId: string; userId: string }, content: string, personId: string): Promise<boolean> {
+/** Whether `personId` is named in `content` by an author who may tell them, and may open `source` (as publication asks). */
+export async function nativeMentionReaches(
+  author: { orgId: string; userId: string }, source: NativeMentionSource, content: string, personId: string,
+): Promise<boolean> {
   return nativeMentionRecipients(content).includes(personId)
-    && canSeePerson(await visiblePersonIds(await peopleViewer(author.orgId, author.userId)), personId);
+    && canSeePerson(await visiblePersonIds(await peopleViewer(author.orgId, author.userId)), personId)
+    && await loadNativeSource({ orgId: author.orgId, userId: personId }, source) !== null;
 }
 
 export type NativeMentionContext = {
@@ -721,7 +724,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       FROM wiki_pages mention_wiki
       WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.id = ANY(${sql.param(wikiIds)}::text[])
         AND mention_wiki.is_deleted = false
-        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}`))
+        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`, { planOnce: true })}`))
       .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
       .map(({ id, label, href }) => ({ id, label, href })));
   }

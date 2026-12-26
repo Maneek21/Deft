@@ -611,6 +611,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
   let sourceType: AttentionSourceType = 'notification';
   let sourceId = notification.id;
   let dedupeKey = explicitDedupe ?? `notification:${notification.id}`;
+  let body = notification.body;
 
   // Widened: the document kinds exist only through upgrade SQL (lib/notification-types.ts).
   switch (notification.type as AnyNotificationType) {
@@ -619,8 +620,12 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceType = 'message';
       sourceId = messageId ?? notification.id;
       dedupeKey = explicitDedupe ?? `mention:${sourceId}`;
-      // In a task or a comment on one: there is no message to ask who may read it, the notice's own rule names the task.
-      if (!messageId && taskId) sourceType = 'notification';
+      // In a task or a comment on one: the notice's own rule asks for the task (native-mention-visibility.ts). The entry
+      // says who and where, as that of a name picked from the list, and none of the words.
+      if (!messageId && taskId) {
+        sourceType = 'notification';
+        body = null;
+      }
       break;
     case 'message':
       lane = metadata.action_required === true || metadata.is_direct_message !== false ? 'needs_you' : 'updates';
@@ -768,7 +773,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
     sourceId,
     sourceEventId: `notification:${notification.id}`,
     title: notification.title,
-    body: notification.body,
+    body,
     link: notification.link,
     metadata: { ...metadata, legacy_notification_id: notification.id },
     occurredAt: notification.created_at,
@@ -1654,8 +1659,8 @@ export async function transitionAttentionItem(params: {
     .update(attentionItems)
     .set({
       state: params.state,
-      seen_at: marksSeen ? sql`COALESCE(${attentionItems.seen_at}, ${now})` : undefined,
-      // Back from "Later": as new, at the top of its list.
+      // Back from "Later" (the only way to open_unseen here): as new, at the top of its list.
+      seen_at: marksSeen ? sql`COALESCE(${attentionItems.seen_at}, ${now})` : null,
       last_event_at: params.state === 'open_unseen' ? now : undefined,
       acknowledged_at: params.state === 'acknowledged'
         ? sql`COALESCE(${attentionItems.acknowledged_at}, ${now})`
@@ -1666,7 +1671,10 @@ export async function transitionAttentionItem(params: {
       // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
       body: terminal ? draftItemBodySql() : undefined,
       // What a room entry goes back to once the room is read (room-notices.ts): this choice takes its place.
-      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'` : undefined,
+      // Back from "Later" it is unseen from this version on, so no alert of a message from before leaves now.
+      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'`
+        : params.state === 'open_unseen' ? sql`CASE WHEN ${attentionItems.metadata} ? 'unseen_from'
+          THEN ${attentionItems.metadata} || jsonb_build_object('unseen_from', ${attentionItems.version} + 1) ELSE ${attentionItems.metadata} END` : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })

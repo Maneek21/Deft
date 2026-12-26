@@ -138,6 +138,11 @@ export function getRoom(id: string): HuddleRoom | undefined {
   return rooms.get(id);
 }
 
+/** The calls this server holds. */
+export function getRoomIds(): string[] {
+  return [...rooms.keys()];
+}
+
 export function getRoomBySpace(spaceId: string, orgId: string): HuddleRoom | undefined {
   for (const room of rooms.values()) {
     if (room.space_id === spaceId && room.org_id === orgId) return room;
