@@ -2704,3 +2704,41 @@ test('a blank document takes the first words at once, and Enter in the title goe
     await browser.close();
   }
 });
+
+test('a table has a bar that adds and deletes rows and columns, on a desktop and a phone', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [1280, 390]) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      const { tab, errors } = await open(browser, width, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, touch: width === 390 });
+      const text = tab.locator('.ProseMirror');
+      await text.getByText('Ship the checkout redesign.').click();
+      const bar = tab.getByRole('toolbar', { name: 'Table' });
+      assert.equal(await bar.count(), 0, 'no table, no bar');
+      if (width === 390) await tab.getByRole('button', { name: 'Format' }).click();
+      await tab.getByRole('button', { name: 'Table', exact: true }).click();
+      await bar.waitFor();
+      const size = async () => [await text.locator('tr').count(), await text.locator('tr').first().locator('th, td').count()];
+      const press = async (name: string, expected: number[]) => {
+        await bar.getByRole('button', { name, exact: true }).click();
+        assert.deepEqual(await size(), expected, `${width}: ${name}`);
+      };
+      assert.deepEqual(await size(), [3, 3]);
+      await press('Add row', [4, 3]);
+      await press('Add column', [4, 4]);
+      assert.equal(await inside(tab, bar), true, `${width}: the bar is on screen`);
+      const [table, box] = [await text.locator('table').boundingBox(), await bar.boundingBox()];
+      assert.ok(box!.y >= table!.y + table!.height, `${width}: below the table`);
+      if (width === 390) for (const button of await bar.getByRole('button').all()) assert.ok((await tapSize(button)).height >= 44, 'a finger’s size');
+      await press('Delete row', [3, 4]);
+      await press('Delete column', [3, 3]);
+      await bar.getByRole('button', { name: 'Delete table' }).click();
+      await bar.waitFor({ state: 'detached' });
+      assert.equal(await text.locator('table').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

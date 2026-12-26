@@ -36,7 +36,7 @@ import { commentHighlightsKey, commentHighlightsPlugin, setCommentHighlights } f
 import type { CommentDraft, CommentHighlight } from '@/lib/document-comments';
 import { fillReadOnlyLater } from '@/lib/document-read-only-fill';
 import type { BlockAuthor } from '@/lib/document-authorship';
-import { AuthorshipHover, CommentButton } from './document-editor-overlays';
+import { AuthorshipHover, CommentButton, TableBar } from './document-editor-overlays';
 import { InlineLinkPopover, readLinkPopoverState, type InlineLinkState } from './inline-link-popover';
 import { EmbedForm, EmbedOfferBar } from './embed-overlays';
 import type { EmbedOffer } from '@/lib/editor/document-embeds';
@@ -310,6 +310,7 @@ export function DocumentEditor({
   return (
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
+      {editor && editable && <TableBar editor={editor} />}
       <EditorContent editor={editor} />
       {editor && editable && embedOffer && <EmbedOfferBar editor={editor} offer={embedOffer} onClose={closeEmbedOffer} />}
       {editor && editable && embedForm && <EmbedForm editor={editor} onClose={closeEmbedForm} onNotice={reportNotice} />}
