@@ -1,5 +1,6 @@
 import { describe, test, mock } from 'node:test';
 import { workflowRuleSettings } from '@deft/db/task-rules';
+import { holdAccount, tasksStillOpen } from '../src/lib/task-held.js';
 import assert from 'node:assert/strict';
 
 const ORG_ID = 'org-assign';
@@ -17,7 +18,9 @@ const insertedTaskActivities: Array<Record<string, unknown>> = [];
 /** The writers under test start the workspace's task rules (task-rules-start-db.test.ts); here there are none. */
 const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<string[]> => [], releaseTaskRules: async (..._args: unknown[]) => {},
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
-  WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null };
+  WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null,
+  // What the writers ask again once they hold the task, as it is.
+  holdAccount, tasksStillOpen };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 
@@ -1228,6 +1231,7 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
             limit: async () => rows(),
             orderBy: () => q,
             for: async (mode: string) => {
@@ -1438,6 +1442,7 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: (t: unknown) => { table = t; return q; },
             innerJoin: () => q,
+            leftJoin: () => q,
             where: () => q,
             orderBy: () => q,
             for: async () => (table === schema.tasks ? liveTasks() : []),
@@ -1658,6 +1663,7 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
             where: () => q,
             orderBy: () => q,
             for: async () => rows(),
@@ -1822,6 +1828,7 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
             limit: async () => rows(),
             for: async () => rows(),
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
