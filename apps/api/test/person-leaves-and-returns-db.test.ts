@@ -8,11 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces, tasks } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
 import { PERSONAL_AGENT_MARK } from '../src/lib/personal-agent-rule.js';
+import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
@@ -183,4 +184,18 @@ test('the removal preview says which of their agents are personal ones', options
   await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify({ [PERSONAL_AGENT_MARK]: 'claude' })}::jsonb WHERE id = ${own.id}`);
   const preview = await request('GET', `/members/${person}/offboarding-preview`);
   assert.deepEqual(preview.body.revoke_now.agents.map((agent: { name: string; personal?: true }) => [agent.name, agent.personal === true]), [['Claude (Lena)', true], ['Robin', false]]);
+});
+
+test('the next copy of a repeating task goes to nobody when its assignee has left', options, async () => {
+  const [gone, stays] = [await ws.person('Gil'), await ws.person('Sia')];
+  const next = async (assigneeId: string) => {
+    const id = await ws.task(owner, { assigneeId });
+    const [task] = await db.update(tasks).set({ recurrence: 'weekly', status: 'done' }).where(eq(tasks.id, id)).returning();
+    const made = await spawnNextRecurringTaskIfNeeded({ task: task!, nextStatus: 'done', actorUserId: owner });
+    const [copy] = await db.select({ assignee_id: tasks.assignee_id }).from(tasks).where(eq(tasks.id, made.nextTaskId!));
+    return copy!.assignee_id;
+  };
+  await remove(gone);
+  assert.equal(await next(gone), null);
+  assert.equal(await next(stays), stays);
 });
