@@ -75,11 +75,12 @@ import { AuthProvider } from ${JSON.stringify(auth)};
 import { usePathname } from 'next/navigation';
 import { Toasts } from ${JSON.stringify(path.join(web, 'src/components/toast.tsx'))};
 import { LostChangesNotice } from ${JSON.stringify(path.join(web, 'src/components/documents/lost-changes-notice.tsx'))};
+import { CopyByHand } from ${JSON.stringify(path.join(web, 'src/components/copy-by-hand.tsx'))};
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
 // The app's messages, as its layout shows them around every page.
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice))));`,
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice)), createElement(CopyByHand)));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -2748,6 +2749,43 @@ test('words typed offline, with the right to edit gone at the next connection, a
     await said.getByRole('button', { name: 'Copy its text' }).click();
     await said.waitFor({ state: 'detached' });
     assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'Ship the checkout redesign. Typed offline.');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('where the browser refuses to copy, the text of the lost changes is shown to copy by hand, and goes with the access to the document', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down: boolean | { code: number; reason: string } = false;
+    let gone = false;
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down },
+      content: () => (gone ? { status: 404, body: { error: 'Document not found', code: 'NOT_FOUND' } } : { status: 200, body: { document: { ...DOCUMENT, live: true } } }),
+    });
+    await tab.evaluate(() => {
+      document.execCommand = () => false;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    });
+    down = true;
+    await sockets.at(-1).close({ code: 1011 });
+    await tab.getByText(/You’re offline\./).waitFor();
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' Typed offline.');
+    down = { code: 4503, reason: 'paused' };
+    const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+    await said.getByRole('button', { name: 'Copy its text' }).click({ timeout: 40_000 });
+    const byHand = tab.getByRole('textbox', { name: 'Text to copy' });
+    assert.equal(await byHand.inputValue(), 'Ship the checkout redesign. Typed offline.');
+    assert.equal(await said.count(), 1, 'the message stays: nothing is copied yet');
+    gone = true;
+    // The stored copy is read again every 15 seconds.
+    await byHand.waitFor({ state: 'detached', timeout: 40_000 });
+    assert.equal(await tab.getByText('Typed offline.').count(), 0);
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {

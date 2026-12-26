@@ -61,6 +61,13 @@ export async function copyOrShown(text: string): Promise<'copied' | 'shown' | 'f
   return (await show?.(text)) ? 'shown' : 'failed';
 }
 
+/** As copyOrShown, for the button of a message on screen (components/toast.tsx): shown to copy by hand, it is not copied yet, so the message stays. */
+export async function copyFromMessage(text: string): Promise<void | 'stay'> {
+  const how = await copyOrShown(text);
+  if (how === 'failed') throw new Error('Your browser blocked copying. Allow copying and try again.');
+  if (how === 'shown') return 'stay';
+}
+
 /** As copyOrShown, for a button that only says when it copied. */
 export async function copyOrShow(text: string): Promise<boolean> {
   return (await copyOrShown(text)) === 'copied';
