@@ -5053,6 +5053,8 @@ test('"Status saved." is said once, for the change that was not saved before', a
   await page.evaluate(() => { (document.querySelector('[data-toast]') as HTMLElement).dataset.first = 'yes'; });
   await panelOf(page).getByRole('group', { name: 'Status', exact: true }).getByRole('button').focus();
   await page.keyboard.press('Enter');
+  // The choices take the focus a moment after they open.
+  await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
   await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Review', exact: true }).press('Enter');
   await until(page, (s) => s.column === 'in_review');
   assert.equal(await page.locator('[data-toast][data-first]').count(), 1, 'the message is the one from before');
