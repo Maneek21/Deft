@@ -10,6 +10,7 @@ import { DRIVE_FILES } from './datasets-drive-files.js';
 import { exportAttachments, type CopyHooks } from './attachments.js';
 import { sql } from 'drizzle-orm';
 import { exportModules } from './modules.js';
+import { exportVoiceMessages } from './voice-messages.js';
 import { writeDocumentMarkdown, writeDocumentSpreadsheetsCsv, writeReadme, writeTranscripts } from './render.js';
 
 export type ExportOptions = Readonly<{
@@ -19,6 +20,8 @@ export type ExportOptions = Readonly<{
   scope: ExportScope;
   /** The uploads folder holding the workspace's attachment bytes (Deft's local file store). */
   uploadsDir: string;
+  /** An older uploads folder that may still hold voice messages (previousUploadsRoot). */
+  previousUploadsDir?: string;
   /** Folder to create; it must not exist or be empty. */
   outDir: string;
   /** True when that folder is the export itself: it is on disk when this returns. */
@@ -58,7 +61,7 @@ export const EXPORT_TABLES: readonly string[] = ['orgs', 'users', 'org_members',
   'task_relationships', 'task_reactions', 'task_comments', 'note_folders', 'notes', 'note_shares', 'note_files', 'wiki_pages', 'wiki_ops_log', 'wiki_links',
   'events', 'files', 'message_attachments', 'task_attachments', 'module_installations', 'module_versions', 'module_records',
   'module_record_relations', 'drives', 'drive_members', 'doc_folders', 'doc_folder_links', 'documents', 'document_spreadsheets', 'document_shares', 'document_versions',
-  'document_attachments', 'document_comments', 'document_comment_replies', 'note_document_map', 'drive_files', 'drive_file_versions'];
+  'document_attachments', 'clips', 'document_comments', 'document_comment_replies', 'note_document_map', 'drive_files', 'drive_file_versions'];
 
 export type ExportResult = Readonly<{ root: string; manifest: ExportManifest }>;
 
@@ -99,7 +102,10 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
       }
       const attachments = await exportAttachments(snapshot, writer, ctx, options.uploadsDir,
         { hooks: options.hooks, singleWorkspaceDatabase: options.singleWorkspaceDatabase, leftOutReason: options.filesLeftOutReason });
-      datasets.push({ path: attachments.path, records: attachments.records });
+      const voice = await exportVoiceMessages(snapshot, writer, ctx, options.uploadsDir, { hooks: options.hooks,
+        singleWorkspaceDatabase: options.singleWorkspaceDatabase, leftOutReason: options.filesLeftOutReason, previousUploadsDir: options.previousUploadsDir });
+      const filesCopied = attachments.files_copied + voice.files_copied;
+      datasets.push({ path: attachments.path, records: attachments.records }, { path: voice.path, records: voice.records });
       datasets.push(...await exportModules(snapshot, writer, ctx));
       await writeTranscripts(snapshot, writer, ctx);
       const documentsWritten = await writeDocumentMarkdown(snapshot, writer, ctx);
@@ -118,13 +124,13 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
           as_of: snapshot.asOf.toISOString(),
           workspace_key: options.workspaceKeySupplied ? 'supplied_not_used' : 'not_supplied',
           database_schema: snapshot.schema,
-          attachments: { single_workspace_declared: attachments.single_workspace_declared, files_copied: attachments.files_copied },
+          attachments: { single_workspace_declared: attachments.single_workspace_declared, files_copied: filesCopied },
           complete: writer.omissions === 0,
           omissions: writer.omissions,
           datasets,
           not_included: NOT_INCLUDED,
         };
-        await writeReadme(writer, manifest, memberName, attachments.files_copied, documentsWritten, options.filesLeftOutReason);
+        await writeReadme(writer, manifest, memberName, filesCopied, documentsWritten, options.filesLeftOutReason);
         await writer.writeJson('manifest.json', manifest);
       });
       return { root: writer.root, manifest };

@@ -13,6 +13,7 @@ import { documentMarkdownQuery, documentSpreadsheetCsvQuery } from './datasets-d
 import type { ExportManifest } from './format.js';
 import { spaceReadable, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
+import { VOICE_MARKER, voiceFileName, voicesOfMessagesSql } from './voice-messages.js';
 import { assertArchivePath, type ArchiveFile, type ArchiveWriter } from './writer.js';
 
 /** Escapes text for HTML. Content is always shown as text, never as markup. */
@@ -41,7 +42,7 @@ const LABELS: Record<string, string> = {
   'data/messages.jsonl': 'Messages and thread replies', 'data/reactions.jsonl': 'Reactions', 'data/canvases.jsonl': 'Space canvases',
   'data/projects.jsonl': 'Projects', 'data/labels.jsonl': 'Labels', 'data/tasks.jsonl': 'Tasks', 'data/task_comments.jsonl': 'Task comments',
   'data/notes.jsonl': 'Notes', 'data/note_folders.jsonl': 'Note folders', 'data/wiki_pages.jsonl': 'Wiki pages',
-  'data/events.jsonl': 'Calendar and tool events', 'data/files.jsonl': 'Attachments listed', 'data/modules.jsonl': 'Installed modules (such as Contacts)',
+  'data/events.jsonl': 'Calendar and tool events', 'data/files.jsonl': 'Attachments listed', 'data/voice_messages.jsonl': 'Voice messages', 'data/modules.jsonl': 'Installed modules (such as Contacts)',
   'data/drives.jsonl': 'Drives', 'data/drive_members.jsonl': 'Drive members', 'data/doc_folders.jsonl': 'Folders in drives',
   'data/documents.jsonl': 'Documents', 'data/document_spreadsheets.jsonl': 'Spreadsheets', 'data/document_shares.jsonl': 'Document shares', 'data/document_versions.jsonl': 'Saved versions of documents',
   'data/document_attachments.jsonl': 'Files documents use', 'data/document_comments.jsonl': 'Comments on documents',
@@ -202,7 +203,8 @@ export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: A
 
 /** One row per message, or a single row with a null id for a space with none. */
 type TranscriptRow = { id: string | null; space_id: string; space_name: string; space_type: string; is_reply: boolean; author: string | null;
-  content: string | null; content_omitted: boolean; created_at: Date; files: { id: string; filename: string }[] | null };
+  content: string | null; content_omitted: boolean; created_at: Date; files: { id: string; filename: string }[] | null;
+  voices: { id: string; storage_key: string; duration_s: number | null; transcript: string | null }[] | null };
 
 /** Every exported space's messages in the order its page shows them. Exported for its planning test. */
 export function transcriptQuery(ctx: ExportContext): SQL {
@@ -210,17 +212,19 @@ export function transcriptQuery(ctx: ExportContext): SQL {
     -- Listed once and joined: asked for each message, every message would read all files again.
     message_files AS MATERIALIZED (SELECT vf.link_message_id,
         json_agg(json_build_object('id', vf.id, 'filename', vf.filename) ORDER BY vf.created_at, vf.id) AS files
-      FROM visible_files vf WHERE vf.attached_as = 'message' GROUP BY vf.link_message_id)
+      FROM visible_files vf WHERE vf.attached_as = 'message' GROUP BY vf.link_message_id),
+    message_voices AS MATERIALIZED (${voicesOfMessagesSql(ctx)})
     SELECT s.id AS space_id, s.name AS space_name, s.type AS space_type, m.id, (root.id IS NOT NULL) AS is_reply,
       coalesce(u.name, 'Unknown person') AS author,
       CASE WHEN m.metadata->>'schema_version' = 'deft.private_defty_message.v1' THEN NULL ELSE m.content END AS content,
       (m.metadata->>'schema_version' = 'deft.private_defty_message.v1') IS TRUE AS content_omitted, m.created_at,
-      message_files.files
+      message_files.files, message_voices.voices
     FROM spaces s
     LEFT JOIN messages m ON m.space_id = s.id AND m.org_id = ${ctx.orgId} AND ${exportableMessage(ctx, col('m.id'))}
     LEFT JOIN messages root ON root.id = m.parent_id AND root.space_id = m.space_id AND ${exportableMessage(ctx, col('root.id'))}
     LEFT JOIN users u ON u.id = m.user_id AND EXISTS (SELECT 1 FROM org_members om WHERE om.org_id = ${ctx.orgId} AND om.user_id = m.user_id)
     LEFT JOIN message_files ON message_files.link_message_id = m.id
+    LEFT JOIN message_voices ON message_voices.message_id = m.id
     WHERE s.org_id = ${ctx.orgId} AND ${spaceReadable(ctx, col('s.id'), col('s.org_id'))}
     ORDER BY s.id, coalesce(root.created_at, m.created_at), coalesce(root.id, m.id), (root.id IS NOT NULL), m.created_at, m.id`;
 }
@@ -258,15 +262,25 @@ export async function writeTranscripts(snapshot: Snapshot, writer: ArchiveWriter
       continue;
     }
     const files = [];
+    const isThere = (path: string) => stat(join(writer.root, ...path.split('/'))).then((info) => info.isFile(), () => false);
     for (const file of row.files ?? []) {
       const path = archiveFileName(file.id, file.filename);
-      const present = await stat(join(writer.root, ...path.split('/'))).then((info) => info.isFile(), () => false);
-      files.push(present ? `<li><a href="${href(path, 1)}">${escapeHtml(file.filename)}</a></li>`
+      files.push(await isThere(path) ? `<li><a href="${href(path, 1)}">${escapeHtml(file.filename)}</a></li>`
         : `<li>${escapeHtml(file.filename)} <span class="muted">(not included; see omissions)</span></li>`);
+    }
+    // The marker of a voice message is for Deft's screens: its length, its recording and its words take its place.
+    const words = row.content?.replace(VOICE_MARKER, row.voices ? '' : 'Voice message (not in this export)') ?? null;
+    const voices = [];
+    for (const voice of row.voices ?? []) {
+      const path = archiveFileName(voice.id, voiceFileName(voice.storage_key));
+      const length = voice.duration_s === null ? '' : `, ${Math.floor(voice.duration_s / 60)}:${String(voice.duration_s % 60).padStart(2, '0')}`;
+      voices.push(`<p>Voice message${length} · ${await isThere(path) ? `<a href="${href(path, 1)}">Recording</a>`
+        : '<span class="muted">recording not included; see omissions</span>'}</p>`,
+      voice.transcript ? `<div class="text">${escapeHtml(voice.transcript)}</div>` : '');
     }
     await open.current!.file.write(`<div class="message${row.is_reply ? ' reply' : ''}" id="m-${escapeHtml(row.id)}"><strong>${escapeHtml(row.author)}</strong>
 <span class="muted">${escapeHtml(new Date(row.created_at).toISOString())}</span><div class="text">${row.content_omitted
-  ? '<em class="muted">Private assistant conversation; its text was not included.</em>' : escapeHtml(row.content)}</div>${files.length ? `<ul>${files.join('')}</ul>` : ''}</div>\n`);
+  ? '<em class="muted">Private assistant conversation; its text was not included.</em>' : escapeHtml(words)}</div>${voices.join('')}${files.length ? `<ul>${files.join('')}</ul>` : ''}</div>\n`);
   }
   await finish();
   await index.write('</ul></body></html>\n');

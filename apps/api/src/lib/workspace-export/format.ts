@@ -72,10 +72,11 @@ export const NOT_INCLUDED: readonly string[] = [
   'Hours written down on tasks, sign-offs of tasks (the requests, the answers and their comments), and updates on how a project is doing.',
   'Answers to events (going, maybe, declined) and their meeting links.',
   'Links for people outside the workspace.',
-  'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups.',
+  'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups, and what Deft works out about people and messages.',
   'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).',
   'Personal preferences (bookmarks, saved views, favorites, sections of channels) and version history, except the saved versions of documents: a member\'s export has those only for the documents they can edit, and a guest\'s none.',
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.',
-  'Records Deft keeps for its own work: imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.',
+  'Records Deft keeps for its own work: the audit log, what somebody has read, requests for access to documents, imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.',
+  'Teams and groups for mentions, tags, task templates, the activity list of a task, who pinned a message, open suggestions in documents, links that join tasks, documents, drives, projects, decisions and messages, the sources of Knowledge pages, skills written for agents, custom emoji, and what a connected App keeps for itself.',
   'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.',
 ];

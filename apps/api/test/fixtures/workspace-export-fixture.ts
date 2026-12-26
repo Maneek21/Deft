@@ -8,7 +8,7 @@
  * containing SECRET_MARKER, which must never appear in any export.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { link, writeFile } from 'node:fs/promises';
+import { link, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pg from 'pg';
 
@@ -51,8 +51,8 @@ export type ContentIds = {
 };
 
 export type ExportWorld = {
-  a: WorkspaceIds & ContentIds & { files: Record<string, string>; contacts: ModuleIds };
-  b: WorkspaceIds & ContentIds & { files: Record<string, string>; contacts: ModuleIds };
+  a: WorkspaceIds & ContentIds & { files: Record<string, string>; clips: Record<string, string>; contacts: ModuleIds };
+  b: WorkspaceIds & ContentIds & { files: Record<string, string>; clips: Record<string, string>; contacts: ModuleIds };
   shared: string; ids: string[];
   /** The uploads folder both workspaces store their attachment bytes in. */
   uploadsDir: string;
@@ -347,6 +347,54 @@ async function seedFiles(s: Seeder, ws: WorkspaceIds & ContentIds, isB: boolean,
   return files;
 }
 
+/**
+ * Voice messages: shown by a message in rooms of every kind and in a thread,
+ * recorded on a task and a project, of nobody but their maker, and those that
+ * are gone: deleted, on a deleted message, or with their recording missing.
+ */
+async function seedClips(s: Seeder, ws: WorkspaceIds & ContentIds, isB: boolean, ids: string[], uploadsDir: string): Promise<Record<string, string>> {
+  const clips: Record<string, string> = {};
+  await mkdir(join(uploadsDir, 'clips'), { recursive: true });
+  const clip = async (key: string, row: Row, options: { stored?: boolean; ending?: string } = {}) => {
+    const clipId = clips[key]!;
+    const bytes = Buffer.from(text(isB, `recording ${key}`));
+    const fileKey = `${clipId}.${options.ending ?? 'webm'}`;
+    if (options.stored !== false) await writeFile(join(uploadsDir, 'clips', fileKey), bytes);
+    await s.insert('clips', { id: clipId, org_id: ws.orgId, created_by: ws.other, duration_s: 65, file_key: fileKey, file_size: bytes.length,
+      mime_type: `audio/${options.ending ?? 'webm'}`, status: 'ready', transcript: text(isB, `spoken ${key} <b>`),
+      segments: JSON.stringify([{ start: 0, end: 65, text: text(isB, `spoken ${key} <b>`), speaker: text(isB, 'Speaker'), raw: s.secret('clips.segments') }]),
+      summary: JSON.stringify({ tldr: text(isB, `about ${key}`), decisions: [], actions: [text(isB, 'an action')], blockers: [], raw: s.secret('clips.summary') }),
+      participants: JSON.stringify([{ id: ws.other, name: s.secret('clips.participants') }]),
+      whisper_model: s.secret('clips.whisper_model'), error: s.secret('clips.error'), ...row });
+  };
+  const shown = async (key: string, spaceId: string, options: { parent?: string; message?: Row; row?: Row; stored?: boolean; ending?: string } = {}) => {
+    const messageId = randomUUID();
+    ids.push(messageId, clips[key] = randomUUID());
+    ws.messages[`voice-${key}`] = messageId;
+    await s.insert('messages', { id: messageId, org_id: ws.orgId, space_id: spaceId, user_id: ws.other, parent_id: options.parent ?? null,
+      content: `[[clip:${clips[key]}:ready]]`, ...options.message });
+    await clip(key, { space_id: spaceId, message_id: messageId, context_type: options.parent ? 'thread' : 'space', context_id: options.parent ?? spaceId, ...options.row }, options);
+  };
+  await shown('general', ws.spaces.general);
+  await shown('thread', ws.spaces.general, { parent: ws.messages.general!, ending: 'mp4' });
+  await shown('publicUnjoined', ws.spaces.publicUnjoined);
+  await shown('privateOthers', ws.spaces.privateOthers);
+  await shown('privateWithMember', ws.spaces.privateWithMember);
+  await shown('dmMemberOther', ws.spaces.dmMemberOther);
+  await shown('archivedPublic', ws.spaces.archivedPublic);
+  await shown('archivedPrivate', ws.spaces.archivedPrivateWithMember);
+  await shown('deleted', ws.spaces.general, { row: { is_deleted: true } });
+  await shown('onDeletedMessage', ws.spaces.general, { message: { is_deleted: true } });
+  await shown('recordingGone', ws.spaces.general, { stored: false });
+  await shown('stillWritingDown', ws.spaces.general, { row: { status: 'transcribing', transcript: null, segments: null, summary: null, duration_s: null, file_size: null } });
+  for (const [key, type, contextId] of [['onOpenTask', 'task', ws.tasks.open], ['onRestrictedTask', 'task', ws.tasks.restricted],
+    ['onDeletedTask', 'task', ws.tasks.deleted], ['onProject', 'project', ws.projects.live]] as const) {
+    ids.push(clips[key] = randomUUID());
+    await clip(key, { context_type: type, context_id: contextId });
+  }
+  return clips;
+}
+
 export type ModuleIds = { installation: string; version: string; records: Record<string, string> };
 
 /**
@@ -454,11 +502,13 @@ export async function seedExportWorld(client: pg.Client, uploadsDir: string): Pr
   await s.insert('message_attachments', { org_id: a.orgId, message_id: a.messages.general, file_id: aFiles.namesBStorage, position: 9 });
   await client.query('UPDATE files SET message_id = $2 WHERE id = $1', [bFiles.unattachedOther, a.messages.general]);
   await seedFileAliases(s, a, aFiles, bFiles, uploadsDir, ids);
+  const aClips = await seedClips(s, a, false, ids, uploadsDir);
+  const bClips = await seedClips(s, b, true, ids, uploadsDir);
   const aContacts = await seedContacts(s, a, false, ids);
   const bContacts = await seedContacts(s, b, true, ids);
   // A Contacts record naming a B person as its owner.
   await client.query(`UPDATE module_records SET data = jsonb_set(data, '{owner}', to_jsonb($2::text)) WHERE id = $1`, [aContacts.records.company, b.owner]);
-  return { a: { ...a, files: aFiles, contacts: aContacts }, b: { ...b, files: bFiles, contacts: bContacts }, shared, ids, forbidden, uploadsDir };
+  return { a: { ...a, files: aFiles, clips: aClips, contacts: aContacts }, b: { ...b, files: bFiles, clips: bClips, contacts: bContacts }, shared, ids, forbidden, uploadsDir };
 }
 
 /**
@@ -480,6 +530,7 @@ export async function dropExportWorld(client: pg.Client, world: ExportWorld): Pr
     'DELETE FROM message_attachments WHERE org_id = ANY($1)',
     'DELETE FROM task_attachments WHERE org_id = ANY($1)',
     'DELETE FROM files WHERE org_id = ANY($1)',
+    'DELETE FROM clips WHERE org_id = ANY($1)',
     'DELETE FROM note_shares WHERE note_id IN (SELECT id FROM notes WHERE org_id = ANY($1))',
     'DELETE FROM notes WHERE org_id = ANY($1)',
     'DELETE FROM note_folders WHERE org_id = ANY($1)',

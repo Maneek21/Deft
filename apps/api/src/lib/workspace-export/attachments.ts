@@ -87,9 +87,14 @@ export function visibleDriveFileVersionsSql(ctx: ExportContext): SQL {
     ORDER BY f.created_at, f.id`;
 }
 
-type FileRow = {
-  id: string; filename: string; mime_type: string; size_bytes: number; content_sha256: string | null; storage_key: string;
-  processing_status: string; uploaded_by: string | null; created_at: Date; storage_shared: boolean;
+/** A stored file to copy. A size or a checksum Deft never recorded is null, and is then not compared. */
+export type StoredFile = {
+  id: string; filename: string; size_bytes: number | null; content_sha256: string | null; storage_key: string;
+  processing_status: string | null; storage_shared: boolean;
+};
+
+type FileRow = StoredFile & {
+  mime_type: string; size_bytes: number; uploaded_by: string | null; created_at: Date;
   attached_as: 'message' | 'task' | 'unattached' | 'ambiguous'; link_message_id: string | null; link_task_id: string | null;
 };
 
@@ -195,7 +200,7 @@ export type CopyHooks = Readonly<{
 }>;
 
 const SHARED = { reason: 'Its stored file is also named by another workspace, so its owner cannot be established.' };
-const NOT_COPIED = { reason: 'Attachment files are copied only when the operator states that this database holds exactly one workspace (--single-workspace-database).' };
+export const NOT_COPIED = { reason: 'Attachment files are copied only when the operator states that this database holds exactly one workspace (--single-workspace-database).' };
 
 /**
  * True unless this database plainly holds only this workspace. Shared means:
@@ -256,7 +261,7 @@ const sourceStep = <T>(promise: Promise<T>) => missingAsNull(promise).catch((err
  * is too long, the output path is at fault and the export stops; if it refuses
  * its characters, the file is reported and the export goes on.
  */
-async function openArchiveFile(writer: ArchiveWriter, row: FileRow, hooks: CopyHooks): Promise<{ file: ArchiveFile; path: string } | { reason: string }> {
+async function openArchiveFile(writer: ArchiveWriter, row: StoredFile, hooks: CopyHooks): Promise<{ file: ArchiveFile; path: string } | { reason: string }> {
   const readable = archiveFileName(row.id, row.filename);
   const plain = plainArchiveFileName(row.id, row.filename);
   await writer.makeFolder(posix.dirname(readable));
@@ -287,7 +292,7 @@ async function openArchiveFile(writer: ArchiveWriter, row: FileRow, hooks: CopyH
  * - its bytes must match the recorded size and (when recorded) SHA-256.
  * Bytes are streamed in 64 KiB chunks.
  */
-async function copyFile(writer: ArchiveWriter, uploadsRoot: string, row: FileRow, hooks: CopyHooks): Promise<{ path: string; sha256: string } | { reason: string }> {
+async function copyFile(writer: ArchiveWriter, uploadsRoot: string, row: StoredFile, hooks: CopyHooks): Promise<{ path: string; sha256: string } | { reason: string }> {
   try {
     return await copyFileChecked(writer, uploadsRoot, row, hooks);
   } catch (error) {
@@ -296,7 +301,7 @@ async function copyFile(writer: ArchiveWriter, uploadsRoot: string, row: FileRow
   }
 }
 
-async function copyFileChecked(writer: ArchiveWriter, uploadsRoot: string, row: FileRow, hooks: CopyHooks): Promise<{ path: string; sha256: string } | { reason: string }> {
+async function copyFileChecked(writer: ArchiveWriter, uploadsRoot: string, row: StoredFile, hooks: CopyHooks): Promise<{ path: string; sha256: string } | { reason: string }> {
   if (row.processing_status === 'blocked') return { reason: 'Blocked by the attachment safety check; bytes not included.' };
   if (row.storage_shared) return SHARED;
   let source: string;
@@ -324,7 +329,7 @@ async function copyFileChecked(writer: ArchiveWriter, uploadsRoot: string, row: 
     const same = (other: { ino: number; dev: number; size: number; mtimeMs: number; nlink: number }) =>
       other.ino === before.ino && other.dev === before.dev && other.size === before.size && other.mtimeMs === before.mtimeMs && other.nlink === 1;
     if (!same(opened)) return CHANGED;
-    if (opened.size !== row.size_bytes) return { reason: 'The stored bytes differ from the recorded size.' };
+    if (row.size_bytes !== null && opened.size !== row.size_bytes) return { reason: 'The stored bytes differ from the recorded size.' };
     const target = await openArchiveFile(writer, row, hooks);
     if ('reason' in target) return target;
     const { file, path } = target;
@@ -349,7 +354,7 @@ async function copyFileChecked(writer: ArchiveWriter, uploadsRoot: string, row: 
       return CHANGED;
     }
     const digest = `sha256:${hash.digest('hex')}`;
-    if (bytes !== row.size_bytes || (row.content_sha256 && row.content_sha256 !== digest)) {
+    if (bytes !== opened.size || (row.content_sha256 && row.content_sha256 !== digest)) {
       await writer.discard(file);
       return { reason: 'The stored bytes differ from the recorded size or checksum.' };
     }
@@ -358,6 +363,21 @@ async function copyFileChecked(writer: ArchiveWriter, uploadsRoot: string, row: 
   } finally {
     await handle.close();
   }
+}
+
+/** The folders that are there, by their real paths. */
+export async function uploadFolders(folders: readonly string[]): Promise<string[]> {
+  const real = await Promise.all(folders.map((folder) => missingAsNull(realpath(folder))));
+  return [...new Set(real.filter((folder) => folder !== null))];
+}
+
+/** `copyFile` for a file that is in one of `folders`: the first one that has it. */
+export async function copyStoredFile(writer: ArchiveWriter, folders: readonly string[], row: StoredFile, hooks: CopyHooks): Promise<{ path: string; sha256: string } | { reason: string }> {
+  for (const folder of folders) {
+    const result = await copyFile(writer, folder, row, hooks);
+    if (result !== MISSING) return result;
+  }
+  return MISSING;
 }
 
 export type AttachmentOptions = Readonly<{
