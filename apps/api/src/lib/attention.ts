@@ -1502,6 +1502,18 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     await syncNotificationToAttention(notification, { deliver: false });
   }
 
+  // 0.3.0-preview.172 noted a mention in a project update as one in a message, which hid its item here.
+  const inUpdates = legacyNotifications.filter((row) => row.type === 'mention' && metadataString(objectMetadata(row.metadata), 'project_update_id'));
+  if (inUpdates.length) {
+    await db.update(attentionItems).set({
+      source_type: 'notification', state: 'open_unseen', resolved_at: null, resolution: null,
+      version: sql`${attentionItems.version} + 1`, updated_at: new Date(),
+    }).where(and(
+      eq(attentionItems.org_id, params.orgId), eq(attentionItems.user_id, params.userId), eq(attentionItems.source_type, 'message'),
+      inArray(attentionItems.source_id, inUpdates.map((row) => row.id)),
+    ));
+  }
+
   // Approval items closed because the user lost access open again once the
   // user reviews the action again; items the user closed stay closed. The
   // review check runs only when the user has such an item for a pending action.

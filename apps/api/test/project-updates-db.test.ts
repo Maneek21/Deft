@@ -430,6 +430,10 @@ test('a mention tells people who can read the update, once, and nobody else', as
   }
   for (const who of [P.member, P.guest, P.admin]) assert.deepEqual(await entries(who), ['Lena Lead mentioned you in an update on Launch']);
   assert.deepEqual(await entries(P.guestLead), []);
+  // Noted by 172 as a mention in a message, and closed when its message was not found: it is back.
+  await q(`UPDATE attention_items SET source_type = 'message', state = 'resolved', resolution = 'source_access_removed', resolved_at = now()
+    WHERE org_id = $1 AND user_id = $2`, [org, P.member]);
+  assert.deepEqual(await entries(P.member), ['Lena Lead mentioned you in an update on Launch']);
   // A correction tells only the people it adds.
   await call(P.lead, 'PATCH', at(project, update.id), { health: 'at_risk', note: `${note}<p>${chip(P.owner)}</p>` });
   assert.deepEqual((await notices()).slice(3).map((n) => n.user_id), [P.owner]);
