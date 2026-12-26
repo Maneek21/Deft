@@ -4700,3 +4700,29 @@ for (const [kind, request, make, shown] of [
     assert.deepEqual(errors, []);
   });
 }
+
+test('a save that comes while the body of a read is on its way is not taken back by it', async (t) => {
+  const { page } = await orderedServer(t);
+  await page.evaluate(() => {
+    const before = (window as any).__deftApiOverride;
+    let reads = 0;
+    (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (method !== 'GET' || !full.startsWith('/api/tasks/t4?include') || ++reads > 1) return before(method, bare, full);
+      const old = JSON.stringify(before(method, bare, full).body);
+      return new Response(new ReadableStream({ start(stream) { (window as any).__endBody = () => { stream.enqueue(new TextEncoder().encode(old)); stream.close(); }; } }));
+    };
+    (window as any).__deftDeliver('task:updated', { id: 't4' });
+  });
+  await page.waitForFunction(() => (window as any).__endBody);
+  await drawn(page);
+  await pick(page, 'Status', 'Done');
+  await until(page, TURNS.status!.firstShown);
+  await page.evaluate(() => {
+    (window as any).__statuses = [];
+    new MutationObserver(() => (window as any).__statuses.push(document.querySelector('section[aria-label="Task"] [role="group"][aria-label="Status"]')!.textContent)).observe(document.getElementById('root')!, { subtree: true, childList: true, characterData: true });
+    (window as any).__endBody();
+  });
+  await drawn(page);
+  const statuses: string[] = await page.evaluate(() => (window as any).__statuses);
+  assert.ok(statuses.every((one) => one.includes('Done')), statuses.join());
+});

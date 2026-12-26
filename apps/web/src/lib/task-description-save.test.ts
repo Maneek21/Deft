@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { taskDescriptionBlocks, taskDescriptionHtml } from '@deft/shared/rich-text';
+import { hasSaved, startTaskChange, taskChangeSent, tasksRead } from './task-saves';
 import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
 const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8')
@@ -27,7 +28,7 @@ function deferred<T>() {
 function fixture(api: any) {
   const state = { task: { id: 'A', description: 'Initial' } as any, description: 'Edited', notice: '', updates: [] as any[], toasts: [] as string[] };
   const context: any = { api, taskId: 'A', task: state.task, descValue: 'Edited',
-    leaveIfGone: { current() {} }, access: { current: { refused: false } }, reads: { current: { begun: 0, shown: 0 } }, startRead: () => () => context.activeTaskId.current === 'A', panelOpen: { current: true }, titleRef: { current: null }, descriptionDraftKey: null, projectPrefix: 'KEY',
+    leaveIfGone: { current() {} }, access: { current: { refused: false } }, reads: { current: { begun: 0, shown: 0, running: new Map() } }, taskChangeSent, hasSaved, tasksRead, startTaskChange, startRead: () => () => context.activeTaskId.current === 'A', panelOpen: { current: true }, titleRef: { current: null }, descriptionDraftKey: null, projectPrefix: 'KEY',
     DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft, loadTaskRef: { current: async () => {} },
     writing: { key: 'KEY-1', saving: 0, dirty: true, revision: 1, html: 'Edited', queue: Promise.resolve() },
     sameWriter: () => true, cancelDescriptionSave: () => {}, descriptionWaits: (key: string) => key,
@@ -75,6 +76,21 @@ test('switching tasks while response JSON decodes cannot apply the old task', as
   fx.context.activeTaskId.current = 'B'; fx.state.task = { id: 'B' };
   body.resolve({ id: 'A', description: 'Old A' }); await pending;
   assert.equal(fx.state.task.id, 'B'); assert.equal(fx.state.description, 'Edited');
+});
+
+test('a read counts as running until its body is decoded, also when that fails', async () => {
+  for (const fails of [false, true]) {
+    const body = deferred<any>(), entered = deferred<void>();
+    const fx = fixture({ get: async () => ({ ok: true, json: () => { entered.resolve(undefined); return body.promise; } }) });
+    fx.context.receiveDescription.current = () => {};
+    const pending = fx.actual('loadTask')(); await entered.promise;
+    const { running } = fx.context.reads.current;
+    assert.equal(running.size, 1);
+    body.resolve(fails ? Promise.reject(new Error('cut off')) : { id: 'A', description: 'Saved' });
+    if (fails) await assert.rejects(pending, /cut off/);
+    else assert.equal(await pending, true);
+    assert.equal(running.size, 0);
+  }
 });
 
 test('actual description saves serialize requests and only the latest revision clears dirty state', async () => {

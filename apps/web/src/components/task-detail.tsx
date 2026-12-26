@@ -1258,11 +1258,17 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const place = taskChangeSent();
     const saves: TaskSave[] = [];
     reads.current.running.set(read, saves);
-    const res = await api.get(`/api/tasks/${taskId}?include=sign_offs,time`).finally(() => reads.current.running.delete(read));
-    if (!counts()) return false;
-    leaveIfGone.current(res);
+    let res: Response, body;
+    try {
+      res = await api.get(`/api/tasks/${taskId}?include=sign_offs,time`);
+      if (!counts()) return false;
+      leaveIfGone.current(res);
+      if (res.ok) body = await res.json();
+    } finally {
+      reads.current.running.delete(read);
+    }
     if (res.ok) {
-      const { sign_offs: signOffs, time: hours, ...data } = await res.json();
+      const { sign_offs: signOffs, time: hours, ...data } = body;
       if (!counts()) return false;
       // A read that began later is on the screen already.
       if (read < reads.current.shown) return true;
