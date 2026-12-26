@@ -80,15 +80,15 @@ export async function ensureOldRecordsRetention(now = new Date()): Promise<void>
  * message) is looked at again or left for the next run.
  */
 export async function deleteOldRecords(now: Date, { batchSize = BATCH_SIZE, maxBatches = MAX_BATCHES } = {}): Promise<Record<string, number>> {
-  const before = new Date(now);
-  before.setUTCMonth(before.getUTCMonth() - KEEP_MONTHS);
+  // The database takes the months off: a year before 29 February is 28 February there, and 1 March in JavaScript.
+  const before = sql`(${now.toISOString()}::timestamp - ${`${KEEP_MONTHS} months`}::interval)`;
   const removed: Record<string, number> = {};
   for (const { table, mayGo } of OLD_RECORDS) {
     const name = sql.identifier(table);
     removed[table] = 0;
     for (let n = 0; n < maxBatches; n += 1) {
       const result = await db.execute(sql`WITH doomed AS MATERIALIZED (
-          SELECT old.id FROM ${name} old WHERE ${mayGo(sql`${before.toISOString()}::timestamp`)}
+          SELECT old.id FROM ${name} old WHERE ${mayGo(before)}
           LIMIT ${batchSize} FOR UPDATE OF old SKIP LOCKED
         )
         DELETE FROM ${name} gone USING doomed WHERE gone.id = doomed.id`);

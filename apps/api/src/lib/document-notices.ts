@@ -97,10 +97,12 @@ export async function deliverNotices<T>(items: readonly T[], deliver: (item: T) 
 /**
  * After the notices' commits: each is projected to attention (safe to repeat:
  * the projection keeps one event per notification), and the new ones get
- * their live event. Throws on a failure, so the queue runs the job again.
+ * their live event. One stored before and read since is left alone: its entry
+ * and that event may be gone, a year after it was closed (attention-maintenance.ts),
+ * and it would be raised as new. Throws on a failure, so the queue runs the job again.
  */
 export async function finishNotices(written: ReadonlyArray<WrittenNotice>): Promise<void> {
-  for (const notice of written) await syncNotificationToAttention(notice.row);
+  for (const notice of written) if (notice.fresh || !notice.row.is_read) await syncNotificationToAttention(notice.row);
   const fresh = written.filter((notice) => notice.fresh).map((notice) => notice.row);
   if (fresh.length > 0) await emitVisibleNotifications(fresh.map((row) => ({ id: row.id, org_id: row.org_id, user_id: row.user_id })));
 }

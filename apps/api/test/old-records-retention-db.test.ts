@@ -167,6 +167,13 @@ test('nothing outside the list is deleted: every other table has the same rows b
   assert.deepEqual(await count(), earlier);
 });
 
+test('on 29 February, 12 months ago is 28 February, not 1 March', { skip }, async () => {
+  const notice = (at: string) => add('notifications', { org_id: fx.orgId, user_id: ann, type: 'system', title: 'Old', is_read: true, created_at: at, updated_at: at });
+  const [gone, kept] = [await notice('2023-02-28 04:59:00'), await notice('2023-03-01 00:30:00')];
+  await deleteOldRecords(new Date('2024-02-29T05:00:00Z'), { batchSize: 10_000 });
+  assert.deepEqual([await there('notifications', gone), await there('notifications', kept)], [false, true]);
+});
+
 // ---------------------------------------------------------------------------
 // The job
 
@@ -322,6 +329,35 @@ test('an Inbox entry closed a year ago does not come back as new, and its notice
   }
 });
 
+test('the clean-up of a closed entry while its person opens the Inbox: it does not come back', { skip }, async () => {
+  await fresh();
+  await post(`<@${ben}|Ben> closed long ago`);
+  await clear(ben);
+  const [notice] = await noticesOf(ben);
+  assert.equal(notice.is_read, false);
+  let opened: Promise<unknown> | undefined;
+  await bare.query('BEGIN');
+  try {
+    // The Inbox has read its unread notices and waits to look for their entries.
+    await bare.query('LOCK TABLE attention_events IN ACCESS EXCLUSIVE MODE');
+    opened = call(ben, 'GET', '/api/attention');
+    for (let waiting = 0, tries = 0; waiting === 0; tries += 1) {
+      assert.ok(tries < 500, 'the Inbox waits for the entries');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      [{ waiting }] = await q("SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted AND relation = 'attention_events'::regclass");
+    }
+    // What the clean-up commits.
+    await bare.query('UPDATE notifications SET is_read = true WHERE id = $1', [notice.id]);
+    await bare.query('DELETE FROM attention_events WHERE org_id = $1', [fx.orgId]);
+    await bare.query('DELETE FROM attention_items WHERE org_id = $1', [fx.orgId]);
+    await bare.query('COMMIT');
+  } finally {
+    await bare.query('ROLLBACK');
+    await opened;
+  }
+  assert.deepEqual(await itemsOf(ben), []);
+});
+
 test('only entries closed over a year ago go, and only their own person\'s notices count as read', { skip }, async () => {
   const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
   await fresh();
@@ -364,6 +400,22 @@ test('an edit of a tagged message takes the Inbox entry before its notice, as th
   assert.match((await noticesOf(ben))[0].body, /Thursday/);
 });
 
+test('an edit gives no words back to an entry closed so long ago that it has none, with its notice or without', { skip }, async () => {
+  for (const tag of [nativeMentionToken(nativeMentionRef('person', ben)), `<@${ben}|Ben>`]) {
+    for (const kept of [true, false]) {
+      await fresh();
+      const id = await post(`${tag} on Tuesday`);
+      await clear(ben);
+      await q("UPDATE attention_items SET title = 'Resolved attention item', body = NULL, link = NULL, metadata = '{\"retention_redacted_at\": \"x\"}' WHERE org_id = $1", [fx.orgId]);
+      if (!kept) await q('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
+      await call(ann, 'PATCH', `/api/messages/${id}`, { content: `${tag} on Thursday` });
+      await settle();
+      assert.deepEqual((await itemsOf(ben)).map((item) => [item.state, item.body]), [['resolved', null]]);
+      if (kept) assert.match((await noticesOf(ben))[0].body, /Thursday/);
+    }
+  }
+});
+
 test('a tag delivered a year ago is not delivered again, in a message or a document', { skip }, async () => {
   const { deliverNativeMention } = await import('../src/lib/native-mentions.js');
   await fresh();
@@ -394,6 +446,7 @@ test('a tag delivered a year ago is not delivered again, in a message or a docum
 });
 
 test('a tag in a document comment: taken out and put back a year later, it tells nobody again', { skip }, async () => {
+  const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
   await fresh();
   const body = (text: string, people: string[]) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }, ...people.map((id) => ({ type: 'nativeMention', attrs: { kind: 'person', id } }))] }] });
   const document = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Budget', json: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'block' }, content: [{ type: 'text', text: 'Alpha' }] }] } });
@@ -411,11 +464,15 @@ test('a tag in a document comment: taken out and put back a year later, it tells
   const waiting = await waits(ben);
   await run();
   assert.deepEqual((await noticesOf(ann)).filter((row) => row.type === 'document_comment'), [], 'a notice of a reply goes');
+  // The closed entry goes as well, with its record of the notice.
+  await maintainAttentionSystem();
+  assert.deepEqual(await itemsOf(ben), []);
   for (const people of [[], [ben]]) {
     await call(ann, 'PATCH', `${path}/${thread}`, { body_json: body('See this now', people) });
     await settle();
   }
   assert.deepEqual((await noticesOf(ben)).map((row) => row.id), told.map((row) => row.id));
+  assert.deepEqual(await itemsOf(ben), []);
   assert.deepEqual(await waits(ben), waiting);
   assert.deepEqual(await noticesOf(ann), []);
 });
@@ -454,7 +511,7 @@ test('a room whose old notice is gone opens one entry for the next message, as b
   assert.deepEqual((await itemsOf(ben)).map((item) => [item.state, item.event_count]), [['open_unseen', 1]]);
 });
 
-test('requests, suggestions and reminders settled a year ago tell nobody again', { skip }, async () => {
+test('requests and reminders settled a year ago tell nobody again', { skip }, async () => {
   await fresh();
   const { requestDocumentAccess } = await import('../src/lib/document-access-requests.js');
   const drive = await fx.insertDrive({ kind: 'private', name: 'Closed' });

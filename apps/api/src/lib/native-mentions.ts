@@ -557,13 +557,14 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
     AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
   // The entry before its notice, as everywhere (message-notice-edit.ts, attention-maintenance.ts).
-  // A person's item only: an agent's keeps no text. Its notice may be gone (old-records-retention.ts).
+  // A person's item only: an agent's keeps no text, and neither does one closed long ago (attention-maintenance.ts).
+  // Its notice may be gone (old-records-retention.ts).
   await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
     FROM native_mention_deliveries nd, native_reference_states nr
     WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
       AND ${stillTagged}
       AND EXISTS (SELECT 1 FROM users reader WHERE reader.id = ai.user_id AND reader.kind <> 'agent')
-      AND ai.body IS DISTINCT FROM ${body}`);
+      AND NOT (ai.metadata ? 'retention_redacted_at') AND ai.body IS DISTINCT FROM ${body}`);
   await tx.execute(sql`UPDATE notifications n SET body = ${body}
     FROM native_mention_deliveries nd, native_reference_states nr
     WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
