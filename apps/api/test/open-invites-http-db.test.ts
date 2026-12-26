@@ -110,6 +110,31 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     assert.ok((await invite('ada', 'admin')).json.invite_id);
   });
 
+  await t.test('the list of invitations says which of them only the owner can send again', async () => {
+    const { json } = await request('GET', '/api/members/directory', undefined, here.tokens.admin);
+    const said = (name: string) => json.invites.find((row: Json) => row.email === address(name)).owner_only;
+    assert.deepEqual([said('ada'), said('sam')], [true, false]);
+    // Someone who was an admin once and is invited as a member.
+    const once = (await invite('former', 'admin')).json.user_id;
+    assert.equal((await request('PATCH', `/api/members/${once}`, { role: 'member' }, here.tokens.owner)).status, 200);
+    const later = await request('GET', '/api/members/directory', undefined, here.tokens.admin);
+    assert.equal(later.json.invites.find((row: Json) => row.email === address('former')).owner_only, true);
+  });
+
+  await t.test('of two invitations made at the same moment, the same one is always the newest', async () => {
+    const made = (await invite('tie')).json;
+    const at = new Date();
+    const [low, high] = [`0-${randomUUID()}`, `z-${randomUUID()}`];
+    await db.update(invites).set({ created_at: new Date(at.getTime() - 1000) }).where(eq(invites.email, address('tie')));
+    await db.insert(invites).values([high, low].map((id) => ({ id, org_id: here.orgId, email: address('tie'), token: `${id}-${run}`, invited_by: made.user_id, created_at: at })));
+    assert.equal((await invite('tie')).json.invite_id, high);
+    // Rewritten rows lie in another order in the table.
+    for (const id of [high, low]) {
+      await db.update(invites).set({ updated_at: new Date() }).where(eq(invites.id, id));
+      assert.equal((await invite('tie')).json.invite_id, high);
+    }
+  });
+
   await t.test('someone who was removed and invited again is pending until they sign in, then no longer', async () => {
     const made = (await invite('noor')).json;
     const id = made.user_id;
@@ -121,6 +146,8 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     assert.equal((await inPeople('noor')).status, 'pending');
     // Another spelling of the address, as older invitations have it.
     await db.insert(invites).values({ org_id: here.orgId, email: address('noor').toUpperCase(), token: `older-${run}`, invited_by: id });
+    // Signing in takes any active workspace of theirs: this one is the only one.
+    await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, there.orgId), eq(orgMembers.user_id, id)));
     assert.ok((await login('noor')).accessToken);
     assert.deepEqual(await inPeople('noor'), { status: 'active', invite: null, open: 0 });
     assert.equal((await accept(tokenOf(back.json))).json.code, 'INVITE_ALREADY_ACCEPTED');

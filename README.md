@@ -20,7 +20,7 @@ Capture a team discussion into knowledge, ask Defty to propose a task using that
 
 ## Quick start with Docker
 
-This example pins the [v0.3.0-preview.171.3 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.171.3). For another version, use the Compose files, environment template and image digest from [its own release](https://github.com/Maneek21/Deft/releases) together. See the [upgrade notes](docs/self-hosting.md#upgrading) for changes to guest and agent access.
+This example pins the [v0.3.0-preview.171.4 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.171.4). For another version, use the Compose files, environment template and image digest from [its own release](https://github.com/Maneek21/Deft/releases) together. See the [upgrade notes](docs/self-hosting.md#upgrading) for changes to guest and agent access.
 
 The prebuilt image targets **Linux amd64** and needs Docker Desktop or Docker Engine with Compose v2. An AI provider is optional. No source build, Node.js, or pnpm is needed for this path.
 
@@ -36,10 +36,10 @@ openssl rand -hex 32  # ENCRYPTION_KEY
 
 Paste each independently generated secret into its corresponding `.env` variable. All four are required for Docker, including local evaluation. Keep the encryption key with your backups. Leave AI keys empty and `OLLAMA_URL` commented unless you intend to configure a provider.
 
-Set `DEFT_IMAGE` in `.env` to the image digest for your release. This example is for **preview.171.3 only**.
+Set `DEFT_IMAGE` in `.env` to the image digest for your release. This example is for **preview.171.4 only**.
 
 ```dotenv
-DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:8b2ed0e3d4e0a7965cf66f523cd4abadf27686a7eab2ac9131ca58b49c2f7859
+DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:784cfef738f6e282c68d379c8e1f1bf270014ce8da1a590c161f7fbbd88e043b
 ```
 
 Then run, from that directory:
@@ -57,6 +57,8 @@ docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml 
 Open [http://localhost:3000](http://localhost:3000) and create the first account, which owns the workspace. Subsequent users join by invitation. This creates an empty workspace with the platform bundle, not the video's demo records. Create a chat message and a task to try the core workspace without AI.
 
 Use `init` only with a fresh database. For custom ports, public URLs, image verification, source builds, backups, and upgrades, follow the [self-hosting guide](docs/self-hosting.md). Versioned upgrades start at `v0.2.0-preview.1`; use the backup-first upgrade flow for existing workspaces. Historical releases through `v0.2.0-preview.4` retain their shipped BSL 1.1 license; the selected release is AGPL-3.0-only.
+
+A self-hosted install sends the Deft project an anonymous ping; [`DEFT_TELEMETRY=off`](docs/self-hosting.md#telemetry) turns it off.
 
 **Try Deft:** [install a workspace, connect your AI client, or build an internal App](docs/getting-started.md). See the [current availability map](docs/product-status.md) before enabling an experimental feature.
 
@@ -103,7 +105,7 @@ Optional video chapters: [Knowledge capture — 1:09](https://youtu.be/7z9EH4c9k
 - Approval tiers, trust levels, token scopes, revocation, activity history, and action receipts
 - Provider-neutral AI configuration: OpenAI, Anthropic, OpenRouter, OpenAI-compatible endpoints, or local Ollama-style providers
 
-Deft still works as a normal workspace without an AI provider key. Chat, tasks, Drive, Knowledge, Calendar, people and teams remain available; AI features stay disabled until a provider is configured.
+Deft still works as a normal workspace without an AI provider key. Chat, tasks, Drive, Knowledge, Calendar, people and teams remain available; Defty's answers and proposals need a provider. The daily standup, and saving decisions from chat to Knowledge, also run without one.
 
 ### An extensible workspace through Modules and Apps
 
@@ -111,7 +113,7 @@ Modules add domain records, relationships, and native views. Apps package Module
 
 The bundled **Contacts** module is the first example of this model. The goal is not to turn Deft's core into every application a company might need, but to let new capabilities live on the same shared substrate instead of becoming another disconnected system.
 
-See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.171.3 uses the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
+See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.171.4 uses the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
 
 ## Product surfaces
 
@@ -150,7 +152,7 @@ Use **Drive** to find recent documents, spreadsheets and files. Filter by type o
 
 ### Connect the AI app you already use
 
-Open **Settings → Personal AI connections** and select your client. It acts as you, within the permissions you grant. Deft offers no approval tools to guests' AI apps. Members, admins and owners can grant `approve:actions` to decide proposals from the app. `write:workspace` also includes this permission. Approving an App Run requires both `invoke:apps` and `write:workspace`.
+Open **Settings → Personal AI connections** and select your client. It acts as you, within the permissions you grant. Deft offers no approval tools to guests' AI apps. Members, admins and owners can grant `approve:actions` to decide proposals from the app. `write:workspace` also includes this permission. To approve a change, the connection also needs the permission for that change, such as `write:tasks` for a task. Approving an App Run requires both `invoke:apps` and `write:workspace`.
 
 To get replies inside Deft, a workspace owner or admin can [connect an agent](docs/agent-bridge.md). New agents start **Private**. Agents running on a person's own Claude Code or Codex answer only their owner and cannot be shared.
 
@@ -160,7 +162,7 @@ To get replies inside Deft, a workspace owner or admin can [connect an agent](do
 |---|---|
 | Chat, tasks, docs, calendar, and AI live in separate products | One work record connects the discussion, assigned work, durable memory, and agent action |
 | Context is copied into an AI conversation by hand | Agents retrieve permission-aware workspace context through MCP or native tools |
-| Agent writes are invisible or happen outside the workspace | Proposed writes can require approval and completed work leaves a receipt |
+| Agent writes are invisible or happen outside the workspace | Work by Defty and connected agents can require approval and leaves a receipt |
 | AI is tied to one vendor or sidebar | Teams can use Defty, Codex, Claude, ChatGPT, or their own agent runtime |
 | SaaS data and behavior are controlled by a vendor | The product is self-hostable and open source under AGPL-3.0-only |
 
@@ -213,7 +215,7 @@ deft/
 | Jobs | PostgreSQL `job_queue` and in-process workers |
 | Auth | Email/password with bcrypt, JWT access tokens, and refresh tokens |
 | AI | Provider-neutral routing plus MCP |
-| Storage | Local disk with R2-compatible paths |
+| Storage | Local disk (the uploads volume) |
 | Monorepo | pnpm workspaces |
 
 ## Project status and limitations

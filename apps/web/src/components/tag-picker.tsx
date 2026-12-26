@@ -56,8 +56,13 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
 
   const appliedIds = new Set(appliedTags.map(t => t.id));
   const newName = tagName(query);
-  const filtered = allTags.filter(t => (newName ? t.name.toLowerCase().includes(newName) : !query.trim()) && !appliedIds.has(t.id));
-  const canCreate = !loadFailed && newName !== '' && !allTags.some(t => t.name === newName);
+  // Older tags have capitals, dots or underscores: they are found as they are typed, and in the form a new one gets.
+  const typed = query.trim().toLowerCase();
+  const fits = (name: string) => name.includes(typed) || (newName !== '' && (name.includes(newName) || tagName(name).includes(newName)));
+  const isTyped = (t: Tag) => [newName, typed].includes(t.name.toLowerCase());
+  const filtered = allTags.filter(t => fits(t.name.toLowerCase()) && !appliedIds.has(t.id));
+  const canCreate = !loadFailed && newName !== '' && !allTags.some(isTyped);
+  const added = appliedTags.find(isTyped);
 
   const toast = useToast();
   const changeTag = async (tag: Tag, add: boolean) => {
@@ -132,7 +137,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
               <button type="button" onClick={() => setLoadCount((count) => count + 1)} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
             </div>
           ) : filtered.length === 0 && !canCreate && (
-            <p className="px-3 py-2 text-[13px] text-[var(--outline)]">{loading ? 'Loading...' : appliedTags.some(t => t.name === newName) ? `#${newName} is already added` : 'No tags found'}</p>
+            <p className="px-3 py-2 text-[13px] text-[var(--outline)]">{loading ? 'Loading...' : added ? `#${added.name} is already added` : 'No tags found'}</p>
           )}
         </div>
       </AnchoredOverlay>

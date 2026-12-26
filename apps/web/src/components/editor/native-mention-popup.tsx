@@ -9,16 +9,18 @@ export type NativeMentionPopupRef = { onKeyDown: (event: KeyboardEvent) => boole
 export type NativeMentionPopupProps = {
   items: NativeProjection[]; command: (item: NativeProjection) => void; loading?: boolean; error?: string;
   query?: string; onTakesKeys?: (takesKeys: boolean) => void;
+  /** There is nothing to pick, and the keys are the editor's. */
+  letsKeysGo?: boolean;
 };
 const note = (item: NativeProjection) => item.ask_for_access ?? (item.not_in_room ? 'Not in this room' : item.description);
 
 export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentionPopupProps>(
-  function NativeMentionPopup({ items, command, loading, error, query, onTakesKeys }, ref) {
+  function NativeMentionPopup({ items, command, loading, error, query, onTakesKeys, letsKeysGo = false }, ref) {
     const { orgMembers, orgMembersLoaded = orgMembers.length > 0 } = useChatContext();
     const handle = query && orgMembersLoaded && !loading && !error ? findUnboundAiHandle(query, orgMembers, items) : null;
     // What can be picked: an agent this person may not use is shown and passed over.
     const open = items.flatMap((item, i) => (item.ask_for_access ? [] : [i]));
-    const helpOnly = !!handle && !open.length;
+    const helpOnly = letsKeysGo || (!!handle && !open.length);
     // The chat composer sees Enter before the suggestion plugin does.
     useLayoutEffect(() => { onTakesKeys?.(!helpOnly); }, [helpOnly, onTakesKeys]);
     const [index, setIndex] = useState(0);

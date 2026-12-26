@@ -3,11 +3,13 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { BulkInviteRowResult } from './bulk-invite';
 import * as bulkInvite from './bulk-invite';
 
 const {
   BULK_INVITE_MAX_ADDRESSES,
   isValidInviteEmail,
+  openInviteTo,
   parseBulkInviteInput,
   evaluateBulkInviteSeats,
   didPreflightChange,
@@ -481,4 +483,23 @@ test('an address that is invited already is not called a member, and can get a n
     ['asked@northstar.example', 'already_invited', 'invite-asked'],
     ['here@northstar.example', 'already_member', null],
   ]);
+});
+
+test('an invitation that ran out counts as invited, and one only the owner can send again offers nothing to others', () => {
+  const invites = [
+    { id: 'in', email: 'here@northstar.example', expires_at: null, status: 'accepted' as const },
+    { id: 'old', email: 'Late@northstar.example', expires_at: '2020-01-01T00:00:00Z', status: 'expired' as const },
+    { id: 'boss', email: 'ada@northstar.example', expires_at: null, status: 'pending' as const, role: 'admin', owner_only: true },
+    { id: 'plain', email: 'kim@northstar.example', expires_at: null, status: 'pending' as const, role: 'admin' },
+  ];
+  assert.equal(openInviteTo('late@northstar.example', invites)?.id, 'old');
+  assert.equal(openInviteTo('here@northstar.example', invites), undefined);
+  const row = (email: string, status: BulkInviteRowResult['status']): BulkInviteRowResult => ({
+    email, status, code: null, message: '', inviteUrl: null, expiresAt: null, pendingInviteId: null, buySeatsUrl: null,
+  });
+  const sent = [row('late@northstar.example', 'already_member'), row('here@northstar.example', 'already_member'), row('ada@northstar.example', 'already_member'),
+    row('kim@northstar.example', 'uncertain'), row('late@northstar.example', 'uncertain')];
+  const said = (viewerIsOwner: boolean) => reconcileUncertainInvites(sent, invites, viewerIsOwner).map((each) => [each.status, each.pendingInviteId]);
+  assert.deepEqual(said(true), [['already_invited', 'old'], ['already_member', null], ['already_invited', 'boss'], ['created_link_recoverable', 'plain'], ['uncertain', null]]);
+  assert.deepEqual(said(false), [['already_invited', 'old'], ['already_member', null], ['already_invited', null], ['created_link_recoverable', null], ['uncertain', null]]);
 });

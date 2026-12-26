@@ -59,6 +59,35 @@ test('a search lists whoever is called exactly so however many others match, and
   }
 });
 
+test('an agent called exactly so comes first however many others fit, with its handle, and only for who may see it', { skip: !enabled }, async () => {
+  const guestId = crypto.randomUUID();
+  const ids = Array.from({ length: 12 }, () => crypto.randomUUID());
+  const handles = ids.map((id, i) => (i === 11 ? 'quill' : `quill-${i}-${id}`));
+  await db.insert(users).values([
+    ...ids.map((id, i) => ({ id, name: i === 11 ? 'Zelda' : `Quill ${i}`, email: `${id}@example.test`, kind: 'agent' as const })),
+    { id: guestId, name: 'Gale Guest', email: `${guestId}@example.test`, kind: 'human' as const },
+  ]);
+  await db.insert(orgMembers).values([
+    ...ids.map((id) => ({ org_id: fixture.orgId, user_id: id, role: 'member' as const })), { org_id: fixture.orgId, user_id: guestId, role: 'guest' as const },
+  ]);
+  await db.insert(agentEmployees).values(ids.map((id, i) => ({
+    org_id: fixture.orgId, user_id: id, name: i === 10 ? 'Yara Quillon' : i === 11 ? 'Zelda' : `Quill ${i}`, slug: handles[i]!, role: 'custom' as const,
+    system_prompt: 'Synthetic offline agent.', created_by: fixture.ownerId, is_byoa: true, runtime_kind: 'custom_mcp',
+  })));
+  try {
+    const agents = async (query: string, userId = fixture.ownerId) => (await searchNativeMentions({ ...actor(), userId }, query)).filter((item) => item.group === 'Agents');
+    const byHandle = await agents('Quill');
+    assert.equal(byHandle.length, 8);
+    assert.deepEqual([byHandle[0]!.ref.resource_id, byHandle[0]!.label, byHandle[0]!.agent_handle], [ids[11], 'Zelda', 'quill']);
+    assert.deepEqual((await agents('yara quillon')).map((item) => item.agent_handle), [handles[10]]);
+    assert.deepEqual(await agents('quill', guestId), []);
+  } finally {
+    await db.delete(agentEmployees).where(inArray(agentEmployees.user_id, ids));
+    await db.delete(orgMembers).where(inArray(orgMembers.user_id, [...ids, guestId]));
+    await db.delete(users).where(inArray(users.id, [...ids, guestId]));
+  }
+});
+
 const token = (kind: 'person' | 'task' | 'wiki_page', id: string) => nativeMentionToken(nativeMentionRef(kind, id));
 const actor = () => ({ orgId: fixture.orgId, userId: fixture.ownerId });
 const appFor = (userId: string) => {

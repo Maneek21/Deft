@@ -42,7 +42,7 @@ docker compose run --rm --no-deps --entrypoint sh -v "$PWD/exports:/exports" def
 |---|---|
 | `--workspace <id or slug>` | The one workspace to export. |
 | `--uploads <folder>` | Deft's uploads folder (`/app/uploads` in the container). |
-| `--member <user id or email>` | Export exactly what this active person can see in Deft. |
+| `--member <user id or email>` | Export only what this active person can see in Deft. Some calendar events, such as cancelled ones, are left out. |
 | `--whole-workspace` | Export everything, including every private space and direct message. It must be given explicitly. |
 | `--out <file.tar>` | The tar file to write: an ordinary file name ending in `.tar`, which also names the folder inside it. It must not exist, and the command never replaces a file that appears while it runs. Add `--folder` to write a folder instead. |
 | `--single-workspace-database` | States that this database holds exactly one workspace. Only then are attachment files copied, and the export stops if the database shows any other workspace. Without it, attachments are listed without their bytes. |
@@ -53,7 +53,7 @@ docker compose run --rm --no-deps --entrypoint sh -v "$PWD/exports:/exports" def
 Exactly one of `--member` and `--whole-workspace` is required. The command
 reads one consistent snapshot of the database. It needs free disk space for
 the archive twice over while it packs the tar. It exits 2 for a usage error and
-1 for a failed export, and leaves no partial tar behind. Error messages never repeat a URL, so a database password passed by mistake is not printed.
+1 for a failed export, and leaves no partial tar behind. Error messages leave out a URL where they can, but keep the password in `DATABASE_URL` and check a message before you share it.
 
 ### Attachment files
 
@@ -90,6 +90,7 @@ export runs is reported as not included rather than copied.
   attachments/<file-id>/<original file name>
   conversations/            one readable page per space, and an index
   documents/<document-id>.md  each document as Markdown, its title as the first heading
+  spreadsheets/<document-id>.csv  each spreadsheet as CSV
   mail/README.txt           reserved for mail; this command does not export mail
   omissions.jsonl           every item in scope that could not be included, and why
   SHA256SUMS                checksums of every other file: `sha256sum -c SHA256SUMS`
@@ -97,10 +98,11 @@ export runs is reported as not included rather than copied.
 
 The format is `deft.workspace_export.v1`. Times are ISO 8601 in UTC. Ids are
 Deft's own, so records refer to each other by id. An attachment's file name in
-`attachments/` is its original name, with characters no file system accepts
-replaced and, past 180 bytes, cut at a whole character with its extension
+`attachments/` is the name Deft stored. A file in a drive keeps its own name; in the
+name of a file attached to a chat or task, spaces, accents and most signs became `_`
+when it was uploaded. Characters no file system accepts are replaced and, past 180 bytes, cut at a whole character with its extension
 kept; if the file system still refuses it, `file` and the extension are used.
-`files.jsonl` keeps the original name in `filename` and the name used in
+`files.jsonl` keeps the stored name in `filename` and the name used in
 `archive_path`. Text is exactly as it was
 written: message text in Markdown, note bodies in the editor's HTML, wiki
 pages in Markdown, documents and their versions in the editor's JSON. In a
@@ -136,7 +138,8 @@ document's Markdown copy, an image of a Deft file is written as
 | `drives.jsonl` | drive | `id`, `name`, `icon`, `kind` (`open`, `private`, `personal`), `owner_user_id` (a personal drive's owner), `default_role` (an open drive's), `agent_suggest_only`, `knowledge_default`, `frozen_at`, `created_by`, `created_at`, `updated_at` |
 | `drive_members.jsonl` | drive member | `drive_id`, `principal_type` (`user` or `space`), `principal_id`, `role` (`full`, `edit`, `comment`, `view`), `is_link`, `added_by`, `created_at` |
 | `doc_folders.jsonl` | folder in a drive | `id`, `drive_id`, `parent_folder_id`, `name`, `position`, `created_by`, `created_at`, `updated_at` |
-| `documents.jsonl` | document | `id`, `drive_id`, `folder_id`, `parent_document_id` (a sub-page's page), `title`, `icon`, `position`, `content_json` (editor JSON), `is_template`, `created_by`, `last_edited_by`, `last_edited_at`, `created_at`, `updated_at` |
+| `documents.jsonl` | document or spreadsheet | `id`, `kind` (`document`, `spreadsheet`), `drive_id`, `folder_id`, `parent_document_id` (a sub-page's page), `title`, `icon`, `position`, `content_json` (editor JSON), `is_template`, `created_by`, `last_edited_by`, `last_edited_at`, `created_at`, `updated_at` |
+| `document_spreadsheets.jsonl` | content of a spreadsheet | `document_id`, `format_version`, `snapshot_json` (cells and formulas), `computed_json` (values), `row_count`, `col_count`, `populated_cell_count`, `size_bytes`, `computed_revision`, `created_at`, `updated_at` |
 | `document_shares.jsonl` | share | `document_id`, `principal_type`, `principal_id`, `role` (`edit`, `comment`, `view`), `shared_by`, `created_at` |
 | `document_versions.jsonl` | saved version | `id`, `document_id`, `kind` (`auto`, `named`, `agent`, `restore`, `import`, `moved`), `name`, `title`, `content_json` (null when its content was removed from history), `size_bytes`, `created_by`, `agent_user_id`, `content_removed_at`, `created_at` |
 | `document_attachments.jsonl` | file a document uses | `document_id`, `file_id`, `in_current` (false for a file only older versions show), `added_by`, `created_at` |
@@ -160,8 +163,9 @@ or is outside the scope.
 "workspace"}` or `{kind: "member", user_id, role}`), `as_of` (the start of the
 database snapshot), `database_schema` (the one schema read), `workspace_key`
 (`not_supplied` or `supplied_not_used`), `attachments`
-(`single_workspace_declared`, `files_copied`), `complete` (false when anything
-in scope was left out), `omissions` (how many), `datasets` (each file and its
+(`single_workspace_declared`, `files_copied`), `complete` (false when an item
+in the listed data files could not be included; it does not cover the kinds named
+under "What is not in it"), `omissions` (how many), `datasets` (each file and its
 record count) and `not_included`.
 
 Files in drives are exported whether or not files are switched on
@@ -171,7 +175,11 @@ after switching them off.
 
 ## What is not in it
 
-- Mail. A separate mail export fills the `mail/` folder.
+- Mail. The `mail/` folder is reserved; this release has no mail export.
+- Voice messages: the recording and its transcript. Only a marker stays in the
+  conversation.
+- Tags, the links between documents and tasks or projects, a task's activity list,
+  suggested edits that are still open, and the images of custom emoji.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
   note it was moved from, once the document is deleted.
@@ -198,8 +206,9 @@ after switching them off.
 - The records of a module that has no active version, or whose stored
   manifests fail their integrity check, as Deft would not show them either.
   Such a module is listed in `omissions.jsonl`.
-- The text of private assistant conversations, which is encrypted with the
-  workspace's key. They are listed in `omissions.jsonl`.
+- The text of private app conversations (a feature that is off by default), which is
+  encrypted with the workspace's key. They are listed in `omissions.jsonl`. Ordinary
+  chats with Defty are direct messages: a whole-workspace export includes them.
 
 An attachment is left out, with its reason in `omissions.jsonl` and
 `included: false` in `files.jsonl`, when:

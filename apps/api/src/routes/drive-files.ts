@@ -31,13 +31,13 @@ import { logAuditEvent } from '../lib/audit.js';
 import { db } from '../lib/db.js';
 import { roleAtLeast } from '../lib/document-access.js';
 import {
-  DriveFileChangedError, DriveFileStreamError, deliverWithRelease, discardDriveFile, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
+  DriveFileChangedError, DriveFileStreamError, deliverWithRelease, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
   writeDriveFileStream,
 } from '../lib/drive-file-store.js';
 import { fileHasWorkingLink, fileLinksEnabled } from '../lib/drive-file-links.js';
 import {
   DriveFileRefusal, addDriveFileVersion, canSeeDriveFileHistory, cleanDriveFileName, createDriveFile,
-  deleteDriveFileForever, downloadContentType, driveFileForViewer, driveFileProcessing, driveFileStorageKey, driveFileVersion,
+  deleteDriveFileForever, discardUnrecordedFile, downloadContentType, driveFileForViewer, driveFileProcessing, driveFileStorageKey, driveFileVersion,
   listDriveFileTrash, listDriveFileVersions, listDriveFiles, listFavoriteDriveFiles, listRecentDriveFiles, precheckNewVersion, precheckUpload,
   restoreDriveFile, starDriveFile, trashDriveFile, unstarDriveFile, updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
@@ -51,7 +51,7 @@ import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
-import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { WorkspaceLimitError, isDiskFullError, limitResponse, storageFullError } from '../lib/workspace-limits.js';
 
 export const driveFileRoutes = new Hono();
 export const mcpDriveUploadRoutes = new Hono();
@@ -79,10 +79,11 @@ const notFound: Refusal = { status: 404, code: 'NOT_FOUND', message: 'File not f
  * How a thrown error is answered. Anything that throws while it is being classified (a Proxy,
  * a getter that throws) is 'internal': a 500 that names nothing (Sol tester, 8 Dec).
  */
-export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'limit' | 'stream' | 'busy' | 'closed' | 'internal' {
+export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'limit' | 'full' | 'stream' | 'busy' | 'closed' | 'internal' {
   try {
     if (error instanceof DriveFileRefusal) return 'refusal';
     if (error instanceof WorkspaceLimitError) return 'limit';
+    if (isDiskFullError(error)) return 'full';
     if (error instanceof DriveFileStreamError) return 'stream';
     if (isLockTimeout(error)) return 'busy';
     // The reader went away (the file page cancels an image preview it no longer shows) and the
@@ -102,6 +103,8 @@ export function failed(c: Context, error: unknown, what: string): Response {
       return refuse(c, { status: refusal.status, code: refusal.code, message: refusal.message });
     }
     if (kind === 'limit') return limitResponse(c, error as WorkspaceLimitError);
+    // The disk itself is full: the same words as a chat upload's (routes/upload.ts).
+    if (kind === 'full') return limitResponse(c, storageFullError(null));
     if (kind === 'stream') {
       const stream = error as DriveFileStreamError;
       if (stream.code === 'TOO_LARGE') return refuse(c, { status: 413, code: 'SIZE_MISMATCH', message: 'The file is larger than its Content-Length' });
@@ -182,7 +185,8 @@ function uploadHeaders(c: Context): { size: number; name: string; type: string }
 /**
  * Streams the body to a new storage key and checks what it is
  * (driveFileProcessing: refused types are a 415). The caller records it
- * with `record`; when that fails, the stored bytes are removed.
+ * with `record`; when that fails, the stored bytes are removed unless they
+ * were recorded after all.
  */
 async function receive<T>(c: Context, header: { size: number; name: string; type: string },
   record: (upload: StoredUpload) => Promise<T>): Promise<T> {
@@ -195,7 +199,7 @@ async function receive<T>(c: Context, header: { size: number; name: string; type
     }));
     return await record({ storageKey, size: streamed.size, declaredMimeType: header.type.split(';', 1)[0]!.trim().toLowerCase(), processing });
   } catch (error) {
-    await discardDriveFile(storageKey);
+    await discardUnrecordedFile(c.get('user').org_id, storageKey).catch(() => undefined);
     throw error;
   }
 }

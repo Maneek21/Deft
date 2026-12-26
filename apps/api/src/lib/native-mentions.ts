@@ -57,6 +57,8 @@ export type NativeMentionProjection = {
   avatar_url?: string | null; description?: string | null;
   /** On an agent the reader may not use: "Ask Dana for access". */
   ask_for_access?: string;
+  /** On an agent a search found: what it is called by after an @. */
+  agent_handle?: string;
 };
 export class NativeMentionError extends Error {
   constructor(public code: string, message: string, public status: 400 | 403 | 404 | 409 = 400) { super(message); }
@@ -713,7 +715,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       FROM wiki_pages mention_wiki
       WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.id = ANY(${sql.param(wikiIds)}::text[])
         AND mention_wiki.is_deleted = false
-        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}`))
+        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`, { planOnce: true })}`))
       .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
       .map(({ id, label, href }) => ({ id, label, href })));
   }
@@ -747,16 +749,19 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
   // A guest finds only the people who share a space with them (lib/people-visibility.ts).
   const viewer = await peopleViewer(ctx.orgId, ctx.userId);
   // Whoever is called exactly this is among the ones that are answered, however many others match.
-  const people = rows<{ id: string }>(await db.execute(sql`SELECT id FROM (
-    SELECT u.id, u.kind, u.name, row_number() OVER (PARTITION BY u.kind ORDER BY lower(u.name) <> lower(${query}), u.name, u.id) AS ordinal
+  const people = rows<{ id: string; handle: string | null }>(await db.execute(sql`SELECT id, handle FROM (
+    SELECT u.id, u.kind, agent.slug AS handle, row_number() OVER (PARTITION BY u.kind
+      ORDER BY NOT (lower(u.name) = lower(${query}) OR coalesce(agent.exact, false)), u.name, u.id) AS ordinal
     FROM users u JOIN org_members om ON om.user_id = u.id
+    LEFT JOIN LATERAL (SELECT ae.slug, lower(${query}) IN (lower(ae.name), lower(ae.slug)) AS exact FROM agent_employees ae
+      WHERE u.kind = 'agent' AND ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
+        AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern} OR ae.slug ILIKE ${pattern})
+      ORDER BY exact DESC, ae.id LIMIT 1) agent ON true
     WHERE om.org_id = ${ctx.orgId} AND om.is_active = true
       AND ${personVisibleSql(viewer, sql`u.id`)}
       AND ${personVisibleToAudienceSql(ctx.audience, sql`u.id`)}
-      AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR (u.kind = 'agent' AND EXISTS (SELECT 1 FROM agent_employees ae
-        WHERE ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
-          AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern} OR ae.slug ILIKE ${pattern}))))
-    ) candidates WHERE ordinal <= 8 ORDER BY kind, name LIMIT 16`));
+      AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR agent.slug IS NOT NULL)
+    ) candidates WHERE ordinal <= 8 ORDER BY kind, ordinal LIMIT 16`));
   const tasks = rows<{ id: string }>(await db.execute(sql`SELECT t.id FROM tasks t
     JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
     WHERE t.org_id = ${ctx.orgId} AND t.is_deleted = false AND p.is_deleted = false
@@ -776,7 +781,10 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
     ...tasks.map(row => nativeMentionRef('task', row.id)),
     ...wiki.map(row => nativeMentionRef('wiki_page', row.id)),
     ...docs.map(row => nativeMentionRef('document', row.id)),
-  ])).filter(item => item.state === 'available');
+  ])).filter(item => item.state === 'available').map(item => {
+    const handle = item.group === 'Agents' && people.find(row => row.id === item.ref.resource_id)?.handle;
+    return handle ? { ...item, agent_handle: handle } : item;
+  });
   if (!spaceId) return items;
   const absent = await agentsOutside(ctx, spaceId, people.map(row => row.id));
   return items.map(item => {

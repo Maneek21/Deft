@@ -78,7 +78,7 @@ import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { jsonBody } from '../lib/request-body.js';
 import { AssigneeRefusedError, assertStillAssignable } from '../lib/resolve-assignee.js';
 import {
-  authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
+  authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, protectedMemberIds, recordMembershipChange, recordPrivilege,
 } from '../lib/membership-guard.js';
 
 const INVITE_TTL = '7d';
@@ -821,8 +821,12 @@ async function listOrgInvites(orgId: string) {
     .where(eq(invites.org_id, orgId))
     .orderBy(desc(invites.created_at));
 
+  const claimsOf = new Map(rows.map((row) => [row.id, decodeInviteClaims(row.token)]));
+  const invited = rows.flatMap((row) => (row.accepted_at ? [] : claimsOf.get(row.id)?.user_id ?? []));
+  const ownersAlone = await protectedMemberIds(db, orgId, [...new Set(invited)]);
+
   return rows.map((row) => {
-    const claims = decodeInviteClaims(row.token);
+    const claims = claimsOf.get(row.id);
     return {
       id: row.id,
       email: row.email ?? claims?.email ?? '',
@@ -836,6 +840,8 @@ async function listOrgInvites(orgId: string) {
       created_at: compactDate(row.created_at),
       updated_at: compactDate(row.updated_at),
       status: inviteStatus(row),
+      // Only the owner can send it again or revoke it.
+      ...(!row.accepted_at && claims?.user_id ? { owner_only: ownersAlone.has(claims.user_id) } : {}),
     };
   });
 }

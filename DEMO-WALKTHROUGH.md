@@ -9,15 +9,16 @@ separate chat, task, and wiki tools.
 
 ## How to seed
 
-From the repo root, with the dev stack running (`docker compose up -d` or
-`pnpm dev`):
+From the repo root, on a new, empty database, before you start the app. The demo
+seed refuses a database that already holds data:
 
 ```bash
 # Without AI — workspace boots, agent stays disabled until a key is configured
+pnpm db:push-full
 pnpm db:seed:demo
 ```
 
-The `db:seed:demo` proxy chains two scripts: this seed (wipes and re-creates
+The `db:seed:demo` proxy chains two scripts: this seed (creates
 the workspace) and then `seed-platform-bundles.ts` (re-installs bundled
 skills, task templates, employee templates).
 
@@ -30,7 +31,7 @@ in the workspace as Diego (owner) to switch providers per-org.
 
 | Email | Role | Title |
 |---|---|---|
-| `diego@testers-tomatoes.com` | **owner** | Founder & Farm Manager — start here, sees everything |
+| `diego@testers-tomatoes.com` | **owner** | Founder & Farm Manager. Start here: he runs the workspace |
 | `marigold@testers-tomatoes.com` | admin | Head Grower — runs the greenhouse |
 | `lina@testers-tomatoes.com` | member | Sales & Wholesale Lead — buyer pipeline |
 | `sage@testers-tomatoes.com` | member | QC & Food Safety — owns the GAP audit |
@@ -46,7 +47,7 @@ shift to match. That contrast is the demo.
 
 ## The week you're walking into
 
-It's the third week of May, 2026. The farm is in the thick of spring
+The chats are dated May 2026, and due dates are set from the day you load the demo. The farm is in the thick of spring
 harvest. Five things are on Diego's mind:
 
 1. **A storm's coming.** Cesar flagged hail risk for Tuesday–Wednesday. The Roma block in the south field is fruiting — losing it would cost ~$22k. Decision needed today.
@@ -66,11 +67,11 @@ Deft, they're one substrate.
 - **10 spaces** — `#general`, `#greenhouse`, `#field-ops`, `#sales-and-buyers`, `#logistics`, `#harvest-room`, `#random`, plus 3 DMs from Diego (Marigold / Lina / Sage), plus 6 1:1 DMs between Defty and each human.
 - **79 chat messages** with reactions, 5 pinned messages, threaded replies.
 - **3 projects** — `HARV` (Spring 2026 Harvest), `WHL` (Wholesale Expansion), `GH3` (Greenhouse 3 Build-out).
-- **30 tasks** across every status (backlog → todo → in_progress → in_review → done), p0–p3 priorities, with overdue + this-week + next-week due dates. 14 task comments, 14 activity log entries, 7 labels.
+- **30 tasks** from backlog to done, p0–p3 priorities, most of them due within the next nine days. 15 task comments, 14 activity log entries, 7 labels.
 - **8 wiki pages** forming a knowledge graph (varieties, pest playbook, irrigation, cold chain, buyer directory, market pricing, climate setpoints, GAP audit checklist). Linked to each other internally.
-- **9 notes** — a mix of private strategy and shared org notes.
+- **9 notes**, which open as documents in Drive: private ones in each person's My drive, shared ones in Shared notes.
 - **12 cross-references** linking chat messages → tasks and tasks → tasks.
-- **29 entity-tags** weaving messages / tasks / notes through 8 tag families (`heritage`, `weather`, `audit`, `buyer`, `gh-3`, `cold-chain`, `pricing`, `urgent`).
+- **29 entity-tags** weaving messages / tasks / notes through 7 tag families (`heritage`, `weather`, `audit`, `buyer`, `gh-3`, `cold-chain`, `pricing`).
 - **Defty** — built-in agent. His DM is pinned at the top of each user's DM list, with a personalized welcome message keyed off their role.
 
 ---
@@ -105,7 +106,7 @@ Open the task. You'll see:
 
 ### 3. Ask the agent something hard *(needs a configured AI provider)*
 
-Anywhere in chat, type `@deft` followed by:
+Open your direct message with Defty and ask:
 
 - `what's the status on the Sunbelt contract, and is there anything I should worry about?`
 - `what tasks are overdue or due this week?`
@@ -117,9 +118,8 @@ The agent pulls from chat, tasks, wiki pages, AND Diego's DMs (only the ones
 Diego can see). It synthesizes — with citations.
 
 > **What to notice:** the agent isn't just searching. It's reading the
-> *structured* state of the workspace and forming an answer. This is the
-> direct-SQL-access advantage. A chatbot plugged into a chat export cannot
-> do this.
+> *structured* state of the workspace and forming an answer. It works
+> from the live workspace, with tools that show it only what you may see.
 
 ### 4. See how the same workspace looks to different people
 
@@ -130,7 +130,7 @@ Open an incognito window. Log in as **Lina**.
 
 Now log in as **Sage** in another incognito tab.
 - Her world is the food safety audit.
-- Her DM with Diego is *only* between them. As Sage, ask the agent `@deft what's our handwashing compliance rate?` — she gets a candid 60% answer. As Cesar, the agent doesn't have that information.
+- Her DM with Diego is *only* between them. As Sage, ask Defty in your direct message with it: `what did I tell Diego about the spot checks?` As Cesar, the same question finds no such conversation.
 
 > **What to notice:** Deft is multi-tenant by design AND permission-scoped
 > per user. The agent works for *you*, not the org — so it tells you what
@@ -144,7 +144,7 @@ Open the wiki. Eight pages, all linked to each other:
 - **Pest Management Playbook** — protocol, organic vs conventional
 - **Irrigation Schedules** — including the citric-acid emitter-flush trick
 - **Cold-Chain Protocol** — including the May 14 Green Leaf incident write-up
-- **Wholesale Buyer Directory** — Sunbelt, Green Leaf, Field Co-op, confidential Whole Foods exploration
+- **Wholesale Buyer Directory** — Sunbelt, Green Leaf and Field Co-op. Whole Foods is left out on purpose: it is confidential
 - **Farmers Market Pricing Strategy** — heat-day display adjustments
 - **Greenhouse Climate Setpoints** — the BTU/sqft rule for GH-3
 - **Food Safety Audit Checklist (USDA GAP)** — pre-audit checklist
@@ -173,12 +173,12 @@ choices we made to keep the seed self-contained:
 
 ## Re-seeding
 
-The script is destructive — it `DELETE`s every row from every table before
-re-inserting. Re-running gives you the same workspace fresh. If you've added
-your own users or content while testing, back them up first.
+To start again, drop the database and create it anew. Everything in the old
+database is lost, so copy what you want to keep first. Then run:
 
 ```bash
-pnpm db:seed:demo  # wipes everything, re-creates Testers Tomatoes
+pnpm db:push-full
+pnpm db:seed:demo  # creates Testers Tomatoes
 ```
 
 The seed script lives at `packages/db/seed-demo.ts` — open it if you want to

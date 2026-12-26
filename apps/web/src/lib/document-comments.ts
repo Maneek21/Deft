@@ -54,7 +54,7 @@ export type CommentMention = { id: string; name: string; from: number; to: numbe
 export type CommentInline = { type: 'text'; text: string } | { type: 'nativeMention'; attrs: { kind: 'person'; id: string } };
 export type CommentBodyJson = { type: 'doc'; content: Array<{ type: 'paragraph'; content?: CommentInline[] }> };
 
-/** A character that can't continue a name, so "@Mia" isn't found inside "@Miagold" (the composer's @ query reads [\w-]). */
+/** A character that can't continue a name, so "@Mia" isn't found inside "@Miagold" (the end of a name that was picked). */
 const NAME_GOES_ON = /[\w-]/;
 /** What may come before an "@" that starts a mention (lib/mention-suggestions.ts's mentionQueryAtCursor). */
 const MENTION_STARTS_AFTER = /[\s(>]/;
@@ -67,8 +67,11 @@ function mentionHolds(text: string, mention: CommentMention): boolean {
   return !NAME_GOES_ON.test(text[mention.to] ?? '');
 }
 
-/** A composer's text and the people picked in it (N1). */
-export type CommentComposerDraft = { text: string; mentions: CommentMention[] };
+/**
+ * A composer's text and the people picked in it (N1). `closedAt`: the "@" whose list was closed, by a pick or Escape; it
+ * stays closed for that one.
+ */
+export type CommentComposerDraft = { text: string; mentions: CommentMention[]; closedAt?: number };
 
 /** `mentions` after old text [from, to) was replaced by `inserted` characters: before it stay, after it move, touching it go. */
 function shiftMentions(mentions: readonly CommentMention[], from: number, to: number, inserted: number): CommentMention[] {
@@ -107,7 +110,12 @@ export function editCommentDraft(draft: CommentComposerDraft, next: string, care
     while (tail < shortest - head && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail += 1;
   }
   const changedTo = previous.length - tail;
-  return { text: next, mentions: shiftMentions(draft.mentions, head, changedTo, next.length - tail - head) };
+  const { closedAt = -1 } = draft;
+  // It moves with the text, and is forgotten once its "@" is gone.
+  const closed = closedAt >= changedTo ? closedAt + next.length - previous.length : closedAt < head ? closedAt : -1;
+  return {
+    text: next, mentions: shiftMentions(draft.mentions, head, changedTo, next.length - tail - head), ...(closed >= 0 && { closedAt: closed }),
+  };
 }
 
 /**

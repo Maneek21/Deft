@@ -13,7 +13,7 @@ type Account = { id: string; email: string | null };
 function openInvites(tx: Pick<Tx, 'select'>, orgId: string, account: Account) {
   return tx.select({ id: invites.id, token: invites.token }).from(invites)
     .where(and(eq(invites.org_id, orgId), isNull(invites.accepted_at), sql`lower(${invites.email}) = lower(${account.email})`))
-    .orderBy(desc(invites.created_at));
+    .orderBy(desc(invites.created_at), desc(invites.id));
 }
 function isFor(account: Account, invite: { token: string }): boolean {
   const claims = jwt.decode(invite.token);

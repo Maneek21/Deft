@@ -127,6 +127,9 @@ test('an agent that only posts messages says so instead of an unfinished setup, 
   for (const extra of [{}, { required_workspace_skill_installed: false }, { channel_status: 'disconnected' }, { certification_status: 'verified', last_mcp_call_at: '2026-07-12T11:59:00Z' }]) {
     assert.deepEqual(agentEmployeeLifecycle({ ...poster, ...extra }, NOW), { label: 'Post messages only', detail: 'It does not answer questions.', tone: 'gray' });
   }
+  for (const extra of [{}, { channel_status: 'disconnected' }, { last_mcp_call_at: '2026-07-12T11:59:00Z' }]) {
+    assert.deepEqual(agentConnectionStatus({ ...poster, ...extra }, NOW), { label: 'Post messages only', tone: 'gray' });
+  }
   assert.equal(agentEmployeeLifecycle({ ...poster, unhealthy: true }, NOW).label, 'Needs attention');
   assert.equal(agentEmployeeLifecycle({ ...poster, is_active: false }, NOW).label, 'Paused');
   assert.equal(agentEmployeeLifecycle({ ...poster, pending_action_count: 1 }, NOW).label, 'Approval waiting');

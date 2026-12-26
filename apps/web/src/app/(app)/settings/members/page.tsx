@@ -104,6 +104,7 @@ type InviteRow = {
   expires_at: string | null;
   created_at: string | null;
   status: 'pending' | 'accepted' | 'expired';
+  owner_only?: boolean;
 };
 
 type MemberDetail = {
@@ -509,6 +510,8 @@ export default function MembersPage() {
     setInviteError(message);
     setInviteSeatsHref(seatsHref);
     setOpenInvite(null);
+    // What was said about a fresh link was for the address before.
+    setRefusal((current) => (current?.at === INVITE_FORM ? null : current));
   };
 
   // Only the latest directory request writes, the bulk check's too: an older answer that lands late (the one
@@ -1008,7 +1011,8 @@ export default function MembersPage() {
         {isAdmin && (showBulkInvite || bulkInviteBusy) && (
           <BulkInvitePanel
             existingActiveEmails={existingActiveEmails}
-            pendingInvites={pendingInvites}
+            invites={invites}
+            viewerIsOwner={user?.role === 'owner'}
             seatStatus={seatStatus}
             onRefreshPreflight={refreshBulkPreflight}
             onRefreshDirectory={fetchDirectory}
