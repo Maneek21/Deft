@@ -17,10 +17,10 @@ const SCOPE = 'org-1:user-olive:session-a:0';
 const names = new Map([['u-olive', 'Olive Owner'], ['u-scribe', 'Scribe']]);
 const credit = (user_id: string, agent_user_id: string | null = null) => ({ user_id, agent_user_id, version_id: 'v-2', kind: 'auto' });
 
-function render(changes: unknown[]): string {
-  const key = documentCompareKey(SCOPE, 'doc-1', 'v-1', 'current', false)!;
+function render(changes: unknown[], agentsOnly = false): string {
+  const key = documentCompareKey(SCOPE, 'doc-1', 'v-1', 'current', agentsOnly)!;
   return renderToStaticMarkup(createElement(SWRConfig, { value: { fallback: { [key]: { changes } }, provider: () => new Map() } },
-    createElement(CompareView, { documentId: 'doc-1', scope: SCOPE, from: 'v-1', to: 'current', agentsOnly: false, names })));
+    createElement(CompareView, { documentId: 'doc-1', scope: SCOPE, from: 'v-1', to: 'current', agentsOnly, names })));
 }
 
 const readable = (markup: string) => markup.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -70,4 +70,11 @@ test('F2: a changed block without inline, an added block, a removed block and a 
   assert.match(text, /Moved: A line moved/);
   assert.doesNotMatch(markup, /data-inline-diff/, 'no word-level run without inline ops');
   assert.match(text, /By Olive Owner via Scribe/);
+});
+
+test('"Agents only" says that a paragraph is shown whole, with what people wrote in it; every change says nothing', () => {
+  const line = 'Paragraphs an agent changed, each shown whole. People may have written in them too.';
+  assert.ok(readable(render([WORD_CHANGE], true)).includes(line));
+  assert.ok(!readable(render([WORD_CHANGE])).includes(line));
+  assert.ok(!readable(render([], true)).includes(line), 'nothing to explain');
 });
