@@ -3,7 +3,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -798,6 +798,18 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
 /** The same for one person, from the rows a change has locked: their invitation is not renewed or withdrawn. */
 const isIn = (locked: LockedMembership | null) => Boolean(locked?.membership?.is_active && locked.account?.password_hash && locked.account.email_verified);
 
+/** The accounts for which isIn holds, by address in small letters, of those the open invitations are sent to. */
+async function whoIsIn(orgId: string, open: Array<{ email: string | null }>): Promise<Map<string, string[]>> {
+  const addresses = [...new Set(open.flatMap((row) => row.email?.toLowerCase() ?? []))];
+  const found = new Map<string, string[]>();
+  if (addresses.length === 0) return found;
+  const address = sql<string>`lower(${users.email})`;
+  const people = await db.select({ id: users.id, address }).from(orgMembers).innerJoin(users, eq(orgMembers.user_id, users.id))
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), isNotNull(users.password_hash), eq(users.email_verified, true), inArray(address, addresses)));
+  for (const person of people) found.set(person.address, [...found.get(person.address) ?? [], person.id]);
+  return found;
+}
+
 async function listOrgInvites(orgId: string) {
   const rows = await db.select({
     id: invites.id,
@@ -810,8 +822,6 @@ async function listOrgInvites(orgId: string) {
     expires_at: invites.expires_at,
     created_at: invites.created_at,
     updated_at: invites.updated_at,
-    is_in: sql<boolean>`EXISTS (SELECT 1 FROM users invited JOIN org_members seat ON seat.user_id = invited.id AND seat.org_id = ${invites.org_id} AND seat.is_active
-      WHERE invited.email = ${invites.email} AND invited.password_hash IS NOT NULL AND invited.email_verified)`,
   })
     .from(invites)
     .leftJoin(users, eq(invites.invited_by, users.id))
@@ -820,10 +830,16 @@ async function listOrgInvites(orgId: string) {
 
   const claimsOf = new Map(rows.map((row) => [row.id, decodeInviteClaims(row.token)]));
   const invited = rows.flatMap((row) => (row.accepted_at ? [] : claimsOf.get(row.id)?.user_id ?? []));
-  const ownersAlone = await protectedMemberIds(db, orgId, [...new Set(invited)]);
+  const [ownersAlone, inByAddress] = await Promise.all([
+    protectedMemberIds(db, orgId, [...new Set(invited)]),
+    whoIsIn(orgId, rows.filter((row) => !row.accepted_at)),
+  ]);
 
   return rows.map((row) => {
     const claims = claimsOf.get(row.id);
+    // Of two accounts with this address in other capital letters, the one the invitation names.
+    const accounts = inByAddress.get(row.email?.toLowerCase() ?? '') ?? [];
+    const is_in = claims?.user_id ? accounts.includes(claims.user_id) : accounts.length > 0;
     return {
       id: row.id,
       email: row.email ?? claims?.email ?? '',
@@ -836,7 +852,7 @@ async function listOrgInvites(orgId: string) {
       expires_at: compactDate(row.expires_at),
       created_at: compactDate(row.created_at),
       updated_at: compactDate(row.updated_at),
-      status: inviteStatus(row),
+      status: inviteStatus({ ...row, is_in }),
       // Only the owner can send it again or revoke it.
       ...(!row.accepted_at && claims?.user_id ? { owner_only: ownersAlone.has(claims.user_id) } : {}),
     };
