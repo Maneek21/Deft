@@ -343,6 +343,16 @@ test('Back and Forward move the mark in the menu to the room they open', async (
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
 });
 
+test('a press on the room that is open leaves the mark free to follow a link', async (t) => {
+  const page = await open(t);
+  await room(page, 'general').click();
+  await page.waitForTimeout(200);
+  await page.evaluate("window.__deftRouter.push('/chat?space=space-b')");
+  await row(page, 'b0').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await marked(page), ['/chat?space=space-b']);
+});
+
 for (const phone of [false, true]) test(`${phone ? 'on a phone' : 'on a desktop'} Back from a thread returns to its room, where the person was reading`, async (t) => {
   const page = await open(t, { at: '/chat?space=space-b', ...(phone ? { width: 390, height: 844, phone } : {}) });
   await page.evaluate("window.__deftRouter.push('/chat?space=space-a&message=a130')");

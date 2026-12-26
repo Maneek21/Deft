@@ -763,7 +763,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const handleSelectSpace = useCallback(
     (id: string, options?: { navigate?: boolean }) => {
-      pendingSpaceIdRef.current = id;
+      // An address that names this room already does not change, so there is nothing to wait for.
+      pendingSpaceIdRef.current = isSpaceOpen(window.location.pathname, window.location.search, null, id) ? null : id;
       setActiveSpaceId(id);
       setAccessLostSpaceId(null);
       setThreadMessage(null);
