@@ -222,7 +222,7 @@ test('Home, Defty and the personal AI apps give the same dates', opts, async () 
     const zone = await resolveViewerTimezone({ userId: who, orgId: fx.orgId });
     const theirDay = calendarDayInZone(zone, 0, soon);
     const defty = await executeToolCall('check_calendar', { date: theirDay }, fx.orgId, who);
-    // In the last half hour before their midnight, the date before runs on into this day and is on it too.
+    // An event that runs past their midnight is on both days; only the day it starts on counts here.
     const startsThen = (defty.result as any[]).filter((row) => calendarDayInZone(zone, 0, row.timestamp) === theirDay);
     assert.deepEqual(startsThen.map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
     const period = { from: new Date(soon.getTime() - 1000).toISOString(), until: new Date(soon.getTime() + 3 * DAY).toISOString() };
