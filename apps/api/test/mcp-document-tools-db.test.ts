@@ -338,6 +338,8 @@ test('a person\'s own app is named on its suggestion, in history and on the high
     assert.equal(applied.status, 200, await applied.clone().text());
 
     await setMode(owner, 'direct');
+    // Its own applied suggestion changed the text it had read.
+    assert.equal((await person('document_get', { document_id: doc.id }, ctx)).isError, false);
     const direct = await person('document_edit', replaceB(doc, 'Beta again', {}), ctx);
     assert.equal(direct.content.landing, 'direct', direct.text);
     const { versions } = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/versions`)).json() as any;
