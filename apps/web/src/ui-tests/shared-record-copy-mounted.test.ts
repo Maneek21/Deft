@@ -16,14 +16,15 @@ let browser: any, script: string;
 before(async () => {
   const out = await build({
     stdin: {
-      contents: `import { createElement } from 'react';
+      contents: `import { createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
+import { CopyByHand } from ${JSON.stringify(path.join(web, 'src/components/copy-by-hand.tsx'))};
 import { SharedPrivateResource } from ${JSON.stringify(path.join(web, 'src/components/apps/private-resource-sharing.tsx'))};
-createRoot(document.getElementById('root')).render(createElement(SharedPrivateResource, { grantId: '${GRANT}' }));`,
+createRoot(document.getElementById('root')).render(createElement(Fragment, null, createElement(SharedPrivateResource, { grantId: '${GRANT}' }), createElement(CopyByHand)));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', banner: { js: 'var process = { env: {} };' },
-    alias: { '@': path.join(web, 'src') },
+    alias: { '@': path.join(web, 'src'), 'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx') },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
     plugins: [{ name: 'stubs', setup(b: any) {
       b.onResolve({ filter: /^(next\/link|@\/lib\/auth-context)$/ }, (args: any) => ({ path: args.path, namespace: 'stub' }));
@@ -37,7 +38,7 @@ createRoot(document.getElementById('root')).render(createElement(SharedPrivateRe
 });
 after(async () => { await browser?.close(); });
 
-async function mount(citation: { status: number; body: unknown }, older = false) {
+async function mount(citation: { status: number; body: unknown }, older: false | 'no item' | 'no write' = false) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(6000);
   await tab.route('**/*', async (route: any) => {
@@ -54,24 +55,45 @@ async function mount(citation: { status: number; body: unknown }, older = false)
   await tab.evaluate(`{
     localStorage.setItem('deft-access-token', 'x.' + btoa(JSON.stringify({ id: 'u1', org_id: 'o1', sid: 's1', exp: 4102444800 })) + '.x');
     let pressed = false;
-    // An older Firefox has no ClipboardItem and allows a copy for seconds after a press.
-    const older = ${older}; if (older) delete window.ClipboardItem;
+    // An older Firefox has no ClipboardItem, or no clipboard.write, and allows a copy for seconds after a press.
+    const older = ${JSON.stringify(older)}; if (older === 'no item') delete window.ClipboardItem;
     addEventListener('click', () => { pressed = true; setTimeout(() => { pressed = false; }, 0); }, true);
     const allowed = () => { if (!pressed && !older) throw new DOMException('Not allowed', 'NotAllowedError'); };
     Object.defineProperty(navigator, 'clipboard', { value: {
       writeText: async (text) => { allowed(); window.__copied = text; },
-      write: async ([item]) => { allowed(); window.__copied = await (await item.getType('text/plain')).text(); },
+      write: older === 'no write' ? undefined : async ([item]) => { allowed(); window.__copied = await (await item.getType('text/plain')).text(); },
     } });
   }`);
   await tab.addScriptTag({ content: script });
   return tab;
 }
 
-for (const older of [false, true]) test(`the reference is copied although the server answers after the press${older ? ', also in a browser without ClipboardItem' : ''}`, async () => {
+for (const older of [false, 'no item', 'no write'] as const) test(`the reference is copied although the server answers after the press${older ? `, also in an older browser (${older})` : ''}`, async () => {
   const tab = await mount({ status: 200, body: { schema_version: 'deft.app_resource_access_citation.v1', grant_id: GRANT, href: `/private-app-resources/shared/${GRANT}` } }, older);
   await tab.getByRole('button', { name: 'Copy generic reference' }).click();
   await tab.getByText('Generic reference copied.').waitFor();
   assert.equal(await tab.evaluate(() => (window as any).__copied), `[Shared App record](/private-app-resources/shared/${GRANT})`);
+  await tab.close();
+});
+
+for (const older of [false, 'no item'] as const) test(`a reference that comes after the record was left is neither copied nor shown (${older || 'refused in the press'})`, async () => {
+  const tab = await mount({ status: 200, body: { schema_version: 'deft.app_resource_access_citation.v1', grant_id: GRANT, href: `/private-app-resources/shared/${GRANT}` } }, older);
+  await tab.evaluate(`{
+    window.tried = 0;
+    document.execCommand = () => { window.tried += 1; return false; };
+    const refused = () => { throw new DOMException('Not allowed', 'NotAllowedError'); };
+    Object.assign(navigator.clipboard, {
+      writeText: async () => { window.tried += 1; refused(); },
+      write: async ([item]) => { await item.getType('text/plain'); await new Promise((done) => setTimeout(done, 200)); refused(); },
+    });
+  }`);
+  await tab.getByRole('button', { name: 'Copy generic reference' }).click();
+  await tab.waitForTimeout(older ? 50 : 250);
+  // Another page of the browser is in front: the record is cleared.
+  await tab.evaluate(`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'));`);
+  await tab.waitForTimeout(700);
+  assert.equal(await tab.evaluate('window.tried'), 0);
+  assert.equal(await tab.getByRole('dialog').count(), 0);
   await tab.close();
 });
 
