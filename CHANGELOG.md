@@ -88,7 +88,7 @@ This is a core release with no Hermes compatibility claim.
 - Links in pinned messages can be opened from the bar above the chat.
 - Search messages by person, place and date: **From**, **In**, **Before**, **After**.
 - A message sent just before a reload arrives once. Enter goes on in a list, in code and on a phone.
-- When Deft cannot be reached, every screen says that your last change may not be saved.
+- When Deft cannot be reached, most screens now say so.
 
 ### Your workspace and account
 
@@ -115,6 +115,7 @@ This is a core release with no Hermes compatibility claim.
 - An agent can still create a new document in a place where guests can open it.
 - Somebody who leads a project and becomes a guest stays its lead and still sees the project. Choose another lead if they should not.
 - A mention in a project update does not show in Notifications yet.
+- While Deft restarts behind a proxy, a change in the task panel can go back to its old value without a message.
 - A Knowledge page that closed for a room's guests cannot be opened to them again; make a new page in that room.
 - **Download your data** leaves out files, voice messages, mail, the text of private assistant conversations, hours, sign-offs, project updates and some smaller things; the page has a list. The workspace export leaves out voice messages too.
 - With several guests opening Home at the same moment in a very large workspace, others can wait a few seconds.

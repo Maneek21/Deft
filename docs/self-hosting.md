@@ -1445,25 +1445,44 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 - Backups now hold `uploads.tar`, not compressed. Restore them with the script
   of this release; it also reads older backups.
 
-**Going back to 171.** First, on 172:
+**Going back to 171.** Tried with a small workspace, back and forward again:
+nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
+take these steps first, on 172:
 
 1. Turn **Personal agents** off and pause the ones that are connected. Pause
-   the agents that a schedule or a webhook starts, too.
+   the agents that a schedule or a webhook starts, too; calls to a paused
+   agent's webhooks are lost on 171.6.
 2. Turn off the task rules made for one project. On 171.6 they work in every
    project.
-3. Ask everybody to stop writing, and wait a few minutes. 171.6 does not know
-   some of the jobs 172 leaves waiting and drops them, such as the notices of
-   the last messages.
+3. Choose a moment when nobody works, and leave 172 running for a minute. Then
+   run this on Deft's database. It must show no rows, or the notices of the
+   last messages are lost (the messages themselves are safe):
 
-Then stop 172 and start 171.6 on the upgraded database. Don't run its
-`db:upgrade`; it refuses a newer database. Until you are on 172 again:
+   ```sql
+   SELECT name, status, count(*) FROM job_queue
+   WHERE status = 'running'
+      OR (status = 'pending' AND cron_key IS NULL
+          AND run_at < now() + interval '5 min')
+   GROUP BY 1, 2;
+   ```
+
+4. Stop 172, make a backup, and start 171.6 on the same database. Don't run its
+   `db:upgrade`; it refuses a newer database. `/health` then shows a newer
+   `schema_applied` than `schema_head`, which is right here.
+
+Until you are on 172 again:
 
 - An event that repeats shows only on its first date, and only to the person
   who made it.
-- Event reminders, agent schedules, and task rules that start when a task is
-  made or assigned do not run.
-- A webhook's call to a paused agent is lost.
+- Event reminders and agent schedules do not run. Task rules that start when a
+  task is made or assigned do not run either, and no rule sends to a web
+  address.
+- Figma, YouTube and Loom in a document show "Image not available". They stay
+  in the document.
 - Keys and webhooks that ended stay ended.
+
+To go forward again, run 172's `pnpm db:upgrade` and start it. Check the
+reminders of events that were moved meanwhile.
 
 ### Moving from 170 to 171
 
