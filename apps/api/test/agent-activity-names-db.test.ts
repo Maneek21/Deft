@@ -132,3 +132,33 @@ test('the title of a task an agent asks to make is read by the person who asked 
   assert.deepEqual(await titles(member, 'member'), ['In closed', ...inShared]);
   assert.deepEqual(await titles(owner, 'owner'), ['In closed', ...inShared]);
 });
+
+test('a guest reads the title of a task an agent asks to make in a project they lead or share a room with', { skip }, async () => {
+  const { owner, member, member2, agentUser } = fx.people;
+  const guests = { task: await fx.addPerson({ role: 'guest' }), room: await fx.addPerson({ role: 'guest' }), lead: await fx.addPerson({ role: 'guest' }), asker: await fx.addPerson({ role: 'guest' }) };
+  // Everyone here is in `team`, where the agent was asked; the project is linked to `other`.
+  for (const [space, guest] of [...Object.values(guests).map((id) => [fx.spaces.team, id]), [fx.spaces.other, guests.room]]) {
+    await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), space, guest]);
+  }
+  const message = randomUUID();
+  await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please')", [message, fx.orgId, fx.spaces.team, agentUser]);
+  const project = randomUUID();
+  await q("INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Pier', 'PIR', $3)", [project, fx.orgId, guests.lead]);
+  await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), project, fx.spaces.other]);
+  // These two guests see the project through one task of their own.
+  for (const [number, assignee] of [[1, guests.task], [2, guests.asker]] as const) {
+    await q("INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, assignee_id) VALUES ($1, $2, $3, $4, 'Own task', 'todo', $5, $6)",
+      [randomUUID(), fx.orgId, project, number, member, assignee]);
+  }
+  for (const [title, by] of [['Agent asks in Pier', agentUser], ['Guest asks in Pier', guests.asker]] as const) {
+    await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, action, params, approval_tier, approval_status, source)
+      VALUES ($1, $2, $3, $4, $5, 'task_create', $6, 'quick', 'pending', 'mcp')`, [randomUUID(), fx.orgId, by, employeeId, message, JSON.stringify({ title, project_id: project })]);
+  }
+  const titles = async (id: string, role: string) => (await loadAgentActivity({ orgId: fx.orgId, employeeId, viewer: { id, role }, limit: 100 }))
+    .flatMap((item) => item.subject?.endsWith('asks in Pier') ? [item.subject] : []).sort();
+  const both = ['Agent asks in Pier', 'Guest asks in Pier'];
+  assert.deepEqual({
+    task: await titles(guests.task, 'guest'), asker: await titles(guests.asker, 'guest'), room: await titles(guests.room, 'guest'),
+    lead: await titles(guests.lead, 'guest'), member: await titles(member2, 'member'), owner: await titles(owner, 'owner'),
+  }, { task: [], asker: ['Guest asks in Pier'], room: both, lead: both, member: both, owner: both });
+});

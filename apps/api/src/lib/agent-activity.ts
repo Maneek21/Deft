@@ -13,7 +13,7 @@ import { channelEventTextAudienceSql } from './agent-channel.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
 import { loadActionRequesterIds } from './agent-action-requester.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
-import { readableDocumentTitles, readableTaskNames, visibleProjectIds } from './item-names.js';
+import { projectIdsOpenToNewTasks, readableDocumentTitles, readableTaskNames } from './item-names.js';
 import { toPlainText } from './plain-text.js';
 import { readableSpaceSql } from './space-membership.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
@@ -107,8 +107,8 @@ const record = (value: unknown): Record<string, unknown> =>
 
 /**
  * The task or document each action was on, by name: what it made or changed, else what it asks to change. A task that
- * was not made has only the title it was asked for with: it is read by the person who asked, and by those who can see
- * the project it names now, unless the task was to be restricted.
+ * was not made has only the title it was asked for with: it is read by the person who asked, and by those who may add
+ * tasks to the project it names now, unless the task was to be restricted.
  */
 async function actionSubjects(
   reader: { id: string; org_id: string }, actions: ReadonlyArray<typeof agentActions.$inferSelect>,
@@ -130,7 +130,7 @@ async function actionSubjects(
   const wanted = new Set(on.filter((item) => item.asked).map((item) => item.id));
   const [taskNames, documentTitles, projects, requesters] = await Promise.all([
     readableTaskNames(reader, on.map((item) => item.task)), readableDocumentTitles(reader, on.map((item) => item.document)),
-    visibleProjectIds(reader, on.map((item) => item.asked ? item.project : null)),
+    projectIdsOpenToNewTasks(reader, on.map((item) => item.asked ? item.project : null)),
     loadActionRequesterIds(actions.filter((action) => wanted.has(action.id)))]);
   return new Map(on.flatMap(({ id, task, document, asked, project }) => {
     const mayKnow = requesters.get(id) === reader.id || (project !== null && projects.has(project));
