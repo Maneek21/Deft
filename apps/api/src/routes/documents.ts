@@ -151,6 +151,7 @@ import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
 import { SheetJobRefusal } from '../lib/sheet-jobs.js';
 import { finishedValues } from '../lib/sheet-values.js';
+import { getOrgTimezone } from '../lib/task-dates.js';
 import { contentDispositionAttachment } from '../lib/impex-image.js';
 import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCsvAsNewSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
 import { SHEET_LIMITS, type SheetSnapshotV1, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
@@ -440,7 +441,7 @@ documentRoutes.post('/import-csv', async (c) => {
 
     // Nobody gets a turn at the heavy work for a place they can't write to.
     if (body.drive_id) await requireCreatePlace({ orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id });
-    const content = await readCsvAsNewSheet({
+    const content = await readCsvAsNewSheet(user.org_id, {
       csv: body.csv,
       delimiter: body.delimiter,
       hasHeader: body.has_header ?? true,
@@ -620,6 +621,7 @@ documentRoutes.get('/:id', async (c) => {
       const driveVisible = (await driveRoleFor(user.id, user.org_id, row.drive.id, tx)) !== null;
       const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx);
       const document = row.document;
+      const sheetTimeZone = document.kind === 'spreadsheet' ? await getOrgTimezone(user.org_id, tx) : undefined;
       let sheetPayload: { snapshot: unknown; computed: unknown; row_count: number; col_count: number; populated_cell_count: number } | undefined;
       if (document.kind === 'spreadsheet' && withContent) {
         const [sheetRow] = await tx.select({
@@ -655,6 +657,8 @@ documentRoutes.get('/:id', async (c) => {
         last_edited_at: document.last_edited_at,
         is_template: document.is_template,
         live,
+        // TODAY() and NOW() are calculated in the page too, in the workspace's zone.
+        ...(sheetTimeZone ? { time_zone: sheetTimeZone } : {}),
         // A row saved before withoutFileImageSources may still hold a file image's src: never handed out.
         ...(withContent && document.kind === 'document' ? { content_json: withoutFileImageSources(document.content_json as JSONContent) } : {}),
         ...(sheetPayload ? { sheet: sheetPayload } : {}),
@@ -694,7 +698,7 @@ documentRoutes.get('/:id/sheet', async (c) => {
     }, READ_SNAPSHOT);
     if (!state) return c.json(NOT_FOUND, 404);
     // Values cut off by the clock are finished first; when no worker is free they go out with their mark.
-    const computed = await finishedValues(state.sheet.snapshot, state.sheet.computed, c.req.raw.signal).catch(() => state.sheet.computed);
+    const computed = await finishedValues(state.sheet.snapshot, state.sheet.computed, state.sheet.timeZone, c.req.raw.signal).catch(() => state.sheet.computed);
     const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
     if (!roleNow) return c.json(NOT_FOUND, 404);
     return c.json({

@@ -66,6 +66,18 @@ export class SheetValidationError extends Error {
   }
 }
 
+/** The character U+0000. The database stores no text that holds it, so a sheet takes none. */
+const NULL_CHARACTER = '\u0000';
+export const withoutNullCharacters = (text: string): string => text.replaceAll(NULL_CHARACTER, '');
+/** Whether any text in `value`, however deep, holds U+0000. */
+export function holdsNullCharacter(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes(NULL_CHARACTER);
+  return typeof value === 'object' && value !== null && Object.values(value).some(holdsNullCharacter);
+}
+function refuseNullCharacter(text: string): void {
+  if (holdsNullCharacter(text)) throw new SheetValidationError('INVALID_SHEET', 'Text in a spreadsheet can\'t hold the character U+0000');
+}
+
 /** True for a plain object: only its own keys are stored, so a value may not take any from a prototype. */
 const isRecord = (v: unknown): v is Record<string, unknown> => {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
@@ -154,6 +166,7 @@ function normalizeOptions(raw: unknown): PickListOption[] | undefined {
   const out: PickListOption[] = [];
   for (const item of raw) {
     if (!isRecord(item) || typeof item.id !== 'string' || typeof item.label !== 'string') continue;
+    refuseNullCharacter(item.id + item.label);
     const id = item.id.trim().slice(0, 64);
     const label = item.label.trim().slice(0, SHEET_LIMITS.maxLabelChars);
     if (!id || !label || seen.has(id)) continue;
@@ -167,6 +180,7 @@ function normalizeOptions(raw: unknown): PickListOption[] | undefined {
 
 export function normalizeColumnMeta(raw: unknown, fallbackIndex: number): ColumnMeta {
   if (!isRecord(raw)) return defaultColumnMeta(fallbackIndex);
+  if (typeof raw.name === 'string') refuseNullCharacter(raw.name);
   const name = typeof raw.name === 'string' && raw.name.trim().length > 0
     ? raw.name.trim().slice(0, SHEET_LIMITS.maxLabelChars)
     : colIndexToLetter(fallbackIndex);
@@ -199,6 +213,7 @@ export function normalizeCellRawValue(value: unknown): CellRawValue | null {
   }
   if (typeof value === 'string') {
     if (value.length === 0) return null;
+    refuseNullCharacter(value);
     if (value.startsWith('=')) {
       if (value.length > SHEET_LIMITS.maxFormulaChars) {
         throw new SheetValidationError('FORMULA_TOO_LONG', `Formula exceeds ${SHEET_LIMITS.maxFormulaChars} characters`);
@@ -333,6 +348,7 @@ export function assertStrictColumnMeta(colId: string, raw: unknown): void {
   if (typeof raw.name !== 'string' || raw.name.trim().length === 0 || raw.name.length > SHEET_LIMITS.maxLabelChars) {
     throw new SheetValidationError('INVALID_SHEET', `Invalid column name for ${colId}`);
   }
+  refuseNullCharacter(raw.name);
   if (typeof raw.type !== 'string' || !COLUMN_TYPE_SET.has(raw.type)) {
     throw new SheetValidationError('INVALID_SHEET', `Invalid column type for ${colId}`);
   }
@@ -396,11 +412,41 @@ export function assertStrictColumnMeta(colId: string, raw: unknown): void {
       if (typeof item.label !== 'string' || item.label.trim().length === 0 || item.label.length > SHEET_LIMITS.maxLabelChars) {
         throw new SheetValidationError('INVALID_SHEET', `Invalid pick-list option label for ${colId}`);
       }
+      refuseNullCharacter(item.id + item.label);
       if (item.color !== undefined && (typeof item.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.color))) {
         throw new SheetValidationError('INVALID_SHEET', `Invalid pick-list option color for ${colId}`);
       }
     }
   }
+}
+
+/**
+ * Takes U+0000 out of a sheet that was stored with it, so that it can be read and changed. This changes the sheet itself:
+ * a change compares what it read with what the sheet holds. Every reader of a stored state calls this first.
+ */
+export function removeNullCharacters(doc: Y.Doc, origin?: unknown): void {
+  const yCells = doc.getMap<unknown>(SHEET_CELLS_KEY);
+  const yColMeta = doc.getMap<unknown>(SHEET_COL_META_KEY);
+  const cells: Array<[string, string]> = [];
+  yCells.forEach((value, key) => {
+    if (typeof value === 'string' && holdsNullCharacter(value)) cells.push([key, withoutNullCharacters(value)]);
+  });
+  const columns: Array<[string, unknown]> = [];
+  const places = doc.getArray<string>(SHEET_COLS_KEY);
+  yColMeta.forEach((value, key) => {
+    if (!holdsNullCharacter(value)) return;
+    const clean: unknown = JSON.parse(JSON.stringify(value), (_key, part: unknown) => (typeof part === 'string' ? withoutNullCharacters(part) : part));
+    // A name with nothing left in it becomes the letter of the column's place.
+    columns.push([key, normalizeColumnMeta(clean, Math.max(0, places.toArray().indexOf(key)))]);
+  });
+  if (cells.length === 0 && columns.length === 0) return;
+  doc.transact(() => {
+    for (const [key, value] of cells) {
+      if (value === '') yCells.delete(key);
+      else yCells.set(key, value);
+    }
+    for (const [key, value] of columns) yColMeta.set(key, value);
+  }, origin);
 }
 
 export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): { populatedCells: number } {

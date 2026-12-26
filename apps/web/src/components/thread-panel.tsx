@@ -6,7 +6,7 @@ import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blo
 import { NativeMentionContent } from '@/components/native-mention-content';
 
 import { SentBySchedule } from '@/components/sent-by-schedule';
-import { formatChatInline } from '@/lib/chat-links';
+import { decorateSpaceChatHtml, formatChatInline } from '@/lib/chat-links';
 
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
@@ -14,7 +14,6 @@ import { api } from '@/lib/api';
 import { agentAccessNotice, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
-import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
 import { ForwardedAnswer } from './forwarded-answer';
@@ -32,18 +31,18 @@ import { TaskFromChat } from './chat-parts';
 import { useMessageEdit } from '@/hooks/use-message-edit';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
 import { REMINDER_CHOICES } from '@/lib/message-reminders';
-import { stripHtml } from '@/lib/strip-html';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen, Pencil, Trash2, CheckSquare, Bookmark, Copy, Quote, Forward, Clock } from 'lucide-react';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { MESSAGE_POST_TIMEOUT_MS, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
@@ -265,7 +264,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
     </ForwardedAnswer>;
   }
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? content : renderSimpleMarkdown(content), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -275,7 +274,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(processed, broadcasts), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
@@ -385,7 +384,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const replyIntentRef = useRef<{ scope: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const { uploadFile, uploadFiles, uploading, progress: uploadProgress, error: uploadError, setError: setUploadError } = useFileUpload();
   // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
@@ -762,27 +760,28 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       parent_id: requestMessageId,
       file_ids: files.map((file) => file.id),
     };
-    const scope = `message:${spaceId}:thread:${requestMessageId}`;
-    if (replyIntentRef.current?.scope !== scope) replyIntentRef.current = { scope, intent: createNativeCreateIntent(scope) };
-    const intent = replyIntentRef.current.intent;
     const sentAs = `sending:${turn.at}`;
     const row = { id: sentAs, user_id: user.id, created_at: new Date().toISOString(), content: body.content };
-    let intentKey = outbox.begin(row, JSON.stringify(body), { quote, files, documents: [] }, [], turn.at);
+    const path = `/api/messages/${spaceId}`;
+    const before = outbox.begin(row, JSON.stringify(body), { quote, files, documents: [] }, [], turn.at, { ...turn, path, post: body });
+    let postedUnder = before;
     let createdReply: Message;
     try {
       await turn.come();
-      intentKey = await outbox.leave(sentAs, [], intentKey, () => intent.keyFor(body));
-      const response = await api.post(`/api/messages/${spaceId}`, body, { headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS });
+      const { key, kept } = outbox.leave(sentAs, []);
+      postedUnder = key;
+      const response = await postMessage(path, body, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
       }
       createdReply = await response.json() as Message;
     } catch (error) {
-      outbox.fail(sentAs, intentKey);
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(sentAs, null);
+      outbox.fail(sentAs, deleted ? null : postedUnder);
       throw error;
     }
     outbox.accept(sentAs, createdReply);
-    intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
     void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
@@ -995,7 +994,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                         label={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'} onClick={pick(() => { void toggleBookmark(msg.id); })} />
                       <MessageMenuItem icon={<Copy size={16} strokeWidth={1.7} aria-hidden />} label="Copy link" onClick={pick(() => { void copyMessageLink(msg); })} />
                       <MessageMenuItem icon={<Quote size={16} strokeWidth={1.7} aria-hidden />} label="Quote"
-                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: stripHtml(msg.content).slice(0, 200) }))} />
+                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) }))} />
                       <MessageMenuItem icon={<Forward size={16} strokeWidth={1.7} aria-hidden />} label="Forward" onClick={pick(() => setForwardMsgId(msg.id))} />
                     </>}
                     <MessageMenuItem icon={<BookOpen size={16} strokeWidth={1.7} aria-hidden />} label={knowledgeSaveLabel(hasFiles)} onClick={pick(() => { void saveToKnowledge(msg, hasFiles); })} />
@@ -1240,7 +1239,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
@@ -1252,6 +1251,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
+          onEmptied={outbox.emptied}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}

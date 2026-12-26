@@ -520,6 +520,44 @@ test('sending later: times are the person’s own, a past one is refused beside 
   await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
 });
 
+test('a message scheduled again after a lost answer is one message, and the notice says when it goes', async (t) => {
+  const page = await open(t);
+  const asked: { key: string; at: string }[] = [];
+  await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__scheduledPosts = [];
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (method !== 'POST' || bare !== '/api/scheduled-messages') return answer(method, bare, full);
+      w.__scheduledPosts.push({ key: w.__deftLastPostKey, at: w.__deftLastPost.scheduled_for });
+      // The first one is saved, and its answer is lost.
+      return w.__scheduledPosts.length === 1 ? 'network-error' : { status: 201, body: { id: 'later', scheduled_for: w.__scheduledPosts[0].at } };
+    };
+  });
+  await page.locator('.deft-composer-editor, [contenteditable="true"]').first().click();
+  await page.keyboard.type('Doors open at nine');
+  const send = async (days: number) => {
+    const popup = page.getByRole('dialog', { name: 'Schedule send' });
+    if (!await popup.count()) await page.getByRole('button', { name: 'Schedule send' }).click();
+    await popup.getByLabel('Custom time').fill(CLOCK(new Date(Date.now() + days * 86_400_000), 'UTC'));
+    await popup.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.waitForFunction((count: number) => (window as any).__scheduledPosts.length === count, asked.length + 1);
+    asked.push((await page.evaluate(() => (window as any).__scheduledPosts)).at(-1));
+  };
+  await send(2);
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByText(/^Your message will be sent /).count(), 0, 'nothing is said without an answer');
+  await send(3);
+  assert.equal(asked[1]!.key, asked[0]!.key);
+  assert.notEqual(asked[1]!.at, asked[0]!.at);
+  const time = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(asked[0]!.at));
+  const said = page.getByText(/^This message is already scheduled for /);
+  await said.waitFor();
+  assert.ok((await said.innerText()).replace(/\s/g, ' ').includes(time.replace(/\s/g, ' ')));
+  await page.getByRole('button', { name: 'See scheduled' }).click();
+  await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
+});
+
 test('an hour that a clock change skips is refused beside the field', async (t) => {
   const zone = 'America/New_York';
   const page = await open(t, { zone });
