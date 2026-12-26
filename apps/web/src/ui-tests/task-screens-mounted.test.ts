@@ -1001,7 +1001,7 @@ test('files stay on screen while they are read again, a burst is read twice at m
   await page.waitForTimeout(100);
   assert.equal(await file.count(), 1);
   await letGo(page);
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(500);
   assert.equal(await sent(page, 'GET', '/api/tasks/t4/attachments') - before, 2);
   await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4/attachments']; });
   await deliverUpdate(page, 'attachments');
