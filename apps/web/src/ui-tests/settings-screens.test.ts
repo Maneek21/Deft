@@ -1762,3 +1762,21 @@ test('Inviting one person: another address clears what was said about a fresh li
   await page.until('the answer for the other address', () => page.button('Send the invitation again'));
   assert.ok(!page.text().includes('Failed to reissue invite'));
 });
+
+test('tags: an older name is found as typed and in its new form, and is not offered again in other capitals', async () => {
+  const tags = ['Budget', 'Q3.Report_final'].map((name) => ({ id: name, name, color: null }));
+  const page = await show('components/tag-picker.tsx', {
+    named: 'TagPicker', props: { entityType: 'task', entityId: 'x', appliedTags: [], onTagsChange() {} },
+    api: (_method, at) => at === '/api/tags' ? { body: tags } : undefined,
+  });
+  await page.click('Tag');
+  const field = await page.until('the field', () => page.document.querySelector('input[aria-label="Search or create tag"]'));
+  await page.until('the tags', () => page.button('#Budget'));
+  for (const [typed, found, offered] of [
+    ['budget', '#Budget', false], ['Q3.rep', '#Q3.Report_final', true], ['q3report', '#Q3.Report_final', true], ['q3.report_FINAL', '#Q3.Report_final', false],
+  ] as const) {
+    enter(page, field, typed);
+    await page.until(`only ${found} for ${typed}`, () => page.button(found) && tags.filter((tag) => page.button(`#${tag.name}`)).length === 1);
+    assert.equal(Boolean(page.button(/Create/)), offered, typed);
+  }
+});
