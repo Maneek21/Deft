@@ -1,5 +1,6 @@
 'use client';
 
+import '@/lib/plain-http';
 import { ThemeProvider } from '@/components/theme-provider';
 import { AuthProvider } from '@/lib/auth-context';
 import { LinkTokenBoundary } from '@/lib/use-link-token';
