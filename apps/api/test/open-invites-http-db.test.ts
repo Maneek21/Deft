@@ -146,6 +146,8 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     assert.equal((await inPeople('noor')).status, 'pending');
     // Another spelling of the address, as older invitations have it.
     await db.insert(invites).values({ org_id: here.orgId, email: address('noor').toUpperCase(), token: `older-${run}`, invited_by: id });
+    // Signing in takes any active workspace of theirs: this one is the only one.
+    await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, there.orgId), eq(orgMembers.user_id, id)));
     assert.ok((await login('noor')).accessToken);
     assert.deepEqual(await inPeople('noor'), { status: 'active', invite: null, open: 0 });
     assert.equal((await accept(tokenOf(back.json))).json.code, 'INVITE_ALREADY_ACCEPTED');
