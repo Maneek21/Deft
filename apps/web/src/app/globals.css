@@ -1802,6 +1802,53 @@ textarea.deft-input { padding-block: 7px; }
 details[open] > .deft-toggle-summary::before {
   transform: rotate(90deg);
 }
+/* In an editor the arrow is the button that opens and closes; the words beside it are for the cursor. */
+.deft-toggle[data-type='details'] {
+  position: relative;
+}
+.deft-toggle[data-type='details'] > button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: calc(1lh + 8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--outline);
+  cursor: pointer;
+}
+.deft-toggle[data-type='details'] > button::before {
+  content: '▶';
+  font-size: 11px;
+  line-height: 1;
+  transition: transform 120ms;
+}
+.deft-toggle[data-type='details'].deft-toggle-open > button::before {
+  transform: rotate(90deg);
+}
+@media (hover: hover) {
+  .deft-toggle[data-type='details'] > button:hover {
+    background: var(--bg-hover);
+    color: var(--on-surface);
+  }
+}
+.deft-toggle[data-type='details'] > div > .deft-toggle-summary {
+  cursor: text;
+  user-select: text;
+  padding-left: 26px;
+}
+.deft-toggle[data-type='details'] > div > .deft-toggle-content {
+  padding-left: 26px;
+}
+.deft-toggle[data-type='details'] > div > .deft-toggle-summary::before {
+  content: none;
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-toggle[data-type='details'] > button { width: 44px; height: 44px; }
+  .deft-toggle[data-type='details'] > div > :is(.deft-toggle-summary, .deft-toggle-content) { padding-left: 44px; }
+}
 .deft-toggle-summary:hover {
   background: var(--bg-hover);
 }

@@ -170,3 +170,32 @@ test('a text over the AI limit is refused before it is sent, for every AI action
   assert.equal(sent.length, 0);
   await page.close();
 });
+
+test('a toggle opens and closes at its arrow, by mouse, finger and key, and takes text', async () => {
+  for (const options of [{}, { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true }]) {
+    const { page, keys } = await open('<details><summary>Notes</summary><div data-type="detailsContent"><p></p></div></details><p>After</p>', undefined, options);
+    const arrow = page.locator('.deft-toggle > button');
+    const inside = page.locator('[data-type="detailsContent"]');
+    assert.equal(await inside.isVisible(), false);
+    const box = (await arrow.boundingBox())!;
+    const words = (await page.locator('.deft-toggle-summary').boundingBox())!;
+    assert.ok(box.width >= 24 && box.height >= 24 && box.y + box.height <= words.y + words.height + 0.5, 'the button is the arrow of its line');
+    if ('hasTouch' in options) assert.ok(box.width >= 44 && box.height >= 44);
+    assert.equal(await page.locator('.deft-toggle-summary').evaluate((element: Element) => getComputedStyle(element, '::before').content), 'none', 'one arrow only');
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await inside.waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Close toggle' }).getAttribute('aria-expanded'), 'true');
+    await inside.locator('p').click();
+    await keys.type('Kept inside');
+    assert.match(await page.evaluate(() => (window as any).editor.getHTML()), /<details class="deft-toggle" open=""><summary[^>]*>Notes<\/summary><div[^>]*><p>Kept inside<\/p>/);
+    await arrow.focus();
+    await keys.press('Enter');
+    await inside.waitFor({ state: 'hidden' });
+    // The words of the title are for the cursor.
+    await page.locator('.deft-toggle-summary').click();
+    await keys.press('End');
+    await keys.type(' today');
+    assert.equal(await page.locator('.deft-toggle-summary').innerText(), 'Notes today');
+    await page.close();
+  }
+});
