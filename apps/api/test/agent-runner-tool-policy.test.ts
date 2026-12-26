@@ -166,6 +166,31 @@ test('a call the live tool list says deletes or overwrites is proposed with that
   }
 });
 
+test('an answer that stopped at its length limit says so; one for a reader that expects a form does not', async () => {
+  const half = { content: [{ type: 'text', text: 'First, the plan for the fair: we st' }], stop_reason: 'max_tokens' };
+  nextResponses = [half];
+  const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' });
+  assert.equal(response.text, `First, the plan for the fair: we st\n\n${actualLlm.ANSWER_CUT_OFF}`);
+  assert.deepEqual(response.assistantBlocks?.map((block: any) => block.text), ['First, the plan for the fair: we st', actualLlm.ANSWER_CUT_OFF]);
+  // All of the limit went to thinking.
+  nextResponses = [{ content: [], stop_reason: 'max_tokens' }];
+  assert.equal((await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' })).text, actualLlm.ANSWER_CUT_OFF);
+  nextResponses = [half];
+  assert.equal((await runAgentQuery({ ...standupLikeCall, toolPolicy: 'none' } as any)).text, half.content[0]!.text);
+});
+
+test('a call that stopped at the length limit is not carried out; the ones before it are', async () => {
+  nextResponses = [
+    { content: [{ type: 'tool_use', id: 'whole', name: 'search_tasks', input: { query: 'fair' } }, { type: 'tool_use', id: 'half', name: 'search_messages', input: {} }], stop_reason: 'max_tokens' },
+    { content: [{ type: 'text', text: 'Here is what I found.' }], stop_reason: 'end_turn' },
+  ];
+  const before = counters.execute;
+  await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' });
+  const results = (providerCalls[1]!.messages.at(-1) as any).content.filter((block: any) => block.type === 'tool_result');
+  assert.deepEqual(results.map((block: any) => [block.tool_use_id, /CALL_CUT_OFF/.test(JSON.stringify(block.content))]), [['whole', false], ['half', true]]);
+  assert.equal(counters.execute - before, 1);
+});
+
 test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async (t) => {
   // The whole list, App tools included, goes to a workspace with an App.
   await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${orgId}, 'Tool policy org', ${orgId})`);

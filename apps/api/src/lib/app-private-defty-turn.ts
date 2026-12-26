@@ -1,6 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { canonicalCapabilityJson } from '@deft/shared';
-import { createAgentMessage } from './agent-llm.js';
+import { ANSWER_CUT_OFF, createAgentMessage } from './agent-llm.js';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { PRIVATE_DEFTY_LIMITS, PrivateDeftyPlaintext } from './app-private-defty-contract.js';
 import { privateDeftyEndpoint } from './app-private-defty-model.js';
@@ -36,7 +36,8 @@ export async function privateDeftyModelTurn(options: {
     || result.content.some(block => block.type !== 'text' && block.type !== 'thinking' && block.type !== 'redacted_thinking')) {
     throw new Error('Private model output unavailable');
   }
-  const text = result.content.map(block => block.type === 'text' ? block.text : '').join('');
+  const text = result.content.map(block => block.type === 'text' ? block.text : '').join('')
+    + (result.stop_reason === 'max_tokens' ? `\n\n${ANSWER_CUT_OFF}` : '');
   PrivateDeftyPlaintext.parse({ role: 'assistant', text });
   if (Buffer.byteLength(canonicalCapabilityJson({ role: 'assistant', text })) > PRIVATE_DEFTY_LIMITS.output_bytes) {
     throw new RangeError('Private model output exceeds its whole bound');

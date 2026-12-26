@@ -32,6 +32,19 @@ test('Responses adapter does not execute partial tool arguments from an incomple
   await assert.rejects(createAgentMessage(params), /incomplete/);
 });
 
+test('a chat answer that stopped at its length limit is told apart from a finished one', async (t) => {
+  const ask = async (provider: 'openai' | 'openrouter' | 'ollama', reply: unknown) => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json(reply));
+    return (await createAgentMessage({ ...params, tools: [], resolved: { provider, model: 'some-model', apiKey: 'test-key', baseUrl: 'https://models.example.test/v1' } })).stop_reason;
+  };
+  const message = { role: 'assistant', content: 'First, the pl' };
+  assert.equal(await ask('openrouter', { choices: [{ message, finish_reason: 'length' }] }), 'max_tokens');
+  assert.equal(await ask('openrouter', { choices: [{ message, finish_reason: 'stop' }] }), 'end_turn');
+  assert.equal(await ask('ollama', { message, done_reason: 'length' }), 'max_tokens');
+  assert.equal(await ask('ollama', { message, done_reason: 'stop' }), 'end_turn');
+  assert.equal(await ask('ollama', { message }), 'end_turn');
+});
+
 test('Responses adapter rejects a completed response without usable text or tool calls', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [] }));
   await assert.rejects(createAgentMessage(params), /empty/);

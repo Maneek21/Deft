@@ -368,7 +368,7 @@ async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   const data = await res.json();
   return {
     content: fromOllamaMessage(data.message),
-    stop_reason: (data.message?.tool_calls?.length ?? 0) > 0 ? 'tool_use' : 'end_turn',
+    stop_reason: (data.message?.tool_calls?.length ?? 0) > 0 ? 'tool_use' : mapFinishReason(data.done_reason),
     usage: {
       input_tokens: data.prompt_eval_count ?? 0,
       output_tokens: data.eval_count ?? 0,
@@ -595,6 +595,9 @@ function safeParse(s: string): any {
     return {};
   }
 }
+
+/** Ends an answer that stopped at its length limit (stop_reason 'max_tokens'), so it is not read as complete. */
+export const ANSWER_CUT_OFF = 'This answer reached its length limit and stops here. Ask me to continue, or for one part at a time.';
 
 function mapFinishReason(finish: string | undefined | null): string {
   switch (finish) {
