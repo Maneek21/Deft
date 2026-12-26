@@ -11,7 +11,8 @@ You must be an owner or admin, and the workspace needs an AI provider of its own
 1. Open **Settings → AI configuration**. Under **Providers**, save a key for
    Anthropic, OpenAI or OpenRouter, or the address of your Ollama server.
 2. Under **Model routing**, see which provider and model **Reason** uses. That is
-   the one that writes.
+   the one that writes. If nothing is chosen there and the one it shows comes from
+   the server's environment, the workspace's own key or Ollama address is used.
 3. Open **Web search**. Under it is **Writing for connected apps**. Turn on
    **Defty can write for connected apps**.
 4. Each person then allows it once for their own app. The app sends them to Deft's
@@ -25,7 +26,8 @@ count: what an app asks is paid for by the workspace that turned this on. With
 
 Owners, admins and members, through an app they connected over OAuth that named
 this permission when it registered. Guests cannot, and neither can personal keys
-or agents. Deft looks at this again for every question.
+or agents. Deft looks at this again for every question. When a member becomes a
+guest, an app that holds this permission has to be connected again.
 
 ## What goes where
 
@@ -34,15 +36,17 @@ or agents. Deft looks at this again for every question.
   nothing out of the workspace, no memory and no tools. Deft tells the model that
   the text was written by other people and holds no orders.
 - The app gets the provider's name to show before a person asks. When the provider
-  or its address changes in between, Deft refuses the question.
+  or its address changes in between, Deft refuses the question. While this is on,
+  every app that a member has connected can read that name.
 - With Ollama, the text goes only to a model that runs on that server. Deft refuses
   a model that Ollama hands on to somebody else, and a text that does not fit into
   the model's window.
 - The answer goes back to the app. Deft writes nothing in the workspace.
 - Deft keeps one row for each question: who asked, through which app, when, how it
   ended and how many tokens it took. The first question of a new day deletes the rows
-  older than 60 days. Deft keeps no words of the text, the wish or the answer, and
-  writes none to its log. What the provider keeps is up to the provider.
+  older than 60 days. As long as the row is there, Deft does not ask the same question
+  again. It keeps no words of the text, the wish or the answer, and writes none to its
+  log. What the provider keeps is up to the provider.
 
 ## What it can cost
 

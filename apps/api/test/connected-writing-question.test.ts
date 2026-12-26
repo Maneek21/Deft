@@ -137,8 +137,10 @@ for (const kind of KINDS) {
       said = nonsense;
       assert.equal((await ask()).outcome, 'NOT_WRITTEN');
     }
-    said = madeUpAnswer(kind, 'x'.repeat(8_000));
-    assert.equal((await ask()).outcome, 'written');
+    for (const sign of ['x', '\u{1F600}']) {
+      said = madeUpAnswer(kind, sign.repeat(8_000));
+      assert.equal((await ask()).outcome, 'written', sign);
+    }
     // A provider that does not say its tokens, or says nonsense.
     said = madeUpAnswer(kind, 'Yes.', { usage: undefined, prompt_eval_count: undefined, eval_count: undefined });
     assert.deepEqual(await ask(), { outcome: 'written', text: 'Yes.', tokens: { in: null, out: null } });
@@ -156,6 +158,18 @@ test('a tool that was never offered is no answer', async (t) => {
   ] as const) {
     const { ask } = await start(t, kind, () => madeUpAnswer(kind, 'Yes', change));
     assert.equal((await ask()).outcome, 'NOT_WRITTEN', kind);
+  }
+});
+
+test('a text next to a refusal, or in a message that was cut, is no answer', async (t) => {
+  const text = { type: 'output_text', text: 'Half a' }, tokens = { in: 120, out: 30 };
+  for (const [kind, change] of [
+    ['openai', { choices: [{ message: { content: 'Half a', refusal: 'I will not write this.' }, finish_reason: 'stop' }] }],
+    ['openai-responses', { output: [{ type: 'message', status: 'completed', content: [text, { type: 'refusal', refusal: 'I will not write this.' }] }] }],
+    ['openai-responses', { output: [{ type: 'message', status: 'incomplete', content: [text] }] }],
+  ] as const) {
+    const { ask } = await start(t, kind, () => madeUpAnswer(kind, '', change));
+    assert.deepEqual(await ask(), { outcome: 'NOT_WRITTEN', tokens }, kind);
   }
 });
 

@@ -117,14 +117,20 @@ async function consentIdentity(user: { id: string; org_id: string; role?: string
  * switch for connected writing counts only here, where consent is shown and
  * given: turning it off ends no connection, and the tool itself says OFF.
  * `why` is set when ask:defty was all the app asked for and it cannot be given.
+ * The switch is read once, so `available` (out of `offered`) agrees with it.
  */
-async function givable(user: { org_id: string; role?: string }, asked: string[]): Promise<{ scopes: string[]; why?: string }> {
+async function givable(user: { org_id: string; role?: string }, asked: string[], offered: string[] = []): Promise<{ scopes: string[]; available: string[]; why?: string }> {
   const ofRole = personalScopesForRole(asked, user.role);
-  const scopes = ofRole.some(isWritingScope) && !await writingIsOn(user.org_id) ? ofRole.filter((scope) => !isWritingScope(scope)) : ofRole;
+  const on = ofRole.some(isWritingScope) && await writingIsOn(user.org_id);
+  const can = (list: string[]) => list.filter((scope) => on || !isWritingScope(scope));
+  const given = { scopes: can(ofRole), available: can(personalScopesForRole(offered, user.role)) };
   const onlyWriting = asked.some(isWritingScope) && asked.every((scope) => isWritingScope(scope) || scope === 'offline_access');
-  if (!onlyWriting || scopes.some(isWritingScope)) return { scopes };
-  return { scopes, why: isHostedMode() || !ofRole.some(isWritingScope) ? WRITING_NOT_HERE : WRITING_OFF };
+  if (!onlyWriting || on) return given;
+  return { ...given, why: isHostedMode() || !ofRole.some(isWritingScope) ? WRITING_NOT_HERE : WRITING_OFF };
 }
+
+/** What a public answer names: hosted Deft does not have connected writing, so nothing of it shows there. */
+const named = (scopes: readonly string[]) => scopes.filter((scope) => !isWritingScope(scope) || !isHostedMode());
 
 async function requestBody(c: any): Promise<Record<string, any>> {
   const contentType = c.req.header('content-type') ?? '';
@@ -191,7 +197,7 @@ oauthWellKnownRoutes.get('/oauth-authorization-server', (c) => {
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
     authorization_response_iss_parameter_supported: true,
-    scopes_supported: REMOTE_MCP_AUTHORIZATION_SCOPES,
+    scopes_supported: named(REMOTE_MCP_AUTHORIZATION_SCOPES),
   });
 });
 
@@ -246,7 +252,7 @@ oauthPublicRoutes.post('/register', async (c) => {
         ? { application_type: parsed.data.application_type }
         : {}),
       ...(parsed.data.scope?.trim()
-        ? { scope: normalizeScopes(parsed.data.scope).join(' ') }
+        ? { scope: named(normalizeScopes(parsed.data.scope)).join(' ') }
         : {}),
     }, 201);
   } catch (err) {
@@ -335,7 +341,7 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
       parsed.data.scope,
       client.metadata as Record<string, unknown>,
     );
-    const { scopes, why } = await givable(user, selection.scopes);
+    const { scopes, available, why } = await givable(user, selection.scopes, selection.availableScopes);
     return c.json({
       issuer: metadataUrls().issuer,
       client: {
@@ -347,7 +353,7 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
       ...await consentIdentity(user),
       resource,
       scopes,
-      available_scopes: (await givable(user, selection.availableScopes)).scopes,
+      available_scopes: available,
       ...(why ? { cannot_give: why } : {}),
       scope_selection_mode: selection.mode,
       profile: profileForScopes(scopes),

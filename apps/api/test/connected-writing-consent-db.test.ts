@@ -82,6 +82,19 @@ test('it is in the list of the authorization server only, and in no default', { 
   assert.deepEqual(personalScopesForRole(['ask:defty'], 'member'), ['ask:defty']);
 });
 
+test('on a hosted install no public answer names it', { skip }, async () => {
+  process.env.DEFT_HOSTED = 'true';
+  try {
+    const { scopes_supported: listed } = (await json('/.well-known/oauth-authorization-server')).body;
+    assert.ok(!listed.includes('ask:defty') && listed.includes('read:tasks') && listed.includes('offline_access'));
+    const { status, body } = await post('/oauth/register', { client_name: 'Letters', redirect_uris: [CALLBACK], scope: 'ask:defty offline_access' });
+    clients.push(body.client_id);
+    assert.deepEqual([status, body.scope], [201, 'offline_access']);
+  } finally {
+    delete process.env.DEFT_HOSTED;
+  }
+});
+
 test('an app that registered without naming it neither sees nor gets it, also when its link asks for it', { skip }, async () => {
   for (const scope of [undefined, 'read:tasks ask:defty', 'ask:defty', 'ask:defty offline_access']) {
     const shown = await preview(member, unnamed, scope);

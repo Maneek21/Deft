@@ -53,9 +53,9 @@ const NAMES = { anthropic: 'Anthropic', openai: 'OpenAI', openrouter: 'OpenRoute
 export function workspaceWritingProvider(orgId: string, stored: unknown): WritingProvider {
   try {
     const chosen = resolveReasonProviderFromConfig(decodeOrgAIConfig((stored ?? {}) as OrgAIConfigStored), { ownOnly: true });
-    if (chosen.provider === 'anthropic' && process.env.ANTHROPIC_CUSTOM_HEADERS?.trim()) return { ok: false, headers: true };
     // Before privateDeftyEndpoint, which would fill in an address of this machine.
     if (chosen.provider === 'ollama' ? !chosen.baseUrl : !chosen.apiKey) return { ok: false, headers: false };
+    if (chosen.provider === 'anthropic' && process.env.ANTHROPIC_CUSTOM_HEADERS?.trim()) return { ok: false, headers: true };
     const address = privateDeftyEndpoint(chosen);
     const name = chosen.provider === 'ollama' ? 'the Ollama server your workspace chose'
       : isCustomAiProviderAddress(chosen.provider, address) ? 'another address your workspace chose' : NAMES[chosen.provider];

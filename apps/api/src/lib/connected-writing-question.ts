@@ -123,7 +123,7 @@ export async function askForWriting(question: { resolved: ResolvedReasonProvider
     const written = answer.stop_reason === 'end_turn'
       && answer.content.every((block) => block.type === 'text' || block.type === 'thinking' || block.type === 'redacted_thinking');
     const text = written ? answer.content.map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('').trim() : '';
-    return text && text.length <= MOST_ANSWER_SIGNS ? { outcome: 'written', text, tokens } : { outcome: 'NOT_WRITTEN', tokens };
+    return text && [...text].length <= MOST_ANSWER_SIGNS ? { outcome: 'written', text, tokens } : { outcome: 'NOT_WRITTEN', tokens };
   } catch (error) {
     const status = error instanceof AiProviderError ? error.status : undefined;
     if (question.signal.aborted || status === 0) return { outcome: 'NO_ANSWER' };

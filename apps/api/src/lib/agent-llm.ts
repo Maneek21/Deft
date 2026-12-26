@@ -332,7 +332,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   const choice = data.choices?.[0];
   return {
     content: fromOpenAIMessage(choice?.message),
-    stop_reason: p.writing && !choice?.finish_reason ? null : mapFinishReason(choice?.finish_reason),
+    stop_reason: p.writing && (!choice?.finish_reason || choice.message?.refusal) ? null : mapFinishReason(choice?.finish_reason),
     usage: {
       input_tokens: data.usage?.prompt_tokens ?? 0,
       output_tokens: data.usage?.completion_tokens ?? 0,
@@ -393,7 +393,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
   const hasToolCall = (data.output ?? []).some((o: any) => o.type === 'function_call');
   return {
     content,
-    stop_reason: hasToolCall ? 'tool_use' : data.status === 'completed' ? 'end_turn'
+    stop_reason: hasToolCall ? 'tool_use' : data.status === 'completed' && (!p.writing || isWhole(data)) ? 'end_turn'
       : data.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : null,
     usage: {
       input_tokens: data.usage?.input_tokens ?? 0,
@@ -630,6 +630,10 @@ function fromOpenAIMessage(message: any): Anthropic.ContentBlock[] {
   if (blocks.length === 0) blocks.push({ type: 'text', text: '' });
   return blocks as Anthropic.ContentBlock[];
 }
+
+/** Not when one of its messages was cut, or a refusal stands next to the text. */
+const isWhole = (data: any): boolean => (data.output ?? []).every((item: any) => item.type !== 'message'
+  || ((item.status ?? 'completed') === 'completed' && !(item.content ?? []).some((part: any) => part.type === 'refusal')));
 
 function fromResponsesOutput(data: any): Anthropic.ContentBlock[] {
   const blocks: any[] = [];

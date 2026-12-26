@@ -39,7 +39,7 @@ export function ConnectedWritingSetting() {
     const answer = await read<ConnectedWritingSettings>(api.patch('/api/connected-writing', { enabled: on }));
     if (answer.ok) {
       setSettings(answer.data);
-      setSaid(on ? 'Connected apps can ask Defty to write.' : 'Connected apps cannot ask Defty any more.');
+      setSaid(answer.data.enabled ? 'Connected apps can ask Defty to write.' : 'Connected apps cannot ask Defty any more.');
     } else {
       setError(answer.reason);
     }

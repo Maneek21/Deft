@@ -79,8 +79,10 @@ test('without a provider of its own it stays off, and says what to do', { skip }
       await house.configure(config);
       assert.match(await refused(), /Add its key or its Ollama address under Providers/);
     }
-    await house.configure({ keys: { anthropic: 'workspace-key' }, reason: { provider: 'anthropic', model: 'claude-sonnet-5-5' } });
     process.env.ANTHROPIC_CUSTOM_HEADERS = 'x-of-the-server: 1';
+    await house.configure({});
+    assert.match(await refused(), /Add its key or its Ollama address under Providers/, 'a key is what is missing first');
+    await house.configure({ keys: { anthropic: 'workspace-key' }, reason: { provider: 'anthropic', model: 'claude-sonnet-5-5' } });
     assert.match(await refused(), /ANTHROPIC_CUSTOM_HEADERS.*Choose another provider/);
     delete process.env.ANTHROPIC_CUSTOM_HEADERS;
     assert.equal((await call('PATCH', owner, { enabled: true })).status, 200);
