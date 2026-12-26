@@ -993,21 +993,32 @@ export function SpaceChat({
   }, [listEnd]);
 
   // Where "New messages" stands on this visit: after what had been read when the room opened (a time or a message), or
-  // at the message the person marked unread. What comes after `until`, the newest message there was then, is not counted.
-  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; until?: number; from?: string } | null>(null);
-  const unreadVisit = useRef<string | null>(null);
+  // at the message the person marked unread.
+  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; from?: string } | null>(null);
+  // The newest message in the visit's first history answer. What comes after it is not counted.
+  const [unreadUntil, setUnreadUntil] = useState<number | null>(null);
+  const beganWith = useCallback((read: Message[]) => {
+    const newest = Date.parse(newestShown(read)?.createdAt ?? '') || 0;
+    setUnreadUntil((first) => first ?? newest);
+  }, []);
+  // Each opening has its own number: the same room may be opened again before the first answer.
+  const unreadVisit = useRef<{ spaceId: string | null; number: number }>({ spaceId: null, number: 0 });
 
   // Mark space as read when it becomes active. The first answer of a visit says how far it was read before.
   useEffect(() => {
-    const opening = unreadVisit.current !== spaceId;
-    unreadVisit.current = spaceId;
-    if (opening) setUnread(null);
+    const opening = unreadVisit.current.spaceId !== spaceId;
+    if (opening) {
+      unreadVisit.current = { spaceId, number: unreadVisit.current.number + 1 };
+      setUnread(null);
+      setUnreadUntil(null);
+    }
+    const { number } = unreadVisit.current;
     const listed = spaces.find((space) => space.id === spaceId)?.last_read_message_id;
     const reading = markSpaceRead(spaceId);
     if (!opening) return;
     if (!reading) { setUnread({ afterId: listed }); return; }
     void reading.then((before) => {
-      if (before && activeSpaceIdRef.current === spaceId) setUnread((marked) => marked ?? { after: Date.parse(before) });
+      if (before && unreadVisit.current.number === number) setUnread((marked) => marked ?? { after: Date.parse(before) });
     });
     // `spaces` is only read when the room opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1043,16 +1054,10 @@ export function SpaceChat({
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
-  // Fixed once: when the first messages and the answer of the read request are both there.
-  useEffect(() => {
-    if (historyStatus !== 'ready' || !unread || unread.from || unread.until !== undefined) return;
-    const until = Date.parse(newestShown(messages)?.createdAt ?? '') || 0;
-    setUnread((now) => (now === unread ? { ...now, until } : now));
-  }, [historyStatus, unread, messages]);
   const unreadFrom = useMemo(() => {
     if (!unread || unread.from) return unread?.from ?? null;
-    const { after, afterId, until } = unread;
-    if (until === undefined) return null;
+    const { after, afterId } = unread;
+    if (unreadUntil === null) return null;
     const first = after === undefined
       ? drawnMessages.findIndex((_, index) => index > 0 && !!afterId && drawnMessages[index - 1]!.id === afterId)
       : drawnMessages.findIndex((message) => Date.parse(message.created_at) > after);
@@ -1060,8 +1065,8 @@ export function SpaceChat({
     if (first < 0 || (first === 0 && hasEarlierHistory)) return null;
     // Their own words are not new to the person, except the message they marked unread: it was read to the millisecond before.
     const from = drawnMessages.slice(first).find((message) => message.user_id !== user?.id || Date.parse(message.created_at) - 1 === after);
-    return from && Date.parse(from.created_at) <= until ? from.id : null;
-  }, [unread, drawnMessages, hasEarlierHistory, user?.id]);
+    return from && Date.parse(from.created_at) <= unreadUntil ? from.id : null;
+  }, [unread, unreadUntil, drawnMessages, hasEarlierHistory, user?.id]);
   // The server's next_cursor for the page before the oldest page read, kept
   // apart from the shown list (whose millisecond timestamps can tie).
   const earlierCursorRef = useRef<string | null>(null);
@@ -1254,6 +1259,7 @@ export function SpaceChat({
       setMessages(previous => visit.isCurrent()
         ? replayMessageEvents(mergeMessagesById(withoutKept(previous), loaded), events)
         : previous);
+      beganWith(loaded);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
@@ -1283,7 +1289,7 @@ export function SpaceChat({
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, beganWith, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1309,6 +1315,7 @@ export function SpaceChat({
       const loaded: Message[] = data.messages || data || [];
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
+      beganWith(loaded);
       setCatchUps((count) => count + 1);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
@@ -1320,7 +1327,7 @@ export function SpaceChat({
       releaseRetry();
       setHistoryRetrying(false);
     }
-  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, beganWith, takeKept, dropKept]);
 
   useEffect(() => {
     if (!sessionCacheScope) return;
@@ -1444,6 +1451,7 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
           : prev);
+        beganWith(read.messages);
         setCatchUps((count) => count + 1);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
@@ -1502,7 +1510,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, listEnd, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
+  }, [spaceId, sessionCacheScope, user?.id, listEnd, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, beganWith, takeKept, dropKept, outbox]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,

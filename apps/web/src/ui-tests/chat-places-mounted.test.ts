@@ -82,8 +82,8 @@ const CHAT = `(() => {
   };
 })()`;
 
-type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50 }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number; spaces?: typeof SPACES };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50, spaces = SPACES }: Options = {}) {
   const session = await browser.newContext({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -106,7 +106,7 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
     const w = window as any;
     Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __pageSize: data.pageSize, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine, pageSize });
+  }, { data: { spaces, people: PEOPLE }, pictures, mine, pageSize });
   await page.evaluate(CHAT);
   await page.addScriptTag({ content: js });
   // A link of the app goes through its router (the frame's stand-in for next/link only calls onClick).
@@ -293,6 +293,55 @@ test('"New messages" stays where the visit began when more messages come', async
   await arrive(page, 'new3', 172);
   await row(page, 'new3').waitFor();
   await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), ['new2']);
+});
+
+/** From now on the answers to opening a room are held; the function lets the oldest one still held in. */
+const holdReads = async (page: any) => {
+  await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__heldReads = [];
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      const said = answer(method, bare, full);
+      return method === 'POST' && bare === '/api/spaces/space-a/read' && !(w.__deftLastPost || {}).through ? new Promise((done) => w.__heldReads.push(() => done(said))) : said;
+    };
+  });
+  return async (index = 0) => {
+    await page.evaluate((index: number) => (window as any).__heldReads.splice(index, 1)[0](), index);
+    await page.waitForTimeout(200);
+  };
+};
+for (const unread of [false, true]) test(`a message that comes before the server says what was read is not counted; ${unread ? 'the line stands at the first unread one' : 'all was read, so there is no line'}`, async (t) => {
+  const page = await open(t);
+  await visit(page, 'design', 'b0');
+  if (unread) for (const [id, minute] of [['new1', 170], ['new2', 171]] as const) await arrive(page, id, minute);
+  const letIn = await holdReads(page);
+  await visit(page, 'general', unread ? 'new2' : 'a159');
+  await arrive(page, 'live1', 172);
+  await row(page, 'live1').waitFor();
+  assert.deepEqual(await line(page), []);
+  await letIn();
+  assert.deepEqual(await line(page), unread ? ['new1'] : []);
+});
+
+for (const late of [false, true]) test(`a room opened again quickly takes only the answer of its second opening, which comes ${late ? 'after' : 'before'} the first one's`, async (t) => {
+  const page = await open(t);
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'new1', 170);
+  const letIn = await holdReads(page);
+  await visit(page, 'general', 'new1');
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'new2', 171);
+  await visit(page, 'general', 'new2');
+  // The account is read again: the room is marked read once more, in the same visit.
+  await page.evaluate(() => (window as any).__deftChangeUser({}));
+  await page.waitForFunction(() => (window as any).__heldReads.length === 3);
+  await letIn(late ? 0 : 1);
+  assert.deepEqual(await line(page), late ? [] : ['new2']);
+  await letIn();
+  assert.deepEqual(await line(page), ['new2']);
+  await letIn();
   assert.deepEqual(await line(page), ['new2']);
 });
 
