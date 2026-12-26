@@ -318,6 +318,68 @@ test('a task an agent changes is told once, also when it changes the status and 
   assert.equal(told('jonah', 'task:description_changed', (data) => data.id === task.id).length, 1);
 });
 
+test('finishing a repeating task tells of the next one, once, whoever finishes it and wherever', async (t) => {
+  const bot = as(await agent());
+  const repeating = async (title: string) => {
+    const task = await newTask(title);
+    await q("UPDATE tasks SET recurrence = 'weekly', due_date = NOW(), status = 'in_progress' WHERE id = $1", [task.id]);
+    return task;
+  };
+  const next = async (id: string) => (await q('SELECT id FROM tasks WHERE recurrence_source_id = $1', [id])).rows.map((row) => row.id as string);
+  const status = (value: string) => ({ status: value });
+  const ways: Array<[string, (task: { id: string; number: number }, to: string) => Promise<unknown>]> = [
+    ['the task page', async (task, to) => { const res = await call(MIRA, 'PATCH', `/api/tasks/${task.id}`, status(to)); assert.equal(res.status, 200, res.text); }],
+    ['many at once', async (task, to) => { const res = await call(MIRA, 'PATCH', '/api/tasks/bulk', { task_ids: [task.id], updates: status(to) }); assert.equal(res.status, 200, res.text); }],
+    ['Defty', async (task, to) => { const done = await executeActionDirect('update_task_status', { task_identifier: `${PREFIX}-${task.number}`, new_status: to }, ORG, MIRA, null, 'quick'); assert.equal(done.success, true, done.error); }],
+    ["a change from a person's own app", async (task, to) => { payload(await humanTaskUpdate({ task_id: task.id, patch: status(to) }, app(MIRA))); }],
+    ["a move from a person's own app", async (task, to) => { payload(await humanTaskTransition({ task_id: task.id, status: to }, app(MIRA))); }],
+    ['an agent', async (task, to) => { payload(await executeTaskUpdate({ caller_employee_slug: bot.employee_slug, task_id: task.id, patch: status(to) }, bot, { skipReceipt: true })); }],
+  ];
+  for (const [way, move] of ways) {
+    const task = await repeating(`Water the plants, by ${way}`);
+    const heardOf = (name: string, ids: string[]) => told(name, 'task:created', (data) => [data.id, ...(data.task_ids ?? [])].some((id) => ids.includes(id)));
+    await move(task, 'done');
+    const made = await next(task.id);
+    assert.equal(made.length, 1, way);
+    for (const name of ['mira', 'jonah']) await waitFor(() => heardOf(name, made).length === 1, `${way}, by ${name}`);
+    const [event] = heardOf('jonah', made);
+    assert.deepEqual([event.id ?? event.task_ids[0], event.project_id, Object.keys(event).length], [made[0], PROJECT, 2], `${way}: ids only`);
+    // Opened and finished again: the next one is there already.
+    const before = told('jonah', 'task:created').length;
+    await move(task, 'in_progress');
+    await move(task, 'done');
+    await quiet();
+    assert.deepEqual(await next(task.id), made, way);
+    assert.equal(told('jonah', 'task:created').length, before, `${way}: nothing new, nothing told`);
+    assert.equal(heardOf('guest', made).length, 0, `${way}: a guest who may not see it hears nothing`);
+  }
+
+  const merged = await repeating('Water the plants, by a merged change');
+  const before = told('jonah', 'task:created').length;
+  // A pull request names a task by letters only.
+  await q("UPDATE projects SET prefix = 'LIVE' WHERE id = $1", [PROJECT]);
+  t.after(() => q('UPDATE projects SET prefix = $2 WHERE id = $1', [PROJECT, PREFIX]));
+  const close = () => closeTasksForMergedPR({ org_id: ORG, pr_number: 8, title: `LIVE-${merged.number} plants`, body: null, url: null } as any);
+  assert.deepEqual((await close()).closed_task_ids, [merged.id]);
+  const [made] = await next(merged.id);
+  await waitFor(() => told('jonah', 'task:created', (data) => data.id === made).length === 1, 'the next one after a merged change');
+  await close();
+  await quiet();
+  assert.equal(told('jonah', 'task:created').length, before + 1);
+});
+
+test('the next one of a restricted repeating task is told by its id alone, and to no guest', async () => {
+  const task = await newTask('Agree the fee');
+  await q("UPDATE tasks SET recurrence = 'weekly', due_date = NOW(), assignee_id = $2, metadata = jsonb_build_object('visibility', 'restricted', 'visible_user_ids', jsonb_build_array($2::text)) WHERE id = $1", [task.id, MIRA]);
+  payload(await humanTaskTransition({ task_id: task.id, status: 'done' }, app(MIRA)));
+  const [made] = (await q('SELECT id FROM tasks WHERE recurrence_source_id = $1', [task.id])).rows;
+  await waitFor(() => told('mira', 'task:created', (data) => data.id === made.id).length === 1, 'the next one');
+  assert.deepEqual(told('mira', 'task:created', (data) => data.id === made.id), [{ id: made.id, project_id: PROJECT }]);
+  await quiet();
+  assert.equal(told('guest', 'task:created', (data) => data.id === made.id).length, 0);
+  assert.notEqual((await call(JONAH, 'GET', `/api/tasks/${made.id}`)).status, 200, 'whoever may not see it cannot read it');
+});
+
 test('what a rule does to a task is told once, and only what changed', async () => {
   const task = await newTask('Test the speakers');
   const [label, rule] = [randomUUID(), randomUUID()];

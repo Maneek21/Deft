@@ -1549,8 +1549,11 @@ describe('repeat task assignment vs job retry', () => {
         assert.notEqual(rows.get('task-live-human')!.metadata[key], 'rev-live-human');
         assert.deepEqual(dispatchedTaskIds, ['task-live-human']);
         assert.deepEqual([...spawnedRecurrenceIds].sort(), ['task-already-agent', 'task-live-human']);
-        assert.equal(emittedEvents.length, 1);
-        assert.deepEqual([...emittedEvents[0]!.payload.task_ids].sort(), ['task-already-agent', 'task-live-human']);
+        // The change once, and each next task once.
+        const changes = emittedEvents.filter((one) => one.event !== 'task:created');
+        assert.equal(changes.length, 1);
+        assert.deepEqual([...changes[0]!.payload.task_ids].sort(), ['task-already-agent', 'task-live-human']);
+        assert.deepEqual(emittedEvents.filter((one) => one.event === 'task:created').map((one) => one.payload.id).sort(), ['next-task-already-agent', 'next-task-live-human']);
       }
     }
 

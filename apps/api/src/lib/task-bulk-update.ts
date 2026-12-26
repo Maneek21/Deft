@@ -224,6 +224,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   let actualAssigneeChangedTasks: typeof targetTasks = [];
   let actualAssigneeChangedIds = new Set<string>();
   let finalActivityRows: Array<typeof taskActivity.$inferInsert> = [];
+  /** The next ones of repeating tasks this finished. */
+  const nextTasks: Array<{ id: string; project_id: string }> = [];
   let finalUpdatedIds: string[] = [];
   const committedUpdatedIds = new Set<string>();
   const committedAssigneeChangedIds = new Set<string>();
@@ -426,16 +428,19 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         if (!committedUpdatedIds.has(task.id)) continue;
         const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
         if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
-          await spawnNextRecurringTaskIfNeeded({
+          const next = await spawnNextRecurringTaskIfNeeded({
             task,
             nextStatus: updates.status,
             actorUserId: actor.userId,
             finishedBy: by,
           }, tx);
+          if (next?.nextTaskId) nextTasks.push({ id: next.nextTaskId, project_id: task.project_id });
         }
       }
     }
   });
+
+  for (const task of nextTasks) emitOrgTaskEvent(actor.orgId, 'task:created', task);
 
   if (!finalUpdatedIds.length) {
     return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };

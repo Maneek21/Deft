@@ -30,7 +30,7 @@ import { enqueue, QUEUE_NAMES } from './queues.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { labelNamedSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
-import { getIO } from '../socket.js';
+import { emitOrgTaskEvent, getIO } from '../socket.js';
 import { tellLinkChanged } from './task-blockers.js';
 import { logAuditEvent } from './audit.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
@@ -52,7 +52,7 @@ import { resolveSpaceTarget } from './resolve-space-target.js';
 import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
-import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
+import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from './task-recurrence-service.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
@@ -2260,6 +2260,7 @@ export async function executeAction(
         let lockedTaskFound = false;
         const invalidTransitionError: { value: string | null } = { value: null };
         let updatedTaskRow: typeof tasks.$inferSelect = existing;
+        let nextTask: SpawnNextRecurringTaskResult | undefined;
         await db.transaction(async (tx) => {
           const lockQuery = tx
             .select()
@@ -2299,7 +2300,7 @@ export async function executeAction(
           statusChanged = true;
           updatedTaskRow = updated;
           // Finishing a repeating task and making the next one: both, or neither.
-          await spawnNextRecurringTaskIfNeeded({
+          nextTask = await spawnNextRecurringTaskIfNeeded({
             task: updated,
             nextStatus: params.new_status,
             actorUserId: userId,
@@ -2311,6 +2312,7 @@ export async function executeAction(
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
+        if (nextTask?.nextTaskId) emitOrgTaskEvent(orgId, 'task:created', { id: nextTask.nextTaskId, project_id: updatedTaskRow.project_id });
         if (statusChanged) {
           await db.insert(taskActivity).values({
             org_id: orgId,

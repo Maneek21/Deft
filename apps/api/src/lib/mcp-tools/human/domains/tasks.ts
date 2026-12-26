@@ -31,7 +31,7 @@ import {
 } from '../../../dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql, withoutTaskAssignmentMetadata } from '../../../task-assignment-revision.js';
 import { getProjectResolvedConfig } from '../../../project-resolved-config.js';
-import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
+import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../../../task-recurrence-service.js';
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
 import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { emitVisibleNotification } from '../../../notification-delivery.js';
@@ -535,6 +535,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     let previousTitle: string = existingTask.title;
     let previousDescription: string | null = existingTask.description ?? null;
     let nextAssignmentRevisionId: string | null = null;
+    let nextTask: SpawnNextRecurringTaskResult | undefined;
     let wroteTaskUpdate = false;
     const invalidTransitionPayload: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let task: typeof tasks.$inferSelect | undefined;
@@ -595,7 +596,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .returning();
         if (!updated) return { task: undefined, wrote: false };
         // Finishing a repeating task and making the next one: both, or neither.
-        if (statusChanged) await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: committedNextStatus, actorUserId: ctx.user_id }, tx);
+        if (statusChanged) nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: committedNextStatus, actorUserId: ctx.user_id }, tx);
         await startTaskRules(tx, {
           orgId: ctx.org_id, actorUserId: ctx.user_id,
           changes: [
@@ -624,6 +625,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
       }));
     }
     if (!task) return errorResult('task_update: task not found');
+    if (nextTask?.nextTaskId) {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:created', { id: nextTask.nextTaskId, project_id: task.project_id });
+    }
     if (!wroteTaskUpdate) return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
     const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
     if (statusChanged && committedNextStatus) {
@@ -728,6 +733,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       | { kind: 'unchanged'; task: typeof tasks.$inferSelect }
       | { kind: 'invalid_transition'; current_status: string; allowed_next_statuses: string[] }
       | { kind: 'updated'; task: typeof tasks.$inferSelect; previousStatus: string };
+    let nextTask: SpawnNextRecurringTaskResult | undefined;
     const txOutcome: TransitionTxOutcome = await db.transaction(async (tx): Promise<TransitionTxOutcome> => {
       const lockQuery = tx
         .select()
@@ -753,7 +759,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .returning();
       if (!updated) return { kind: 'not_found' };
       // Finishing a repeating task and making the next one: both, or neither.
-      await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: status, actorUserId: ctx.user_id }, tx);
+      nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: status, actorUserId: ctx.user_id }, tx);
       await startTaskRules(tx, {
         orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
       });
@@ -773,6 +779,10 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       return textResult({ ...(await withoutHiddenParent(txOutcome.task, ctx.org_id, ctx.user_id)), unchanged: true, task_key: null });
     }
     const task = txOutcome.task;
+    if (nextTask?.nextTaskId) {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:created', { id: nextTask.nextTaskId, project_id: task.project_id });
+    }
     const previousStatus = txOutcome.previousStatus;
     const [project] = await db.select({ prefix: projects.prefix }).from(projects).where(eq(projects.id, task.project_id)).limit(1);
     const transitionActivityInsert = db.insert(taskActivity).values({

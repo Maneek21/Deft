@@ -60,7 +60,7 @@ import {
 } from '../employee-chat-post-guard.js';
 import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
-import { spawnNextRecurringTaskIfNeeded } from '../task-recurrence-service.js';
+import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../task-recurrence-service.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
@@ -868,6 +868,7 @@ export async function executeTaskUpdate(
     let notices: AgentMentionResult = {};
     let statusActuallyChanged = false;
     let committedNextStatus: string | null = null;
+    let nextTask: SpawnNextRecurringTaskResult | undefined;
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let updatedRow: typeof tasks.$inferSelect | null = null;
     let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
@@ -942,7 +943,7 @@ export async function executeTaskUpdate(
         if (!saved[0]) return { row: null, updated: null };
         // Finishing a repeating task and making the next one: both, or neither.
         if (statusActuallyChanged) {
-          await spawnNextRecurringTaskIfNeeded({ task: saved[0], nextStatus: committedNextStatus, actorUserId: shadowUserId, finishedBy: giver }, tx);
+          nextTask = await spawnNextRecurringTaskIfNeeded({ task: saved[0], nextStatus: committedNextStatus, actorUserId: shadowUserId, finishedBy: giver }, tx);
         }
         await startTaskRules(tx, {
           orgId: ctx.org_id, actorUserId: shadowUserId,
@@ -969,6 +970,10 @@ export async function executeTaskUpdate(
       }
       row = txResult.row;
       updatedRow = txResult.updated;
+      if (nextTask?.nextTaskId && row) {
+        const { emitOrgTaskEvent } = await import('../../socket.js');
+        emitOrgTaskEvent(ctx.org_id, 'task:created', { id: nextTask.nextTaskId, project_id: row.project_id });
+      }
     } else if (Object.keys(update).length > 0) {
       const updatedRows = await write(db);
       updatedRow = updatedRows[0] ?? null;

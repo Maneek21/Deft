@@ -174,7 +174,8 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       try {
         // The account above only signs the change. GitHub does not say who in the
         // workspace merged it, so it counts for the person whose connection it is.
-        await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
+        const next = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
+        if (next?.nextTaskId) emitOrgTaskEvent(input.org_id, 'task:created', { id: next.nextTaskId, project_id: task.project_id });
       } catch {
         // This task stays closed, and the pull request's other tasks still close.
         console.error('[github-sync] could not make the next repeating task', logId(task.id));

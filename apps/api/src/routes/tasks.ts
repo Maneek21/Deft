@@ -70,7 +70,7 @@ import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, t
 import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
-import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
+import { restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
 import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange } from '../lib/task-rules.js';
@@ -2510,6 +2510,7 @@ taskRoutes.patch('/:id', async (c) => {
     let taskDeleted = false;
     let movedOn: PlacedTask[] = [];
     let movedOnSeen: PlacedTask[] = [];
+    let nextTask: SpawnNextRecurringTaskResult | undefined;
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
@@ -2639,7 +2640,7 @@ taskRoutes.patch('/:id', async (c) => {
         }
         await writeActivity(tx);
         // Finishing a repeating task and making the next one: both, or neither.
-        await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: updateData.status, actorUserId: user.id }, tx);
+        nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: updateData.status, actorUserId: user.id }, tx);
         const ruleChanges: TaskRuleChange[] = [];
         if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
         if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
@@ -2700,6 +2701,7 @@ taskRoutes.patch('/:id', async (c) => {
         current_task: currentTask ? await withoutHiddenParent(currentTask, user.org_id, user.id) : null,
       }, 409);
     }
+    if (nextTask?.nextTaskId) emitOrgTaskEvent(user.org_id, 'task:created', { id: nextTask.nextTaskId, project_id: existingTask.project_id });
 
     if (
       (updateData.status && ['done', 'cancelled'].includes(updateData.status))
