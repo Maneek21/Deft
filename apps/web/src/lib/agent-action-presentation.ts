@@ -904,6 +904,9 @@ function audienceOf(action: AgentActionForPresentation): string {
     return `everyone in the workspace${action.guest_readers.reads ? ` and guests in ${guestRoom(action.guest_readers)}` : ''} will see it`;
   }
   if (!target || !cleanText(target.name)) return '';
+  if (action.action === 'workspace_plan_import') {
+    return Array.isArray(action.params.projects) && action.params.projects.length > 1 ? 'everyone in the projects will see it' : 'everyone in the project will see it';
+  }
   if (KNOWLEDGE_ACTIONS.has(action.action)) {
     const scope = action.action === 'wiki_create' ? newPageScope(action.params) : null;
     if (scope === 'user') return `only ${pageKeeper(action)} will see it`;

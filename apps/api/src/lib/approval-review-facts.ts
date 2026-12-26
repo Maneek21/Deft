@@ -546,63 +546,68 @@ async function approvalTargets(
     }
   };
   // Where what it posts will be read, while it can still be stopped.
-  const posts = ({ row, ref }: { row: LoadedRow; ref: ApprovalTargetRef }): PostingPlace | null => {
+  const posts = async ({ row, ref }: { row: LoadedRow; ref: ApprovalTargetRef }, guests: ReadonlyMap<string, string>): Promise<PostingPlace[]> => {
     if (ref.kind === 'thread') {
       const room = ref.space_id ?? threads.get(ref.message_id)?.space_id;
-      return room ? { kind: 'space', id: room } : null;
+      return room ? [{ kind: 'space', id: room }] : [];
     }
     if (ref.kind === 'task') {
       const task = taskProjects.get(ref.identifier);
-      return task ? { kind: 'task', id: task.id } : null;
+      // The task is given to somebody else before its comment is posted.
+      const patch = row.action === 'task_update' ? record(record(row.params).patch) : {};
+      const given = 'assignee_id' in patch ? { assignee: await guestNamed(viewer.org_id, row, text(patch.assignee_id), guests) } : {};
+      return task ? [{ kind: 'task', id: task.id, ...given }] : [];
     }
-    return ref.kind === 'space' || ref.kind === 'document' || ref.kind === 'project' ? { kind: ref.kind, id: ref.id } : null;
+    if (row.action === PLAN_IMPORT) return planProjects(row).flatMap((project) => project.create_project !== true && text(project.id) ? [{ kind: 'project', id: text(project.id)! }] : []);
+    return ref.kind === 'space' || ref.kind === 'document' || ref.kind === 'project' ? [{ kind: ref.kind, id: ref.id }] : [];
   };
   const targets = new Map([...refs].map(([id, entry]) => [id, answer(entry)]));
   // Nothing is said about a place this reader is not told, and a person is named already.
-  const waiting = [...refs].flatMap(([id, entry]) => {
-    const target = targets.get(id)!;
-    const place = entry.row.approval_status === 'pending' && target.name && target.kind !== 'person' ? posts(entry) : null;
-    return place ? [{ id, place, row: entry.row }] : [];
-  });
+  const waiting = [...refs].filter(([id, { row }]) => row.approval_status === 'pending' && targets.get(id)!.name && targets.get(id)!.kind !== 'person');
   const guests = waiting.length > 0 ? await activeGuests(viewer.org_id) : new Map<string, string>();
   // To a guest nothing is said of guests.
   if (guests.size === 0 || guests.has(viewer.id)) return targets;
-  const read = await placesGuestsRead(viewer.org_id, waiting.map(({ place }) => place));
-  for (const { id, place, row } of waiting) {
-    // eslint-disable-next-line no-await-in-loop -- few of them name a guest
-    if (read.has(placeKey(place)) || await namesGuest(viewer.org_id, row, guests)) targets.set(id, { ...targets.get(id)!, guests: true });
+  const placed: Array<{ id: string; row: LoadedRow; places: PostingPlace[] }> = [];
+  // eslint-disable-next-line no-await-in-loop -- few of them name a guest
+  for (const [id, entry] of waiting) placed.push({ id, row: entry.row, places: await posts(entry, guests) });
+  const read = await placesGuestsRead(viewer.org_id, placed.flatMap(({ places }) => places));
+  for (const { id, row, places } of placed) {
+    // eslint-disable-next-line no-await-in-loop -- as above
+    if (places.some((place) => read.has(placeKey(place))) || await makesTaskForGuest(viewer.org_id, row, guests)) targets.set(id, { ...targets.get(id)!, guests: true });
   }
   return targets;
 }
 
-/** Everyone the action gives a task to, as its executor reads them. */
-function givesTasksTo({ action, params: stored }: LoadedRow): string[] {
-  const params = record(stored);
-  const rows = (value: unknown) => Array.isArray(value) ? value.map(record) : [];
-  const named = (task: Record<string, unknown>) => text(task.assignee_id) ?? text(task.assignee_name);
-  switch (action) {
-    case 'create_task': return unique([text(params.assignee_name), ...rows(params.subtasks).map(named)]);
-    case 'task_create': return unique([params, ...rows(params.subtasks)].map(named));
-    case 'task_update': return unique([text(record(params.patch).assignee_id)]);
-    case 'workspace_plan_import': return unique(rows(params.projects).flatMap((project) => rows(project.tasks)).map(named));
-    default: return [];
-  }
-}
+const PLAN_IMPORT = 'workspace_plan_import';
+const recordsIn = (value: unknown) => Array.isArray(value) ? value.map(record) : [];
+const planProjects = (row: LoadedRow) => recordsIn(record(row.params).projects);
 
 /** A guest reads each task that names them, in whatever project: one they get, or asked for. */
-async function namesGuest(orgId: string, row: LoadedRow, guests: ReadonlyMap<string, string>): Promise<boolean> {
-  if (guests.has(row.user_id) && ['create_task', 'task_create', 'workspace_plan_import'].includes(row.action)) return true;
-  const names = [...guests.values()].map(normalizeAssigneeLookup);
-  for (const person of givesTasksTo(row)) {
-    if (guests.has(person)) return true;
-    // Whom a name means takes a look at everyone, so only a name that fits a guest is asked for.
-    const sought = normalizeAssigneeLookup(person);
-    if (!person.includes('@') && !names.some((name) => name.includes(sought))) continue;
+async function makesTaskForGuest(orgId: string, row: LoadedRow, guests: ReadonlyMap<string, string>): Promise<boolean> {
+  if (!['create_task', 'task_create', PLAN_IMPORT].includes(row.action)) return false;
+  if (guests.has(row.user_id)) return true;
+  const params = record(row.params);
+  const named = (task: Record<string, unknown>) => text(task.assignee_id) ?? text(task.assignee_name);
+  // As its executor reads them: a create_task names its own assignee by name only.
+  const given = row.action === PLAN_IMPORT ? planProjects(row).flatMap((project) => recordsIn(project.tasks)).map(named)
+    : [row.action === 'create_task' ? text(params.assignee_name) : named(params), ...recordsIn(params.subtasks).map(named)];
+  for (const person of unique(given)) {
     // eslint-disable-next-line no-await-in-loop
-    const found = await resolveAssigneeWithMatches(person, orgId, { visibleTo: row.user_id, matchEmail: row.action === 'task_update', lookup: true });
-    if (found.ok && guests.has(found.value.id)) return true;
+    if (await guestNamed(orgId, row, person, guests)) return true;
   }
   return false;
+}
+
+/** The guest this id, name or address means, found as the executor finds them; null for anybody else. */
+async function guestNamed(orgId: string, row: LoadedRow, person: string | null, guests: ReadonlyMap<string, string>): Promise<string | null> {
+  if (!person || guests.has(person)) return person;
+  // Whom a name means takes a look at everyone, so only a name that fits a guest is asked for.
+  const sought = normalizeAssigneeLookup(person);
+  if (!person.includes('@') && ![...guests.values()].some((name) => normalizeAssigneeLookup(name).includes(sought))) return null;
+  const found = await resolveAssigneeWithMatches(person, orgId, {
+    visibleTo: row.action === 'create_task' ? row.user_id : row.employee_user_id ?? row.user_id, matchEmail: row.action === 'task_update', lookup: true,
+  });
+  return found.ok && guests.has(found.value.id) ? found.value.id : null;
 }
 
 /** The document of each comment that still waits, by its action: what the comment's own preview tells this reader. */

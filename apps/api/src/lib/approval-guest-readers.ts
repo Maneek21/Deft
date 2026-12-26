@@ -9,10 +9,14 @@ import { visibleDocumentIdSql } from './document-access-sql.js';
 import { projectAliasColumns, readsProjectUpdatesSql } from './project-visibility.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
-/** A room, a task or document that gets a comment, or the project a task is made in. */
-export type PostingPlace = { kind: 'space' | 'task' | 'document' | 'project'; id: string };
+/**
+ * A room, a task or document that gets a comment, or the project a task is made
+ * in. `assignee`: who has the task once the comment is there, null for nobody.
+ */
+export type PostingPlace = { kind: 'space' | 'document' | 'project'; id: string } | { kind: 'task'; id: string; assignee?: string | null };
 
-export const placeKey = ({ kind, id }: PostingPlace) => `${kind}:${id}`;
+export const placeKey = (place: PostingPlace) =>
+  JSON.stringify([place.kind, place.id, ...(place.kind === 'task' && place.assignee !== undefined ? [place.assignee] : [])]);
 
 /** The active guests of the workspace: the name of each by their id. */
 export async function activeGuests(orgId: string): Promise<Map<string, string>> {
@@ -23,8 +27,9 @@ export async function activeGuests(orgId: string): Promise<Map<string, string>> 
 
 /** The keys of the places at least one active guest can read. */
 export async function placesGuestsRead(orgId: string, places: readonly PostingPlace[]): Promise<Set<string>> {
-  const idsOf = (kind: PostingPlace['kind']) => [...new Set(places.filter((place) => place.kind === kind).map((place) => place.id))];
-  const read = async (kind: PostingPlace['kind'], table: SQL, sees: SQL) => {
+  type Other = Exclude<PostingPlace['kind'], 'task'>;
+  const idsOf = (kind: Other) => [...new Set(places.filter((place) => place.kind === kind).map((place) => place.id))];
+  const read = async (kind: Other, table: SQL, sees: SQL) => {
     const ids = idsOf(kind);
     if (ids.length === 0) return [];
     const found = await db.execute<{ id: string }>(sql`SELECT place.id FROM ${table} place
@@ -33,9 +38,20 @@ export async function placesGuestsRead(orgId: string, places: readonly PostingPl
     return found.rows.map((row) => placeKey({ kind, id: row.id }));
   };
   const guest = sql`guest.user_id`;
+  const readTasks = async () => {
+    const asked = new Map(places.flatMap((place) => place.kind === 'task' ? [[placeKey(place), place]] : []));
+    if (asked.size === 0) return [];
+    const found = await db.execute<{ key: string }>(sql`SELECT asked.key FROM (VALUES ${sql.join([...asked].map(([key, task]) =>
+      sql`(${key}::text, ${task.id}::text, ${task.assignee !== undefined}::boolean, ${task.assignee ?? null}::text)`), sql`, `)}) asked(key, id, changes, assignee)
+      JOIN ${tasks} place ON place.id = asked.id AND place.org_id = ${orgId}
+      WHERE EXISTS (SELECT 1 FROM ${orgMembers} guest WHERE ${activeGuest(orgId)} AND ${visibleTaskSql(guest, {
+        ...taskAliasColumns('place'), assigneeId: sql`(CASE WHEN asked.changes THEN asked.assignee ELSE place.assignee_id END)`,
+      })})`);
+    return found.rows.map((row) => row.key);
+  };
   return new Set((await Promise.all([
     read('space', sql`spaces`, sql`EXISTS (SELECT 1 FROM ${spaceMembers} seat WHERE seat.space_id = place.id AND seat.user_id = ${guest})`),
-    read('task', sql`${tasks}`, visibleTaskSql(guest, taskAliasColumns('place'))),
+    readTasks(),
     read('document', sql`${documents}`, visibleDocumentIdSql(guest, orgId, sql`place.id`)),
     read('project', sql`${projects}`, readsProjectUpdatesSql(guest, projectAliasColumns('place'))),
   ])).flat());

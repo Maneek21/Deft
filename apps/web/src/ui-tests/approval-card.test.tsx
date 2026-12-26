@@ -161,6 +161,9 @@ test('a card says so when guests will read what is posted', () => {
   assert.match(said({ ...document, target: { kind: 'place', id: 'd', name: 'Offer', guests: true } }), /everyone who can open the document will see it, guests too/);
   assert.match(said({ ...document, target: { kind: 'place', id: 'd', name: 'Offer' } }), /everyone who can open the document will see it(?!, guests)/);
   assert.doesNotMatch(said({ target: { kind: 'space', id: 'r', name: 'harbour' } }), /guests/);
+  const plan = (...names: string[]) => ({ action: 'workspace_plan_import', params: { projects: names.map((name) => ({ name, create_project: true, tasks: [{ title: 'Paint' }] })) } }) as const;
+  assert.match(said({ ...plan('Fair'), target: { kind: 'place', id: 'projects', name: 'Fair', guests: true } }), /everyone in the project will see it, guests too/);
+  assert.match(said({ ...plan('Fair', 'Stage'), target: { kind: 'place', id: 'projects', name: '2 projects' } }), /everyone in the projects will see it(?!, guests)/);
 });
 
 test('a change to a page of the whole workspace says which guests read it afterwards, and which no longer do', () => {

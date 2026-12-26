@@ -316,6 +316,7 @@ test('a waiting card says when a guest will read what it posts, in a room, a thr
     await waitingComment(id, comment, document);
     return id;
   };
+  const plan = (...projects: object[]) => ({ projects: projects.map((one) => ({ id: randomUUID(), name: 'Fair', create_project: false, tasks: [{ title: 'Paint' }], ...one })) });
   const cards: Array<[string, string, boolean]> = [
     ['the room', await action('post_message', { space_id: client_, content: 'Hi' }), true],
     ['its thread', await action('post_thread_reply', { parent_message_id: first, content: 'At ten.' }), true],
@@ -331,6 +332,12 @@ test('a waiting card says when a guest will read what it posts, in a room, a thr
     ['a plan with a task for them', await action('workspace_plan_import', { projects: [{ id: project.second, name: 'x', create_project: false, tasks: [{ title: 'Paint', assignee_id: guest }] }] }), true],
     ['a task they get with the comment', await action('task_update', { task_id: ours, patch: { comment: 'Yours', assignee_id: guest } }), true],
     ['a task somebody else gets', await action('task_update', { task_id: ours, patch: { comment: 'Yours', assignee_id: asker } }), false],
+    ['a task that names them, with a comment', await action('task_update', { task_id: theirs, patch: { comment: 'Yours' } }), true],
+    ['a task that goes from them to somebody else', await action('task_update', { task_id: theirs, patch: { comment: 'Asha has it', assignee_id: asker } }), false],
+    ['a task that is taken from them', await action('task_update', { task_id: theirs, patch: { comment: 'Later', assignee_id: null } }), false],
+    ['a plan for a new project with a task for them', await action('workspace_plan_import', plan({ create_project: true, tasks: [{ title: 'Paint', assignee_id: guest }] })), true],
+    ['a plan for two projects, one of their room', await action('workspace_plan_import', plan({ id: project.second }, { id: linked })), true],
+    ['a plan for two others', await action('workspace_plan_import', plan({ id: project.second }, { create_project: true })), false],
     ['a person, who is named already', await action('document_send', { document_id: own, target_user_id: guest }), false],
     ['a document shared with them', await onDocument(shared!), true],
     ['one that is not', await onDocument(own!), false],
