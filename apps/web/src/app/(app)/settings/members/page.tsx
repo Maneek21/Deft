@@ -26,7 +26,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
-import { INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
+import { emailedFrom, INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
 import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
 import { GeneralGuestsNotice } from './general-guests-notice';
@@ -50,9 +50,10 @@ type DirectoryStats = {
   assigned_tasks_total: number;
   led_projects: number;
   wiki_pages: number;
-  active_mcp_tokens: number;
-  active_api_keys: number;
-  active_oauth_grants: number;
+  /** Not for a guest, except their own. */
+  active_mcp_tokens?: number;
+  active_api_keys?: number;
+  active_oauth_grants?: number;
 };
 
 type AgentMeta = {
@@ -131,11 +132,19 @@ type ShareLink = {
   url: string;
   expiresAt: string | null;
   context: string;
+  /** What became of the email, on a hosted workspace. */
+  note?: string;
+  /** The pending invite it opens: the email may be refused while the link is on screen. */
+  inviteId?: string;
 };
 
 type OffboardingPreview = {
   /** A live, unfrozen personal drive with a document in it: the remover chooses to hand it on or freeze it. */
   personal_drive_with_documents?: boolean;
+  /** The links outside that outlive the membership: those that work, those that don't while their file or doc is in the trash or blocked, and whether links are on for the workspace. */
+  links_outside?: { kept: number; waiting: number; on: boolean };
+  /** The general room they are in: they leave it when they become a guest. */
+  leaves_as_guest?: string | null;
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -198,8 +207,33 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }
   return [message(false), message(true)].filter(Boolean).join(' ');
 }
 
+function becomingGuestText({ leaves_as_guest: room }: OffboardingPreview): string {
+  return room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.';
+}
+
 function counted(count: number, label: string) {
   return `${count} ${label}${count === 1 ? '' : 's'}`;
+}
+
+/** The links to people outside that stay when the person leaves; nothing when there are none. */
+function stayingLinksText(links: OffboardingPreview['links_outside']): string | null {
+  if (!links || links.kept + links.waiting === 0) return null;
+  const { kept, waiting, on } = links;
+  const said: string[] = [];
+  if (kept > 0) {
+    const one = kept === 1;
+    const does = on ? (one ? 'keeps working' : 'keep working') : (one ? 'stays' : 'stay');
+    said.push(`${counted(kept, 'link')} outside they made ${does} until ${one ? 'its' : 'their'} end date.`);
+  }
+  if (waiting > 0) {
+    const one = waiting === 1;
+    const what = kept > 0 ? `${waiting} more link${one ? '' : 's'}` : `${counted(waiting, 'link')} outside they made`;
+    said.push(`${what} ${one ? 'doesn’t' : 'don’t'} work now, because ${one ? 'its' : 'their'} file or doc is in the trash or blocked.`);
+    said.push(`${one ? 'It works' : 'They work'} again if that changes${on ? '' : ' and links outside are on again'}.`);
+  }
+  if (!on) said.push('No link works while links outside are off.');
+  said.push(`You can turn ${kept + waiting === 1 ? 'it' : 'them'} off in Settings, Links outside.`);
+  return said.join(' ');
 }
 
 /** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */
@@ -341,6 +375,22 @@ function BuySeatsLink({ href }: { href: string | null }) {
   );
 }
 
+/** Hosted workspaces: what became of the email of a pending invite. */
+type InviteEmailState = 'queued' | 'sent' | 'not_sent';
+const INVITE_EMAIL_TEXT: Record<InviteEmailState, string> = {
+  queued: 'Email on its way',
+  sent: 'Emailed',
+  not_sent: "May not have been emailed. If they don't have the link, reissue it to get a new one.",
+};
+const EMAIL_STATES_AGAIN_MS = 2 * 60 * 1000;
+
+function inviteEmailNote(email: string, emailed?: boolean): string | undefined {
+  if (emailed === undefined) return undefined;
+  return emailed
+    ? `We're emailing this link to ${email}. You can also send it yourself.`
+    : 'This invitation may not have been emailed. Copy the link and send it yourself.';
+}
+
 /** Why an action was refused, beside the button that was pressed: `at` is the person or the invite it was for. */
 type Refusal = { at: string; reason: string; seatsHref?: string | null };
 
@@ -374,7 +424,7 @@ export default function MembersPage() {
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<DirectoryMember[]>([]);
-  // The directory says paused and stopped; the agents' own list adds over budget.
+  // The directory says paused and stopped; the agents' own list adds what its program says.
   const agentStates = useAgentStates(members.some((member) => member.agent));
   // Only their owner changes the role of a personal agent, removes it or gives it work.
   const othersPersonalAgents = useOthersPersonalAgents(members.some((member) => member.agent));
@@ -425,6 +475,32 @@ export default function MembersPage() {
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
+  // By invite. Asked for when the page opens and once more two minutes after an invitation, when the email has
+  // normally gone. Only the latest question writes; an answer from an invitation overtakes one still on its way.
+  const [emailStates, setEmailStates] = useState<Partial<Record<string, InviteEmailState>>>({});
+  const emailStatesRequest = useRef(0);
+  const emailStatesTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const fetchEmailStates = async () => {
+    const request = ++emailStatesRequest.current;
+    const answer = await read<{ states: Record<string, InviteEmailState> }>(api.get('/api/members/invites/email-status'));
+    if (request !== emailStatesRequest.current || !answer.ok) return;
+    // An invite without news is not in the answer: it keeps what the page knows.
+    setEmailStates((current) => ({ ...current, ...answer.data.states }));
+  };
+  const noteEmailed = (answers: Array<{ id: string; emailed?: boolean }>) => {
+    emailStatesRequest.current++;
+    setEmailStates((current) => ({
+      ...current,
+      ...Object.fromEntries(answers.map(({ id, emailed }) => [id, emailed === undefined ? undefined : emailed ? 'queued' : 'not_sent'])),
+    }));
+    if (answers.every(({ emailed }) => emailed === undefined)) return;
+    clearTimeout(emailStatesTimer.current);
+    emailStatesTimer.current = setTimeout(() => void fetchEmailStates(), EMAIL_STATES_AGAIN_MS);
+  };
+  const hostedAdmin = isAdmin && seatStatus?.hosted === true;
+  useEffect(() => { if (hostedAdmin) void fetchEmailStates(); }, [hostedAdmin]);
+  useEffect(() => () => clearTimeout(emailStatesTimer.current), []);
+
   const showInviteError = (message: string, seatsHref: string | null = null) => {
     setInviteError(message);
     setInviteSeatsHref(seatsHref);
@@ -448,6 +524,9 @@ export default function MembersPage() {
     setShareLink(null);
     setMembers([]);
     setInvites([]);
+    emailStatesRequest.current++;
+    clearTimeout(emailStatesTimer.current);
+    setEmailStates({});
     setSummary({ active: 0, pending: 0, inactive: 0, agents: 0 });
     setSelectedId(null);
   };
@@ -655,15 +734,23 @@ export default function MembersPage() {
         showInviteError(message, buySeatsHrefForRefusal(data));
         return;
       }
+      const { emailed } = emailedFrom(data);
       showLink({
         url: data.invite_url,
         expiresAt: data.expires_at,
         context: `Invite link for ${inviteEmail}`,
+        note: inviteEmailNote(inviteEmail, emailed),
       });
       setInviteEmail('');
       setInviteRole('member');
       setShowInvite(false);
-      await fetchDirectory();
+      const listed = await fetchDirectory();
+      // The list is newest first.
+      const made = listed.find((invite) => invite.status === 'pending' && invite.email.toLowerCase() === inviteEmail.toLowerCase());
+      if (made && emailed !== undefined) {
+        noteEmailed([{ id: made.id, emailed }]);
+        setShareLink((link) => (link && link.url === data.invite_url ? { ...link, inviteId: made.id } : link));
+      }
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -671,8 +758,9 @@ export default function MembersPage() {
     }
   };
 
-  // Use the same preview as removal for changes that also pause agents.
-  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void, inviteId?: string) => {
+  // Use the same preview as removal for changes that also pause agents. `also`
+  // says what else the change does; without it, nothing to pause asks nothing.
+  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void, { inviteId, also }: { inviteId?: string; also?: (preview: OffboardingPreview) => string } = {}) => {
     const request = ++previewNumber.current;
     setRefusal(null);
     const asked = api.get(`/api/members/${memberId}/offboarding-preview`);
@@ -683,14 +771,15 @@ export default function MembersPage() {
       return setRefusal({ at: inviteId ?? memberId, reason: answer.reason });
     }
     const agents = answer.data.revoke_now.agents ?? [];
-    if (!agents.length) return confirm();
-    setAgentConfirmation({ title, message: stoppingAgentsText(agents, user?.role === 'owner'), confirm });
+    const message = [also?.(answer.data) ?? '', stoppingAgentsText(agents, user?.role === 'owner')].filter(Boolean).join(' ');
+    if (!message) return confirm();
+    setAgentConfirmation({ title, message, confirm });
   };
 
   const handleRoleChange = async (memberId: string, newRole: string, confirmed = false) => {
     if (newRole === 'guest' && !confirmed && detail?.member.role !== 'guest') {
       setRoleDropdown(null);
-      return confirmAgentPause(memberId, `Make ${detail?.member.name} a guest?`, () => void handleRoleChange(memberId, newRole, true));
+      return confirmAgentPause(memberId, `Make ${detail?.member.name} a guest?`, () => void handleRoleChange(memberId, newRole, true), { also: becomingGuestText });
     }
     setRefusal(null);
     setRoleDropdown(null);
@@ -786,12 +875,16 @@ export default function MembersPage() {
     setShareLink(null);
     setRefusal(null);
     const showLink = linkAsked();
-    const answer = await read<{ invite_url: string; expires_at: string }>(api.post(`/api/members/invites/${invite.id}/reissue`, {}));
+    const answer = await read<{ invite_url: string; expires_at: string; email?: string }>(api.post(`/api/members/invites/${invite.id}/reissue`, {}));
     if (answer.ok) {
+      const { emailed } = emailedFrom(answer.data);
+      noteEmailed([{ id: invite.id, emailed }]);
       showLink({
         url: answer.data.invite_url,
         expiresAt: answer.data.expires_at,
         context: `Fresh invite link for ${invite.email}`,
+        note: inviteEmailNote(invite.email, emailed),
+        inviteId: invite.id,
       });
       await fetchDirectory().catch(() => {});
     } else {
@@ -803,7 +896,7 @@ export default function MembersPage() {
   const handleRevokeInvite = async (invite: InviteRow, confirmed = false) => {
     const invited = members.find(member => invite.user_id ? member.id === invite.user_id : member.email === invite.email);
     if (!confirmed && invited?.is_active) {
-      return confirmAgentPause(invited.id, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true), invite.id);
+      return confirmAgentPause(invited.id, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true), { inviteId: invite.id });
     }
     setWorkingInviteId(invite.id);
     setRefusal(null);
@@ -906,6 +999,8 @@ export default function MembersPage() {
             onRefreshPreflight={refreshBulkPreflight}
             onRefreshDirectory={fetchDirectory}
             onSendingChange={setBulkInviteBusy}
+            onEmailed={noteEmailed}
+            emailStates={emailStates}
             onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
           />
         )}
@@ -967,6 +1062,7 @@ export default function MembersPage() {
               <div>
                 <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{shareLink.context}</p>
                 {shareLink.expiresAt && <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{formatExpiry(shareLink.expiresAt)}</p>}
+                {shareLink.note && <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{shareLink.inviteId && emailStates[shareLink.inviteId] === 'not_sent' ? inviteEmailNote('', false) : shareLink.note}</p>}
               </div>
               <button className="deft-icon-button" onClick={() => setShareLink(null)} aria-label="Dismiss">
                 <X size={14} />
@@ -1085,6 +1181,11 @@ export default function MembersPage() {
                         <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                           {roleLabel(invite.role)} - {formatExpiry(invite.expires_at)} - invited by {invite.inviter_name || 'Unknown'}
                         </p>
+                        {emailStates[invite.id] && (
+                          <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                            {INVITE_EMAIL_TEXT[emailStates[invite.id]!]}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-1">
                         <button
@@ -1157,7 +1258,9 @@ export default function MembersPage() {
                   <StatCard icon={Briefcase} label="Open tasks" value={detail.member.stats.assigned_tasks_open} />
                   <StatCard icon={Users} label="Spaces" value={detail.member.stats.spaces} />
                   <StatCard icon={Activity} label="Knowledge pages" value={detail.member.stats.wiki_pages} />
-                  <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + detail.member.stats.active_oauth_grants} />
+                  {detail.member.stats.active_mcp_tokens !== undefined && (
+                    <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + (detail.member.stats.active_oauth_grants ?? 0)} />
+                  )}
                 </div>
 
                 <div className="rounded-xl bg-[var(--surface-container-low)] p-3">
@@ -1291,6 +1394,11 @@ export default function MembersPage() {
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                                   Also revokes {counted(endingKeyCount(offboardingPreview), 'key')}, {counted(offboardingPreview.counts.active_oauth_grants, 'app grant')}, and {counted(offboardingPreview.counts.secondary_task_assignments, 'secondary task assignment')}.
                                 </div>
+                                {stayingLinksText(offboardingPreview.links_outside) && (
+                                  <p data-testid="offboarding-links" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
+                                    {stayingLinksText(offboardingPreview.links_outside)}
+                                  </p>
+                                )}
                                 {(offboardingPreview.revoke_now.agents ?? []).length > 0 && (
                                   <p data-testid="offboarding-agents" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {stoppingAgentsText(offboardingPreview.revoke_now.agents!, user?.role === 'owner')}

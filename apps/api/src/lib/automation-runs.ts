@@ -2,6 +2,9 @@ import { and, eq } from 'drizzle-orm';
 import { automationRuns } from '@deft/db/schema';
 import { db } from './db.js';
 
+/** `db`, or the caller's transaction. */
+type Executor = Pick<typeof db, 'select' | 'insert' | 'update'>;
+
 export type AutomationRunKind = 'standup' | 'meeting_prep';
 export type AutomationRunStatus =
   | 'scheduled'
@@ -20,8 +23,8 @@ export async function claimAutomationRun(input: {
   idempotencyKey: string;
   scheduledFor: Date;
   context?: Record<string, unknown>;
-}) {
-  const [inserted] = await db
+}, executor: Executor = db) {
+  const [inserted] = await executor
     .insert(automationRuns)
     .values({
       org_id: input.orgId,
@@ -41,7 +44,7 @@ export async function claimAutomationRun(input: {
 
   if (inserted) return { claimed: true as const, run: inserted };
 
-  const [existing] = await db
+  const [existing] = await executor
     .select()
     .from(automationRuns)
     .where(
@@ -57,10 +60,13 @@ export async function claimAutomationRun(input: {
   const isStale = existing.status !== 'delivered'
     && Date.now() - existing.updated_at.getTime() > 15 * 60_000;
   if (existing.status === 'failed' || isStale) {
-    const [retried] = await db
+    const [retried] = await executor
       .update(automationRuns)
       .set({
         status: 'scheduled',
+        // It counts for the time it is tried now (standupRunKeyFor).
+        scheduled_for: input.scheduledFor,
+        context: input.context ?? {},
         error: null,
         started_at: null,
         completed_at: null,
@@ -75,7 +81,7 @@ export async function claimAutomationRun(input: {
       .returning();
     if (retried) return { claimed: true as const, run: retried };
 
-    const [newer] = await db
+    const [newer] = await executor
       .select()
       .from(automationRuns)
       .where(eq(automationRuns.id, existing.id))

@@ -57,12 +57,13 @@ export async function createAgentAccessWorkspace(label: string) {
   }
 
   const projectId = randomUUID();
-  let taskNumber = 0;
+  let projectMade = false;
   async function task(createdBy: string, options: { assigneeId?: string; visibleTo?: string[] } = {}) {
-    if (taskNumber === 0) await run(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${projectId}, ${orgId}, 'Shop', 'SHOP')`);
+    if (!projectMade) await run(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${projectId}, ${orgId}, 'Shop', 'SHOP')`);
+    projectMade = true;
     const id = randomUUID();
     await run(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, metadata)
-      VALUES (${id}, ${orgId}, ${projectId}, ${taskNumber += 1}, 'Pick a name', ${createdBy}, ${options.assigneeId ?? null},
+      VALUES (${id}, ${orgId}, ${projectId}, (SELECT coalesce(max(number), 0) + 1 FROM tasks WHERE project_id = ${projectId}), 'Pick a name', ${createdBy}, ${options.assigneeId ?? null},
         ${JSON.stringify(options.visibleTo ? { visibility: 'restricted', visible_user_ids: options.visibleTo } : {})}::jsonb)`);
     return id;
   }
@@ -88,8 +89,9 @@ export async function createAgentAccessWorkspace(label: string) {
     for (const table of [
       'attention_events', 'attention_deliveries', 'attention_items', 'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections',
       'agent_channel_tokens', 'agent_mcp_call_audit', 'action_receipts', 'agent_cooperative_log', 'agent_action_approvers', 'document_suggestions', 'agent_actions', 'agent_channel_events',
-      'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'documents', 'drive_members', 'drives', 'task_activity', 'task_comments', 'tasks', 'projects', 'messages',
-      'team_members', 'teams', 'mcp_tokens', 'api_keys', 'audit_log', 'job_queue',
+      'workflow_web_sends', 'workflow_rule_settings', 'workflow_rules', 'task_sign_offs', 'event_reminders', 'events', 'member_exports', 'document_outside_links',
+      'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'document_versions', 'documents', 'doc_folders', 'drive_members', 'drives', 'task_activity', 'task_comments', 'task_time_entries', 'task_imports', 'project_updates', 'tasks', 'projects', 'messages',
+      'team_members', 'teams', 'mcp_tokens', 'api_keys', 'audit_log', 'job_queue', 'agent_schedules',
     ]) {
       const present = await run(sql`SELECT 1 FROM information_schema.columns WHERE table_name = ${table} AND column_name = 'org_id'`);
       if (present.rows.length > 0) await run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
@@ -100,5 +102,5 @@ export async function createAgentAccessWorkspace(label: string) {
     await run(sql`DELETE FROM orgs WHERE id = ${orgId}`);
   }
 
-  return { orgId, person, agent, join, room, team, say, task, commentedDocument, drop, run };
+  return { orgId, projectId, person, agent, join, room, team, say, task, commentedDocument, drop, run };
 }

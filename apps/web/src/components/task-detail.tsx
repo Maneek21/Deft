@@ -1,13 +1,16 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { isComposingKey } from '@/lib/composing-key';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
 
-import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
+import useSWR from 'swr';
+import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
@@ -33,8 +36,10 @@ import { taskDescriptionExtensions } from '@/lib/editor/task-description';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
 import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
-import { PriorityTag, TaskReactionBar } from './task-card-unified';
+import { PriorityTag } from './priority-tag';
+import { TaskReactionBar } from './task-card-unified';
 import { TaskFieldMenu } from './task-field-menu';
+import { TaskTime } from './task-time';
 import ConfirmDialog from './confirm-dialog';
 import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
@@ -48,6 +53,9 @@ import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
+import { TaskSignOff, type SignOffAnswer } from './task-sign-off';
+import type { TaskHours } from '@/lib/hours';
+import { signOffActivityText, type SignOffMark } from '@/lib/task-sign-offs';
 import {
   ArrowLeft,
   Calendar,
@@ -58,6 +66,7 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDot,
+  Clock,
   Copy,
   ExternalLink,
   Hash,
@@ -139,6 +148,10 @@ type Task = {
   recurrence: 'daily' | 'weekly' | 'biweekly' | 'monthly' | null;
   // Task 4.11 — skill-defined custom field payload (deal_value, contact, etc).
   metadata?: Record<string, any> | null;
+  /** The version of the title and description this is (a sign-off names it). */
+  text_version?: string;
+  /** Where its sign-off stands, as cards and rows show it. */
+  sign_off?: SignOffMark | null;
   created_at: string;
   updated_at: string;
 };
@@ -275,11 +288,16 @@ type AgentEmployee = {
   pending_action_count?: number;
 };
 
+type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
+const NO_MEMBERS: Member[] = [];
+
 type Props = {
   taskId: string;
   projectPrefix: string;
   /** Set while the list behind the task does not hold it: a new value for each time the list was read. */
   unlisted?: object;
+  /** Called when the task is on the screen, or why it is not. */
+  onShown?: () => void;
   onClose: () => void;
   onUpdated: (task: Task) => void;
   onDuplicate?: (taskId: string) => void;
@@ -311,6 +329,10 @@ const REPEATS = [
 
 /** A file over 10 MB is asked about before it is sent. */
 const LARGE_FILE_BYTES = 10 * 1024 * 1024;
+/** A change made here is told to this page just before it is answered: a read begun for it this lately has the change. */
+const OWN_CHANGE_TOLD_MS = 500;
+/** How long that message may take before the task is read without it. */
+const OWN_CHANGE_WAIT_MS = 1500;
 
 const TASK_SECTION_PANEL_ID = 'task-section';
 /** Said when the panel closes on words that could not be saved. */
@@ -896,7 +918,7 @@ function TaskWorkRecordHandoffSection({
   );
 }
 
-export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
+export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -914,10 +936,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const VALID_TABS: readonly TabKey[] = [
     'description',
     'subtasks',
-    'dependencies',
-    'comments',
-    'activity',
     'attachments',
+    'comments',
+    'dependencies',
+    'activity',
     'docs',
     'references',
   ] as const;
@@ -989,7 +1011,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     commentEditor?.view.focus();
     commentEditor?.view.dom.scrollIntoView({ block: 'nearest' });
   };
-  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
+  // The list the app around this panel reads too, so it is asked for once.
+  const { data: members = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
   /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   /** An agent is drawn as a square, also a paused or removed one: the row's own kind says it, else the lists do. */
@@ -1101,18 +1124,30 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (activeTaskId.current !== id) return;
       attachmentRead.current.arrived.add(file.id);
       setAttachments((current) => [...current.filter((known) => known.id !== file.id), file]);
+      noteChange.current();
     },
     onFailed: (id, file) => {
       if (activeTaskId.current !== id) toastRef.current({ message: `"${file.name}" did not upload. Open its task to try again.`, tone: 'error' });
     },
   }));
+  /** Counts what this person changed here: the sign-off, and an open Activity tab, are then read again. */
+  const [changes, countChange] = useReducer((count: number) => count + 1, 0);
+  /** The sign-offs and hours a read of the task brought with it; both undefined from a server older than this page, whose parts read on their own. */
+  const [together, setTogether] = useState<{ taskId: string; began: number; signOffs?: SignOffAnswer | null; hours?: TaskHours | null; /** A later read failed. */ failed?: boolean } | null>(null);
+  const readTogether = together?.taskId === taskId && together.signOffs !== undefined && together.hours !== undefined;
+  const readTogetherRef = useRef(readTogether);
+  readTogetherRef.current = readTogether;
+  const [hoursNow, hoursBegan] = [together?.hours ?? null, together?.began ?? 0];
+  const hoursRead = useMemo(() => (readTogether ? { hours: hoursNow, began: hoursBegan } : undefined), [readTogether, hoursNow, hoursBegan]);
+  /** This person changed something here. */
+  const noteChange = useRef(() => {});
   const uploadOfTask = () => uploads.of(taskId);
   const { upload, largeFile } = useSyncExternalStore(uploads.subscribe, uploadOfTask, uploadOfTask);
   useEffect(() => () => uploads.stopAll(), [uploads]);
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const loadTaskRef = useRef<(background?: boolean) => Promise<void>>(async () => {});
+  const loadTaskRef = useRef<(background?: boolean) => Promise<boolean>>(async () => false);
 
   // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
   // open it again.
@@ -1148,6 +1183,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (!stillOpen()) return;
       setTask(previous => previous?.id === taskId ? { ...previous, ...result } : previous);
       if (task?.id === taskId) onUpdated({ ...task, ...result });
+      noteChange.current();
     },
   });
   /** What a change answered. Too late, it neither brings back a task that has gone nor undoes a newer read. */
@@ -1155,7 +1191,17 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     if (!stillOpen()) return;
     setTask(changed);
     onUpdated(changed);
+    noteChange.current();
   };
+  /** The mark of the sign-off as it was read a moment ago, for the task here and its card or row. */
+  const showMark = (mark: SignOffMark | null) => {
+    if (!stillOpen() || task?.id !== taskId) return;
+    if (task.sign_off?.state === mark?.state && task.sign_off?.person_name === mark?.person_name) return;
+    setTask((current) => current?.id === taskId ? { ...current, sign_off: mark } : current);
+    onUpdated({ ...task, sign_off: mark });
+  };
+  const showMarkRef = useRef(showMark);
+  showMarkRef.current = showMark;
   useEffect(() => {
     if (!unlisted || access.current.refused) return;
     const counts = startRead();
@@ -1164,16 +1210,19 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
 
   // Load task
   const loadTask = useCallback(async (background = false) => {
-    if (access.current.refused) return;
+    if (access.current.refused) return false;
     const counts = startRead();
     if (!background) setLoading(true);
     const revision = writing.revision;
-    const res = await api.get(`/api/tasks/${taskId}`);
-    if (!counts()) return;
+    const began = Date.now();
+    const res = await api.get(`/api/tasks/${taskId}?include=sign_offs,time`);
+    if (!counts()) return false;
     leaveIfGone.current(res);
     if (res.ok) {
-      const data = await res.json();
-      if (!counts()) return;
+      const { sign_offs: signOffs, time: hours, ...data } = await res.json();
+      if (!counts()) return false;
+      setTogether((last) => (last?.taskId === taskId && last.began > began ? last : { taskId, began, signOffs, hours }));
+      if (signOffs !== undefined) showMarkRef.current(data.sign_off ?? null);
       const normalized = normalizeTaskDetailPayload(data);
       setTask(normalized);
       // A read in the background leaves a title that is being typed alone.
@@ -1187,8 +1236,42 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setAgentOutcome(data.agent_outcome || null);
     }
     setLoading(false);
+    return res.ok;
   }, [taskId, startRead, writing, projectPrefix]);
   loadTaskRef.current = loadTask;
+
+  // One read after one change. The server tells every open page of a change before it answers the person who made it, so
+  // their own change is read again when that arrives; without a connection, or when nothing arrives, on its own.
+  const told = useRef<{ at: number; read: Promise<boolean> } | null>(null);
+  const waiting = useRef(new Set<(read: Promise<boolean>) => void>());
+  const readNow = useCallback(() => {
+    const began = Date.now();
+    const read = loadTask(true).catch(() => false).then((ok) => {
+      // Not when a read that began later has already brought them.
+      if (!ok) setTogether((last) => (last?.taskId === taskId && last.began <= began ? { ...last, failed: true } : last));
+      return ok;
+    });
+    for (const settle of [...waiting.current]) settle(read);
+    return read;
+  }, [loadTask, taskId]);
+  const readAfterChange = useCallback((): Promise<boolean> => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !getSocket(token).connected) return readNow();
+    if (told.current && Date.now() - told.current.at < OWN_CHANGE_TOLD_MS) return told.current.read;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => void readNow(), OWN_CHANGE_WAIT_MS);
+      const settle = (read: Promise<boolean>) => { clearTimeout(timer); waiting.current.delete(settle); resolve(read); };
+      waiting.current.add(settle);
+    });
+  }, [readNow]);
+  useEffect(() => () => {
+    told.current = null;
+    for (const settle of [...waiting.current]) settle(Promise.resolve(false));
+  }, [taskId]);
+  noteChange.current = () => {
+    countChange();
+    if (readTogether) void readAfterChange();
+  };
 
   // The task whose read has ended, well or not: with no task to show by then, the panel says so and offers Retry.
   const [settledTaskId, setSettledTaskId] = useState<string | null>(null);
@@ -1202,6 +1285,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   useEffect(() => {
     void openTask();
   }, [openTask]);
+  useEffect(() => { if (settledTaskId === taskId) onShown?.(); }, [settledTaskId, taskId, onShown]);
 
   // Another task: nothing of the last one stays in the parts that load on their own.
   useEffect(() => {
@@ -1254,8 +1338,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     const onUpdated = (payload: { id: string } & Record<string, unknown>) => {
       if (payload.id !== taskId) return;
       // Refetch for canonical shape (includes joined fields like assignee_name, labels, subtasks)
-      void loadTask(true);
+      told.current = { at: Date.now(), read: readNow() };
     };
+    // What changed while the connection was lost was told to nobody here.
+    const onBack = () => { if (readTogetherRef.current) void readNow(); };
     const onDeleted = (payload: TaskEventPayload) => {
       if (taskEventIds(payload).includes(taskId)) leaveIfGone.current({ status: 404 });
     };
@@ -1276,15 +1362,17 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
 
     socket.on('task:updated', onUpdated);
     socket.on('task:description_changed', onUpdated);
+    socket.on('presence:init', onBack);
     socket.on('task:deleted', onDeleted);
     socket.on('task:agent_progress', onAgentProgress);
     return () => {
       socket.off('task:updated', onUpdated);
       socket.off('task:description_changed', onUpdated);
+      socket.off('presence:init', onBack);
       socket.off('task:deleted', onDeleted);
       socket.off('task:agent_progress', onAgentProgress);
     };
-  }, [taskId, loadTask, onClose, refreshAgentProgress, progressSnapshots]);
+  }, [taskId, loadTask, readNow, onClose, refreshAgentProgress, progressSnapshots]);
 
   // Task 3.10 — auto-dismiss the agent progress strip once the agent has
   // finished. Completed steps clear after 5s; failed steps linger 30s so the
@@ -1353,6 +1441,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (res.ok) {
         removedFiles.current.add(file.id);
         setAttachments((current) => current.filter((known) => known.id !== file.id));
+        noteChange.current();
         return;
       }
       toast({ message: await deletedProjectText(res) ?? `"${file.filename}" could not be removed. ${res.status === 404 ? 'It may be gone already, or you may no longer be allowed to remove it.' : 'Try again.'}`, tone: 'error' });
@@ -1516,18 +1605,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     } else await tellIfProjectDeleted(res);
   };
 
-  // Load members
+  // Load agent employees. The plain list does not say what waits for approval; the side menu's does.
   useEffect(() => {
-    async function load() {
-      const res = await api.get('/api/members');
-      if (res.ok) setMembers(await res.json());
-    }
-    load();
-  }, []);
-
-  // Load agent employees
-  useEffect(() => {
-    api.get('/api/agent-employees?expand=stats').then(async (res) => {
+    api.get('/api/agent-employees?expand=sidebar').then(async (res) => {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) setAgentEmployees(data);
@@ -1537,7 +1617,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
 
   useEffect(() => {
     if (activeTab === 'activity') loadActivity();
-  }, [activeTab, loadActivity]);
+  }, [activeTab, loadActivity, changes]);
 
   // Title edit with debounce
   const handleTitleChange = (value: string) => {
@@ -1721,13 +1801,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   ];
   const namedIds = [...members, ...agentEmployees.map((employee) => ({ id: employee.user_id, name: employee.name }))];
   const dependencyCount = dependencies.blocks.length + dependencies.blocked_by.length + dependencies.relates_to.length;
+  // The files and the talk come first: in the panel and on a phone only the first tabs show without scrolling.
   const tabs = ([
     { id: 'description', label: 'Description' },
     { id: 'subtasks', label: task.parent_task_id ? 'Parent' : 'Subtasks', count: task.parent_task_id ? undefined : subtasks.length },
-    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
-    { id: 'comments', label: 'Comments', count: comments.length },
-    { id: 'activity', label: 'Activity' },
     { id: 'attachments', label: 'Attachments', count: sections.attachments === 'error' ? undefined : attachments.length },
+    { id: 'comments', label: 'Comments', count: comments.length },
+    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
+    { id: 'activity', label: 'Activity' },
     ...(linkedDocsEnabled ? [{ id: 'docs' as const, label: 'Linked docs', count: linkedDocs.hasMore ? undefined : linkedDocs.docs.length }] : []),
     { id: 'references', label: 'References', count: referenceCount ?? undefined },
   ] satisfies SegmentedTab<TabKey>[]);
@@ -1947,6 +2028,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               )}
             </div>
 
+            <TaskTime
+              key={taskId}
+              taskId={taskId}
+              shared={hoursRead}
+              taskName={`${task.project_prefix}-${task.number} ${task.title}`}
+              label={<FieldLabel icon={<Clock size={13} aria-hidden="true" />}>Time</FieldLabel>}
+            />
+
             {/* Secondary fields — hidden on mobile until expanded */}
             {(!isMobile || metadataExpanded) && (
               <>
@@ -2084,6 +2173,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               </button>
             </div>
           )}
+
+          <TaskSignOff taskId={taskId} files={attachments} textVersion={task.text_version} changes={changes}
+            shared={readTogether ? { answer: together.signOffs ?? null, failed: together.failed === true, reload: (afterChange) => (afterChange ? readAfterChange() : readNow()) } : undefined}
+            onTextOutdated={() => void loadTask(true)} onFilesOutdated={() => void loadAttachments()} onMark={showMark} onActed={() => { if (activeTab === 'activity') void loadActivity(); }} />
 
           {/* Mobile expand/collapse toggle */}
           {isMobile && (
@@ -2413,7 +2506,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                       type="button"
                       onClick={() => handleToggleSubtaskStatus(subtask)}
                       aria-label={subtask.status === 'done' ? `Reopen ${subtask.title}` : `Complete ${subtask.title}`}
-                      title="Use the status menu to follow the task workflow"
+                      title={subtask.status === 'cancelled' ? 'A cancelled subtask goes back to Backlog first' : undefined}
                       disabled={!!subtaskSaving || !(resolvedConfig?.allowed_transitions?.[subtask.status] ?? []).includes(subtask.status === 'done' ? 'in_progress' : 'done')}
                       className="deft-control -mx-1 flex h-7 w-7 flex-shrink-0 items-center justify-center"
                     >
@@ -2470,6 +2563,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     value={newSubtaskTitle}
                     onChange={(e) => setNewSubtaskTitle(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isComposingKey(e)) return;
                       if (e.key === 'Enter') handleAddSubtask();
                       if (e.key === 'Escape') {
                         e.stopPropagation();
@@ -2803,7 +2897,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                             </span>
                           </>
                         ) : (
-                          <>{taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
+                          <>{signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
                         )}
                         {!!a.field && !isDescription && !isAgentHandoff && !isAgentProgress && (
                           <>

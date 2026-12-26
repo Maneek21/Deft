@@ -1,10 +1,12 @@
 // Unified multi-model LLM router — all LLM calls in the codebase go through this.
 import { env } from './env.js';
+import { AiProviderError } from './ai-provider-error.js';
+import { parseModelJsonObject } from './model-json.js';
 import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
 import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
-import { anthropicCallFields, DEFAULT_ANTHROPIC_REASON_MODEL, openRouterModelForCall } from './anthropic-model.js';
+import { anthropicCallFields, DEFAULT_ANTHROPIC_REASON_MODEL, modelForCall, openRouterModelForCall } from './anthropic-model.js';
 
 export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
 
@@ -149,19 +151,50 @@ function resolveApiKey(provider: LLMProvider, orgConfig?: Record<string, any>, b
   }
 }
 
+const CHAT_SORTING_MODEL = 'gpt-6-luna';
+// Per workspace and process-local. A restart or a saved key gives the model another try.
+const sortingDeniedUntil = new Map<string, number>();
+
+export function retryChatSorting(orgId: string) {
+  sortingDeniedUntil.delete(orgId);
+}
+
+function sortingAccess(orgId: string, route: LLMConfig, orgConfig?: Record<string, any>) {
+  if (route.provider !== 'openai' || orgConfig?.ai_models?.classify ||
+    isCustomAiProviderAddress(route.provider, route.baseUrl)) return null;
+  return { fallback: (sortingDeniedUntil.get(orgId) ?? 0) > Date.now() };
+}
+
+function rememberSortingDenial(orgId: string) {
+  const now = Date.now();
+  for (const [key, until] of sortingDeniedUntil) {
+    if (until <= now) sortingDeniedUntil.delete(key);
+  }
+  sortingDeniedUntil.set(orgId, now + 3_600_000);
+}
+
+/** Only the model and its fallback status belong in the admin settings response. */
+export function chatSortingStatus(orgId: string, orgConfig: Record<string, unknown>) {
+  const route = getModelConfig('classify', orgConfig);
+  if (!aiProviderAddress(route.provider, route.baseUrl).allowed) return null;
+  const key = resolveApiKey(route.provider, orgConfig, route.baseUrl);
+  if (route.provider !== 'ollama' && !key) return null;
+  if (route.provider === 'ollama' && !configuredValue(route.baseUrl)) return null;
+  const access = sortingAccess(orgId, route, orgConfig);
+  const model = access && !access.fallback ? CHAT_SORTING_MODEL : modelForCall(route.provider, route.model);
+  return { model, fallback: access?.fallback ?? false };
+}
+
 // The main function — call any LLM with a unified interface
 export async function llm(params: {
   task: LLMTask;
+  chatSorting?: boolean;
   messages: { role: 'user' | 'assistant' | 'system'; content: string }[];
   system?: string;
   maxTokens?: number;
   tools?: any[];
   orgConfig?: Record<string, any>;
-  /**
-   * Retained for API compatibility with existing callers. Self-hosted v1
-   * runs a single org on the operator's own API keys, so no per-org spend
-   * gating is applied.
-   */
+  /** Scopes the temporary chat sorting fallback to this workspace. */
   orgId?: string;
 }): Promise<{
   text: string;
@@ -196,6 +229,25 @@ export async function llm(params: {
       break;
     case 'openai':
     case 'openrouter':
+      if (params.chatSorting && params.task === 'classify' && params.orgId) {
+        const access = sortingAccess(params.orgId, config, params.orgConfig);
+        if (access && !access.fallback) {
+          try {
+            return await callOpenAI({ ...config, model: CHAT_SORTING_MODEL, reasoning_effort: 'none' },
+              apiKey, { ...params, maxTokens: 2048 }, true);
+          } catch (error) {
+            if (!(error instanceof AiProviderError)) throw error;
+            const denied = error.status === 403 || error.status === 404 ||
+              (error.status === 400 && /\bmodel_not_found\b/.test(error.message));
+            if (!denied) throw error;
+            // A shared permission or key failure must not disable the sorting model.
+            const fallback = await callOpenAI(config, apiKey, params);
+            parseModelJsonObject(fallback.text);
+            rememberSortingDenial(params.orgId);
+            return fallback;
+          }
+        }
+      }
       result = await callOpenAI(config, apiKey, params);
       break;
     case 'ollama':
@@ -242,7 +294,8 @@ async function callAnthropic(
     createParams.tools = params.tools;
   }
 
-  const response = await client.messages.create(createParams);
+  // The SDK's own timeout is per try, and covers neither the wait before the second one nor the answer's body.
+  const response = await client.messages.create(createParams, { signal: AbortSignal.timeout(120_000) });
 
   // Extract text blocks
   const textBlocks = response.content.filter((b: any) => b.type === 'text');
@@ -274,6 +327,7 @@ async function callOpenAI(
     maxTokens?: number;
     tools?: any[];
   },
+  useExactOutputLimit = false,
 ): Promise<{ text: string; toolCalls?: any[]; usage?: { input: number; output: number }; model: string }> {
   if (config.provider === 'openai' && isOpenAIReasoningModel(config.model)) {
     // Share Defty's Responses contract, including incomplete/malformed output rejection.
@@ -282,6 +336,7 @@ async function callOpenAI(
       system: [params.system, ...params.messages.filter(m => m.role === 'system').map(m => m.content)].filter(Boolean).join('\n'),
       messages: params.messages.filter(m => m.role !== 'system') as any,
       tools: params.tools ?? [], maxTokens: params.maxTokens ?? 1024,
+      useExactOutputLimit,
     });
     const toolCalls = result.content.filter(b => b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input }));
     return { text: result.content.filter(b => b.type === 'text').map(b => b.text).join('\n'),

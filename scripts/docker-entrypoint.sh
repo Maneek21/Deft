@@ -3,19 +3,27 @@ set -eu
 
 api_pid=''
 web_pid=''
+sleep_pid=''
 
 stop_children() {
-  for child_pid in "$api_pid" "$web_pid"; do
+  for child_pid in "$api_pid" "$web_pid" "$sleep_pid"; do
     if [ -n "$child_pid" ]; then
       kill -TERM "$child_pid" 2>/dev/null || true
     fi
   done
 
-  for child_pid in "$api_pid" "$web_pid"; do
-    if [ -n "$child_pid" ]; then
-      wait "$child_pid" 2>/dev/null || true
-    fi
-  done
+  if [ -n "$api_pid" ]; then wait "$api_pid" 2>/dev/null || true; fi
+
+  # The API has stored everything by now. The web server stores nothing, but waits as long as a proxy or a browser keeps a
+  # connection to it: longer than the 10 seconds a container gets to stop. So it gets two seconds more.
+  if [ -n "$web_pid" ]; then
+    (sleep 2; kill -KILL "$web_pid") >/dev/null 2>&1 &
+    limit_pid=$!
+    wait "$web_pid" 2>/dev/null || true
+    kill -TERM "$limit_pid" 2>/dev/null || true
+  fi
+
+  if [ -n "$sleep_pid" ]; then wait "$sleep_pid" 2>/dev/null || true; fi
 }
 
 shutdown() {
@@ -55,7 +63,11 @@ if [ "${1:-}" != servers ]; then
   fi
 fi
 
-(cd /app/apps/api && exec node --import tsx src/server.ts) &
+# The image holds the API built into one file. Without that file the API starts from its
+# sources, which the image also holds compiled; the first import finds them for tsx.
+(cd /app/apps/api
+if [ -f dist/server/server.mjs ]; then exec node dist/server/server.mjs; fi
+exec node --import /app/scripts/use-api-compile-cache.mjs --import tsx src/server.ts) &
 api_pid=$!
 
 # Keep idle connections open longer than a reverse proxy's (Caddy: 120 s), as the API does.
@@ -65,13 +77,19 @@ web_pid=$!
 while :; do
   if ! kill -0 "$api_pid" 2>/dev/null; then
     if wait "$api_pid"; then child_status=0; else child_status=$?; fi
+    api_pid=''
     break
   fi
   if ! kill -0 "$web_pid" 2>/dev/null; then
     if wait "$web_pid"; then child_status=0; else child_status=$?; fi
+    web_pid=''
     break
   fi
-  sleep 0.1
+  # Waiting for a background sleep lets TERM and INT run their trap at once.
+  sleep 1 &
+  sleep_pid=$!
+  wait "$sleep_pid" || true
+  sleep_pid=''
 done
 
 stop_children

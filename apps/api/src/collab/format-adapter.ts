@@ -18,6 +18,7 @@ import {
   SPREADSHEET_SHELL_CONTENT,
   validateSheetYDoc,
   yDocToSnapshot,
+  type EvaluateOptions,
   type SheetComputedV1,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
@@ -39,10 +40,13 @@ export type SheetDerivedContent = {
 /** Validates and evaluates a live spreadsheet Y.Doc into its derived snapshot,
  * computed cache, and search text. Throws SheetSchemaError if the live Y.Doc
  * violates schema or dimension/cell caps. */
-export function deriveSpreadsheetContent(doc: Y.Doc): SheetDerivedContent {
+export function deriveSpreadsheetContent(
+  doc: Y.Doc,
+  limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'> = { maxDurationMs: SHEET_LIMITS.maxServerEvalMs },
+): SheetDerivedContent {
   validateSheetYDoc(doc);
   const snapshot = yDocToSnapshot(doc);
-  const computed = evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const computed = evaluateSheet(snapshot, limits);
   const text = projectSheetSearchText(snapshot, computed);
   return {
     kind: 'spreadsheet',

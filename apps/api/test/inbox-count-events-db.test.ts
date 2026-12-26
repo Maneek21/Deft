@@ -77,12 +77,14 @@ const handled = new Set<string>();
 async function runJobs() {
   const { handleNotificationAttentionSync } = await import('../src/workers/handlers/notification-attention-sync.js');
   const { handleNativeMentionPublication, deliverNativeMention } = await import('../src/lib/native-mentions.js');
-  for (const name of ['native-mention-publish', 'native-mention-deliver', 'notification-attention-sync']) {
+  const { handleMessageAlerts } = await import('../src/workers/handlers/message-alerts.js');
+  for (const name of ['message-alerts', 'native-mention-publish', 'native-mention-deliver', 'notification-attention-sync']) {
     const { rows } = await q('SELECT id, data FROM job_queue WHERE org_id=$1 AND name=$2 ORDER BY created_at, id', [org, name]);
     for (const job of rows) {
       if (handled.has(job.id)) continue;
       handled.add(job.id);
-      if (name === 'native-mention-publish') await handleNativeMentionPublication(job.data);
+      if (name === 'message-alerts') await handleMessageAlerts({ data: job.data, attempts: 1 } as never);
+      else if (name === 'native-mention-publish') await handleNativeMentionPublication(job.data);
       else if (name === 'native-mention-deliver') await deliverNativeMention(job.data.orgId, job.data.deliveryId);
       else await handleNotificationAttentionSync({ data: job.data } as never);
     }

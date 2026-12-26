@@ -17,3 +17,8 @@ export function isListedUnderAgentEmployees(
   if (state === 'loading') return true;
   return state === 'ready' && employeeUserIds.has(other.id);
 }
+
+/** Whether the side menu lists an agent: a shared one, or your own Claude or Codex. Other people's are in the member lists, as Private. */
+export function isListedInSideMenu(agent: { personal_agent?: string | null; access_profile?: { owner_user_id?: string | null } | null }, viewerId: string | undefined): boolean {
+  return !agent.personal_agent || (viewerId !== undefined && agent.access_profile?.owner_user_id === viewerId);
+}

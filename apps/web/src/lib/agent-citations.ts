@@ -11,6 +11,8 @@ export type AgentCitationSource = {
   id: string;
   title: string;
   href: string | null;
+  /** A web page: its host, shown with its title, and the link opens in a new tab. */
+  host?: string;
 };
 
 function validatedCitationHref(candidate: string): string | null {
@@ -21,8 +23,21 @@ function validatedCitationHref(candidate: string): string | null {
     : null;
 }
 
-/** Correct model-invented hosts only when the exact local destination is a returned source. */
-export function resolveAgentCitationLink(href: string, citations: readonly AgentCitation[] | null | undefined): string | null {
+/** A web page a search found: http or https only, with no name or password in it. */
+function webCitationUrl(citation: AgentCitation): URL | null {
+  if (citation.type !== 'web' || typeof citation.url !== 'string' || citation.url.length > 2_048) return null;
+  try {
+    const url = new URL(citation.url);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
+/**
+ * Correct model-invented hosts only when the exact local destination is a returned source. `searchedWeb`: the answer
+ * searched the web, so the server already took every address out that was not found (web-answer-links.ts), and a page
+ * of another site stays a link for everybody, also for those who are not shown the sources.
+ */
+export function resolveAgentCitationLink(href: string, citations: readonly AgentCitation[] | null | undefined, searchedWeb = false): string | null {
   if (/[\\\u0000-\u0020]/u.test(href) || href.startsWith('//')) return null;
   let local: string;
   try {
@@ -32,6 +47,8 @@ export function resolveAgentCitationLink(href: string, citations: readonly Agent
   } catch { return null; }
   const source = normalizeAgentCitations(citations).find(citation => citation.href === local);
   if (source) return source.href;
+  if ((citations ?? []).some(citation => citation && webCitationUrl(citation)?.href === new URL(href, 'https://deft.invalid/').href)) return href;
+  if (searchedWeb && /^https?:\/\//iu.test(href)) return href;
   // Native-record destinations are not evidence unless the tool returned them.
   if (/^\/(modules|tasks|knowledge|calendar|chat|notes)(\/|\?|#|$)/u.test(local)) return null;
   return /^(https?:\/\/)/iu.test(href) ? href : null;
@@ -88,6 +105,13 @@ export function normalizeAgentCitations(
     if (!citation || citation.type === 'mcp' || typeof citation.id !== 'string' || typeof citation.title !== 'string') continue;
     if (!citation.id || citation.id.length > 512 || !citation.title || citation.title.length > 500) continue;
     if (citation.type === 'message' && citation.title.includes(',')) continue;
+    if (citation.type === 'web') {
+      const page = webCitationUrl(citation);
+      if (!page || seen.has(page.href)) continue;
+      seen.add(page.href);
+      sources.push({ id: citation.id, title: citation.title, href: page.href, host: page.hostname.replace(/^www\./u, '') });
+      continue;
+    }
     const candidate = typeof citation.url === 'string'
       ? citation.url
       : citation.type === 'task'

@@ -377,7 +377,8 @@ test('COUNT-B: the counts run the review gate only on the viewer\'s candidate ac
     assert.equal(inboxCount.length, 1, `${person}: one approval statement for the inbox count`);
     assert.ok(/count\(\*\) FILTER/.test(inboxCount[0]!.text) && !inboxCount[0]!.text.includes('"agent_employees"'),
       `${person}: the inbox count counts rows instead of loading them`);
-    const employees = (await statementsOf(() => reviewableApprovalCountsByEmployee(viewer)));
+    // The kinds of action that wait are read first, in one short transaction with the count.
+    const employees = (await statementsOf(() => reviewableApprovalCountsByEmployee(viewer))).filter((row) => row.text.includes('bound_requester'));
     assert.equal(employees.length, 1);
     for (const [name, statement] of [['inbox count', inboxCount[0]!], ['employee counts', employees[0]!]] as const) {
       const { loops, guarded } = await reviewGateLoops(statement);

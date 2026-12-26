@@ -189,6 +189,42 @@ test('free time is asked for on the same clock', options, async () => {
   assert.equal((await humanCalendarAvailability({ from: '2026-12-26', until: '2026-12-25' }, asha)).isError, true);
 });
 
+test('what has begun and lasts into the time asked for is in it', options, async () => {
+  const ana = await someone('America/New_York');
+  const titles = async (from: string, until: string) => {
+    const listed = answer(await humanCalendarList({ from, until }, ana)).map((row: any) => row.title);
+    assert.deepEqual(await busy(ana, from, until), listed, 'free time and the list agree');
+    return listed;
+  };
+  // Over the night of the clock change, and for three days.
+  await make(ana, '2027-03-13T23:00', '2027-03-14T04:00', { title: 'Night shift' });
+  await make(ana, '2027-03-12T10:00', '2027-03-15T16:00', { title: 'Fair' });
+  await make(ana, '2027-03-13', '2027-03-15', { title: 'Trip', all_day: true });
+  await series(ana.user_id, 'Late call', '2027-03-08T04:30:00.000Z', '2027-03-08T06:00:00.000Z', 'America/New_York');
+  assert.deepEqual(await titles('2027-03-14T03:30', '2027-03-14T05:00'), ['Fair', 'Trip', 'Night shift']);
+  assert.deepEqual(await titles('2027-03-14T04:00', '2027-03-14T05:00'), ['Fair', 'Trip'], 'one that ends at the start of the time is not in it');
+  // The same moment, exactly: still the 14th there, already the 15th in UTC.
+  assert.deepEqual(await titles('2027-03-15T02:00:00Z', '2027-03-15T03:00:00Z'), ['Fair', 'Trip']);
+  // Sunday 23:30 to Monday 01:00, on its second date.
+  assert.deepEqual(await titles('2027-03-15T00:30', '2027-03-15T02:00'), ['Fair', 'Late call']);
+  assert.deepEqual(await titles('2027-03-15T16:00', '2027-03-15T17:00'), []);
+  assert.deepEqual(await titles('2027-03-12T08:00', '2027-03-12T09:00'), []);
+});
+
+test('free time is not cut short at 200 events, and a cut that is needed is said', options, async () => {
+  const ana = await someone('UTC');
+  const many = (count: number, from: string) => ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata)
+    SELECT gen_random_uuid()::text, ${ws.orgId}, 'ics', 'calendar_event', 'Slot ' || n, at, ${ana.user_id},
+      jsonb_build_object('start', to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'end', to_char(at + interval '5 minutes', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+    FROM generate_series(1, ${count}::int) n, LATERAL (SELECT ${from}::timestamp + n * interval '10 minutes' AS at) slot`);
+  await many(300, '2028-05-01T00:00:00');
+  const all = answer(await humanCalendarAvailability({ from: '2028-05-01', until: '2028-06-01' }, ana));
+  assert.deepEqual([all.busy.length, all.busy.at(-1).title, 'complete_until' in all], [300, 'Slot 300', false]);
+  await many(800, '2028-05-10T00:00:00');
+  const cut = answer(await humanCalendarAvailability({ from: '2028-05-01', until: '2028-06-01' }, ana));
+  assert.deepEqual([cut.busy.length, cut.complete_until], [900, localIso(new Date(cut.busy.at(-1).start), 'UTC')]);
+});
+
 test('across a clock change the hour stays the hour that was said', options, async () => {
   const ana = await someone('America/New_York');
   assert.equal(times(await make(ana, '2027-03-12T09:00', '2027-03-12T10:00'))[0], '2027-03-12T14:00:00.000Z');
@@ -259,6 +295,41 @@ test('each date of a repeating event is found at its local hour on both sides of
   }
 });
 
+/** An event that repeats, as Deft stores it: one row with its first date. */
+const series = async (userId: string, title: string, start: string, end: string, zone: string, allDay = false) => {
+  const id = randomUUID();
+  const metadata = { start, end, allDay, attendees: [], repeat: { frequency: 'weekly', timezone: zone, until: null, count: 4, skipped: [] } };
+  await ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata)
+    VALUES (${id}, ${ws.orgId}, 'native', 'calendar_event', ${title}, ${start}::timestamp, ${userId}, ${JSON.stringify(metadata)}::jsonb)`);
+  return id;
+};
+const datesOf = (rows: any[]) => rows.map((row) => [row.title, row.event_date, row.when.text]);
+
+test('an event that repeats in Deft: each date is found, read and changed on the same clock', options, async () => {
+  const ana = await someone('America/New_York');
+  const weekly = await series(ana.user_id, 'Weekly', '2027-03-08T14:00:00.000Z', '2027-03-08T14:30:00.000Z', 'America/New_York');
+  await series(ana.user_id, 'Cleaning', '2027-03-09T00:00:00.000Z', '2027-03-10T00:00:00.000Z', 'America/New_York', true);
+  const list = async (from: string, until: string) => datesOf(answer(await humanCalendarList({ from, until }, ana)));
+  // 09:00 on both sides of the clock change, asked for to the minute.
+  assert.deepEqual(await list('2027-03-08T08:59', '2027-03-08T09:01'), [['Weekly', '2027-03-08', 'Mon, 8 Mar 2027, 09:00 to 09:30 (America/New_York)']]);
+  assert.deepEqual(await list('2027-03-15T08:59', '2027-03-15T09:01'), [['Weekly', '2027-03-15', 'Mon, 15 Mar 2027, 09:00 to 09:30 (America/New_York)']]);
+  assert.deepEqual(await list('2027-03-15T09:30', '2027-03-15T10:00'), []);
+  assert.deepEqual(await list('2027-03-15T09:29', '2027-03-15T10:00'), [['Weekly', '2027-03-15', 'Mon, 15 Mar 2027, 09:00 to 09:30 (America/New_York)']], 'it has begun and lasts into the time');
+  // An all-day date is on its date, not on the evening before.
+  assert.deepEqual(await list('2027-03-15T12:00', '2027-03-16'), []);
+  assert.deepEqual(await list('2027-03-16T14:00', '2027-03-16T15:00'), [['Cleaning', '2027-03-16', 'Tue, 16 Mar 2027, all day']]);
+  assert.deepEqual(await busy(ana, '2027-03-15', '2027-03-17'), ['Weekly', 'Cleaning']);
+
+  const got = answer(await humanCalendarGet({ event_id: weekly }, ana));
+  assert.equal(got.when.text, 'Mon, 8 Mar 2027, 09:00 to 09:30 (America/New_York)');
+  assert.deepEqual([got.next_date.date, got.next_date.when.text], ['2027-03-08', got.when.text]);
+  const moved = answer(await humanCalendarEventUpdate({ event_id: weekly, all_dates: true, start: '2027-03-08T10:00', end: '2027-03-08T10:30' }, ana));
+  assert.equal(moved.event.metadata.start, '2027-03-08T15:00:00.000Z');
+  assert.equal(moved.next_date.when.start, '2027-03-08T10:00:00-05:00');
+  assert.match(moved.invitations, /cannot invite/);
+  assert.deepEqual(await list('2027-03-15T09:59', '2027-03-15T10:01'), [['Weekly', '2027-03-15', 'Mon, 15 Mar 2027, 10:00 to 10:30 (America/New_York)']]);
+});
+
 test('without a zone in the profile the workspace decides, then UTC, and the answer says which', options, async () => {
   try {
     await workspaceZone('Asia/Tokyo');
@@ -295,6 +366,7 @@ test('the tools say how a time is read, and that they cannot invite', () => {
     assert.match(text(name), /without a zone there, the workspace's is used, then UTC/i, name);
   }
   assert.match(text('calendar_get'), /local time in when/);
+  for (const name of ['calendar_list', 'calendar_get', 'calendar_availability', 'calendar_event_update']) assert.match(text(name), /repeat/, name);
   for (const name of ['calendar_event_create', 'calendar_event_update']) assert.match(text(name), /cannot invite people/, name);
 });
 
@@ -323,17 +395,120 @@ test('an agent asks for events on the clock its context names', options, async (
   await ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata) VALUES
     (${randomUUID()}, ${ws.orgId}, 'native', 'calendar_event', 'Call', '2026-12-25 04:30:00', ${helper.userId}, '{}'::jsonb),
     (${randomUUID()}, ${ws.orgId}, 'ics', 'calendar_event', 'Holiday', '2026-12-25 00:00:00', ${helper.userId}, '{"all_day":true}'::jsonb)`);
+  await series(helper.userId, 'Weekly', '2027-01-04T04:30:00.000Z', '2027-01-04T05:00:00.000Z', 'Asia/Kolkata');
+  await series(helper.userId, 'Day off', '2027-01-05T00:00:00.000Z', '2027-01-06T00:00:00.000Z', 'Asia/Kolkata', true);
   const found = async (since: string, until: string) =>
     answer(await eventsQuery({ caller_employee_slug: 'helper', since, until }, ctx)).map((row: any) => row.title);
   try {
     await workspaceZone('Asia/Kolkata');
     assert.equal(answer(await platformContext({ caller_employee_slug: 'helper' }, ctx)).time_zone, 'Asia/Kolkata');
     assert.deepEqual(await found('2026-12-25T09:59', '2026-12-25T10:01'), ['Call', 'Holiday']);
-    assert.deepEqual(await found('2026-12-25T04:29:00Z', '2026-12-25T04:31:00Z'), ['Call']);
+    assert.deepEqual(await found('2026-12-25T04:29:00Z', '2026-12-25T04:31:00Z'), ['Call', 'Holiday']);
     assert.deepEqual(await found('2026-12-24', '2026-12-25'), []);
     // One date for both, without an hour: the all-day events of that date.
     assert.deepEqual(await found('2026-12-25', '2026-12-25'), ['Holiday']);
     assert.deepEqual(await found('2026-12-24', '2026-12-24'), []);
+    // The dates of events that repeat, on the same clock.
+    assert.deepEqual(await found('2027-01-11T09:59', '2027-01-11T10:01'), ['Weekly']);
+    assert.deepEqual(await found('2027-01-11T10:01', '2027-01-12'), []);
+    assert.deepEqual(await found('2027-01-12', '2027-01-12'), ['Day off']);
+  } finally {
+    await workspaceZone('UTC');
+  }
+});
+
+test('an all-day event is on its day of the clock, single or repeating, however the time is written', options, async () => {
+  // Two days that end at midnight there, and the evening and the night around it. New York changes its clock on 14 March and 7 November 2027.
+  for (const [zone, days] of [
+    ['Asia/Kolkata', [['2027-03-16', '+05:30', '+05:30']]],
+    ['America/New_York', [['2027-03-16', '-04:00', '-04:00'], ['2027-03-14', '-05:00', '-04:00'], ['2027-11-07', '-04:00', '-05:00']]],
+  ] as const) for (const [day, night, evening] of days) {
+    const next = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
+    const ctx = await someone(zone);
+    await make(ctx, day, next, { title: 'Single', all_day: true });
+    await series(ctx.user_id, 'Repeating', `${day}T00:00:00.000Z`, `${next}T00:00:00.000Z`, zone, true);
+    const found = async (from: string, until: string) => {
+      const titles = answer(await humanCalendarList({ from, until }, ctx)).map((row: any) => row.title).sort();
+      assert.deepEqual((await busy(ctx, from, until)).sort(), titles, 'free time and the list agree');
+      return titles;
+    };
+    const both = ['Repeating', 'Single'];
+    const before = new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+    for (const [from, until, wanted] of [
+      [`${day}T00:30${night}`, `${day}T01:30${night}`, both],
+      [`${day}T21:00${evening}`, `${day}T22:00${evening}`, both],
+      [`${before}T21:00${night}`, `${before}T22:00${night}`, []],
+      [`${before}T21:00${night}`, `${day}T00:00${night}`, []],
+      [`${before}T21:00${night}`, `${day}T00:01${night}`, both],
+      [`${next}T00:00${evening}`, `${next}T01:00${evening}`, []],
+    ] as const) {
+      const label = `${zone} ${from} ${until}`;
+      const exact = (time: string) => new Date(time).toISOString();
+      const local = (time: string) => time.slice(0, 16);
+      assert.deepEqual(await found(from, until), wanted, `${label}, offset`);
+      assert.deepEqual(await found(exact(from), exact(until)), wanted, `${label}, Z`);
+      assert.deepEqual(await found(local(from), local(until)), wanted, `${label}, local`);
+      assert.deepEqual(await found(local(from), exact(until)), wanted, `${label}, local and Z`);
+    }
+    assert.deepEqual(await found(day, next), both, `${zone} ${day}`);
+    assert.deepEqual(await found(before, day), [], `${zone} ${before}`);
+    assert.deepEqual(await found(`${before}T21:00${night}`, day), [], `${zone} until ${day}`);
+    assert.deepEqual(await found(`${day}T21:00${evening}`, next), both, `${zone} until ${next}`);
+  }
+  // In Havana the clock goes from midnight to 01:00 on 14 March, and from 01:00 back to midnight on 7 November.
+  const ana = await someone('America/Havana');
+  for (const day of ['2027-03-14', '2027-11-07']) await make(ana, day, day.replace('14', '15').replace('07', '08'), { title: day, all_day: true });
+  assert.deepEqual(await busy(ana, '2027-03-14T04:00:00Z', '2027-03-14T05:00:00Z'), []);
+  assert.deepEqual(await busy(ana, '2027-03-14T04:00:00Z', '2027-03-14T05:01:00Z'), ['2027-03-14']);
+  assert.deepEqual(await busy(ana, '2027-11-07T04:30:00Z', '2027-11-07T05:00:00Z'), ['2027-11-07']);
+});
+
+test('without an end the time asked for ends in 30 days, on the clock of the person', options, async (t) => {
+  // 30 days on it is 01:00 on the 16th in Kolkata, and 22:00 on the 15th in New York.
+  for (const [zone, now, wanted] of [
+    ['Asia/Kolkata', '2027-02-13T19:30:00.000Z', ['Repeating', 'Single']],
+    ['America/New_York', '2027-02-14T02:00:00.000Z', []],
+  ] as const) {
+    const ctx = await someone(zone);
+    await make(ctx, '2027-03-16', '2027-03-17', { title: 'Single', all_day: true });
+    await series(ctx.user_id, 'Repeating', '2027-03-16T00:00:00.000Z', '2027-03-17T00:00:00.000Z', zone, true);
+    t.mock.timers.enable({ apis: ['Date'], now: new Date(now) });
+    try {
+      assert.deepEqual(answer(await humanCalendarList({}, ctx)).map((row: any) => row.title).sort(), wanted, zone);
+      assert.deepEqual(answer(await humanCalendarList({ from: '2027-03-01' }, ctx)).map((row: any) => row.title).sort(), wanted, zone);
+    } finally {
+      t.mock.timers.reset();
+    }
+  }
+});
+
+test('an agent finds an all-day event by its day, single or repeating, however the time is written', options, async () => {
+  const owner = await ws.person('Mara', 'owner');
+  const helper = await ws.agent('Scout', owner);
+  const ctx = { org_id: ws.orgId, employee_id: helper.id, employee_slug: 'scout', trust_level: 'autonomous', scopes: [] } as any;
+  await ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, 'ics', 'calendar_event', 'Single', '2027-03-16 00:00:00', ${helper.userId}, '{"all_day":true}'::jsonb)`);
+  await series(helper.userId, 'Repeating', '2027-03-16T00:00:00.000Z', '2027-03-17T00:00:00.000Z', 'UTC', true);
+  const found = async (since?: string, until?: string) =>
+    answer(await eventsQuery({ caller_employee_slug: 'scout', since, until }, ctx)).filter((row: any) => !row.event_date || row.event_date === '2027-03-16').map((row: any) => row.title).sort();
+  const both = ['Repeating', 'Single'];
+  try {
+    for (const [zone, offset] of [['Asia/Kolkata', '+05:30'], ['America/New_York', '-04:00']] as const) {
+      await workspaceZone(zone);
+      for (const [since, until, wanted] of [
+        ['2027-03-16T01:00', '2027-03-16T03:00', both], ['2027-03-16T21:00', '2027-03-16T22:00', both],
+        ['2027-03-15T21:00', '2027-03-15T22:00', []], ['2027-03-17T01:00', '2027-03-17T02:00', []],
+        ['2027-03-16T21:00', undefined, both], ['2027-03-17T00:00', undefined, []],
+        [undefined, '2027-03-15T21:00', []], [undefined, '2027-03-16T01:00', both],
+        ['2027-03-16T00:00', '2027-03-16T00:00', both],
+        // An end before the start is no time at all.
+        ['2027-03-16T03:00', '2027-03-15T03:00', []],
+      ] as const) {
+        const exact = (time?: string) => time && new Date(time + offset).toISOString();
+        assert.deepEqual(await found(since, until), wanted, `${zone} ${since} ${until}, local`);
+        assert.deepEqual(await found(exact(since), exact(until)), wanted, `${zone} ${since} ${until}, Z`);
+      }
+    }
   } finally {
     await workspaceZone('UTC');
   }

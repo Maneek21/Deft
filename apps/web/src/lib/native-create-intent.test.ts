@@ -47,6 +47,11 @@ test('retains an unresolved key for equal payloads and rotates it for edits or a
   assert.equal(await reloaded.keyFor({ content: 'edited draft', file_ids: ['file-1'] }), editedKey, 'late success for an older intent cannot clear a newer edit');
   reloaded.acknowledgeSuccess(editedKey);
   assert.notEqual(await reloaded.keyFor({ content: 'edited draft', file_ids: ['file-1'] }), editedKey, 'success clears intent for a deliberate equal create');
+
+  // Failed in one composer, and sent again from another under the key it had: that key is used up too.
+  const lost = await reloaded.keyFor({ content: 'again' });
+  createNativeCreateIntent('message:space-a').acknowledgeSuccess(lost);
+  assert.notEqual(await createNativeCreateIntent('message:space-a').keyFor({ content: 'again' }), lost);
 });
 
 test('storage failures do not prevent a create intent', async (t) => {

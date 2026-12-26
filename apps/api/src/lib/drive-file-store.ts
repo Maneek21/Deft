@@ -13,18 +13,22 @@
 // file, which sweepStaleDriveFileParts removes once it is an hour old (the
 // worker sweeps every half hour). A write
 // that stalls (STALL_MS without a byte) or runs past MAX_UPLOAD_MS is
-// cancelled. Concurrent streams are capped per process (and per
-// person) by the slots below, so slow clients can't hold the machine; a
-// download's slot is freed however it ends (deliverWithRelease).
+// cancelled. Concurrent streams are capped per process (and uploads and
+// downloads per person) by the slots below, so slow clients can't hold the
+// machine. Files for chat, tasks and documents (routes/upload.ts) are written
+// here too and share the upload slots, waiting a while for one. A download's
+// slot is freed however it ends (deliverWithRelease).
 import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
 import { ATTACHMENT_HEAD_BYTES } from './attachment-processor.js';
 import { localFileStore, localStorageKeyPath } from './file-store.js';
+export { StoredFileChangedError as DriveFileChangedError } from './file-store.js';
 import { makeDirectory, syncDirectory } from './sync-directory.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
+/** Forces a folder's entries to disk; replaced in tests. */
+export const driveFileDisk = { syncDirectory };
 /** Where part files live: a folder of the uploads volume no key can name (a key is one plain file name starting with a UUID). */
 const PARTS_DIR = '.drive-parts';
 /** An upload with no byte for this long is cancelled. */
@@ -43,7 +47,7 @@ export class DriveFileStreamError extends Error {
 }
 
 export type StreamedFile = {
-  /** Bytes written: always `expectedBytes`. */
+  /** Bytes written. */
   size: number;
   /** `sha256:<hex>` of every byte. */
   contentSha256: string;
@@ -67,9 +71,13 @@ const MAX_UPLOADS = 6;
 const MAX_UPLOADS_PER_PERSON = 3;
 const MAX_DOWNLOADS = 16;
 const MAX_DOWNLOADS_PER_PERSON = 8;
+/** How long waitForDriveUploadSlot waits for a slot. */
+export const UPLOAD_SLOT_WAIT_MS = 30_000;
 let uploads = 0;
 let downloads = 0;
 const uploadsByPerson = new Map<string, number>();
+/** Uploads waiting for a slot, oldest first. */
+const waitingUploads = new Set<{ userId: string; give: (release: () => void) => void }>();
 const downloadsByPerson = new Map<string, number>();
 
 /** A slot for one upload by `userId`, or null when the process or the person has too many running. Call the answer once, when done. */
@@ -85,7 +93,33 @@ export function takeDriveUploadSlot(userId: string): (() => void) | null {
     uploads -= 1;
     const left = (uploadsByPerson.get(userId) ?? 1) - 1;
     if (left <= 0) uploadsByPerson.delete(userId); else uploadsByPerson.set(userId, left);
+    // The slot goes to the oldest upload that may have it: a person at their own limit holds up nobody else.
+    for (const waiting of waitingUploads) {
+      const next = takeDriveUploadSlot(waiting.userId);
+      if (next) { waiting.give(next); break; }
+    }
   };
+}
+
+/** takeDriveUploadSlot, waiting up to `waitMs` for a slot to come free; null when none did or the request went away. */
+export async function waitForDriveUploadSlot(
+  userId: string, signal?: AbortSignal, waitMs = UPLOAD_SLOT_WAIT_MS,
+): Promise<(() => void) | null> {
+  const free = takeDriveUploadSlot(userId);
+  if (free || signal?.aborted) return free;
+  return new Promise((resolve) => {
+    const settle = (release: (() => void) | null) => {
+      waitingUploads.delete(entry);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', giveUp);
+      resolve(release);
+    };
+    const giveUp = () => settle(null);
+    const entry = { userId, give: settle };
+    const timer = setTimeout(giveUp, waitMs);
+    signal?.addEventListener('abort', giveUp, { once: true });
+    waitingUploads.add(entry);
+  });
 }
 
 /** A slot for one download by `userId`, or null when the process or the person has too many running. Call the answer once, when the stream ends. */
@@ -108,7 +142,7 @@ export function takeDriveDownloadSlot(userId: string): (() => void) | null {
 // Writing
 
 /** The next chunk, or STALLED when none comes within STALL_MS, or ABORTED/STALLED past the deadline. */
-async function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, deadline: number, signal?: AbortSignal) {
+export async function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, deadline: number, signal?: AbortSignal) {
   if (signal?.aborted) throw new DriveFileStreamError('ABORTED');
   const wait = Math.min(STALL_MS, deadline - Date.now());
   if (wait <= 0) throw new DriveFileStreamError('STALLED');
@@ -129,23 +163,34 @@ async function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, deadl
   }
 }
 
+/** For a body whose exact size is not known before it ends. */
+export type StreamedSizeLimit = {
+  /** The most bytes it may have. */
+  atMost: number;
+  /** The room to hold for it while it is written. */
+  reserve: number;
+};
+
 /**
  * Writes `body` to the uploads folder under `key` (a new file; an existing
  * one is never overwritten), holding only ATTACHMENT_HEAD_BYTES of it. It
- * must be exactly `expectedBytes` long: more is refused as soon as it
- * arrives, fewer at the end. On any failure nothing is left under `key`.
- * The caller removes the stored file (discardDriveFile) when the database
- * write that records it fails.
+ * must be exactly `expected` bytes long, or no longer than `expected.atMost`:
+ * more is refused as soon as it arrives, fewer at the end. It answers once
+ * the bytes and the file's entry in the folder are on disk. On any failure
+ * nothing is left under `key`.
+ * The caller removes the stored file when it is not recorded in the
+ * database (discardUnrecordedFile, lib/drive-files.ts).
  */
 export async function writeDriveFileStream(
-  key: string, body: ReadableStream<Uint8Array>, expectedBytes: number, signal?: AbortSignal,
+  key: string, body: ReadableStream<Uint8Array>, expected: number | StreamedSizeLimit, signal?: AbortSignal,
 ): Promise<StreamedFile> {
-  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) throw new Error('Invalid expected size');
+  const { atMost: maxBytes, reserve } = typeof expected === 'number' ? { atMost: expected, reserve: expected } : expected;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Invalid expected size');
   const finalPath = pathFor(key);
   const partPath = partPathFor(key);
   await makeDirectory(localFileStore.rootDir);
   await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
-  const release = await reserveStorage(localFileStore.rootDir, expectedBytes);
+  const release = await reserveStorage(localFileStore.rootDir, reserve);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;
   let linked = false;
@@ -163,7 +208,7 @@ export async function writeDriveFileStream(
       if (next.done) break;
       const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
       size += chunk.byteLength;
-      if (size > expectedBytes) throw new DriveFileStreamError('TOO_LARGE');
+      if (size > maxBytes) throw new DriveFileStreamError('TOO_LARGE');
       hash.update(chunk);
       if (headBytes < ATTACHMENT_HEAD_BYTES) {
         const part = chunk.subarray(0, ATTACHMENT_HEAD_BYTES - headBytes);
@@ -176,14 +221,14 @@ export async function writeDriveFileStream(
         offset += bytesWritten;
       }
     }
-    if (size !== expectedBytes) throw new DriveFileStreamError('INCOMPLETE');
+    if (typeof expected === 'number' && size !== expected) throw new DriveFileStreamError('INCOMPLETE');
     await handle.sync();
     await handle.close();
     handle = null;
     // link, not rename: it refuses to replace an existing key.
     await link(partPath, finalPath);
     linked = true;
-    await syncDirectory(localFileStore.rootDir);
+    await driveFileDisk.syncDirectory(localFileStore.rootDir);
     await unlink(partPath).catch(() => undefined);
     created = false;
     return { size, contentSha256: `sha256:${hash.digest('hex')}`, head: Buffer.concat(headChunks, headBytes) };
@@ -203,7 +248,7 @@ export async function writeDriveFileStream(
   }
 }
 
-/** Removes a stored drive file whose database write failed. */
+/** Removes stored bytes that no database write has tried to record; after one has, discardUnrecordedFile (lib/drive-files.ts). */
 export async function discardDriveFile(key: string): Promise<void> {
   await unlink(pathFor(key)).catch(() => undefined);
 }
@@ -239,85 +284,23 @@ export async function storedDriveFileSize(key: string): Promise<number | null> {
 // ---------------------------------------------------------------------------
 // Reading
 
-/** The stored bytes are not the ones recorded: missing, another size or another hash. */
-export class DriveFileChangedError extends Error {
-  constructor() { super('Stored file changed'); this.name = 'DriveFileChangedError'; }
-}
-
-/**
- * Opens `key` and checks, before any byte is sent, that it is exactly
- * `expectedBytes` long and hashes to `expectedSha256` (one bounded pass over
- * the open file); then answers a web stream of the same open file from its
- * start, which checks again as it goes (holding back its last chunk until
- * the check passes) and errors, cutting the response short, if the bytes
- * changed meanwhile. DriveFileChangedError when the
- * first check fails or the file is missing.
- */
-export async function openVerifiedDriveFile(key: string, expectedBytes: number, expectedSha256: string | null,
+/** Opens a stored drive file, checked before and while it is sent (LocalFileStore.openVerified). */
+export function openVerifiedDriveFile(key: string, expectedBytes: number, expectedSha256: string | null,
   signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
-  let handle: Awaited<ReturnType<typeof open>>;
-  try {
-    handle = await open(pathFor(key), 'r');
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'ENOENT') throw new DriveFileChangedError();
-    throw error;
-  }
-  try {
-    const info = await handle.stat();
-    if (info.size !== expectedBytes) throw new DriveFileChangedError();
-    if (expectedSha256 !== null) {
-      const hash = createHash('sha256');
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      let position = 0;
-      for (;;) {
-        signal?.throwIfAborted();
-        const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, position);
-        if (bytesRead === 0) break;
-        hash.update(buffer.subarray(0, bytesRead));
-        position += bytesRead;
-        if (position > expectedBytes) break;
-      }
-      if (position !== expectedBytes || `sha256:${hash.digest('hex')}` !== expectedSha256) throw new DriveFileChangedError();
-    }
-  } catch (error) {
-    await handle.close().catch(() => undefined);
-    throw error;
-  }
-  // Buffered by bytes (64 KiB), not by chunks: a reader that stops reading never makes the whole file sit in memory.
-  const source = Readable.toWeb(handle.createReadStream({ start: 0, highWaterMark: 64 * 1024, autoClose: true }), {
-    strategy: new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 }),
-  }) as unknown as ReadableStream<Uint8Array>;
-  const hash = createHash('sha256');
-  let size = 0;
-  // The last chunk is held back until every byte is checked, so a file that
-  // changed after the first pass never reaches its full length: the response
-  // is cut short instead of completing.
-  let held: Uint8Array | null = null;
-  return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      size += chunk.byteLength;
-      if (size > expectedBytes) {
-        controller.error(new DriveFileChangedError());
-        return;
-      }
-      hash.update(chunk);
-      if (held) controller.enqueue(held);
-      held = chunk;
-    },
-    flush(controller) {
-      if (size !== expectedBytes || (expectedSha256 !== null && `sha256:${hash.digest('hex')}` !== expectedSha256)) {
-        controller.error(new DriveFileChangedError());
-        return;
-      }
-      if (held) controller.enqueue(held);
-    },
-  }));
+  return localFileStore.openVerified(key, expectedBytes, expectedSha256, signal);
 }
 
 /** A download whose reader takes nothing for this long is ended, and its slot freed. */
 export const DELIVERY_STALL_MS = 60_000;
 /** No download runs longer than this (50 MiB at about 0.25 Mbit/s). */
 export const MAX_DELIVERY_MS = 30 * 60_000;
+
+/** Why a download was ended early, for the server's log: one line. Where in the code it happened says nothing here. */
+function endedEarly(why: string): Error {
+  const error = new Error(why);
+  error.stack = `${error.name}: ${why}`;
+  return error;
+}
 
 /**
  * `source` as a response body that calls `release` exactly once, whichever
@@ -328,6 +311,8 @@ export const MAX_DELIVERY_MS = 30 * 60_000;
 export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: () => void, options: {
   /** The request's signal: the client going away ends the download. */
   signal?: AbortSignal; stallMs?: number; maxMs?: number;
+  /** Told once why a download ended before its last byte. */
+  onFailure?: (error: unknown) => void;
 } = {}): ReadableStream<Uint8Array> {
   const limits = { stallMs: options.stallMs ?? DELIVERY_STALL_MS, maxMs: options.maxMs ?? MAX_DELIVERY_MS };
   const reader = source.getReader();
@@ -335,7 +320,7 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   let stall: ReturnType<typeof setTimeout> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let out: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const onAbort = () => fail(new Error('The client went away'));
+  const onAbort = () => fail(endedEarly('The client went away'));
   const finish = () => {
     if (finished) return;
     finished = true;
@@ -346,19 +331,20 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   };
   const fail = (error: unknown) => {
     if (finished) return;
+    options.onFailure?.(error);
     try { out?.error(error); } catch { /* already closed */ }
     void reader.cancel(error).catch(() => undefined);
     finish();
   };
   const arm = () => {
     clearTimeout(stall);
-    stall = setTimeout(() => fail(new Error('The download stopped being read')), limits.stallMs);
+    stall = setTimeout(() => fail(endedEarly('The download stopped being read')), limits.stallMs);
     stall.unref?.();
   };
   return new ReadableStream<Uint8Array>({
     start(controller) {
       out = controller;
-      deadline = setTimeout(() => fail(new Error('The download took too long')), limits.maxMs);
+      deadline = setTimeout(() => fail(endedEarly('The download took too long')), limits.maxMs);
       deadline.unref?.();
       arm();
       if (options.signal?.aborted) onAbort();

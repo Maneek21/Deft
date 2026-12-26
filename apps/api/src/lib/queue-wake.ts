@@ -19,7 +19,9 @@
  *   polls at once;
  * - polls every queue on a FIXED 10 s schedule from start, whatever the
  *   notices, reports or connection state (never reset or postponed), and
- *   every second while not listening; on (re)connect it LISTENs, then polls
+ *   every second while not listening. These polls first look at all queues in
+ *   one statement (QueueFallbackLook) and claim only from those with a due
+ *   job; on (re)connect it LISTENs, then polls
  *   every queue once, which reports each queue's nearest moment again. A
  *   moment at or after the next fallback needs no check of its own;
  * - proves the listener hears: after its LISTENs, and then every 30 s, it
@@ -197,6 +199,8 @@ export type QueueWakerOptions = {
   connect(): Promise<QueueWakeListenClient>;
   /** Fire and forget; the worker coalesces a poll already in flight. */
   poll(queue: string, reason: QueueWakePollReason): void;
+  /** The fallback's poll of every queue together (QueueFallbackLook). Without it each queue is polled on its own. */
+  pollTogether?(queues: readonly string[]): void;
   fallbackMs: number;
   disconnectedPollMs: number;
   reconnectMinMs?: number;
@@ -340,6 +344,14 @@ export class QueueWaker {
   }
 
   private pollAll(reason: QueueWakePollReason): void {
+    if (reason === 'fallback' && this.options.pollTogether) {
+      try {
+        this.options.pollTogether([...this.queues]);
+        return;
+      } catch {
+        // Poll each queue on its own instead.
+      }
+    }
     for (const queue of this.queues) this.poll(queue, reason);
   }
 
@@ -662,6 +674,69 @@ export class QueueWaker {
     }
     this.armCheck();
     for (const queue of due) this.poll(queue, 'deadline');
+  }
+}
+
+export type QueueFallbackLookOptions<Q extends string> = {
+  /** Which of these queues have a due job, read in one statement. */
+  look(queues: readonly Q[]): Promise<readonly Q[]>;
+  /** A claim poll of one queue; a wake that lands on a poll in flight polls once more after it. */
+  poll(queue: Q): void;
+  /** The queue is at capacity or a poll of it is in flight: `poll` alone decides. */
+  busy(queue: Q): boolean;
+  isRunning(): boolean;
+  /** The database answered. */
+  onLooked?(): void;
+  /** Tracks a look for the worker's drain; the promise never rejects. */
+  track?(look: Promise<void>): void;
+};
+
+/**
+ * The fallback poll for all queues: one statement asks which queues have a
+ * due job, and only those are claimed from, so an idle server sends one
+ * statement per fallback however many queues there are. A failed look polls
+ * every queue as if each had one due (a claim poll retries and logs on its
+ * own). A fallback that lands while a look is in flight looks once more after
+ * it: that look may have read before the new row committed.
+ */
+export class QueueFallbackLook<Q extends string> {
+  private inFlight = false;
+  private again: readonly Q[] | null = null;
+
+  constructor(private readonly options: QueueFallbackLookOptions<Q>) {}
+
+  run(queues: readonly Q[]): void {
+    if (!this.options.isRunning()) return;
+    const quiet: Q[] = [];
+    for (const queue of queues) {
+      if (this.options.busy(queue)) this.options.poll(queue);
+      else quiet.push(queue);
+    }
+    if (quiet.length === 0) return;
+    if (this.inFlight) {
+      this.again = queues;
+      return;
+    }
+    this.inFlight = true;
+    const settled = this.lookAt(quiet).finally(() => {
+      this.inFlight = false;
+      const again = this.again;
+      this.again = null;
+      if (again) this.run(again);
+    });
+    this.options.track?.(settled);
+  }
+
+  private async lookAt(queues: readonly Q[]): Promise<void> {
+    let due: readonly Q[] = queues;
+    try {
+      due = await this.options.look(queues);
+      if (this.options.isRunning()) this.options.onLooked?.();
+    } catch {
+      // Unknown: claim from every queue.
+    }
+    if (!this.options.isRunning()) return;
+    for (const queue of due) this.options.poll(queue);
   }
 }
 

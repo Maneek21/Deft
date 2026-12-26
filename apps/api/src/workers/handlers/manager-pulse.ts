@@ -10,7 +10,8 @@ import {
 } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { generateManagerPulse } from '../../services/manager-pulse.js';
-import { emitToUser } from '../../socket.js';
+import { syncNotificationToAttention } from '../../lib/attention.js';
+import { emitVisibleNotifications } from '../../lib/notification-delivery.js';
 
 export async function handleManagerPulse(job: JobData): Promise<void> {
   console.log(`[manager-pulse] Running manager pulse generation (job ${logId(job.id)})`);
@@ -79,16 +80,11 @@ export async function handleManagerPulse(job: JobData): Promise<void> {
               yellowCount,
               actionItems: result.actionItems.length,
             },
-          }).returning({ id: notifications.id });
+          }).returning();
+          if (notice) await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[manager-pulse] notice attention copy failed'));
 
-          // Emit via socket
-          if (notice) emitToUser(org.id, manager.userId, 'notification:new', {
-            id: notice.id,
-            user_id: manager.userId,
-            type: 'system',
-            title: notifTitle,
-            body: result.summary,
-          });
+          // Live, if they still lead the workspace: writing it takes a while.
+          if (notice) await emitVisibleNotifications([notice]).catch(() => console.warn('[manager-pulse] live notice failed'));
 
           console.log(`[manager-pulse] Pulse generated for manager ${logId(manager.userId)} in org "<redacted>"`
           );

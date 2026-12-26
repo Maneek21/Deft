@@ -23,6 +23,7 @@ import {
   letterToColIndex,
   evaluateSheet,
   formatA1Ref,
+  holdsNullCharacter,
   parseA1Ref,
   parseCellKey,
   rewriteDeletedRangeEndpoints,
@@ -35,6 +36,7 @@ import {
   type ColumnMeta,
   type ColumnType,
   type PickListOption,
+  type SheetComputedV1,
   type SheetSnapshotV1,
   type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
@@ -195,6 +197,9 @@ export function parseSheetEditOps(value: unknown): SheetEditOp[] {
   const parsed = sheetEditOpsSchema.safeParse(value);
   if (!parsed.success) {
     throw new SheetEditRefused('INVALID_OPS', 'One or more spreadsheet operations are invalid');
+  }
+  if (holdsNullCharacter(parsed.data)) {
+    throw new SheetEditRefused('INVALID_OPS', 'Text in a spreadsheet can\'t hold the character U+0000');
   }
   let totalSetCells = 0;
   for (const op of parsed.data) {
@@ -397,10 +402,17 @@ export type AppliedSheetOpsResult = {
   cellKeysTouched: string[];
 };
 
+/** What a cell shows; in a calculation that was cut off, a cell without a result says so. */
+export function shownValue(computed: SheetComputedV1, key: string): string {
+  const value = computed.values[key];
+  return computed.incomplete && value?.d === '#LIMIT!' ? 'not calculated' : value?.d ?? '';
+}
+
 export function applySheetOpsToSnapshot(
   base: SheetSnapshotV1,
   ops: readonly SheetEditOp[],
   idSeed: string,
+  timeZone?: string,
 ): AppliedSheetOpsResult {
   const next: SheetSnapshotV1 = {
     meta: { ...base.meta },
@@ -568,8 +580,8 @@ export function applySheetOpsToSnapshot(
   }
 
   // Evaluate both base & proposed once for display strings in suggestion payloads.
-  const baseComputed = evaluateSheet(base, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const nextComputed = evaluateSheet(next, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const baseComputed = evaluateSheet(base, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const nextComputed = evaluateSheet(next, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
 
   const baseRowIdx = new Map(base.rows.map((id, i) => [id, i]));
   const baseColIdx = new Map(base.cols.map((id, i) => [id, i]));
@@ -723,8 +735,8 @@ export function applySheetOpsToSnapshot(
       cellRef: formatA1Ref(rIdx, cIdx),
       beforeRaw: beforeRaw ?? null,
       afterRaw: afterRaw ?? null,
-      beforeDisplay: baseComputed.values[ck]?.d ?? '',
-      afterDisplay: nextComputed.values[ck]?.d ?? '',
+      beforeDisplay: shownValue(baseComputed, ck),
+      afterDisplay: shownValue(nextComputed, ck),
       baseHash: cellHash(beforeRaw ?? null),
     };
   }

@@ -1,21 +1,60 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, between, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, between, desc, inArray, sql, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { tasks, events, projects, meetingBriefs, reminders, automationRuns, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
-import { calendarRange, dueDaySql, eventOnDaysSql, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarRange, dueDaySql, resolveViewerTimezone } from '../lib/task-dates.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { DocumentRefusal } from '../lib/documents.js';
-import { briefCitationsVisibleSql, createMeetingNotes, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
+import { briefCitationsVisibleSql, createMeetingNotes, documentsOfDate, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
 import { readablePrepSources } from '../lib/meeting-prep-access.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
+import { dayOfSeries, eventOn, eventRepeat, eventsOnDays, nextOrLastDate } from '../lib/event-repeat.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { loadVisibleReminderSources } from '../lib/reminder-source.js';
+import { eventsToAnswer } from '../lib/event-replies.js';
+import { withMeetingChannels } from '../lib/meeting-link.js';
+
+/** The most events one read takes, and as many again of those that repeat. */
+const CALENDAR_ROW_LIMIT = 10_000;
 
 export const calendarRoutes = new Hono();
+
+/** What the calendar reads of an event. */
+const eventColumns = (viewerId: string) => ({
+  id: events.id,
+  title: events.title,
+  body: events.body,
+  event_type: events.event_type,
+  url: events.url,
+  timestamp: events.timestamp,
+  metadata: events.metadata,
+  source: events.source,
+  // An attendee sees someone else's event read-only (calendar-event-visibility.ts).
+  viewer_is_owner: sql<boolean>`${events.user_id} = ${viewerId}`,
+});
+/** An accepted invitation is shown once for each of its dates instead (lib/email-calendar-projection.ts). */
+const notAnInvitationSql = and(
+  sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
+)!;
+
+/** The events as the calendar gives them to `user`. `stored`: those that are rows of their own. */
+async function calendarEventsFor<T extends { id: string; timestamp: Date; metadata: unknown; event_date?: string; series?: { start: string } }>(
+  user: { id: string; org_id: string }, rows: readonly T[], stored: Parameters<typeof eventsToAnswer>[1],
+) {
+  const reader = { orgId: user.org_id, userId: user.id };
+  // Each event's meeting notes this viewer can open (M2), in one query.
+  const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, rows.map((event) => event.id));
+  // The events the viewer is on and can answer (lib/event-replies.ts).
+  const toAnswer = await eventsToAnswer(reader, stored);
+  return (await withMeetingChannels(reader, rows)).map((event) => ({
+    ...event, viewer_can_reply: toAnswer.has(event.id), documents: documentsOfDate(linkedDocuments.get(event.id) ?? [], event),
+  }));
+}
 
 // GET /?from=ISO&to=ISO — unified calendar data for a date range
 calendarRoutes.get('/', async (c) => {
@@ -36,6 +75,11 @@ calendarRoutes.get('/', async (c) => {
     return c.json({ error: 'Date range must be 0-45 days', code: 'RANGE_TOO_LARGE' }, 400);
   }
   const { start: from, end: to, from: fromDay, to: toDay } = range;
+
+  const readEvents = (onDays: SQL) => db.select(eventColumns(user.id)).from(events)
+    .where(and(liveHumanCalendarEventCondition(user.org_id, user.id), onDays, notAnInvitationSql))
+    .orderBy(events.timestamp)
+    .limit(CALENDAR_ROW_LIMIT);
 
   // Run three queries in parallel
   const [taskRows, eventRows, documentRows, reminderRows, invitationOccurrences] = await Promise.all([
@@ -60,25 +104,8 @@ calendarRoutes.get('/', async (c) => {
       ))
       .orderBy(tasks.due_date),
 
-    // Events for this user in range
-    db.select({
-      id: events.id,
-      title: events.title,
-      body: events.body,
-      event_type: events.event_type,
-      url: events.url,
-      timestamp: events.timestamp,
-      metadata: events.metadata,
-      source: events.source,
-      // An attendee sees someone else's event read-only (calendar-event-visibility.ts).
-      viewer_is_owner: sql<boolean>`${events.user_id} = ${user.id}`,
-    }).from(events)
-      .where(and(
-        liveHumanCalendarEventCondition(user.org_id, user.id),
-        eventOnDaysSql(range),
-        sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
-      ))
-      .orderBy(events.timestamp),
+    // Events for this user in range; each date of a repeating event is an entry of its own.
+    eventsOnDays(range, (single, repeating) => unionAll(readEvents(single), readEvents(repeating))),
 
     // Documents this user created in range, that they can still open (the
     // notes of the day before the notes move, F15).
@@ -114,9 +141,8 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(reminders.remind_at),
     readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from,to}),
   ]);
-  const calendarEvents = [...eventRows,...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
-  // Each event's meeting notes this viewer can open (M2), in one query.
-  const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, calendarEvents.map((event) => event.id));
+  const calendarRows = [...eventRows,...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
+  const calendarEvents = await calendarEventsFor(user, calendarRows, eventRows);
 
   // A message reminder shows its source message while the user can still
   // read it, and is hidden otherwise, as on the Reminders page.
@@ -133,7 +159,7 @@ calendarRoutes.get('/', async (c) => {
 
   return c.json({
     tasks: taskRows,
-    events: calendarEvents.map((event) => ({ ...event, documents: linkedDocuments.get(event.id) ?? [] })),
+    events: calendarEvents,
     documents: documentRows.map((row) => ({ ...row, url: `/d/${row.id}` })),
     // Empty, for clients that still read the old key until the web reads documents (F16).
     notes: [],
@@ -141,12 +167,31 @@ calendarRoutes.get('/', async (c) => {
   });
 });
 
+// GET /events/:eventId — one event as the calendar gives it, whatever days are on screen (a notice's link). One that
+// repeats is given as its next date, or its last.
+calendarRoutes.get('/events/:eventId', async (c) => {
+  const user = c.get('user');
+  const rows = await db.select(eventColumns(user.id)).from(events).where(and(
+    eq(events.id, c.req.param('eventId')),
+    liveHumanCalendarEventCondition(user.org_id, user.id),
+    notAnInvitationSql,
+  )).limit(1);
+  const dates = rows.map((row) => {
+    const day = nextOrLastDate(row);
+    return day ? eventOn(row, day) : row;
+  });
+  const [event] = await calendarEventsFor(user, dates, dates);
+  return event ? c.json({ event }) : c.json({ error: 'Event not found', code: 'NOT_FOUND' }, 404);
+});
+
 const meetingNotesSchema = z.object({
   drive_id: z.string().trim().min(1).max(200).optional(),
   folder_id: z.string().trim().min(1).max(200).nullable().optional(),
+  /** Which date of a repeating event the notes are for. */
+  date: z.iso.date().optional(),
 }).strict();
 
-// POST /events/:eventId/document { drive_id?, folder_id? } — "Notes for this
+// POST /events/:eventId/document { drive_id?, folder_id?, date? } — "Notes for this
 // meeting" (M2): a document from the meeting notes template, linked to the
 // event. The caller must see the event and have edit on the drive (by
 // default their My drive); see lib/meeting-notes.ts.
@@ -159,7 +204,7 @@ calendarRoutes.post('/events/:eventId/document', async (c) => {
   if (eventId.length > 200) return c.json({ error: 'Event not found', code: 'NOT_FOUND' }, 404);
   try {
     const { document, finish } = await createMeetingNotes({
-      orgId: user.org_id, userId: user.id, eventId, driveId: parsed.data.drive_id, folderId: parsed.data.folder_id,
+      orgId: user.org_id, userId: user.id, eventId, driveId: parsed.data.drive_id, folderId: parsed.data.folder_id, date: parsed.data.date,
     });
     await finish();
     return c.json({ document }, 201);
@@ -179,7 +224,7 @@ calendarRoutes.get('/briefs', async (c) => {
     return c.json({ briefs: [] });
   }
 
-  const eventIds = idsParam.split(',').filter(Boolean).slice(0, 50);
+  const eventIds = [...new Set(idsParam.split(',').filter(Boolean))].slice(0, 50);
   if (eventIds.length === 0) {
     return c.json({ briefs: [] });
   }
@@ -195,6 +240,12 @@ calendarRoutes.get('/briefs', async (c) => {
     generator: sql<string | null>`(SELECT ${automationRuns.generator} ${itsRuns} ORDER BY ${automationRuns.updated_at} DESC LIMIT 1)`,
     // One list per run that names the brief; one that is not known makes the whole not known.
     sources: sql<unknown[] | null>`(SELECT jsonb_agg(${automationRuns.output}->'evidence') ${itsRuns})`,
+    written_for: sql<string | null>`(
+      SELECT to_char(${automationRuns.scheduled_for}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ${itsRuns}
+      ORDER BY ${automationRuns.updated_at} DESC LIMIT 1
+    )`,
+    event_metadata: events.metadata,
+    event_timestamp: events.timestamp,
   }).from(meetingBriefs)
     .innerJoin(events, and(eq(events.id, meetingBriefs.event_id), eq(events.org_id, user.org_id)))
     .innerJoin(orgMembers, and(
@@ -214,5 +265,10 @@ calendarRoutes.get('/briefs', async (c) => {
 
   const sources = rows.map((row) => row.sources?.flatMap((list) => (Array.isArray(list) && list.length > 0 ? list : [null])));
   const readable = await readablePrepSources(user.id, user.org_id, sources);
-  return c.json({ briefs: rows.flatMap(({ sources: _sources, ...brief }, at) => (readable[at] ? [brief] : [])) });
+  // A repeating event has one brief at a time: `event_date` says which date it is for.
+  return c.json({ briefs: rows.flatMap(({ sources: _sources, written_for, event_metadata, event_timestamp, ...brief }, at) => {
+    if (!readable[at]) return [];
+    if (!eventRepeat(event_metadata)) return [brief];
+    return [{ ...brief, event_date: written_for && dayOfSeries({ timestamp: event_timestamp, metadata: event_metadata }, new Date(written_for)) }];
+  }) });
 });

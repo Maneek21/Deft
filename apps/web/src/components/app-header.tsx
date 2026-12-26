@@ -3,9 +3,9 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { Menu, Moon } from 'lucide-react';
-import { Logo } from './brand/logo';
 import { NotificationBell } from './notification-bell';
 import { SearchButton } from './search-button';
+import { WorkspaceBrand } from './workspace-logo';
 import { useAuth } from '@/lib/auth-context';
 import { isDoNotDisturbStatus } from '@/lib/notification-toast';
 
@@ -20,7 +20,7 @@ export function AppHeader({
   onMenuClick?: () => void;
   pageContext?: ReactNode;
 }) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   return (
     <div data-app-bar="" className={`flex h-12 flex-shrink-0 items-center gap-1 px-4 ${pageContext ? 'md:h-11 md:px-6' : 'md:hidden'}`}>
       {onMenuClick && (
@@ -36,8 +36,8 @@ export function AppHeader({
       )}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {pageContext ?? (
-          <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex flex-shrink-0 items-center">
-            <Logo variant="wordmark" className="h-6 w-auto" />
+          <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex min-w-0 items-center">
+            <WorkspaceBrand org={org} />
           </Link>
         )}
       </div>

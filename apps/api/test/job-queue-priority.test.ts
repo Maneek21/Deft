@@ -14,5 +14,9 @@ test('agent reply and employee action jobs outrank bulk observation jobs', () =>
 
 test('non-agent queues keep neutral priority', () => {
   assert.equal(jobPriorityRank(QUEUE_NAMES.SCHEDULED_JOBS, 'agent-reply'), 3);
+  for (const name of ['message-alerts', 'notification-attention-sync', 'attention-delivery']) {
+    assert.equal(jobPriorityRank(QUEUE_NAMES.SCHEDULED_JOBS, name), 2);
+    assert.equal(jobPriorityRank(QUEUE_NAMES.AGENT_JOBS, name), 3);
+  }
   assert.equal(jobPriorityRank('custom-queue', OBSERVE_CHAT_MESSAGE_JOB), 3);
 });

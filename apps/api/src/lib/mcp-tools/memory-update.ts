@@ -34,6 +34,8 @@ import {
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { PERSONAL_NOTES_REFUSAL } from './personal-access.js';
+import { askedInValues, requestPlaces, textRoom } from './request-space.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 type Executor = Pick<typeof db, 'select'>;
@@ -109,7 +111,7 @@ export async function executeMemoryUpdate(
   args: MemoryUpdateArgs,
   ctx: ToolContext,
   /** `refuseOrgPage`: the caller saw a page that needs no approval; one made workspace-wide since does. */
-  opts?: { skipReceipt?: boolean; refuseOrgPage?: boolean },
+  opts?: { skipReceipt?: boolean; refuseOrgPage?: boolean; actionId?: string | null },
 ): Promise<ToolResult> {
   if (!args.slug) return errorResult('memory_update requires slug');
   if (!args.patch || Object.keys(args.patch).length === 0) {
@@ -134,6 +136,7 @@ export async function executeMemoryUpdate(
           summary: wikiPages.summary,
           scope: wikiPages.scope,
           space_id: wikiPages.space_id,
+          origin_space_id: wikiPages.origin_space_id,
           version: wikiPages.version,
         })
         .from(wikiPages)
@@ -152,6 +155,9 @@ export async function executeMemoryUpdate(
       if (!page || !(await employeeReachesPage(page, ctx, shadowUserId, { executor: tx, lock: true }))) {
         return { error: pageNotFound(args.slug) };
       }
+
+      // Checked before (personal-access.ts), and again here: a note can move meanwhile.
+      if (ctx.room?.personal && page.scope !== 'user') return { error: PERSONAL_NOTES_REFUSAL };
 
       const guardError = memoryUpdateApprovalGuardError(
         page,
@@ -225,16 +231,27 @@ export async function executeMemoryUpdate(
           edited_by: shadowUserId,
         }).onConflictDoNothing();
       }
-      // The history starts here for a page with new readers (firstReadableWikiVersionSql).
-      if (isPromotion) {
-        await tx.insert(wikiOpsLog).values({
-          org_id: ctx.org_id,
-          operation: 'update',
-          page_id: page.id,
-          details: { changed_fields: ['scope', 'space_id'], previous_version: page.version, version: page.version + 1 },
-          performed_by: shadowUserId,
-        });
-      }
+      // Every change is in the page's log, with the room its text came from: where the agent was asked, else the
+      // page's own (as wiki_update does). For a page with new readers the history starts here (firstReadableWikiVersionSql,
+      // which tells this entry from one of wiki_update by the source message it does not name).
+      const pageRoom = page.space_id ?? page.origin_space_id;
+      await tx.insert(wikiOpsLog).values({
+        org_id: ctx.org_id,
+        operation: 'update',
+        page_id: page.id,
+        details: {
+          changed_fields: [
+            ...(typeof args.patch.title === 'string' && args.patch.title !== page.title ? ['title'] : []),
+            ...(typeof args.patch.body === 'string' && args.patch.body !== page.content ? ['content', 'summary'] : []),
+            ...(typeof args.patch.confidence === 'number' ? ['confidence'] : []),
+            ...(isPromotion ? ['scope', 'space_id'] : []),
+          ],
+          previous_version: page.version,
+          version: page.version + 1,
+          source_space_id: await textRoom(tx, ctx.org_id, await requestPlaces(tx, ctx, opts?.actionId), pageRoom) ?? pageRoom,
+        },
+        performed_by: shadowUserId,
+      });
 
       // Refresh search_vector so memory_recall sees the edit.
       await tx.execute(sql`
@@ -399,6 +416,7 @@ export async function memoryUpdate(
               version: page.version,
             },
           } as unknown as Record<string, unknown>,
+          ...askedInValues(ctx),
           approval_tier: getApprovalTier('memory_update'),
           approval_status: 'pending',
         })

@@ -5,6 +5,7 @@ import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
 import { isRichText, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { reserveTaskNumberRange } from './task-numbering.js';
+import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { AssigneeRefusedError, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import { isTaskPriority, taskPriorityError, type TaskPriority } from './task-priority.js';
@@ -306,6 +307,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
       acting_agent_employee_id: params.actingAgentEmployeeId ?? null,
     }));
     await tx.insert(taskActivity).values(activityRows);
+    await startTaskRules(tx, { orgId: params.orgId, actorUserId: params.createdBy, changes: newTaskChanges([parent, ...childRows]) });
 
     // This final write observes current authority after all awaited preflight and
     // bundle work. Denial rolls back the whole bundle and its number reservation.

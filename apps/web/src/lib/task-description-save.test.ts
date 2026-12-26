@@ -39,7 +39,7 @@ function fixture(api: any) {
     setTask: (value: any) => { state.task = typeof value === 'function' ? value(state.task) : value; },
     setDescValue: (value: string) => { state.description = value; },
     onUpdated: (value: any) => { state.updates.push(value); },
-    setLoading() {}, setTitleValue() {}, setSubtasks() {}, setParentTask() {}, setAgentProgress() {}, setAgentOutcome() {},
+    setTogether() {}, showMarkRef: { current() {} }, setLoading() {}, setTitleValue() {}, setSubtasks() {}, setParentTask() {}, setAgentProgress() {}, setAgentOutcome() {},
   };
   context.writing.view = { ...context.callbacks.current, setSaveNotice: context.setSaveNotice, offerOtherDescription: context.offerOtherDescription };
   vm.createContext(context);

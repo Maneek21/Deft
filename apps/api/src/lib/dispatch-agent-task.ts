@@ -551,7 +551,10 @@ export async function publishTaskCommentMentionsForEmployees(
   return { publishedEmployeeIds, publishedUserIds };
 }
 
-/** Publish follow-up task activity through the same durable channel as REST writes. */
+/**
+ * Publish follow-up task activity through the same durable channel as REST writes.
+ * Answers with the agent employee whose new event this wrote, if any.
+ */
 export async function publishTaskChannelEventForAssignee(params: {
   orgId: string;
   task: AgentChannelTaskSnapshot;
@@ -564,14 +567,20 @@ export async function publishTaskChannelEventForAssignee(params: {
   skipEmployeeIds?: readonly string[] | ReadonlySet<string>;
   /** Skip publishing if the assignee user was already notified (e.g. via explicit comment mention). */
   skipUserIds?: readonly string[] | ReadonlySet<string>;
-}): Promise<void> {
+  /**
+   * The caller's transaction: every read and the event itself run on it, a
+   * failure is thrown, and the caller wakes the employee after its commit.
+   */
+  executor?: Pick<typeof db, 'select' | 'insert'>;
+}): Promise<string | null> {
+  const exec = params.executor ?? db;
   const actorUserId = params.actorUserId?.trim();
-  if (!actorUserId) return;
-  if (!params.task.assignee_id || params.task.assignee_id === actorUserId) return;
-  if (containsId(params.skipUserIds, params.task.assignee_id)) return;
+  if (!actorUserId) return null;
+  if (!params.task.assignee_id || params.task.assignee_id === actorUserId) return null;
+  if (containsId(params.skipUserIds, params.task.assignee_id)) return null;
 
   try {
-    const [activeTask] = await db
+    const [activeTask] = await exec
       .select({ project_prefix: projects.prefix })
       .from(tasks)
       .innerJoin(projects, and(
@@ -586,9 +595,9 @@ export async function publishTaskChannelEventForAssignee(params: {
         eq(projects.is_deleted, false),
       ))
       .limit(1);
-    if (!activeTask) return;
+    if (!activeTask) return null;
 
-    const [employee] = await db
+    const [employee] = await exec
       .select({
         id: agentEmployees.id,
         user_id: agentEmployees.user_id,
@@ -619,25 +628,26 @@ export async function publishTaskChannelEventForAssignee(params: {
       || isPostMessagesOnly(employee.disabled_tools)
       || containsId(params.skipEmployeeIds, employee.id)
     ) {
-      return;
+      return null;
     }
 
-    if (!(await canActorInvokeEmployee(params.orgId, employee, actorUserId))) {
-      return;
+    if (!(await canActorInvokeEmployee(params.orgId, employee, actorUserId, exec))) {
+      return null;
     }
 
     const prefix = params.projectPrefix === undefined
       ? activeTask.project_prefix
       : params.projectPrefix;
-    const [actor] = await db
+    const [actor] = await exec
       .select({ name: users.name })
       .from(users)
       .where(and(eq(users.id, actorUserId), params.kind === 'task.commented'
         ? and(eq(users.kind, 'human'), eq(users.is_agent, false)) : undefined))
       .limit(1);
-    if (params.kind === 'task.commented' && !actor) return;
+    if (params.kind === 'task.commented' && !actor) return null;
 
-    await publishAgentChannelEvent({
+    const { created } = await publishAgentChannelEvent({
+      executor: params.executor,
       orgId: params.orgId,
       employeeId: employee.id,
       kind: params.kind,
@@ -659,7 +669,10 @@ export async function publishTaskChannelEventForAssignee(params: {
         ...params.payload,
       },
     });
+    return created ? employee.id : null;
   } catch (err) {
     console.error(`[dispatch-agent-task] failed to publish <redacted> for ${logId(params.task.id)}:`);
+    if (params.executor) throw err;
+    return null;
   }
 }

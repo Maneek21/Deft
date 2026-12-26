@@ -38,6 +38,9 @@ import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibl
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
 export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true';
+/** The people named by a native mention: the durable native publication owns their notice. */
+export const nativeMentionRecipients = (content: string): string[] => (nativeMentionsEnabled() ? extractNativeMentions(content)
+  .filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id) : []);
 export type NativeMentionContext = {
   orgId: string; userId: string; employeeId?: string;
   /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */
@@ -141,64 +144,103 @@ function actorAllows(ctx: NativeMentionContext, actor: ActiveActor | null, sourc
   return !source.space_id || !actor.allowed_space_ids?.length || actor.allowed_space_ids.includes(source.space_id);
 }
 
+/** The sources of one kind among `ids`, as stored: in the workspace and not deleted. Null for a kind that is never a source. */
+function nativeSourceRowsSql(orgId: string, kind: NativeMentionSource['kind'], ids: string[], lock = false): SQL | null {
+  switch (kind) {
+    case 'message':
+      return sql`SELECT m.id, m.content, 'Chat message' AS label, m.user_id AS owner_user_id,
+        m.space_id, NULL::text AS project_id,
+        '/chat?space=' || m.space_id || '&message=' || m.id
+          || CASE WHEN m.parent_id IS NULL THEN '' ELSE '&thread=' || m.parent_id END AS href
+        FROM messages m WHERE m.org_id = ${orgId} AND m.id = ANY(${sql.param(ids)}::text[]) AND m.is_deleted = false
+        ${lock ? sql`FOR UPDATE OF m` : sql``}`;
+    case 'task':
+      return sql`SELECT t.id, coalesce(t.description, '') AS content, t.title AS label,
+        t.created_by AS owner_user_id, NULL::text AS space_id, t.project_id,
+        '/tasks?task=' || t.id || '&field=description' AS href
+        FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+        WHERE t.org_id = ${orgId} AND t.id = ANY(${sql.param(ids)}::text[]) AND t.is_deleted = false AND p.is_deleted = false
+        ${lock ? sql`FOR UPDATE OF t` : sql``}`;
+    case 'task_comment':
+      return sql`SELECT tc.id, tc.content, t.title || ' · Comment' AS label,
+        tc.user_id AS owner_user_id, NULL::text AS space_id, t.project_id,
+        '/tasks?task=' || t.id || '&comment=' || tc.id AS href
+        FROM task_comments tc JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
+        JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+        WHERE tc.org_id = ${orgId} AND tc.id = ANY(${sql.param(ids)}::text[]) AND tc.is_deleted = false
+          AND t.is_deleted = false AND p.is_deleted = false
+        ${lock ? sql`FOR UPDATE OF tc` : sql``}`;
+    case 'wiki_page':
+      return sql`SELECT w.id, w.content, w.title AS label, w.user_id AS owner_user_id,
+        w.space_id, NULL::text AS project_id, '/knowledge?slug=' || w.slug AS href
+        FROM wiki_pages w WHERE w.org_id = ${orgId} AND w.id = ANY(${sql.param(ids)}::text[]) AND w.is_deleted = false
+        ${lock ? sql`FOR UPDATE OF w` : sql``}`;
+    case 'document':
+      // The content is the document's mention nodes as tokens (documentMentionContent), never its text.
+      return sql`SELECT d.id, d.content_json, coalesce(nullif(btrim(d.title), ''), 'Untitled') AS label,
+        d.created_by AS owner_user_id, NULL::text AS space_id, NULL::text AS project_id, '/d/' || d.id AS href
+        FROM documents d WHERE d.org_id = ${orgId} AND d.id = ANY(${sql.param(ids)}::text[]) AND d.is_deleted = false
+        ${lock ? sql`FOR UPDATE OF d` : sql``}`;
+    case 'document_comment':
+      // Never a recorded source: comment mentions are told by lib/document-comments.ts (drives S1).
+      return null;
+    default: {
+      const unhandled: never = kind;
+      return unhandled;
+    }
+  }
+}
+
+/** A document's row carries its JSON; its content is its mention nodes. */
+function sourceRow(kind: NativeMentionSource['kind'], row: NativeSourceRow): NativeSourceRow {
+  if (kind !== 'document') return row;
+  const { content_json: json, ...rest } = row;
+  return { ...rest, content: documentMentionContent(json) };
+}
+
 export async function loadNativeSource(
   ctx: NativeMentionContext | { orgId: string }, source: NativeMentionSource,
   executor: Executor = db, lock = false,
 ): Promise<NativeSourceRow | null> {
   const src = NativeMentionSourceSchema.parse(source);
-  let query;
-  switch (src.kind) {
-    case 'message':
-      query = sql`SELECT m.id, m.content, 'Chat message' AS label, m.user_id AS owner_user_id,
-        m.space_id, NULL::text AS project_id,
-        '/chat?space=' || m.space_id || '&message=' || m.id
-          || CASE WHEN m.parent_id IS NULL THEN '' ELSE '&thread=' || m.parent_id END AS href
-        FROM messages m WHERE m.org_id = ${ctx.orgId} AND m.id = ${src.id} AND m.is_deleted = false
-        ${lock ? sql`FOR UPDATE OF m` : sql``}`; break;
-    case 'task':
-      query = sql`SELECT t.id, coalesce(t.description, '') AS content, t.title AS label,
-        t.created_by AS owner_user_id, NULL::text AS space_id, t.project_id,
-        '/tasks?task=' || t.id || '&field=description' AS href
-        FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
-        WHERE t.org_id = ${ctx.orgId} AND t.id = ${src.id} AND t.is_deleted = false AND p.is_deleted = false
-        ${lock ? sql`FOR UPDATE OF t` : sql``}`; break;
-    case 'task_comment':
-      query = sql`SELECT tc.id, tc.content, t.title || ' · Comment' AS label,
-        tc.user_id AS owner_user_id, NULL::text AS space_id, t.project_id,
-        '/tasks?task=' || t.id || '&comment=' || tc.id AS href
-        FROM task_comments tc JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
-        JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
-        WHERE tc.org_id = ${ctx.orgId} AND tc.id = ${src.id} AND tc.is_deleted = false
-          AND t.is_deleted = false AND p.is_deleted = false
-        ${lock ? sql`FOR UPDATE OF tc` : sql``}`; break;
-    case 'wiki_page':
-      query = sql`SELECT w.id, w.content, w.title AS label, w.user_id AS owner_user_id,
-        w.space_id, NULL::text AS project_id, '/knowledge?slug=' || w.slug AS href
-        FROM wiki_pages w WHERE w.org_id = ${ctx.orgId} AND w.id = ${src.id} AND w.is_deleted = false
-        ${lock ? sql`FOR UPDATE OF w` : sql``}`; break;
-    case 'document':
-      // The content is the document's mention nodes as tokens (documentMentionContent), never its text.
-      query = sql`SELECT d.id, d.content_json, coalesce(nullif(btrim(d.title), ''), 'Untitled') AS label,
-        d.created_by AS owner_user_id, NULL::text AS space_id, NULL::text AS project_id, '/d/' || d.id AS href
-        FROM documents d WHERE d.org_id = ${ctx.orgId} AND d.id = ${src.id} AND d.is_deleted = false
-        ${lock ? sql`FOR UPDATE OF d` : sql``}`; break;
-    case 'document_comment':
-      // Never a recorded source: comment mentions are told by lib/document-comments.ts (drives S1).
-      return null;
-    default: {
-      const unhandled: never = src.kind;
-      return unhandled;
-    }
-  }
-  let row = rows<NativeSourceRow>(await executor.execute(query))[0] ?? null;
-  if (row && src.kind === 'document') {
-    const { content_json: json, ...rest } = row;
-    row = { ...rest, content: documentMentionContent(json) };
-  }
+  const query = nativeSourceRowsSql(ctx.orgId, src.kind, [src.id], lock);
+  if (!query) return null;
+  const stored = rows<NativeSourceRow>(await executor.execute(query))[0];
+  const row = stored ? sourceRow(src.kind, stored) : null;
   if (!row || !('userId' in ctx)) return row;
   const visible = rows(await executor.execute(sql`SELECT 1 WHERE
     ${nativeSourceAccessSql(ctx.userId, sql`${src.kind}`, sql`${src.id}`, sql`${ctx.orgId}`)}`));
   return visible.length && await employeeBoundary(ctx, row, executor) ? row : null;
+}
+
+/** How many sources one statement reads: fewer documents and wiki pages, which can be large. */
+const sourcesPerRead = (kind: NativeMentionSource['kind']) => (kind === 'document' || kind === 'wiki_page' ? 5 : 25);
+
+/**
+ * loadNativeSource for many sources: the same rows, access rule and agent boundary, with one read of the reader and one
+ * statement for up to sourcesPerRead sources of a kind. Each source goes to `use` once, as its group is read, so that
+ * no more than one group of texts is held; the groups come in no promised order. A source the reader may not see is left out.
+ */
+export async function loadNativeSources(
+  ctx: NativeMentionContext, sources: NativeMentionSource[], use: (source: NativeMentionSource, row: NativeSourceRow) => void,
+): Promise<void> {
+  const byKind = new Map<NativeMentionSource['kind'], Set<string>>();
+  for (const source of sources) byKind.set(source.kind, (byKind.get(source.kind) ?? new Set()).add(source.id));
+  if (byKind.size === 0) return;
+  const actor = await activeActor(ctx);
+  if (!actor) return;
+  for (const [kind, wanted] of byKind) {
+    const ids = [...wanted];
+    const size = sourcesPerRead(kind);
+    for (let start = 0; start < ids.length; start += size) {
+      const stored = nativeSourceRowsSql(ctx.orgId, kind, ids.slice(start, start + size));
+      if (!stored) break;
+      // `native_source` is no alias of the access rule's own lookups, so its id reaches them.
+      const visible = rows<NativeSourceRow>(await db.execute(sql`SELECT native_source.* FROM (${stored}) native_source
+        WHERE ${nativeSourceAccessSql(ctx.userId, sql`${kind}`, sql`native_source.id`, sql`${ctx.orgId}`)}`));
+      for (const row of visible) if (actorAllows(ctx, actor, row)) use({ kind, id: row.id }, sourceRow(kind, row));
+    }
+  }
 }
 
 /**
@@ -835,14 +877,19 @@ export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: 
     sql`${nativeReferenceStates.current_refs} @> ${JSON.stringify([{ resource_type: target.resource_type, resource_id: target.resource_id }])}::jsonb`,
   )).orderBy(desc(nativeReferenceStates.updated_at)).limit(200);
   const backlinks: Array<{ source: NativeMentionSource; label: string; href: string }> = [];
-  for (const state of states) {
-    const source = NativeMentionSourceSchema.parse({ kind: state.source_kind, id: state.source_id });
-    const current = await loadNativeSource(ctx, source);
+  const sources = states.map(state => NativeMentionSourceSchema.parse({ kind: state.source_kind, id: state.source_id }));
+  // Of each source that still names the target, only what the list shows is kept.
+  const naming = new Map<string, { label: string; href: string }>();
+  await loadNativeSources(ctx, sources, (source, current) => {
     let references: NativeMentionRef[] = [];
-    try { if (current) references = sourceReferences(source.kind, current.content); } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
-    if (current && references.some(ref => nativeMentionKey(ref) === nativeMentionKey(target))) {
-      backlinks.push({ source, label: current.label || 'Untitled', href: current.href });
+    try { references = sourceReferences(source.kind, current.content); } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+    if (references.some(ref => nativeMentionKey(ref) === nativeMentionKey(target))) {
+      naming.set(`${source.kind}:${source.id}`, { label: current.label || 'Untitled', href: current.href });
     }
+  });
+  for (const source of sources) {
+    const shown = naming.get(`${source.kind}:${source.id}`);
+    if (shown) backlinks.push({ source, ...shown });
   }
   return { backlinks, count: backlinks.length, limited: backlinks.length === 200 };
 }

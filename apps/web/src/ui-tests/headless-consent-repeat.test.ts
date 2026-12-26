@@ -9,6 +9,7 @@ import ts from 'typescript';
 import * as checkbox from '../components/controls/checkbox';
 import * as presets from '../lib/oauth-access-preset';
 import * as redirect from '../lib/oauth-redirect-target';
+import * as returnAddress from '../lib/return-address';
 import { serverScopes } from './server-scopes';
 
 const { act, createElement } = React;
@@ -48,6 +49,8 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     '@/lib/oauth-access-preset': presets,
     '@/components/app-header-context': { useSetPageContext() {} },
     '@/components/settings-steps': { SettingsSteps: () => null },
+    '@/components/agent-schedules': { OwnAgentSchedules: () => null },
+    '@/components/personal-agents-card': { PersonalAgentsCard: () => null },
     '@/lib/api': { api: {
       get: async () => Response.json({ is_guest: guest, tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }),
       post: async (path: string, body: Submission) => {
@@ -91,6 +94,7 @@ async function authorization(t: TestContext, scopes: string[], available = scope
     '@/components/auth-screen': { AuthAlert: 'aside', AuthScreen: 'main', AuthCard: 'article' },
     '@/components/controls/checkbox': checkbox,
     '@/lib/oauth-redirect-target': redirect,
+    '@/lib/return-address': returnAddress,
     '@/lib/api': { api: {
       get: async () => Response.json({
         client: { client_name: 'Example' }, scopes, available_scopes: available, scope_selection_mode: mode,

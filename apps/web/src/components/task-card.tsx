@@ -20,7 +20,7 @@ import { TaskCardUnified, type UnifiedTask } from './task-card-unified';
  */
 type Task = Omit<UnifiedTask, 'status'> & {
   status: string;
-  description: string | null;
+  description?: string | null;
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;

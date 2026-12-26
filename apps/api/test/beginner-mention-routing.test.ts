@@ -203,10 +203,17 @@ test('both handle resolvers keep tied agents and human names ambiguous', () => {
     [[own, other], ['CLAUDE'], null],
     [[own, { ...other, ownedBySender: true }], [], null],
     [[{ ...own, ownedBySender: false }, other], [], null],
+    [[{ ...own, connectedAsOwn: true }, { ...other, ownedBySender: true }], [], 'mine'],
+    [[{ ...own, connectedAsOwn: true }, { ...other, ownedBySender: true }], ['Claude'], null],
+    [[{ ...own, connectedAsOwn: true, mayUse: false }, { ...other, ownedBySender: true }], [], 'other'],
   ] as const) {
     const result = resolveMentionHandleDestination({ handle: '@Claude', activeEmployees: [...agents], humanNames: [...humans],
       deftyUserId: 'defty', deftyProviderReady: true });
     assert.equal(result.kind === 'employee' ? result.employee.userId : result.kind, expected ?? 'ambiguous');
     assert.deepEqual(normalizePlainAgentMentions('@claude', [...agents], [...humans]).resolvedUserIds, expected ? [expected] : []);
   }
+  // Only for @claude and @codex.
+  const shared = [{ ...own, handleAliases: ['ember'], connectedAsOwn: true }, { ...other, ownedBySender: true }];
+  assert.deepEqual(normalizePlainAgentMentions('@ember', shared, []).resolvedUserIds, []);
+  assert.equal(resolveMentionHandleDestination({ handle: 'ember', activeEmployees: shared, humanNames: [], deftyUserId: 'defty', deftyProviderReady: true }).kind, 'ambiguous');
 });

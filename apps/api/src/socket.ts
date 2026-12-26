@@ -3,7 +3,8 @@ import type { Server as HTTPServer } from 'node:http';
 import { verifyWebAccess, webSessionEvents } from './lib/web-sessions.js';
 import { db } from './lib/db.js';
 import { agentEmployees, users, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
-import { eq, and, ne, sql } from 'drizzle-orm';
+import { eq, and, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { publicSpaceVisibleSql } from './lib/space-visibility.js';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
 import * as huddle from './huddle-rooms.js';
 import { requireActiveOrgMembership } from './lib/org-membership.js';
@@ -18,6 +19,7 @@ import {
   type TaskAgentProgressPayload,
 } from './lib/task-realtime.js';
 import { taskAliasColumns, visibleTaskSql } from './lib/task-visibility.js';
+import { AVATAR_ADDRESS_SOCKETS, AVATAR_STORED_SOCKETS } from './lib/avatar-address.js';
 import { socketAllowedWebOrigins, socketOriginAllowed } from './lib/web-origins.js';
 
 export type SocketUser = {
@@ -221,6 +223,7 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
           huddle_id: roomId,
           user_id: targetUserId,
           participants: huddle.getParticipantList(roomId),
+          screen_sharer: huddle.getScreenSharer(roomId),
         });
       }
 
@@ -229,7 +232,7 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
         huddle.destroyRoom(roomId);
         const ended = { huddle_id: roomId, space_id: room.space_id, reason: scope.reason };
         io?.to(`space:${room.space_id}`).emit('huddle:ended', ended);
-        io?.to(`org:${room.org_id}`).emit('huddle:ended', ended);
+        emitToRoomReaders(room.org_id, room.space_id, 'huddle:ended', ended);
       } else {
         io?.to(`space:${room.space_id}`).emit('huddle:updated', {
           huddle_id: roomId,
@@ -363,6 +366,33 @@ export function emitToVisiblePeople(
   void deliverToVisiblePeople(orgId, subjectUserId, event, payload, options?.except).catch(() => {
     // Realtime delivery is best-effort; clients refresh on navigation.
   });
+}
+
+/**
+ * Tells everyone connected who can open a room, or could until it was archived just now, something about it.
+ * Nobody else gets even its id: they do not learn that there is such a room.
+ */
+export function emitToRoomReaders(orgId: string, spaceId: string, event: string, payload: unknown): void {
+  if (!io || !orgId || !spaceId) return;
+  void deliverToRoomReaders(orgId, spaceId, event, payload).catch(() => {
+    // Realtime delivery is best-effort; clients refresh on navigation.
+  });
+}
+
+async function deliverToRoomReaders(orgId: string, spaceId: string, event: string, payload: unknown): Promise<void> {
+  const { memberSockets, guestSockets } = collectConnectedOrgSockets(orgId);
+  const connected = [...new Set([...memberSockets.keys(), ...guestSockets.keys()])];
+  if (connected.length === 0) return;
+  const readers = await db.select({ id: orgMembers.user_id }).from(orgMembers)
+    .innerJoin(spaces, and(eq(spaces.id, spaceId), eq(spaces.org_id, orgMembers.org_id)))
+    .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, orgMembers.user_id)))
+    .where(and(
+      eq(orgMembers.org_id, orgId),
+      eq(orgMembers.is_active, true),
+      inArray(orgMembers.user_id, connected),
+      or(isNotNull(spaceMembers.id), publicSpaceVisibleSql(spaces.type, spaces.org_id, orgMembers.user_id)),
+    ));
+  for (const id of new Set(readers.map((reader) => reader.id))) emitToUser(orgId, id, event, payload);
 }
 
 async function deliverToVisiblePeople(
@@ -855,21 +885,28 @@ export function getUserStatus(orgId: string, userId: string): 'online' | 'idle' 
 
 /**
  * Requests that must be handled in the order a page sent them: the joins and
- * leaves of one room, and starting, joining and leaving calls. Everything
- * else, call signalling included, waits only for its own access check.
+ * leaves of one room, starting, joining and leaving calls, sharing a screen in
+ * one, and the call signals to one person. Everything else waits only for its
+ * own access check.
  */
 function orderedRequests(event: unknown[]): string | null {
   const [name, target] = event;
-  if (name === 'huddle:create' || name === 'huddle:join' || name === 'huddle:leave') return 'huddle';
+  if (name === 'huddle:create' || name === 'huddle:join' || name === 'huddle:leave' || name === 'huddle:screen') return 'huddle';
+  if (name === 'huddle:signal') {
+    const to = (target as { target_user_id?: unknown } | null | undefined)?.target_user_id;
+    return validRoomId(to) ? `${SIGNAL_ORDER}${to}` : null;
+  }
   if ((name === 'space:join' || name === 'space:leave') && validRoomId(target)) return `space:${target}`;
   return null;
 }
+
+const SIGNAL_ORDER = 'signal:';
 
 function validRoomId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128;
 }
 
-/** More ordered requests than this waiting on one connection is not a page at work. */
+/** More ordered requests than this waiting on one connection is not a page at work. Signals don't count: a call sends many at once. */
 const MAX_WAITING_ORDERED_REQUESTS = 200;
 
 /** Lookups of one space join while access keeps changing, before the page is asked to send it again. */
@@ -956,18 +993,19 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       const packetGeneration = captureRealtimeAccessGeneration();
       const order = orderedRequests(event);
       const earlier = order ? lastOrdered.get(order) : undefined;
+      const counted = order !== null && !order.startsWith(SIGNAL_ORDER);
       let done = () => {};
       if (order) {
-        if (waitingOrdered + joining.size >= MAX_WAITING_ORDERED_REQUESTS) {
+        if (counted && waitingOrdered + joining.size >= MAX_WAITING_ORDERED_REQUESTS) {
           socket.disconnect(true);
           next(new Error('Too many requests; reconnect'));
           return;
         }
-        waitingOrdered += 1;
+        if (counted) waitingOrdered += 1;
         const handled = new Promise<void>((resolve) => { done = resolve; });
         lastOrdered.set(order, handled);
         void handled.then(() => {
-          waitingOrdered -= 1;
+          if (counted) waitingOrdered -= 1;
           if (lastOrdered.get(order) === handled) lastOrdered.delete(order);
         });
       }
@@ -1021,6 +1059,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         `org:${user.org_id}`,
         `org-user:${user.org_id}:${user.id}`,
       ];
+      dataRooms.push(socket.handshake.query.avatars === 'address' ? AVATAR_ADDRESS_SOCKETS : AVATAR_STORED_SOCKETS);
       if (user.role !== 'guest') dataRooms.push(`org-members:${user.org_id}`);
       await socket.join(dataRooms);
     } catch (error) {
@@ -1268,7 +1307,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
           // Room is empty (grace period) — destroy it and create fresh
           huddle.destroyRoom(room.id);
           io!.to(`space:${room.space_id}`).emit('huddle:ended', { huddle_id: room.id, space_id: room.space_id });
-          io!.to(`org:${room.org_id}`).emit('huddle:ended', { huddle_id: room.id, space_id: room.space_id });
+          emitToRoomReaders(room.org_id, room.space_id, 'huddle:ended', { huddle_id: room.id, space_id: room.space_id });
         } else {
           // Room has active participants — join it
           socket.emit('huddle:exists', { huddle_id: room.id });
@@ -1321,7 +1360,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         created_by: user.id,
         participants: huddle.getParticipantList(id),
       });
-      socket.emit('huddle:joined', { huddle_id: id, participants: huddle.getParticipantList(id) });
+      socket.emit('huddle:joined', { huddle_id: id, participants: huddle.getParticipantList(id), screen_sharer: null });
 
       // Propagate room state to every authorized member. Notification policy
       // controls attention/ring delivery, not discovery of the live room.
@@ -1462,6 +1501,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         socket.emit('huddle:joined', {
           huddle_id: data.huddle_id,
           participants: huddle.getParticipantList(data.huddle_id),
+          screen_sharer: huddle.getScreenSharer(data.huddle_id),
         });
         return;
       }
@@ -1483,13 +1523,14 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         huddle_id: data.huddle_id,
         user_id: user.id,
         participants,
+        screen_sharer: huddle.getScreenSharer(data.huddle_id),
       });
       io!.to(`space:${room.space_id}`).emit('huddle:updated', {
         huddle_id: data.huddle_id,
         space_id: room.space_id,
         participants,
       });
-      socket.emit('huddle:joined', { huddle_id: data.huddle_id, participants });
+      socket.emit('huddle:joined', { huddle_id: data.huddle_id, participants, screen_sharer: huddle.getScreenSharer(data.huddle_id) });
     });
 
     socket.on('huddle:leave', (rawData: unknown) => {
@@ -1520,13 +1561,14 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
           const hid = data.huddle_id;
           huddle.destroyRoom(hid);
           io!.to(`space:${spaceId}`).emit('huddle:ended', { huddle_id: hid, space_id: spaceId });
-          io!.to(`org:${orgId}`).emit('huddle:ended', { huddle_id: hid, space_id: spaceId });
+          emitToRoomReaders(orgId, spaceId, 'huddle:ended', { huddle_id: hid, space_id: spaceId });
         });
       }
       socket.to(`huddle:${data.huddle_id}`).emit('huddle:user_left', {
         huddle_id: data.huddle_id,
         user_id: user.id,
         participants: huddle.getParticipantList(data.huddle_id),
+        screen_sharer: huddle.getScreenSharer(data.huddle_id),
       });
       if (room) {
         io!.to(`space:${room.space_id}`).emit('huddle:updated', {
@@ -1588,6 +1630,37 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       });
     });
 
+    // One person's screen in place of their camera. The answer says whether this page may send it; everyone in the
+    // call hears who shares, so no page has to guess what a picture is. Nobody outside the call is told.
+    socket.on('huddle:screen', (rawData: unknown, answer?: unknown) => {
+      const respond = (result: { ok: true } | { error: string; code: string }) => {
+        if (typeof answer === 'function') answer(result);
+      };
+      const parsed = huddle.parseScreenPayload(rawData);
+      if (!parsed.success) {
+        respond({ error: 'Invalid screen sharing request', code: 'INVALID_PAYLOAD' });
+        return;
+      }
+      const data = parsed.data;
+      const room = huddle.getRoom(data.huddle_id);
+      if (!room || room.org_id !== user.org_id) {
+        respond({ error: 'Huddle not found', code: 'ROOM_NOT_FOUND' });
+        return;
+      }
+      const result = huddle.setScreenSharing(data.huddle_id, user.id, socket.id, data.sharing);
+      if (!result.ok) {
+        respond({ error: result.message, code: result.code });
+        return;
+      }
+      if (result.changed) {
+        io!.to(`huddle:${data.huddle_id}`).emit('huddle:screen_changed', {
+          huddle_id: data.huddle_id,
+          user_id: huddle.getScreenSharer(data.huddle_id),
+        });
+      }
+      respond({ ok: true });
+    });
+
     // Disconnect
     socket.on('disconnect', () => {
       // Auto-leave any huddle the user was in
@@ -1596,6 +1669,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         if (removed && room) {
           socket.to(`huddle:${roomId}`).emit('huddle:user_left', {
             huddle_id: roomId, user_id: user.id, participants: huddle.getParticipantList(roomId),
+            screen_sharer: huddle.getScreenSharer(roomId),
           });
           io!.to(`space:${room.space_id}`).emit('huddle:updated', {
             huddle_id: roomId,
@@ -1609,7 +1683,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
               const hid = roomId;
               huddle.destroyRoom(hid);
               io!.to(`space:${spaceId}`).emit('huddle:ended', { huddle_id: hid, space_id: spaceId });
-              io!.to(`org:${orgId}`).emit('huddle:ended', { huddle_id: hid, space_id: spaceId });
+              emitToRoomReaders(orgId, spaceId, 'huddle:ended', { huddle_id: hid, space_id: spaceId });
             });
           }
         }

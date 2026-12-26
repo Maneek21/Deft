@@ -1,5 +1,5 @@
 import { logNumber } from './log-metadata.js';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { APP_RUNS_ENABLED, env } from './env.js';
 import { createAppRunMaintenanceDatabase, APP_RUN_MAINTENANCE_LIMITS } from './app-run-maintenance-db.js';
 import { parseEnvironmentAppRunKeyrings } from './app-run-keyrings.js';
@@ -15,6 +15,18 @@ import { isPausedStart } from './paused-start.js';
 type Mode = 'recovery' | 'retention';
 type Candidate = { org_id: string; run_id: string };
 export type AppRunMaintenanceResult = Readonly<{ state: 'disabled' | 'busy' | 'completed' | 'stopped'; inspected: number; changed: number; failed: number }>;
+
+/** Runs a recovery pass looks at, as of `cutoff` (a UTC ISO time). */
+function recoveryCandidatesSql(cutoff: string): SQL {
+  return sql`SELECT r.org_id,r.id AS run_id FROM app_runs r JOIN app_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id
+    WHERE a.state IN ('claimed','provider_call_started') AND a.lease_expires_at<=${cutoff}::timestamp
+    UNION
+    SELECT r.org_id,r.id AS run_id FROM app_public_cancellation_selections s
+    JOIN app_public_cancellations c ON c.org_id=s.org_id AND c.id=s.cancellation_id
+    JOIN app_runs r ON r.org_id=s.org_id AND r.id=s.cancel_run_id
+    WHERE (c.state IN ('cancel_run_pending','unknown_outcome') AND r.state IN ('succeeded','failed','expired','cancelled'))
+      OR (c.state='cancel_run_pending' AND r.state='unknown_outcome')`;
+}
 
 /** Existing Run/receipt services only. The maintenance executor cannot dispatch. */
 export class AppRunMaintenance {
@@ -59,15 +71,7 @@ export class AppRunMaintenance {
     const candidates = await transaction(async tx => {
       const rows = mode === 'recovery'
         ? await tx.execute(sql`SELECT candidates.org_id,candidates.run_id FROM (
-          SELECT r.org_id,r.id AS run_id FROM app_runs r JOIN app_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id
-          WHERE a.state IN ('claimed','provider_call_started') AND a.lease_expires_at<=${cutoff}::timestamp
-          UNION
-          SELECT r.org_id,r.id AS run_id FROM app_public_cancellation_selections s
-          JOIN app_public_cancellations c ON c.org_id=s.org_id AND c.id=s.cancellation_id
-          JOIN app_runs r ON r.org_id=s.org_id AND r.id=s.cancel_run_id
-          WHERE (c.state IN ('cancel_run_pending','unknown_outcome') AND r.state IN ('succeeded','failed','expired','cancelled'))
-            OR (c.state='cancel_run_pending' AND r.state='unknown_outcome')
-          ) candidates
+          ${recoveryCandidatesSql(cutoff)}) candidates
           WHERE (${after?.org_id ?? null}::text IS NULL OR (candidates.org_id,candidates.run_id) > (${after?.org_id ?? null},${after?.run_id ?? null}))
           ORDER BY candidates.org_id,candidates.run_id LIMIT ${APP_RUN_MAINTENANCE_LIMITS.items}`)
         : await tx.execute(sql`SELECT p.org_id,p.run_id FROM app_run_secret_payloads p JOIN app_runs r ON r.org_id=p.org_id AND r.id=p.run_id
@@ -103,6 +107,13 @@ export class AppRunMaintenance {
     } finally { keys.destroy(); }
   }
 
+  /** Whether a recovery pass has work: a Run to look at, or a traversal to finish. */
+  recoveryDueSql(): SQL {
+    if (!this.enabled() || this.stopped) return sql`false`;
+    if (this.cursor.recovery) return sql`true`;
+    return sql`EXISTS (${recoveryCandidatesSql(this.now().toISOString())})`;
+  }
+
   async stop(): Promise<void> {
     this.stopped = true; this.controller?.abort(); await this.pending?.catch(() => {}); await this.database?.close(); this.database = undefined;
   }
@@ -114,5 +125,10 @@ export async function runAppRunMaintenance(mode: Mode) {
   if (!APP_RUNS_ENABLED || isPausedStart()) return;
   const result = await (maintenance ??= new AppRunMaintenance()).run(mode);
   if (result.failed) console.warn(`[app-runs] maintenance <redacted>: ${logNumber(result.failed)} item(s) require retry or key/receipt repair`);
+}
+/** Whether 'recovery' maintenance has work now (workers/upkeep-check.ts). */
+export function appRunRecoveryDueSql(): SQL {
+  if (!APP_RUNS_ENABLED || isPausedStart()) return sql`false`;
+  return (maintenance ??= new AppRunMaintenance()).recoveryDueSql();
 }
 export async function stopAppRunMaintenance() { await maintenance?.stop(); maintenance = undefined; }

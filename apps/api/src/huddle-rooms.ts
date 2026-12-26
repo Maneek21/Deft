@@ -28,12 +28,17 @@ const mutePayloadSchema = z.object({
   huddle_id: huddleIdSchema,
   muted: z.boolean(),
 }).strict();
+const screenPayloadSchema = z.object({
+  huddle_id: huddleIdSchema,
+  sharing: z.boolean(),
+}).strict();
 
 export type HuddleCreatePayload = z.infer<typeof createPayloadSchema>;
 export type HuddleListPayload = z.infer<typeof listPayloadSchema>;
 export type HuddleRoomPayload = z.infer<typeof roomPayloadSchema>;
 export type HuddleSignalPayload = z.infer<typeof signalPayloadSchema>;
 export type HuddleMutePayload = z.infer<typeof mutePayloadSchema>;
+export type HuddleScreenPayload = z.infer<typeof screenPayloadSchema>;
 
 type PayloadResult<T> =
   | { success: true; data: T }
@@ -64,6 +69,10 @@ export function parseMutePayload(value: unknown): PayloadResult<HuddleMutePayloa
   return parsePayload(mutePayloadSchema, value);
 }
 
+export function parseScreenPayload(value: unknown): PayloadResult<HuddleScreenPayload> {
+  return parsePayload(screenPayloadSchema, value);
+}
+
 export type PublicParticipant = {
   user_id: string;
   user_name: string;
@@ -81,6 +90,8 @@ export type HuddleRoom = {
   created_by: string;
   participants: Map<string, Participant>;
   created_at: Date;
+  /** Who shares their screen: always somebody in the call, one person at a time. */
+  screen_sharer?: string;
   grace_timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -90,6 +101,9 @@ export type ActiveRoomSnapshot = {
   created_by: string;
   participants: PublicParticipant[];
 };
+
+/** Each person sends their picture to everyone else, so video and shared screens are for small calls (apps/web huddle-call.ts). */
+export const SCREEN_SHARE_MAX_PEOPLE = 4;
 
 const rooms = new Map<string, HuddleRoom>();
 
@@ -139,6 +153,7 @@ export function addParticipant(roomId: string, participant: Participant): boolea
     room.grace_timer = undefined;
   }
   room.participants.set(participant.user_id, participant);
+  if (room.participants.size > SCREEN_SHARE_MAX_PEOPLE) room.screen_sharer = undefined;
   return true;
 }
 
@@ -168,6 +183,7 @@ export function removeParticipant(
     return { removed: false, empty: room.participants.size === 0, room };
   }
   room.participants.delete(userId);
+  if (room.screen_sharer === userId) room.screen_sharer = undefined;
   return { removed: true, empty: room.participants.size === 0, room };
 }
 
@@ -176,6 +192,42 @@ export function setMuted(roomId: string, userId: string, socketId: string, muted
   if (!participant || participant.socket_id !== socketId) return false;
   participant.muted = muted;
   return true;
+}
+
+export function getScreenSharer(roomId: string): string | null {
+  return rooms.get(roomId)?.screen_sharer ?? null;
+}
+
+/**
+ * Starts or stops one person's screen share. Two who ask at the same moment are answered in turn, so only the first
+ * gets it. `changed` says whether the call has something new to hear.
+ */
+export function setScreenSharing(
+  roomId: string,
+  userId: string,
+  socketId: string,
+  sharing: boolean,
+): { ok: true; changed: boolean } | { ok: false; code: 'NOT_PARTICIPANT' | 'TOO_MANY_PEOPLE' | 'SCREEN_TAKEN'; message: string } {
+  const room = rooms.get(roomId);
+  if (!room || !isParticipant(roomId, userId, socketId)) {
+    return { ok: false, code: 'NOT_PARTICIPANT', message: 'You are not an active participant in this huddle' };
+  }
+  const mine = room.screen_sharer === userId;
+  if (sharing === mine) return { ok: true, changed: false };
+  if (!sharing) {
+    room.screen_sharer = undefined;
+    return { ok: true, changed: true };
+  }
+  const people = room.participants.size;
+  if (people > SCREEN_SHARE_MAX_PEOPLE) {
+    return { ok: false, code: 'TOO_MANY_PEOPLE', message: `Screen sharing works in calls of up to ${SCREEN_SHARE_MAX_PEOPLE} people. This call has ${people}.` };
+  }
+  const other = room.screen_sharer && room.participants.get(room.screen_sharer);
+  if (other) {
+    return { ok: false, code: 'SCREEN_TAKEN', message: `${other.user_name.trim().split(/\s+/)[0]} is sharing already` };
+  }
+  room.screen_sharer = userId;
+  return { ok: true, changed: true };
 }
 
 export function destroyRoom(roomId: string): void {

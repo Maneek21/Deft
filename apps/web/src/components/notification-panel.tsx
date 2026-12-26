@@ -8,6 +8,7 @@ import { AgentActionCard, type AgentAction } from '@/components/agent-action-car
 import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '@/components/attention-row';
 import { Callout } from '@/components/controls/callout';
 import { openedBy, OverlayParentContext, useOverlayDismiss } from '@/components/overlay-primitives';
+import { eventRowParts } from '@/components/calendar/event-reply';
 import { useAttention } from '@/hooks/use-attention';
 import { showReceipt, useBellRowFocus } from '@/hooks/use-notification-place';
 import { actionFromApproval } from '@/lib/approval-action';
@@ -203,6 +204,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
             <AttentionRow
               key={id}
               item={item}
+              {...eventRowParts(item, () => { void refresh(); })}
               onSeen={() => markSeen(item.id)}
               onAcknowledge={() => acknowledge(item.id)}
               onResolve={() => resolve(item.id)}

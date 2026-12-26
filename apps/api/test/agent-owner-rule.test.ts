@@ -15,7 +15,7 @@ const dispatch = 'The dispatch record goes to canActorInvokeEmployee with its ov
 const projection = 'created_by: agentEmployees.created_by,';
 const inventory: Record<string, Read[]> = {
   'lib/agent-owner-rule.ts': [
-    ['ownerId: agentEmployees.created_by,', 'Input to the shared SQL membership check.'],
+    ['ownerId: agentEmployees.created_by,', 'Input to the shared SQL membership check, with and without the switch for personal agents.', 2],
     ["typeof employee.created_by !== 'string'", 'Reject an absent creator.'],
     ['employee.created_by.trim() || null', 'Normalize a creator after the owner check.'],
   ],
@@ -29,10 +29,21 @@ const inventory: Record<string, Read[]> = {
   'lib/agent-channel-authority.ts': [
     ['ownerId: sql`ae.created_by`,', 'Input to currentAgentOwnerSql in the claim query.'],
     ['ownerId: sql`asked_agent.created_by`,', 'Input to agentAccessAllowsSql for individual requests.'],
+    ['seated_agent.created_by', 'A personal agent works only beside the person who made it; it grants nobody anything.'],
   ],
   'lib/agent-personal-program.ts': [
     ["ownerId: column('created_by'),", 'Input to currentAgentOwnerSql for the named agent row.'],
+    ["then ${column('created_by')} end", 'Keeps the proposals of a personal agent from everyone else once its owner has left.'],
   ],
+  'lib/personal-agent-rule.ts': [
+    ['found.created_by AS owner_id', 'findPersonalAgent drops it for an owner who left.'],
+    ['eq(agentEmployees.created_by, ownerId)', 'personalAgentsOfSql leaves out agents whose owner left.'],
+  ],
+  'lib/personal-agents.ts': [
+    ['eq(agentEmployees.created_by, ownerId)', 'Rename the agents that carry the name of the person who made them.'],
+  ],
+  'lib/module-action-visibility.ts': [['private_agent.created_by', 'Hides what a personal agent did from everyone else, owners and admins included.']],
+  'lib/agent-message-run-details.ts': [['agent_employees.created_by IS DISTINCT FROM', 'Hides the run details of a personal agent from everyone else.']],
   'lib/retrieve-context.ts': [['ownerId: sql`note_owner.created_by`,', 'Input to currentAgentOwnerSql for unbound notes.']],
   'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for unrestricted tasks.']],
   'lib/agent-trigger-authority.ts': [
@@ -48,17 +59,23 @@ const inventory: Record<string, Read[]> = {
   'lib/dispatch-agent-task.ts': [[projection, dispatch, 3]],
   'lib/agent-document-comment-dispatch.ts': [[projection, dispatch]],
   'lib/employee-thread-follow.ts': [[projection, dispatch]],
+  'lib/agent-schedules.ts': [[projection, 'The run and the settings pass it to canActorInvokeEmployee with its overrides.']],
   'lib/agent-work-records.ts': [[projection, dispatch], ['createdBy: row.created_by,', dispatch], ['created_by: employee.createdBy,', dispatch, 2]],
   'lib/agent-channel.ts': [['created_by: params.createdBy,', 'The person issuing the channel key.']],
+  'lib/agent-keys-start.ts': [['table.created_by', 'Maker of a key, not the owner of an agent.']],
   'routes/tasks.ts': [[projection, 'Access hints pass the creator and overrides to the invocation check.'], ['t.created_by', 'Task author display.', 2]],
   'lib/native-mentions.ts': [
     ["'created_by', asked_agent.created_by,", 'Access hints also receive the overrides.'],
     ['t.created_by', 'Task mention author.'], ['d.created_by', 'Document mention author.'],
   ],
   // Ambiguous aliases in unrelated queries. Keep these exceptions local.
+  'lib/space-seats.ts': [['eq(agentEmployees.created_by, userId)', 'A personal agent leaves a room with the person who made it.']],
   'routes/spaces.ts': [['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
-  'routes/projects.ts': [['t.created_by', 'Task author display.', 2]],
+  'routes/teams.ts': [['row.created_by', 'Who linked something to a team.']],
   'lib/drive-files.ts': [['row.created_by', 'File and version authors.', 2]],
+  'lib/drive-file-links.ts': [['link.created_by', 'File link maker.']],
+  'lib/task-templates.ts': [['template.created_by', 'Task template author.']],
+  'lib/document-outside-links.ts': [['image.created_by', 'Maker of the link the image belongs to.']],
   'lib/drives-move/placement.ts': [['created_by = ${authorId}', 'Folder creator.'], ['d.createdBy', 'Document author.'], ['v.createdBy', 'Version author.']],
   'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],
   'lib/app-private-defty-service.ts': [['s.created_by', 'Conversation creator.']],
@@ -81,7 +98,7 @@ function unlisted(source: string, allowed: Read[]) {
   const aliases = new Set([...text.matchAll(/\b(?:from|join)\s+agent_employees\s+(?:as\s+)?(\w+)/gi)].map(m => m[1]));
   text = text.replace(/\b(\w+)\??\.(created_by|createdBy)\b/g, (read, name) => {
     if (aliases.has(name)) return read;
-    return /^(apiKeys|mcpTokens|agentChannelTokens|agentWebhooks|keyRecord|channelHooks|spaces?|chat|room|placeable_chat|teams?|tasks?|newTask|crossReferences|userGroups|rule|clips?|documents?|documentVersions|version|driveFiles|driveFileVersions|ask_creator|export_(version|space|task|document|file|drive|folder))$/.test(name)
+    return /^(apiKeys|mcpTokens|agentChannelTokens|agentWebhooks|keyRecord|channelHooks|spaces?|chat|room|placeable_chat|teams?|tasks?|newTask|taskImports?|taskTemplates|crossReferences|userGroups|rule|clips?|documents?|documentVersions|version|driveFiles|driveFileVersions|driveFileLinks|documentOutsideLinks|ask_creator|export_(version|space|task|document|file|drive|folder))$/.test(name)
       || /^(params|input|i)\.createdBy$/.test(read) ? ' ' : read;
   });
   return text.match(/\b\w+\??\.\s*(?:created_by|createdBy|creator)\b|[[(]\s*['"]created_by['"]\s*[\])]|\b(?:created_by|createdBy)\s*(?:[!=<>]=?|is distinct from)|(?:[!=<>]=?=?)\s*(?:created_by|createdBy)\b/gi) ?? [];

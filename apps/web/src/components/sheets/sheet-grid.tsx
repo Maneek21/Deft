@@ -8,7 +8,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
   type CompositionEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -27,7 +26,7 @@ import {
   type ColumnMeta,
   type ComputedCellValue,
 } from '@deft/sheet-schema';
-import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
+import { AnchoredOverlay, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { collaboratorName } from '@/lib/collab-people';
 import { beginsWithYear, LAST_DATE, typedDate, typedWith, yearFirstDate } from '@/lib/typed-date';
 import { isSheetRangeAnchor, type CommentDraft, type CommentThread } from '@/lib/document-comments';
@@ -66,6 +65,8 @@ const FLASH_MS = 2500;
  * a zero-width space, so that an emptied clipboard or a picture, which read as no text, are never taken for it.
  */
 const BLANK_COPY = '\u200B';
+/** What copying and pasting need of the event, React's or the browser's own. */
+type GridClipboardEvent = { clipboardData: DataTransfer; preventDefault: () => void };
 type Copied = { tsv: string; internal: InternalClipboardPayload };
 function clipboardTextFor({ tsv, internal }: Copied): string {
   return !tsv && internal.matrix.some((row) => row.some((value) => value !== null)) ? BLANK_COPY : tsv;
@@ -110,6 +111,8 @@ export function SheetGrid({
   onExportCsv,
   onImportCsvFile,
   csvBusy,
+  onExportExcel,
+  onImportExcelFile,
 }: {
   model: SheetModel;
   canEdit: boolean;
@@ -122,6 +125,8 @@ export function SheetGrid({
   onExportCsv?: () => void;
   onImportCsvFile?: (file: File) => void;
   csvBusy?: boolean;
+  onExportExcel?: () => void;
+  onImportExcelFile?: (file: File) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -138,13 +143,15 @@ export function SheetGrid({
   const draftRef = useRef('');
   const cellBarRef = useRef<HTMLDivElement>(null);
   const rowMenuAnchor = useRef<HTMLElement | null>(null);
+  const colMenuAnchor = useRef<HTMLElement | null>(null);
   // The cell being edited by its own ids, and what it held when the editor opened: others may move or change it.
   // `pickList`: the edit began in a pick-list, and the column has been one ever since.
   const editTargetRef = useRef<{ rowId: string; colId: string; raw: CellRawValue | null; text: string; pickList: boolean } | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
-  // A date cell opened by a key that is no digit takes text, so nothing typed is lost.
+  // A date cell opened by a key that is no digit takes text, and so does one whose column became dates while it was open:
+  // nothing typed is lost.
   const [dateAsText, setDateAsText] = useState(false);
   // The digit that opened a date field and should have landed in it. A 0 is left out: the field shows nothing for it, and
   // a date without it is the same date.
@@ -186,8 +193,8 @@ export function SheetGrid({
     [effectiveSelection],
   );
   const selectionLabel = useMemo(
-    () => (effectiveSelection ? formatSelectionLabel(effectiveSelection) : '—'),
-    [effectiveSelection],
+    () => (effectiveSelection ? formatSelectionLabel(effectiveSelection, visibleRowIndices) : '—'),
+    [effectiveSelection, visibleRowIndices],
   );
 
   const activeSrcRowIdx = effectiveSelection ? visibleRowIndices[effectiveSelection.anchorRow] : undefined;
@@ -222,9 +229,9 @@ export function SheetGrid({
     return model.getCellDisplayFormulaOrRaw(activeRowId, activeColId);
   }, [activeRowId, activeColId, model]);
 
-  // Keep draft synced when moving selection while not editing
+  // Keep draft synced when moving selection while not editing. An edit may have begun after this render: its text stays.
   useEffect(() => {
-    if (!editing) {
+    if (!editing && !editingRef.current) {
       cancellingRef.current = false;
       setDraft(activeCellFormulaOrRaw);
     }
@@ -409,12 +416,12 @@ export function SheetGrid({
       openedByRef.current = digit === '0' ? null : digit;
       dateKeysRef.current = digit ?? '';
       yearFirstRef.current = false;
-      setDateAsText(seed !== undefined && digit === null);
+      setDateAsText(activeColMeta?.type !== 'date' || (seed !== undefined && digit === null));
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
       if (source === 'inline') showActiveCell();
     },
-    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, activePickList, snapshot.cells, showActiveCell],
+    [canEdit, activeRowId, activeColId, activeColMeta?.type, activeCellFormulaOrRaw, activePickList, snapshot.cells, showActiveCell],
   );
 
   const commitEdit = useCallback(
@@ -574,7 +581,7 @@ export function SheetGrid({
   }, [normSel, snapshot, visibleRowIndices]);
 
   const handleCopy = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
+    (e: GridClipboardEvent) => {
       if (editing || !effectiveSelection) return;
       e.preventDefault();
       setRangeMode(false);
@@ -591,7 +598,7 @@ export function SheetGrid({
   );
 
   const handleCut = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
+    (e: GridClipboardEvent) => {
       if (editing || !canEdit || !effectiveSelection) return;
       if (!canWriteSelection()) { e.preventDefault(); return; }
       const held = selectedCells();
@@ -662,7 +669,7 @@ export function SheetGrid({
   );
 
   const handlePaste = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
+    (e: GridClipboardEvent) => {
       if (typedInCellRef.current) {
         // Pasted from a menu while typing in the cell: it goes on in the input, with the pasted text.
         e.preventDefault();
@@ -696,6 +703,24 @@ export function SheetGrid({
     },
     [editing, canEdit, internalClipFallback, normSel, pasteText, goOnInInput, typedInCellRef],
   );
+
+  // Firefox sends copy, cut and paste to where text was last selected, not to the focused cell.
+  useEffect(() => {
+    const take = (handle: (e: GridClipboardEvent) => void) => (event: ClipboardEvent) => {
+      const grid = gridRef.current;
+      if (event.defaultPrevented || !grid || !event.clipboardData || !grid.contains(document.activeElement) || grid.contains(event.target as Node)) return;
+      handle({ clipboardData: event.clipboardData, preventDefault: () => event.preventDefault() });
+    };
+    const [copy, cut, paste] = [take(handleCopy), take(handleCut), take(handlePaste)];
+    document.addEventListener('copy', copy);
+    document.addEventListener('cut', cut);
+    document.addEventListener('paste', paste);
+    return () => {
+      document.removeEventListener('copy', copy);
+      document.removeEventListener('cut', cut);
+      document.removeEventListener('paste', paste);
+    };
+  }, [handleCopy, handleCut, handlePaste]);
 
   // The toolbar buttons have no clipboard event, so they ask the browser. It may refuse.
   const writeSelection = useCallback(async () => {
@@ -769,8 +794,9 @@ export function SheetGrid({
 
   // A menu can move rows and columns, so what is being typed goes into its own cell first.
   const finishEdit = () => commitEdit(false, false);
-  const openColumnMenu = (colId: string) => {
+  const openColumnMenu = (colId: string, button: HTMLElement) => {
     finishEdit();
+    colMenuAnchor.current = button;
     setRowMenuId(null);
     setOpenColMenuId((cur) => (cur === colId ? null : colId));
   };
@@ -781,6 +807,32 @@ export function SheetGrid({
     const rowId = snapshot.rows[rowIndex] ?? null;
     setRowMenuId((cur) => (cur === rowId ? null : rowId));
   };
+
+  const closeColumnMenu = () => {
+    // A name being typed there is saved as when its field is left.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('[data-overlay]')) active.blur();
+    setOpenColMenuId(null);
+  };
+  // A header that was scrolled away is gone, and the menu stays where it was.
+  useLayoutEffect(() => {
+    if (colMenuAnchor.current && !colMenuAnchor.current.isConnected) colMenuAnchor.current = null;
+  });
+
+  // After a menu the keyboard is the sheet's again: what was pressed in it is gone, and so may the row or column be.
+  const focusActiveCellRef = useRef(focusActiveCell);
+  focusActiveCellRef.current = focusActiveCell;
+  const menuOpen = rowMenuId !== null || openColMenuId !== null;
+  useEffect(() => {
+    if (!menuOpen) return;
+    return () => {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        // Not when the focus went on to something else.
+        if (!active || active === document.body || active.closest('[role="row"] > button, [role="columnheader"] button')) focusActiveCellRef.current();
+      });
+    };
+  }, [menuOpen]);
 
   const editFromToolbar = () => {
     // Dates and pick-lists have their own control in the cell; everything else is typed in the formula bar.
@@ -871,6 +923,16 @@ export function SheetGrid({
     },
     [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection, commitEdit, cancelEdit, goOnInInput, typing, typedInCellRef],
   );
+
+  // Undo and redo work from the sheet's buttons too. A field keeps its own.
+  const onSheetKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const key = e.key.toLowerCase();
+    if (e.defaultPrevented || !canEdit || editing || !(e.metaKey || e.ctrlKey) || (key !== 'z' && key !== 'y')) return;
+    if (!(e.target instanceof HTMLButtonElement)) return;
+    e.preventDefault();
+    if (key === 'y' || e.shiftKey) model.redo();
+    else model.undo();
+  };
 
   // Column drag resize
   const startColResize = (colId: string, startWidth: number, e: MouseEvent) => {
@@ -1106,6 +1168,8 @@ export function SheetGrid({
                 : 'var(--surface)',
           borderColor: 'var(--outline-variant)',
           color: isError ? 'var(--danger)' : 'var(--on-surface)',
+          // The cells around it would cut off a focus ring outside: it lies on the edge of the chosen cell.
+          outlineOffset: -2,
           boxShadow: isAnchor
             ? 'inset 0 0 0 2px var(--primary-container)'
             : remote
@@ -1129,6 +1193,7 @@ export function SheetGrid({
               aria-label="Pick-list value"
               value={draft}
               onMouseDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); } }}
               onChange={(e) => {
                 model.setCellRaw(rowId, colId, e.target.value || null);
                 editingRef.current = false;
@@ -1189,14 +1254,20 @@ export function SheetGrid({
                   setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', visibleRowIndices.length, snapshot.cols.length));
                 }
               }}
-              onBlur={() => {
+              onBlur={(e) => {
                 if (cancellingRef.current) {
                   cancellingRef.current = false;
+                  return;
+                }
+                if (e.relatedTarget === formulaBarInputRef.current && e.currentTarget.type === 'text' && !yearFirstRef.current) {
+                  // The formula bar goes on with the same text.
+                  editSourceRef.current = 'bar';
                   return;
                 }
                 if (!formulaPickRef.current) commitEdit(false, false);
               }}
               className="h-full w-full bg-transparent font-mono text-[13px] outline-none"
+              style={{ outline: 'none' }}
             />
           )
         ) : meta?.type === 'checkbox' ? (
@@ -1304,6 +1375,7 @@ export function SheetGrid({
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       style={{ background: 'var(--surface)' }}
       {...typing.compositionProps}
+      onKeyDown={onSheetKeyDown}
     >
       <span className="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
       <SheetToolbar
@@ -1331,6 +1403,8 @@ export function SheetGrid({
         onExportCsv={onExportCsv}
         onImportCsvFile={onImportCsvFile}
         csvBusy={csvBusy}
+        onExportExcel={onExportExcel}
+        onImportExcelFile={onImportExcelFile}
       />
 
       <SheetFormulaBar
@@ -1361,7 +1435,7 @@ export function SheetGrid({
         onToggleRange={() => setRangeMode((on) => !on)}
         onSelectAll={selectAll}
         onOpenComment={activeThreadId && onOpenComment ? () => onOpenComment(activeThreadId) : undefined}
-        onColumnMenu={() => { if (activeColId) openColumnMenu(activeColId); }}
+        onColumnMenu={(button) => { if (activeColId) openColumnMenu(activeColId, button); }}
         onRowMenu={(button) => { if (activeSrcRowIdx !== undefined) openRowMenu(activeSrcRowIdx, button); }}
       />
 
@@ -1467,9 +1541,11 @@ export function SheetGrid({
                           type="button"
                           tabIndex={-1}
                           aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
+                          aria-haspopup="dialog"
+                          aria-expanded={openColMenuId === colId}
                           onClick={(e) => {
                             e.stopPropagation();
-                            openColumnMenu(colId);
+                            openColumnMenu(colId, e.currentTarget);
                           }}
                           className="flex h-6 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-[var(--bg-hover)]"
                         >
@@ -1524,9 +1600,11 @@ export function SheetGrid({
                         type="button"
                         tabIndex={-1}
                         aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
+                        aria-haspopup="dialog"
+                        aria-expanded={openColMenuId === colId}
                         onClick={(e) => {
                           e.stopPropagation();
-                          openColumnMenu(colId);
+                          openColumnMenu(colId, e.currentTarget);
                         }}
                         className="flex h-6 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-[var(--bg-hover)]"
                       >
@@ -1563,7 +1641,15 @@ export function SheetGrid({
 
         {/* Column Options Popover */}
         {openColMenuId && openColMeta && openColIdx >= 0 && (
-          <div className="fixed right-6 top-36 z-40">
+          <AnchoredOverlay
+            key={openColMenuId}
+            open
+            onClose={closeColumnMenu}
+            anchorRef={colMenuAnchor}
+            width={288}
+            align="start"
+            ariaLabel={`Column ${openColMeta.name} options`}
+          >
             <SheetColumnMenu
               colId={openColMenuId}
               colIndex={openColIdx}
@@ -1571,17 +1657,17 @@ export function SheetGrid({
               canEdit={canEdit}
               activeSort={model.sort}
               activeFilter={model.filters.find((f) => f.colId === openColMenuId) ?? null}
-              onClose={() => setOpenColMenuId(null)}
+              onClose={closeColumnMenu}
               onUpdateMeta={(patch) => model.updateColMeta(openColMenuId, patch)}
-              onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir, preserveHeaderRow: true })}
-              onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, true); }}
+              onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir })}
+              onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, snapshot.meta.frozenRows > 0); }}
               onSetFilter={model.setFilter}
               onClearFilter={() => model.removeFilter(openColMenuId)}
               onInsertLeft={() => model.insertCol(openColIdx)}
               onInsertRight={() => model.insertCol(openColIdx + 1)}
               onDeleteCol={() => model.deleteCols([openColMenuId])}
             />
-          </div>
+          </AnchoredOverlay>
         )}
       </div>
 

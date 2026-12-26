@@ -387,7 +387,10 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
       assert.equal(note.user_id, f.owner);
 
       // Each run inserts a fresh row. Check its full delivery before comparing content across runs.
-      const emitted = deliveries.filter((d) => d.orgId === f.org);
+      const emitted = deliveries.filter((d) => d.orgId === f.org).map(({ payload, ...to }) => {
+        const { id: sent, user_id, type, title, body } = payload as Record<string, unknown>;
+        return { ...to, payload: { id: sent, user_id, type, title, body } };
+      });
       assert.deepEqual(emitted, [{
         orgId: f.org,
         userId: f.owner,
@@ -448,6 +451,23 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     assert.deepEqual(second.note, first.note, `${path}: the alert text is unchanged`);
   });
 }
+
+test('burnout: a person who never chose a time zone has the workspace\'s', { concurrency: false }, async () => {
+  mode = 'ai';
+  for (const [timezone, late] of [['UTC', true], ['Europe/Paris', false]] as const) {
+    await withFixture({ admin: false }, async (f) => {
+      await seedReadableStrain(f, { publicOnly: true });
+      // 13:30 UTC: 22:30 in Tokyo, and the afternoon in Paris.
+      await f.c.query("UPDATE messages SET created_at = created_at - interval '9 hours' WHERE org_id = $1", [f.org]);
+      await f.c.query("UPDATE orgs SET timezone = 'Asia/Tokyo' WHERE id = $1", [f.org]);
+      await f.c.query('UPDATE users SET timezone = $2 WHERE id = $1', [f.subject, timezone]);
+      await detectBurnout(f.org);
+      const alerts = await f.c.query('SELECT signals FROM burnout_alerts WHERE org_id = $1 AND user_id = $2', [f.org, f.subject]);
+      assert.equal(alerts.rowCount, late ? 1 : 0, timezone);
+      if (late) assert.equal(alerts.rows[0]!.signals.find((s: any) => s.name === 'overwork').detected, true);
+    });
+  }
+});
 
 test('pulse/burnout visibility: a score below the alert threshold is stored nowhere', { concurrency: false }, async () => {
   mode = 'ai';

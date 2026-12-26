@@ -20,6 +20,8 @@ import {
   a1ToCanonical,
   canonicalToA1,
   cellKey,
+  createEmptySnapshot,
+  evaluateSheet,
   SHEET_YDOC_KEYS,
   yDocToSnapshot,
   type CellRawValue,
@@ -29,6 +31,7 @@ import {
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
 import { collabStateForTest } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
+import { createDocument } from '../src/lib/documents.js';
 import { SHEET_SORT_STATE_MAX_CHARS } from '../src/lib/sheets.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
@@ -344,6 +347,77 @@ test('with no blank row everything below the header sorts, and an empty sorted c
     assert.deepEqual(all.column('A', 2, 8), ['Aardvark', 'Apples', 'Figs', 'Pears', 'Total', 'Zebra', null]);
     assert.equal(all.formula('B6'), '=SUM(B2:B5)');
     assert.equal(all.value('B6'), 19);
+  } finally {
+    asha.destroy();
+  }
+  await collabStateForTest().unloadIdle(5000);
+});
+
+/** A sheet with a header and `rows` more rows: numbers in A, and in B what `formula` gives for each row (its id, and the ids of the first and last row). */
+function formulaSheet(rows: number, formula: (row: string, first: string, last: string, cols: string[], index: number) => string): SheetSnapshotV1 {
+  const sheet = createEmptySnapshot(rows + 1, 3);
+  for (let r = 1; r <= rows; r += 1) {
+    sheet.cells[cellKey(sheet.rows[r]!, sheet.cols[0]!)] = (r * 7_919) % 10_007;
+    sheet.cells[cellKey(sheet.rows[r]!, sheet.cols[1]!)] = formula(sheet.rows[r]!, sheet.rows[1]!, sheet.rows[rows]!, sheet.cols, r);
+  }
+  return sheet;
+}
+
+test('a sheet whose calculation can’t finish is not sorted; one with its own #LIMIT! cell is', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  const owned = { orgId: fx.orgId, userId: fx.people.member, driveId: fx.workspaceDriveId, kind: 'spreadsheet' as const };
+  // Every row adds up the whole column: more steps than one calculation has.
+  const heavy = formulaSheet(1_000, (row, first, last, [a]) => `=SUM(#{${first}:${a}}:#{${last}:${a}})+#{${row}:${a}}`);
+  assert.equal(evaluateSheet(heavy).incomplete, 'steps');
+  const doc = await createDocument({ ...owned, title: 'Too much', sheet: heavy });
+  const refused = await sort(fx.people.member, doc.id, { col_id: heavy.cols[1] });
+  assert.equal(refused.status, 400);
+  const body = (await refused.json()) as { code: string; error: string };
+  assert.equal(body.code, 'CALCULATION_INCOMPLETE');
+  assert.match(body.error, /nothing was sorted/);
+  const now = await readSheet(fx.people.member, doc.id);
+  assert.deepEqual(now.rows, heavy.rows, 'the rows are where they were');
+  assert.equal(now.revision, 0, 'nothing was stored');
+  assert.deepEqual((await fx.client.query('SELECT name FROM document_versions WHERE document_id = $1', [doc.id])).rows, [], 'no version is left');
+
+  // One formula over a range that is too large gives #LIMIT! by itself: the others have their values.
+  const own = createEmptySnapshot(5_000, 12);
+  [3, null, 1, 2].forEach((value, index) => {
+    own.cells[cellKey(own.rows[index + 1]!, own.cols[0]!)] = value ?? `=SUM(#{!${own.rows[0]}:!${own.cols[1]}}:#{!${own.rows[4_999]}:!${own.cols[11]}})`;
+  });
+  const small = await createDocument({ ...owned, title: 'One large range', sheet: own });
+  const sorted = await sort(fx.people.member, small.id, { col_id: own.cols[0] });
+  assert.equal(sorted.status, 200);
+  assert.deepEqual((await readSheet(fx.people.member, small.id)).column('A', 2, 5), [1, 2, 3, '#LIMIT!']);
+});
+
+test('a sort saves the sheet as it was, unsaved edits included, and restoring that version undoes the sort', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  const sheet = await newSheet('Way back');
+  const asha = connectCollab({ url: srv.url, documentId: sheet.id, token: await tokenFor(fx.people.member, fx.orgId) });
+  const versions = async () => (await fx!.client.query<{ id: string; name: string; kind: string; created_by: string; content_json: { format: string; sheet: SheetSnapshotV1 } }>(
+    'SELECT id, name, kind, created_by, content_json FROM document_versions WHERE document_id = $1 ORDER BY created_at, id', [sheet.id],
+  )).rows;
+  try {
+    await asha.waitSynced();
+    put(asha, BUDGET);
+    await acknowledged(asha, 'Asha');
+    const was = yDocToSnapshot(asha.ydoc);
+    // A sort that is refused saves nothing.
+    await refusedAsChanged(await sort(fx.people.member, sheet.id, { col_id: sheet.colA, expected_state: 'AAAA' }), 'another state');
+    assert.deepEqual(await versions(), []);
+
+    assert.equal((await sort(fx.people.member, sheet.id, { col_id: sheet.colA, expected_state: fingerprint(asha.ydoc) })).status, 200);
+    const saved = await versions();
+    assert.deepEqual(saved.map((v) => [v.name, v.kind, v.created_by]), [['Before sort', 'restore', fx.people.member]]);
+    assert.deepEqual(saved[0]!.content_json, { format: 'sheet.v1', sheet: was });
+
+    const restored = await fx.request(fx.people.member, 'POST', `/api/documents/${sheet.id}/versions/${saved[0]!.id}/restore`, {});
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const now = await readSheet(fx.people.member, sheet.id);
+    assert.deepEqual(now.rows, was.rows);
+    assert.deepEqual(now.column('A', 2, 6), ['Venue', 'Catering', 'Signage', 'Photographer', 'Flowers']);
+    assert.equal(now.formula('D2'), '=B2*$F$1');
   } finally {
     asha.destroy();
   }

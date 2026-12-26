@@ -3,7 +3,9 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { jsonToMarkdown } from '@deft/doc-schema';
-import { evaluateSheet, SHEET_LIMITS, sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { mayBeCutOff } from '../sheet-jobs.js';
+import { runSheetJob } from '../sheet-worker-runner.js';
 import { archiveFileName, visibleFilesSql } from './attachments.js';
 import { BODY_FETCH_LIMIT, col } from './datasets.js';
 import { exportableMessage } from './datasets-content.js';
@@ -57,7 +59,7 @@ function scopeSentence(manifest: ExportManifest, memberName: string | null): str
 
 /** README.txt and README.html: what is in this archive, how much of each, and what is not. */
 export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifest, memberName: string | null, filesIncluded: number,
-  documentsWritten = 0): Promise<void> {
+  documentsWritten = 0, filesLeftOutReason: string = ATTACHMENTS_NOT_COPIED): Promise<void> {
   const omissions = [...writer.omissionSummary.values()];
   const counts = manifest.datasets.map((dataset) => [LABELS[dataset.path] ?? dataset.path, dataset.records, dataset.path] as const);
   const text = [
@@ -70,7 +72,7 @@ export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifes
     `Attachment files included: ${filesIncluded}`,
     `Documents as Markdown: ${documentsWritten}, one file per document in the documents folder`,
     `Workspace key: ${manifest.workspace_key === 'not_supplied' ? 'not supplied' : 'supplied, but this version does not decrypt'}; encrypted private assistant conversations are listed without their text.`,
-    ...(manifest.attachments.single_workspace_declared ? [] : [ATTACHMENTS_NOT_COPIED]),
+    ...(manifest.attachments.single_workspace_declared ? [] : [filesLeftOutReason]),
     `Database schema read: ${manifest.database_schema}`,
     '',
     'Open README.html in a web browser to read the conversations. Every data file is listed in manifest.json and',
@@ -94,7 +96,7 @@ export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifes
 ${manifest.complete ? 'Everything in scope is included.' : `<strong>${manifest.omissions} item(s) could not be included</strong>; see below.`}</p>
 <p><a href="conversations/index.html">Read the conversations</a> · ${filesIncluded} attachment files are in the <code>attachments</code> folder
 · ${documentsWritten} documents are in the <code>documents</code> folder as Markdown.</p>
-${manifest.attachments.single_workspace_declared ? '' : `<p><strong>${escapeHtml(ATTACHMENTS_NOT_COPIED)}</strong></p>`}
+${manifest.attachments.single_workspace_declared ? '' : `<p><strong>${escapeHtml(filesLeftOutReason)}</strong></p>`}
 <h2>What is in it</h2><table><tr><th>Kind</th><th>Count</th><th>File</th></tr>${counts.map(([label, records, path]) =>
   `<tr><td>${escapeHtml(label)}</td><td>${records}</td><td><a href="${href(path, 0)}">${escapeHtml(path)}</a></td></tr>`).join('')}</table>
 <h2>Not included</h2><ul>${manifest.not_included.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
@@ -170,7 +172,7 @@ function spreadsheetCsvPath(id: string): string {
   return `spreadsheets/h.${createHash('sha256').update(id).digest('hex')}.csv`;
 }
 
-type DocumentSpreadsheetRow = { id: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 | null };
+type DocumentSpreadsheetRow = { id: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 | null; time_zone: string };
 
 /** spreadsheets/<id>.csv for every exported spreadsheet (CWE-1236 neutralized). */
 export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: ArchiveWriter, ctx: ExportContext): Promise<number> {
@@ -178,9 +180,15 @@ export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: A
   for await (const row of snapshot.rows<DocumentSpreadsheetRow>(documentSpreadsheetCsvQuery(ctx), { fetchLimit: BODY_FETCH_LIMIT })) {
     let csv: string;
     try {
-      const computed = row.computed_json && row.computed_json.formatVersion === 1
-        ? row.computed_json
-        : evaluateSheet(row.snapshot_json, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const stored = row.computed_json?.formatVersion === 1 ? row.computed_json : null;
+      // Values that may come from a cut-off calculation, and those of TODAY() and NOW(), are worked out again, to the end.
+      const computed = stored && !stored.hasVolatile && !mayBeCutOff(stored) ? stored : (await runSheetJob<'values'>(
+        Object.keys(row.snapshot_json.cells).length * 50, () => ({ kind: 'values', timeZone: row.time_zone, source: { snapshotJson: JSON.stringify(row.snapshot_json) } }),
+      )).result.computed;
+      if (computed.incomplete) {
+        await writer.omit({ kind: 'document', id: row.id, reason: 'Its formulas could not all be calculated, so it has no CSV file; it is in data/document_spreadsheets.jsonl.' });
+        continue;
+      }
       csv = sheetToCsv(row.snapshot_json, computed);
     } catch {
       await writer.omit({ kind: 'document', id: row.id, reason: 'Its spreadsheet content could not be rendered as CSV; it is in data/document_spreadsheets.jsonl.' });

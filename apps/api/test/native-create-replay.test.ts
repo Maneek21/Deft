@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { before, after, test } from 'node:test';
 import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { orgs, users, orgMembers, spaces, spaceMembers, projects, messages, tasks, events, taskActivity, files, messageAttachments, jobQueue, notifications, nativeCreateRequests } from '@deft/db/schema';
+import { orgs, users, orgMembers, spaces, spaceMembers, projects, messages, scheduledMessages, tasks, events, taskActivity, files, messageAttachments, jobQueue, notifications, nativeCreateRequests } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const orgId = randomUUID(), otherOrg = randomUUID(), userId = randomUUID(), sameOrgUser = randomUUID(), otherUser = randomUUID();
 const spaceId = randomUUID(), projectId = randomUUID();
@@ -16,7 +17,7 @@ before(async () => {
   await db.insert(spaces).values({ id: spaceId, org_id: orgId, name: 'Replay', type: 'public', created_by: userId });
   await db.insert(spaceMembers).values([{ space_id: spaceId, user_id: userId }, { space_id: spaceId, user_id: sameOrgUser }]);
   await db.insert(projects).values({ id: projectId, org_id: orgId, name: 'Replay', prefix: 'RPL', created_by: userId });
-  const [{ messageRoutes }, { taskRoutes }, { projectRoutes }, { eventRoutes }] = await Promise.all([import('../src/routes/messages.js'), import('../src/routes/tasks.js'), import('../src/routes/projects.js'), import('../src/routes/events.js')]);
+  const [{ messageRoutes }, { taskRoutes }, { projectRoutes }, { eventRoutes }, { scheduledRoutes }] = await Promise.all([import('../src/routes/messages.js'), import('../src/routes/tasks.js'), import('../src/routes/projects.js'), import('../src/routes/events.js'), import('../src/routes/scheduled.js')]);
   app = new Hono();
   app.use('*', async (c, next) => {
     const other = c.req.header('x-test-other') === 'true';
@@ -29,7 +30,7 @@ before(async () => {
     });
     await next();
   });
-  app.route('/messages', messageRoutes); app.route('/tasks', taskRoutes); app.route('/projects', projectRoutes); app.route('/events', eventRoutes);
+  app.route('/messages', messageRoutes); app.route('/tasks', taskRoutes); app.route('/projects', projectRoutes); app.route('/events', eventRoutes); app.route('/scheduled', scheduledRoutes);
 });
 
 async function create(route: string, body: unknown, key?: string, other = false, sameOrgActor = false) {
@@ -51,6 +52,7 @@ test('native creates retain one identity under concurrent explicit replay withou
     const replies = await Promise.all(Array.from({ length: 8 }, () => create(route, body, key)));
     for (const reply of replies) { assert.equal(reply.status, 201); assert.equal(reply.body.id, first.body.id); }
     if ('content' in body) {
+      await settleMessageAlerts(orgId);
       const delivered = await db.select().from(notifications).where(and(
         eq(notifications.org_id, orgId), eq(notifications.user_id, sameOrgUser),
         sql`${notifications.metadata}->>'message_id' = ${first.body.id}`,
@@ -69,6 +71,44 @@ test('native creates retain one identity under concurrent explicit replay withou
     assert.equal(conflict.status, 409); assert.equal(conflict.body.code, 'IDEMPOTENCY_CONFLICT');
     assert.equal((await create(route, body, 'bad key')).status, 400);
   }
+});
+
+test('a message scheduled again under its key is the same one, whatever happened to it since', async () => {
+  const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const [file] = await db.insert(files).values({ org_id: orgId, uploaded_by: userId, filename: 'plan.txt', mime_type: 'text/plain', size_bytes: 1, storage_key: randomUUID() } as any).returning();
+  const body = { space_id: spaceId, content: `Later\n[[file:${file!.id}:plan.txt:text/plain:1:/x]]`, scheduled_for: at(60) };
+  const key = randomUUID();
+  const replies = await Promise.all(Array.from({ length: 6 }, () => create('/scheduled', body, key)));
+  for (const reply of replies) assert.equal(reply.status, 201, JSON.stringify(reply.body));
+  const { id } = replies[0]!.body;
+  assert.deepEqual([...new Set(replies.map((reply) => reply.body.id))], [id]);
+  const jobs = await db.select().from(jobQueue).where(and(eq(jobQueue.name, 'scheduled-message-send'), sql`${jobQueue.data}->>'scheduledId' = ${id}`));
+  assert.equal(jobs.length, 1);
+
+  // Another time chosen, and a time gone by meanwhile: still the one there is, at its own time.
+  for (const scheduled_for of [at(90), at(-1)]) {
+    const again = await create('/scheduled', { ...body, scheduled_for }, key);
+    assert.deepEqual([again.status, again.body.id, again.body.scheduled_for], [201, id, body.scheduled_for]);
+  }
+  // Sent, with its file.
+  await db.update(scheduledMessages).set({ status: 'sent' }).where(eq(scheduledMessages.id, id));
+  const [sent] = await db.insert(messages).values({ org_id: orgId, space_id: spaceId, user_id: userId, content: 'Later' }).returning();
+  await db.update(files).set({ message_id: sent!.id }).where(eq(files.id, file!.id));
+  assert.equal((await create('/scheduled', body, key)).body.id, id);
+  // Cancelled.
+  await db.update(scheduledMessages).set({ status: 'cancelled' }).where(eq(scheduledMessages.id, id));
+  assert.equal((await create('/scheduled', body, key)).status, 404);
+
+  assert.equal((await create('/scheduled', { ...body, content: 'Other' }, key)).status, 409);
+  assert.equal((await create('/scheduled', { ...body, content: 'Other' }, 'bad key')).status, 400);
+  const late = await create('/scheduled', { ...body, content: 'Other', scheduled_for: at(-1) }, randomUUID());
+  assert.deepEqual([late.status, late.body.code], [400, 'VALIDATION_ERROR']);
+  const gone = await create('/scheduled', body, randomUUID());
+  assert.deepEqual([gone.status, gone.body.code], [404, 'ATTACHMENT_NOT_FOUND']);
+  assert.equal((await create('/scheduled', { ...body, content: 'Other' }, key, true)).status, 403);
+  const plain = { ...body, content: 'Other' };
+  const two = [await create('/scheduled', plain), await create('/scheduled', plain), await create('/scheduled', plain, randomUUID())];
+  assert.equal(new Set(two.map((reply) => reply.body.id)).size, 3);
 });
 
 test('keyless creates retain legacy distinct-create behavior', async () => {
@@ -147,6 +187,7 @@ after(async () => {
   await db.delete(messageAttachments).where(inArray(messageAttachments.org_id, ids));
   await db.delete(files).where(inArray(files.org_id, ids));
   await db.delete(messages).where(inArray(messages.org_id, ids));
+  await db.delete(scheduledMessages).where(inArray(scheduledMessages.org_id, ids));
   await db.delete(taskActivity).where(inArray(taskActivity.org_id, ids));
   await db.delete(tasks).where(inArray(tasks.org_id, ids));
   await db.delete(events).where(inArray(events.org_id, ids));

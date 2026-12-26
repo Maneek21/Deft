@@ -2,16 +2,48 @@
  * Code block with syntax highlighting via lowlight.
  *
  * Drop-in replacement for StarterKit's codeBlock. Callers should disable the
- * default in StarterKit (codeBlock: false) and add this instead. Includes
- * a curated set of common languages (lowlight's `common` bundle, ~35 langs).
+ * default in StarterKit (codeBlock: false) and add this instead. The colours
+ * (code-colouring.ts) are fetched when an editor first holds a code block; until
+ * then, and if they cannot be fetched, the code shows plain at the same size.
  */
-import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
-import { createLowlight, common } from 'lowlight';
+import { CodeBlock as PlainCodeBlock } from '@tiptap/extension-code-block';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { loadPart } from '@/lib/load-part';
 
-const lowlight = createLowlight(common);
+function holds(doc: ProseMirrorNode, name: string): boolean {
+  let found = false;
+  doc.descendants((node) => {
+    if (node.type.name === name) found = true;
+    return !found && !node.isTextblock;
+  });
+  return found;
+}
 
-export const CodeBlock = CodeBlockLowlight.configure({
-  lowlight,
+export const CodeBlock = PlainCodeBlock.extend({
+  addProseMirrorPlugins() {
+    const { editor, name, options } = this;
+    let asked = false;
+    const colourWhenNeeded = (doc: ProseMirrorNode) => {
+      if (asked || !holds(doc, name)) return;
+      asked = true;
+      loadPart(() => import('./code-colouring')).then(
+        ({ codeColouring }) => { if (!editor.isDestroyed) editor.registerPlugin(codeColouring(name, options.defaultLanguage)); },
+        () => {},
+      );
+    };
+    return [
+      ...(this.parent?.() ?? []),
+      new Plugin({
+        key: new PluginKey('codeColouringWhenNeeded'),
+        view: (view) => {
+          colourWhenNeeded(view.state.doc);
+          return { update: ({ state }, before) => { if (state.doc !== before.doc) colourWhenNeeded(state.doc); } };
+        },
+      }),
+    ];
+  },
+}).configure({
   HTMLAttributes: { class: 'deft-code-block' },
   defaultLanguage: 'plaintext',
 });

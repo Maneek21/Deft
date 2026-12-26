@@ -1,14 +1,28 @@
 import { and, eq, ne, sql, type SQLWrapper } from 'drizzle-orm';
 import { agentEmployees, orgMembers } from '@deft/db/schema';
 import type { db } from './db.js';
+import { isPersonalAgentSql, personalAgentRowSql, personalAgentsOnSql } from './personal-agent-rule.js';
 
 /** A guest may use an agent shared with them, but cannot own one. */
 export function eligibleAgentOwner(orgId: string | SQLWrapper) {
   return and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'));
 }
 
-/** The creator grants no special access after leaving, even after a return. */
-export function currentAgentOwnerSql(agent: { orgId: string | SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper }) {
+type OwnedAgent = { orgId: string | SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper };
+
+/**
+ * Who may use the agent as its owner now. The creator grants no special
+ * access after leaving, even after a return, and nobody uses a personal agent
+ * while the workspace has them switched off: it then has no live owner, so
+ * every rule that needs one refuses its work.
+ */
+export function currentAgentOwnerSql(agent: OwnedAgent) {
+  return sql<string | null>`(case when not ${isPersonalAgentSql(agent.overrides)} or ${personalAgentsOnSql(agent.orgId)}
+    then ${agentOwnerSql(agent)} end)`;
+}
+
+/** Whose agent it is, for managing it and naming its owner, whatever the switch says. */
+export function agentOwnerSql(agent: OwnedAgent) {
   return sql<string | null>`(select ${orgMembers.user_id} from ${orgMembers}
     where ${orgMembers.user_id} = ${agent.ownerId} and ${eligibleAgentOwner(agent.orgId)}
       and (${agent.overrides} ->> 'owner_left') is distinct from 'true')`;
@@ -21,6 +35,22 @@ export function ownerLeftMarker(overrides: unknown): boolean {
 /** For queries on agent_employees without a SQL alias. */
 export function currentEmployeeOwnerSql(orgId: string | SQLWrapper) {
   return currentAgentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides });
+}
+
+/**
+ * When the account `userId` is a member's own agent: who may use it now, read
+ * on `reader`, or null when nobody may. Undefined for everyone else. Such an
+ * agent writes only where that person may write too.
+ */
+export async function ownerOfPersonalAccount(reader: Pick<typeof db, 'select'>, orgId: string, userId: string): Promise<string | null | undefined> {
+  const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(orgId) }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, userId), personalAgentRowSql)).limit(1);
+  return agent?.ownerId ?? (agent ? null : undefined);
+}
+
+/** agentOwnerSql for queries on agent_employees without a SQL alias. */
+export function employeeOwnerSql(orgId: string | SQLWrapper) {
+  return agentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides });
 }
 
 type OwnerFields = { created_by?: unknown; heartbeat_overrides?: unknown };

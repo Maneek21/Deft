@@ -12,10 +12,15 @@
  * the live route at /api/search, on the same rows.
  *
  * For every kind of viewer (member, guest, agent, someone of another
- * workspace) and at several sizes of answer, the two answer in the same bytes,
- * and the live route asks no more of the database: statements, rows, and
- * connections held at once (at most two, and never more than the route as it
- * was); and its answer takes no longer. A query too short to
+ * workspace) and at several sizes of answer, the two answer in the same bytes
+ * (the live route's files group, one statement and a second when it finds any,
+ * came later and is counted and timed on its own), and the live route asks no more of the database: statements, rows, time in
+ * the database, time a connection is held, and connections held at once (at
+ * most two, and never more than the route as it was); and its answer takes no
+ * longer. The time in the database
+ * is taken by sending each route's statements again, one at a time: statements
+ * that overlap wait for the same processor, so their times in the request add
+ * up to more although nothing more is asked. A query too short to
  * search holds one connection at a time on both and asks for no embedding.
  * The embedding provider is a stubbed `fetch` (no network call); one case
  * gives it an 80 ms round trip, and the live route answers sooner.
@@ -126,15 +131,19 @@ const MARKER = 'obsidianquasar7741';
 
 // ─── What a request asks of the database ─────────────────────────────────────
 
-// Every statement of the app's connections, the rows each returns, and the time each takes. The fixture's own
-// connection is left out, and so is the setting a new connection is given.
-const counter = { on: false, statements: 0, rows: 0, ms: 0 };
+// Every statement of the app's connections with its parameters, the rows each returns, and the time each takes. The
+// fixture's own connection is left out, and so is the setting a new connection is given. The files group's statements,
+// which the route as it was did not have, are counted on their own.
+const counter = { on: false, statements: 0, rows: 0, ms: 0, files: 0, filesMs: 0, sent: [] as unknown[][] };
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
   if (!counter.on || this === fx?.client || text.startsWith('SET jit')) return realQuery.apply(this, args);
+  const ofFiles = text.includes('from "drive_files"');
+  if (!ofFiles) counter.sent.push(args.filter((arg) => typeof arg !== 'function'));
   const started = performance.now();
   const done = (result?: { rows?: unknown[] }) => {
+    if (ofFiles) { counter.files += 1; counter.filesMs += performance.now() - started; return; }
     counter.statements += 1;
     counter.rows += result?.rows?.length ?? 0;
     counter.ms += performance.now() - started;
@@ -1940,10 +1949,12 @@ async function page(fields: {
 }) {
   pagesMade += 1;
   const id = randomUUID();
-  await q(`INSERT INTO wiki_pages (id, org_id, type, title, slug, summary, content, scope, space_id, user_id, created_via, is_deleted)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+  // Each page has a confidence of its own, so that no two rank the same: the order of equal pages is the plan's, and
+  // the two routes' plans need not agree on it.
+  await q(`INSERT INTO wiki_pages (id, org_id, type, title, slug, summary, content, scope, space_id, user_id, created_via, is_deleted, confidence)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
   [id, fields.orgId ?? fx.orgId, fields.type ?? 'concept', fields.title, `speed-search-${run}-${pagesMade}`, fields.summary ?? null,
-    fields.content, fields.scope ?? 'org', fields.space ?? null, fields.user ?? null, fields.via ?? null, fields.deleted === true]);
+    fields.content, fields.scope ?? 'org', fields.space ?? null, fields.user ?? null, fields.via ?? null, fields.deleted === true, 1 - pagesMade / 100]);
   return id;
 }
 
@@ -1994,6 +2005,22 @@ async function seed() {
     await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `${WORD} notes ${i}`, json: paragraph(`Notes on the ${WORD}, number ${i}`) });
   }
   await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `${MARKER} ${WORD} gone`, json: paragraph(MARKER), deleted: true });
+
+  // Files in drives: six in a drive members open, two in a folder of the team chat, one only member2 may open.
+  const file = async (driveId: string, name: string, folderId?: string) => {
+    const stored = randomUUID();
+    await q(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, detected_mime_type, attachment_kind, processing_status)
+      VALUES ($1, $2, $3, $4, 'application/pdf', 10, $1, 'application/pdf', 'pdf', 'ready')`, [stored, fx.orgId, owner, name]);
+    await q('INSERT INTO drive_files (id, org_id, drive_id, folder_id, name, current_file_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      [randomUUID(), fx.orgId, driveId, folderId ?? null, name, stored, owner]);
+  };
+  for (let i = 0; i < 6; i += 1) await file(fx.workspaceDriveId, `${WORD} chart ${i}.pdf`);
+  const vault = await fx.insertDrive({ kind: 'private', name: 'Vault' });
+  await fx.addDriveMember(vault, { user: member2 }, 'view');
+  const shared = await fx.insertFolder({ driveId: vault });
+  await fx.linkFolder(shared, fx.spaces.team, 'view');
+  for (let i = 0; i < 2; i += 1) await file(vault, `${WORD} team chart ${i}.pdf`, shared);
+  await file(vault, `${MARKER} ${WORD}.pdf`);
 
   // Wiki pages and decisions every member reads.
   for (let i = 0; i < 4; i += 1) {
@@ -2091,10 +2118,19 @@ after(async () => {
 
 // ─── One request, measured ───────────────────────────────────────────────────
 
+/** The live answer without its files group, which must hold `files` of them. */
+function withoutFiles(text: string, files: number): string {
+  const body = JSON.parse(text);
+  assert.equal(body.files.length, files, `the files group holds ${files}`);
+  delete body.files;
+  return JSON.stringify(body);
+}
+
 type Measured = {
   bytes: Buffer; text: string; status: number;
-  statements: number; rows: number; ms: number; wall: number;
-  peak: number; held: number; acquisitions: number; embeddings: number;
+  statements: number; rows: number; sent: unknown[][]; wall: number; files: number; filesMs: number;
+  /** `idle`: how long its connections were held beyond the statements they ran. */
+  peak: number; idle: number; acquisitions: number; embeddings: number;
 };
 
 async function measured(userId: string, path: string): Promise<Measured> {
@@ -2116,7 +2152,7 @@ async function measured(userId: string, path: string): Promise<Measured> {
   ordinary.on('acquire', acquired);
   ordinary.on('release', released);
   const callsBefore = provider.calls;
-  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, files: 0, filesMs: 0, sent: [] });
   const started = performance.now();
   let response: Response;
   let bytes: Buffer;
@@ -2133,8 +2169,8 @@ async function measured(userId: string, path: string): Promise<Measured> {
   assert.equal(busyConnections(), 0, 'no connection is held after a request');
   return {
     bytes, text: bytes.toString('utf8'), status: response.status,
-    statements: counter.statements, rows: counter.rows, ms: counter.ms, wall,
-    peak, held: holds.reduce((sum, one) => sum + one, 0), acquisitions, embeddings: provider.calls - callsBefore,
+    statements: counter.statements, rows: counter.rows, sent: counter.sent, wall, files: counter.files, filesMs: counter.filesMs,
+    peak, idle: holds.reduce((sum, one) => sum + one, 0) - counter.ms - counter.filesMs, acquisitions, embeddings: provider.calls - callsBefore,
   };
 }
 
@@ -2146,13 +2182,41 @@ const median = (values: number[]) => {
 /** Requests of each side per case: the first ones only warm the connections; which side goes first alternates. */
 const WARM = 2;
 const ROUNDS = 8;
-/** The time until the answer is measured, so it carries noise: the live route may be this much over. */
+/** Times are measured, so they carry noise: the live route may be this much over. */
 const NOISE = (base: number) => base * 0.2 + 3;
+/** The files group's statements together, at the median: a few ms on a quiet machine. */
+const FILES_MS = 60;
+
+/**
+ * The time in the database of each route's statements: the ones a request of it sent, with their parameters, sent
+ * again one at a time on one of the app's connections while the process does nothing else. The two routes take turns,
+ * and the quickest round of each counts: what else the machine does only ever adds time.
+ */
+async function timeInDatabase(sent: Record<'before' | 'live', unknown[][]>): Promise<Record<'before' | 'live', number>> {
+  const times = { before: [] as number[], live: [] as number[] };
+  const client = await ordinary.connect();
+  try {
+    for (let round = -WARM; round < ROUNDS; round += 1) {
+      for (const side of round % 2 ? ['live', 'before'] as const : ['before', 'live'] as const) {
+        const started = performance.now();
+        for (const args of sent[side]) await realQuery.apply(client, args);
+        if (round >= 0) times[side].push(performance.now() - started);
+      }
+    }
+  } finally {
+    client.release();
+  }
+  return { before: Math.min(...times.before), live: Math.min(...times.live) };
+}
 
 type Case = {
   label: string; viewer: () => string; q: string; rttMs?: number;
   /** Connections the route as it was held at once: three where the knowledge reads ran together, one otherwise. */
   basePeak: number; livePeak: number; embeddings: number; hidesMarker: boolean;
+  /** Files the live route lists. With any, their names are a second statement. */
+  files: number;
+  /** The live route finds none of the tags the one before did: a guest is told of no tag on nothing they see. */
+  hidesTags?: boolean;
   /** Whether every round must hold exactly basePeak and livePeak (else livePeak is a ceiling). */
   exactPeaks?: boolean;
 };
@@ -2174,8 +2238,10 @@ async function pairedCase(c: Case) {
       const where = `${c.label}, round ${round}`;
       assert.equal(one.live.status, 200, `${where}: ${one.live.text}`);
       assert.equal(one.before.status, 200, `${where}: ${one.before.text}`);
-      assert.ok(one.live.bytes.equals(one.before.bytes), `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
+      const expected = c.hidesTags ? JSON.stringify({ ...JSON.parse(one.before.text), tags: [] }) : one.before.text;
+      assert.equal(withoutFiles(one.live.text, c.files), expected, `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
       assert.ok(one.live.statements <= one.before.statements, `${where}: statements ${one.live.statements} <= ${one.before.statements}`);
+      assert.equal(one.live.files, c.files > 0 ? 2 : 1, `${where}: the files group's statements`);
       assert.ok(one.live.rows <= one.before.rows, `${where}: rows ${one.live.rows} <= ${one.before.rows}`);
       assert.ok(one.live.peak <= 2, `${where}: at most two connections at once (saw ${one.live.peak})`);
       assert.ok(one.live.peak <= one.before.peak, `${where}: never more at once than before (${one.live.peak} <= ${one.before.peak})`);
@@ -2193,14 +2259,21 @@ async function pairedCase(c: Case) {
   } else {
     assert.ok(Math.max(...peaks(sides.live)) <= c.livePeak, `${c.label}: the live route holds at most ${c.livePeak} at once`);
   }
-  const m = (side: Measured[], key: 'ms' | 'held' | 'wall' | 'statements' | 'rows') => median(side.map((one) => one[key]));
+  for (const args of [...sides.before[0]!.sent, ...sides.live[0]!.sent]) {
+    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text;
+    assert.match(text, /^\s*(?:select|with)\b/i, `${c.label}: only reads, so they can be sent again`);
+  }
+  const ms = await timeInDatabase({ before: sides.before[0]!.sent, live: sides.live[0]!.sent });
+  const m = (side: Measured[], key: 'filesMs' | 'idle' | 'wall' | 'statements' | 'rows') => median(side.map((one) => one[key]));
   const line = `${c.label}: statements ${m(sides.before, 'statements')} -> ${m(sides.live, 'statements')}, rows ${m(sides.before, 'rows')} -> ${m(sides.live, 'rows')}, `
-    + `db ms ${m(sides.before, 'ms').toFixed(1)} -> ${m(sides.live, 'ms').toFixed(1)}, held ms ${m(sides.before, 'held').toFixed(1)} -> ${m(sides.live, 'held').toFixed(1)}, `
-    + `peak ${peaks(sides.before).join('/')} -> ${peaks(sides.live).join('/')}, wall ms ${m(sides.before, 'wall').toFixed(1)} -> ${m(sides.live, 'wall').toFixed(1)}`;
+    + `db ms ${ms.before.toFixed(1)} -> ${ms.live.toFixed(1)}, held beyond ms ${m(sides.before, 'idle').toFixed(1)} -> ${m(sides.live, 'idle').toFixed(1)}, `
+    + `peak ${peaks(sides.before).join('/')} -> ${peaks(sides.live).join('/')}, wall ms ${m(sides.before, 'wall').toFixed(1)} -> ${m(sides.live, 'wall').toFixed(1)}, `
+    + `files ${c.files}, files db ms ${m(sides.live, 'filesMs').toFixed(1)}`;
   report.push(line);
   realConsole.log(line);
-  // Time in the database and time held are only reported. They are sums over statements, and the live route
-  // runs two at once: on a machine with few cores each of the two takes longer while the answer comes sooner.
+  assert.ok(ms.live <= ms.before + NOISE(ms.before), `${c.label}: time in the database`);
+  assert.ok(m(sides.live, 'idle') <= m(sides.before, 'idle') + NOISE(m(sides.before, 'idle')), `${c.label}: time a connection is held beyond its statements`);
+  assert.ok(m(sides.live, 'filesMs') <= FILES_MS, `${c.label}: time in the database for the files group`);
   assert.ok(m(sides.live, 'wall') <= m(sides.before, 'wall') + NOISE(m(sides.before, 'wall')), `${c.label}: time until the answer`);
   if (c.hidesMarker) {
     for (const one of [...sides.before, ...sides.live]) assert.ok(!one.text.includes(MARKER), `${c.label}: no page this viewer may not read`);
@@ -2216,17 +2289,17 @@ const SEARCH_PEAK_BEFORE = 3;
 test('someone of another workspace (a sparse answer): same bytes, no more asked of the database', { skip }, async () => {
   const { live } = await pairedCase({
     label: 'outsider, sparse', viewer: () => fx.people.outsider, q: WORD,
-    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true,
+    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true, files: 0,
   });
   const body = JSON.parse(live[0]!.text);
   assert.equal(body.wiki.length, 1, 'their own workspace\'s page');
   assert.equal(body.modules.length, 1, 'their own workspace\'s App record');
 });
 
-test('a guest (a medium answer): same bytes, no more asked of the database', { skip }, async () => {
+test('a guest (a medium answer): same bytes but for the tags, no more asked of the database', { skip }, async () => {
   const { live } = await pairedCase({
     label: 'guest, medium', viewer: () => fx.people.guest, q: WORD,
-    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true,
+    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true, files: 2, hidesTags: true,
   });
   const body = JSON.parse(live[0]!.text);
   assert.ok(body.messages.length > 0, 'the guest finds the chat they are in');
@@ -2236,7 +2309,7 @@ test('a guest (a medium answer): same bytes, no more asked of the database', { s
 test('a member (a rich answer, five App records in two Apps): same bytes, fewer statements', { skip }, async () => {
   const { before, live } = await pairedCase({
     label: 'member, rich', viewer: () => fx.people.member, q: WORD,
-    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: false,
+    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: false, files: 5,
   });
   const body = JSON.parse(live[0]!.text);
   assert.equal(body.modules.length, 5, 'the five records of the two Apps that are on');
@@ -2252,21 +2325,21 @@ test('a member (a rich answer, five App records in two Apps): same bytes, fewer 
 test('an agent: same bytes, no more asked of the database', { skip }, async () => {
   await pairedCase({
     label: 'agent', viewer: () => fx.people.agentUser, q: WORD,
-    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true,
+    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true, files: 2,
   });
 });
 
 test('a one-character query: one connection at a time on both, and no embedding', { skip }, async () => {
   await pairedCase({
     label: 'member, one character', viewer: () => fx.people.member, q: 'l',
-    basePeak: 1, livePeak: 1, embeddings: 0, hidesMarker: false, exactPeaks: true,
+    basePeak: 1, livePeak: 1, embeddings: 0, hidesMarker: false, files: 5, exactPeaks: true,
   });
 });
 
 test('an 80 ms embedding round trip: same bytes, and the live route answers sooner', { skip }, async () => {
   const { before, live } = await pairedCase({
     label: 'member, 80 ms round trip', viewer: () => fx.people.member, q: WORD, rttMs: 80,
-    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: false,
+    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: false, files: 5,
   });
   const wall = (side: Measured[]) => median(side.map((one) => one.wall));
   assert.ok(wall(live) < wall(before), `answers sooner: ${wall(live).toFixed(1)} ms < ${wall(before).toFixed(1)} ms`);
@@ -2292,7 +2365,7 @@ test('the embedding holds no connection during its round trip, and asks once wit
 async function contextPair(label: string, params: Parameters<typeof liveContext.retrieveContextWithDiagnostics>[0], hidesMarker: boolean) {
   const measure = async (call: () => Promise<unknown>) => {
     const callsBefore = provider.calls;
-    Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+    Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, files: 0, filesMs: 0, sent: [] });
     try {
       const value = await call();
       return { text: JSON.stringify(value), statements: counter.statements, rows: counter.rows, embeddings: provider.calls - callsBefore };

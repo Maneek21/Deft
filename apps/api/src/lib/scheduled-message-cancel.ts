@@ -28,26 +28,29 @@ export async function releaseScheduledMessageAttachments(
 }
 
 /**
- * Cancels the messages a person scheduled for a space and that have not been
- * sent yet, and releases their staged attachments, as the person's own cancel
+ * Cancels the messages a person scheduled for a space, or without `spaceId`
+ * for any space of the workspace, and that have not been sent yet, and
+ * releases their staged attachments, as the person's own cancel
  * (DELETE /api/scheduled-messages/:id) does. Used when the person leaves or is
- * removed from the space, after the membership row is gone. A message the send
+ * removed from the space or the workspace, after the membership row is gone. A message the send
  * worker has claimed at this moment is skipped, not waited for: the worker
- * re-checks membership before sending and cancels it itself.
+ * re-checks membership before sending and cancels it itself. An invitation
+ * back waits for it (`wait`): a claim that is rolled back would find the
+ * person a member again.
  */
-export async function cancelPendingScheduledMessagesForSpace(
+export async function cancelPendingScheduledMessages(
   tx: CoreDatabaseTransaction,
-  params: { orgId: string; spaceId: string; userId: string },
+  params: { orgId: string; spaceId?: string; userId: string; wait?: boolean },
 ): Promise<number> {
   const pending = await tx.select({ id: scheduledMessages.id })
     .from(scheduledMessages)
     .where(and(
       eq(scheduledMessages.org_id, params.orgId),
-      eq(scheduledMessages.space_id, params.spaceId),
+      params.spaceId === undefined ? undefined : eq(scheduledMessages.space_id, params.spaceId),
       eq(scheduledMessages.user_id, params.userId),
       eq(scheduledMessages.status, 'pending'),
     ))
-    .for('update', { skipLocked: true });
+    .for('update', params.wait ? {} : { skipLocked: true });
   if (pending.length === 0) return 0;
   const cancelled = await tx.update(scheduledMessages)
     .set({ status: 'cancelled' })

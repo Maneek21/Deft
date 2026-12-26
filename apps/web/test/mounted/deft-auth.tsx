@@ -36,26 +36,38 @@ let user = {
 const LIVE = typeof window !== 'undefined' && (window as { __deftLiveUser?: boolean }).__deftLiveUser === true;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+let org: { id: string; name: string; slug: string; logo_url?: string | null } = {
+  id: 'org-1', name: 'Deft', slug: 'deft',
+  ...(typeof window === 'undefined' ? {} : (window as { __deftTestOrg?: object }).__deftTestOrg),
+};
+const updateOrg = (next: { id: string; name: string; logo_url: string | null }) => { if (next.id !== org.id) return; org = { ...org, ...next }; listeners.forEach((listener) => listener()); };
 const replaceUser = (next: unknown) => { if (!LIVE) return; user = next as typeof user; listeners.forEach((listener) => listener()); };
 // As signing out does: the session ends first, then nobody is on the screen.
 if (LIVE) (window as { __deftSignOut?: () => void }).__deftSignOut = () => { setActiveSessionCacheScope(null); replaceUser(null); };
 
 const useLivePerson = () => useSyncExternalStore(subscribe, () => user, () => user);
 const usePerson = LIVE ? useLivePerson : () => user;
+const useLiveOrg = () => useSyncExternalStore(subscribe, () => org, () => org);
+const useOrg = LIVE ? useLiveOrg : () => org;
+
+/** Another role or name for the person on the screen, as a fresh read of the account brings it. */
+if (LIVE) (window as { __deftChangeUser?: (change: object) => void }).__deftChangeUser = (change) => replaceUser({ ...user, ...change });
 
 export function useAuth(): ReturnType<typeof realUseAuth> {
   return {
     user: usePerson(),
-    org: { id: 'org-1', name: 'Deft', slug: 'deft' },
+    org: useOrg(),
     paused: null,
     loading: false,
-    sessionCacheScope: 'mounted-session',
+    // A test that has another person sign in names their session.
+    sessionCacheScope: (typeof window === 'undefined' ? undefined : (window as { __deftSessionScope?: string }).__deftSessionScope) ?? 'mounted-session',
     login: async () => {},
     verifyTwoStep: async () => {},
     signup: async () => {},
     logout: async () => {},
     replaceUser,
     refreshUser: async () => {},
+    updateOrg,
     sessionTicket: () => ({ generation: 0, identity: null }),
     adoptSession: () => true,
   };

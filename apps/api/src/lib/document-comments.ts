@@ -47,7 +47,7 @@
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
 import { THREAD_TURN_LIMIT } from './thread-turns.js';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -61,13 +61,15 @@ import {
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
 import { agentAccessNotice } from './agent-access-hint.js';
+import { ownerOfPersonalAccount } from './agent-owner-rule.js';
 import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
-import { readCurrentSheet } from './sheets.js';
+import { readCurrentSheetAxes } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
-import { liveDocumentState } from './agent-document-write-tools.js';
+import { guestCanOpenDocument } from './document-edit-landing.js';
+import { liveBlockIds } from './agent-document-write-tools.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -170,10 +172,22 @@ async function requireRole(tx: Tx | typeof db, userId: string, orgId: string, do
   return role;
 }
 
-/** The document's top-level block ids now, live edits included; null when it can't be read. */
-async function currentBlockIds(orgId: string, documentId: string): Promise<Set<string> | null> {
-  const state = await liveDocumentState(orgId, documentId);
-  return state ? new Set(state.blockIds) : null;
+/** For an agent's comment or reply: when `agentUserId` is a member's own agent, its owner must be able to comment there too. Asked first, so its answer does not depend on the agent's own right. */
+async function requireOwnersRole(tx: Tx | typeof db, agentUserId: string, orgId: string, documentId: string): Promise<void> {
+  const ownerId = await ownerOfPersonalAccount(tx, orgId, agentUserId);
+  if (ownerId === null) throw notFound();
+  if (ownerId) await requireRole(tx, ownerId, orgId, documentId, 'comment');
+}
+
+/** What that says before anything is written, or null. */
+export async function ownerCommentRefusal(agentUserId: string, orgId: string, documentId: string): Promise<CommentRefusal | null> {
+  try {
+    await requireOwnersRole(db, agentUserId, orgId, documentId);
+    return null;
+  } catch (error) {
+    if (error instanceof CommentRefusal) return error;
+    throw error;
+  }
 }
 
 type CommentAnchorInput = z.infer<typeof commentAnchorSchema>;
@@ -196,7 +210,7 @@ async function documentKindOf(orgId: string, documentId: string): Promise<'docum
 
 /**
  * Validates and normalizes the target block or spreadsheet cell/range.
- * For spreadsheets (spec §4.1), verifies all corners against `readCurrentSheet`,
+ * For spreadsheets (spec §4.1), verifies all corners against the sheet's current rows and columns,
  * enforces the 500-row cap (`COMMENT_RANGE_TOO_LARGE`), and derives `rowIds`,
  * `colIds`, canonical `blockId`, and initial A1 `label` server-side.
  */
@@ -210,10 +224,10 @@ async function resolveBlockOrCellForWrite(
   if (!kind) throw notFound();
   if (kind === 'spreadsheet') {
     if (!sheetsEnabled()) throw notFound();
-    const sheet = await readCurrentSheet(orgId, documentId);
+    const sheet = await readCurrentSheetAxes(orgId, documentId);
     if (!sheet) throw notFound();
     if (isSheetRangeAnchorInput(anchor)) {
-      const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
+      const built = buildSheetCommentAnchorFromCorners(sheet.rows, sheet.cols, {
         startRowId: anchor.startRowId,
         endRowId: anchor.endRowId,
         startColId: anchor.startColId,
@@ -232,7 +246,7 @@ async function resolveBlockOrCellForWrite(
       if (!parsed) {
         throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell is not in the spreadsheet');
       }
-      const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
+      const built = buildSheetCommentAnchorFromCorners(sheet.rows, sheet.cols, {
         startRowId: parsed.rowId,
         endRowId: parsed.rowId,
         startColId: parsed.colId,
@@ -254,7 +268,7 @@ async function resolveBlockOrCellForWrite(
 
 /** Refuses a block that isn't in the document now. */
 async function requireBlock(orgId: string, documentId: string, blockId: string): Promise<void> {
-  const blocks = await currentBlockIds(orgId, documentId);
+  const blocks = await liveBlockIds(orgId, documentId);
   if (!blocks?.has(blockId)) throw new CommentRefusal(400, 'BLOCK_NOT_FOUND', 'That block is not in the document');
 }
 
@@ -305,8 +319,9 @@ export async function listComments(userId: string, orgId: string, documentId: st
   const person = (id: string | null): Person => (id && names.has(id) ? { id, name: names.get(id)! } : null);
   const kind = await documentKindOf(orgId, documentId);
   if (kind === 'spreadsheet' && !sheetsEnabled()) throw notFound();
-  const sheet = kind === 'spreadsheet' ? await readCurrentSheet(orgId, documentId) : null;
-  const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await currentBlockIds(orgId, documentId) : null;
+  const sheet = kind === 'spreadsheet' && threads.some((thread) => thread.block_id !== null || isStoredSheetRangeAnchor(thread.anchor))
+    ? await readCurrentSheetAxes(orgId, documentId) : null;
+  const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await liveBlockIds(orgId, documentId) : null;
   const repliesOf = new Map<string, CommentReplyView[]>();
   for (const reply of replies) {
     const list = repliesOf.get(reply.comment_id) ?? [];
@@ -319,14 +334,14 @@ export async function listComments(userId: string, orgId: string, documentId: st
     let orphaned = false;
     if (kind === 'spreadsheet') {
       if (sheet && isStoredSheetRangeAnchor(anchor)) {
-        const resolved = resolveSheetCommentAnchor(anchor, sheet.snapshot.rows, sheet.snapshot.cols);
+        const resolved = resolveSheetCommentAnchor(anchor, sheet.rows, sheet.cols);
         orphaned = resolved.orphaned;
         if (!resolved.orphaned) {
           anchor = { ...anchor, label: resolved.label };
         }
       } else if (thread.block_id !== null) {
         const parsed = parseCellKey(thread.block_id);
-        orphaned = !sheet || !parsed || !sheet.snapshot.rows.includes(parsed.rowId) || !sheet.snapshot.cols.includes(parsed.colId);
+        orphaned = !sheet || !parsed || !sheet.rows.includes(parsed.rowId) || !sheet.cols.includes(parsed.colId);
       }
     } else {
       orphaned = thread.block_id !== null && !(blocks?.has(thread.block_id) ?? false);
@@ -393,6 +408,7 @@ export async function replyToComment(
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
+    await requireOwnersRole(tx, userId, orgId, documentId);
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (options?.channelEventId) {
@@ -764,17 +780,33 @@ export async function commentWaitsForSpreadsheets(orgId: string, actionId: strin
   return row?.kind === 'spreadsheet';
 }
 
+/**
+ * After a member's own agent was refused when its approved proposal ran: true
+ * when that ends a comment's proposal, as the refusals of publishAgentComment
+ * do. The hidden comment then keeps no text.
+ */
+export async function endRefusedComment(orgId: string, actionId: string, action: string): Promise<boolean> {
+  if (action !== COMMENT_ON_DOCUMENT_ACTION || await commentWaitsForSpreadsheets(orgId, actionId)) return false;
+  await clearPendingCommentInTx(db, orgId, actionId);
+  return true;
+}
+
+/** Of an agent's comment that nobody approved, on a document a guest was given at that moment. A new request waits for a person. */
+export const GUEST_READS_COMMENT_COPY = 'A guest can open this document now, so a person must approve the comment first. Send it again with a new idempotency_key.';
+
 /** publishAgentComment's answer while commentWaitsForSpreadsheets: not final, so the approval reopens and nothing is cleared. */
 const SPREADSHEETS_OFF_COMMENT = { success: false as const, result: { retryable: true as const }, error: 'Document not found' };
 
 /**
  * comment_on_document's executor (lib/agent-actions.ts): shows the action's
- * thread, when its author can still comment on the document, and records
+ * thread, when its author can still comment on the document (for a member's
+ * own agent its owner too), and records
  * the action with references only, queueing its notices in the same
  * transaction. Then tells the people it reaches. A refusal (the thread or
  * the document gone, or the author without comment access) is final (owner
  * review (e)): the result says `terminal_refusal`, so the approval settles as
- * failed instead of reopening, and the hidden comment's text is cleared.
+ * failed instead of reopening, and the hidden comment's text is cleared. So is
+ * one for a comment nobody approved that a guest would read.
  * Spreadsheets being switched off is not such a refusal: it is asked first,
  * before any write, and leaves the comment as it was (commentWaitsForSpreadsheets).
  */
@@ -796,6 +828,7 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       if (thread.body_text === '') throw commentNotFound();
       // Before the role, which reads as none for a spreadsheet while spreadsheets are off, and before any write.
       if (await commentWaitsForSpreadsheets(i.orgId, i.actionId, tx)) return 'spreadsheets_off' as const;
+      await requireOwnersRole(tx, thread.author_user_id, i.orgId, thread.document_id);
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
@@ -803,6 +836,12 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
       if (!live) throw notFound();
+      // Nobody approved it, and since it was let through a guest was given the document.
+      const [{ approvedBy } = { approvedBy: null }] = await tx.select({ approvedBy: agentActions.approved_by_user_id }).from(agentActions)
+        .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId))).limit(1);
+      if (!approvedBy && await guestCanOpenDocument(i.orgId, thread.document_id, tx)) {
+        throw new CommentRefusal(403, 'APPROVAL_NEEDED', GUEST_READS_COMMENT_COPY);
+      }
       const [shown] = await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
         .where(and(
           eq(documentComments.id, commentId),
@@ -826,7 +865,14 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
     return { success: true, result: { document_id: published.document_id, comment_id: commentId, url: `/d/${published.document_id}` } };
   } catch (error) {
     if (!(error instanceof CommentRefusal)) throw error;
-    await db.transaction((tx) => clearPendingCommentInTx(tx, i.orgId, i.actionId));
+    await db.transaction(async (tx) => {
+      await clearPendingCommentInTx(tx, i.orgId, i.actionId);
+      // An approval writes its own outcome. One that ran by itself has nobody else to write it, and a retry reads it here.
+      await tx.update(agentActions).set({ error: error.message }).where(and(
+        eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId), eq(agentActions.approval_status, 'approved'),
+        isNull(agentActions.approved_by_user_id), isNull(agentActions.executed_at),
+      ));
+    });
     return { success: false, result: { terminal_refusal: true }, error: error.message };
   }
 }

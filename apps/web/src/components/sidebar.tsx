@@ -6,7 +6,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
-import { isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
+import { isListedInSideMenu, isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
 import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
@@ -16,15 +16,17 @@ import {
   type ModuleNavigationItem,
 } from '@/lib/module-navigation';
 import { useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
-import { useAppNavigation, useAppRealtime } from '@/hooks/use-apps';
+import { useAppNavigation, useAppRealtime } from '@/hooks/use-app-navigation';
 import { appNavigationLinkKey, appNavigationModuleSlug, getAppNavigationItems, getAppNavigationModuleOwner, getVisibleModuleNavigationItems, isAppNavigationGroupActive, isAppNavigationLinkActive, type AppNavigationItem } from '@/lib/app-navigation';
 import { useTheme } from './theme-provider';
 import { Logo } from './brand/logo';
+import { WorkspaceBrand, WorkspaceLogo } from './workspace-logo';
 import { ModuleIcon } from './modules/module-primitives';
 import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
 import { onProjectChange } from '@/lib/project-changes';
+import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { formatRelative } from '@/lib/time';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -71,6 +73,7 @@ import { BrowseSpacesModal } from './browse-spaces-modal';
 import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
+import { ProjectHealthPill, useProjectHealth } from './project-health';
 import { ProjectSettingsModal } from './project-settings-modal';
 import { OverflowMenu } from './overflow-menu';
 import { DriveSidebarContent } from './drive/drive-sidebar';
@@ -90,6 +93,7 @@ import { PersonAvatar } from './person-avatar';
 import { SearchButton } from './search-button';
 import { NotificationBell } from './notification-bell';
 import { DoNotDisturbSign } from './app-header';
+import { SpaceSections } from './space-sections';
 
 type AgentEmployee = AgentEmployeeHealth & {
   id: string;
@@ -98,8 +102,8 @@ type AgentEmployee = AgentEmployeeHealth & {
   role: string;
   avatar_url: string | null;
   is_active: boolean;
-  daily_cost_cents?: number;
-  daily_budget_cents?: number;
+  personal_agent?: string | null;
+  access_profile?: { owner_user_id?: string | null } | null;
 };
 
 type Space = {
@@ -110,18 +114,6 @@ type Space = {
   is_default: boolean;
   is_muted?: boolean;
   member_ids?: string[];
-};
-
-type Project = {
-  id: string;
-  name: string;
-  prefix: string;
-  color: string | null;
-  description: string | null;
-  lead_id: string | null;
-  task_counter: number;
-  total_tasks: number;
-  done_tasks: number;
 };
 
 type CoreNavigationItem = {
@@ -204,7 +196,7 @@ function ChatSidebarContent({
   const [employeeListState, setEmployeeListState] = useState<EmployeeListState>('loading');
 
   const loadAgentEmployees = useCallback(async (signal: AbortSignal) => {
-    const res = await api.fetch('/api/agent-employees?expand=stats', { signal }).catch(() => null);
+    const res = await api.fetch('/api/agent-employees?expand=sidebar', { signal }).catch(() => null);
     const rows = res?.ok ? await res.json().catch(() => null) : null;
     if (signal.aborted) return;
     if (Array.isArray(rows)) {
@@ -221,7 +213,8 @@ function ChatSidebarContent({
   useAgentListPoll(loadAgentEmployees, setAgentEmployees, 30_000);
 
   const agentStates = agentStatesByUser(agentEmployees);
-  const employeeUserIds = new Set(agentEmployees.map((employee) => employee.user_id));
+  const listedEmployees = agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id));
+  const employeeUserIds = new Set(listedEmployees.map((employee) => employee.user_id));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -234,10 +227,15 @@ function ChatSidebarContent({
 
   return (
     <>
-      {/* Spaces */}
-      <div className="flex flex-col gap-px px-2 pb-1.5">
+      {/* The person's own sections, then Spaces */}
+      <SpaceSections spaces={publicSpaces} onFailed={onChatOpened} news={(space) => {
+        const unread = Math.max(unreadCounts.get(space.id) || 0, mentionCounts.get(space.id) || 0);
+        const open = activeSpaceId === space.id && pathname.startsWith('/chat');
+        return { unread, stays: open || unread > 0 || (HUDDLES_ENABLED && activeHuddles.has(space.id)) };
+      }} header={(newSection) => (
         <GroupLabel actions={(
           <>
+            {newSection}
             {canBrowsePublicSpaces(user?.role) && (
               <button
                 onClick={() => setBrowseSpacesOpen(true)}
@@ -253,20 +251,20 @@ function ChatSidebarContent({
             </button>
           </>
         )}>Spaces</GroupLabel>
-        {publicSpaces.map((space) => {
+      )} renderSpace={(space, options) => {
           const active = activeSpaceId === space.id && pathname.startsWith('/chat');
           const unread = unreadCounts.get(space.id) || 0;
           const mentions = mentionCounts.get(space.id) || 0;
           const hasUnread = unread > 0 || mentions > 0;
 
           return (
-            <div key={space.id} className="relative">
+            <>
               <Link
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`deft-nav-row ${rowWeight(hasUnread)}`}
-                style={{ paddingRight: HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined }}
+                style={{ paddingRight: `calc(${HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem + 10px' : '10px'} + var(--row-options, 0px))` }}
               >
                 {space.type === 'private'
                   ? <Lock size={16} strokeWidth={1.5} aria-label="Private channel" role="img" />
@@ -292,10 +290,10 @@ function ChatSidebarContent({
                   {activeHuddles.get(space.id)!.participants.length}
                 </button>
               )}
-            </div>
+              {options(HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined)}
+            </>
           );
-        })}
-      </div>
+        }} />
 
       {/* DMs */}
       <div className="flex flex-col gap-px px-2 pb-1.5">
@@ -405,10 +403,10 @@ function ChatSidebarContent({
       </div>
 
       {/* Agent Employees */}
-      {agentEmployees.length > 0 && (
+      {listedEmployees.length > 0 && (
         <div className="flex flex-col gap-px px-2 pb-1.5">
           <GroupLabel>Agent employees</GroupLabel>
-          {agentEmployees.map((employee) => {
+          {listedEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             // Its conversation is not listed under Direct messages, so what is new in it shows here.
             const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));
@@ -482,31 +480,24 @@ function ChatSidebarContent({
 
 // ── Tasks sidebar content (My Tasks + Projects) ──────────────────────
 function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
-  const { user } = useAuth();
+  const { user, sessionCacheScope } = useAuth();
+  const projectHealth = useProjectHealth(sessionCacheScope);
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [projects, setProjects] = useState<Project[]>([]);
+  const projects = useProjectList(sessionCacheScope).projects ?? [];
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
   const currentView = searchParams.get('view');
   const currentProjectId = searchParams.get('project');
 
-  useEffect(() => {
-    if (!user) return;
-    async function load() {
-      const res = await api.get('/api/projects');
-      if (res.ok) setProjects(await res.json());
-    }
-    load();
-    return onProjectChange(({ id, action }) => {
-      if (action !== 'updated') setProjects((now) => now.filter((project) => project.id !== id));
-      load().catch(() => {});
-    });
-  }, [user]);
+  useEffect(() => onProjectChange(({ id, action }) => {
+    if (action !== 'updated') changeProjectList(sessionCacheScope, (now) => now.filter((project) => project.id !== id));
+    readProjectList(sessionCacheScope).catch(() => {});
+  }), [sessionCacheScope]);
 
-  const isMyTasksActive = currentView === 'my';
+  const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
 
   return (
@@ -532,7 +523,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
             <Plus size={14} strokeWidth={1.5} />
           </button>
         )}>Projects</GroupLabel>
-        {projects.map((project) => (
+        {projects.map((project) => { const mark = projectHealth.get(project.id); return (
           <div key={project.id} className="flex items-center gap-px">
             <button
               onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
@@ -547,6 +538,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
                 {project.prefix.charAt(0)}
               </span>
               <span className="min-w-0 flex-1 truncate">{project.name}</span>
+              {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
               <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
                 {project.total_tasks}
               </span>
@@ -563,7 +555,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
               />
             )}
           </div>
-        ))}
+        ); })}
       </div>
 
       {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} onRemoved={onNav} />}
@@ -571,7 +563,8 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
         <CreateProjectModal
           onClose={() => setCreateProjectOpen(false)}
           onCreated={(p) => {
-            setProjects((prev) => [...prev, p]);
+            changeProjectList(sessionCacheScope, (now) => [...now, p]);
+            readProjectListAgain(sessionCacheScope).catch(() => {});
             setCreateProjectOpen(false);
             router.push(taskProjectHref(searchParams, p.id));
           }}
@@ -743,7 +736,7 @@ export function Sidebar({
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
 }) {
-  const { user, logout } = useAuth();
+  const { user, org, logout } = useAuth();
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
   const { theme, toggleTheme } = useTheme();
@@ -883,7 +876,7 @@ export function Sidebar({
     {
       label: 'Settings',
       icon: <Settings size={14} strokeWidth={1.5} />,
-      onSelect: () => router.push('/settings'),
+      onSelect: () => { handleNav(); router.push('/settings'); },
     },
     {
       label: 'Log out',
@@ -952,7 +945,7 @@ export function Sidebar({
     if (pathname.startsWith('/tasks')) {
       return <TasksSidebarContent onNav={handleNav} />;
     }
-    if (pathname.startsWith('/drive') || pathname.startsWith('/d/')) {
+    if (pathname.startsWith('/drive') || isDriveNavActive(pathname, '/drive')) {
       return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} />;
     }
     if (pathname.startsWith('/modules') || pathname.startsWith('/dashboard')) {
@@ -979,10 +972,10 @@ export function Sidebar({
     <>
       {/* The logo, the bell and the fold button. On a phone the bell stays in the bar. */}
       <div className="safe-top flex min-h-14 flex-shrink-0 items-center justify-between ps-4 pe-2">
-        <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex items-center hover:opacity-80 transition-opacity">
-          <Logo variant="wordmark" className="h-7 w-auto flex-shrink-0" priority />
+        <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex min-w-0 items-center hover:opacity-80 transition-opacity">
+          <WorkspaceBrand org={org} />
         </Link>
-        <div className="flex items-center">
+        <div className="flex flex-shrink-0 items-center">
           <NotificationBell className="hidden md:inline-flex" />
           <button
             onClick={toggleCollapsed}
@@ -1120,7 +1113,9 @@ export function Sidebar({
     <div className="deft-menu-lists flex h-full flex-col items-center gap-px px-1.5 py-3">
       {/* Logo (collapsed) */}
       <Link href="/dashboard" title="Dashboard" className="deft-control mb-1 inline-flex flex-shrink-0 items-center justify-center hover:opacity-80 transition-opacity">
-        <Logo variant="icon" className="w-8 h-8 flex-shrink-0" />
+        {org?.logo_url
+          ? <WorkspaceLogo name={org.name} logoUrl={org.logo_url} size={32} alt={org.name} />
+          : <Logo variant="icon" className="w-8 h-8 flex-shrink-0" />}
       </Link>
       <button onClick={toggleCollapsed} title="Expand sidebar" aria-label="Expand sidebar" className="deft-icon-button flex-shrink-0">
         <PanelLeftOpen size={16} strokeWidth={1.5} />

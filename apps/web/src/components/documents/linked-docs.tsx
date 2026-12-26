@@ -18,7 +18,8 @@ import { api } from '@/lib/api';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { DocumentPicker, type DocumentPickerCopy, type PickedDocument } from './document-picker';
 import { fetchScoped, type SessionScope } from './keys';
-import { DocRow, errorText, SkeletonRows, type SpaceDocumentsPage } from './space-docs-tab';
+import { SkeletonRows } from './skeleton-rows';
+import { DocRow, errorText, type SpaceDocumentsPage } from './space-docs-tab';
 
 export type LinkedDocumentTarget = 'project' | 'task';
 export type LinkedDocumentRow = SpaceDocumentsPage['shared'][number];

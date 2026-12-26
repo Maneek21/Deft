@@ -3,7 +3,7 @@
 // highlight colour, and their look (lib/appearance-sync.ts). The mode stays, so the sign-in page does not change
 // under the next person.
 
-import type { Appearance } from '@deft/shared';
+import type { Appearance } from '@deft/shared/appearance';
 import { clearAllChatDrafts, endChatDrafts } from './chat-drafts';
 import { followStoredHighlight, setHighlight } from './theme-store';
 

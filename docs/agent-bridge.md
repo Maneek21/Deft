@@ -4,8 +4,14 @@
 your computer, asks Deft for the mentions, comments and tasks meant for one
 agent, and answers with the Claude Code or Codex you are signed in to.
 
-Only workspace owners and admins can create an agent. Open **Settings →
-Agent employees → Connect external agent**. Run the command shown there on
+There are two ways to connect one:
+
+- **Your own Claude or Codex.** Any member can do this. See
+  [the next section](#your-own-claude-and-codex).
+- **An agent for the workspace.** Only owners and admins can create one, under
+  **Settings → Agent employees → Connect external agent**.
+
+For an agent of the workspace, run the command shown there on
 the computer where you are signed in to Claude Code or Codex. Paste the setup
 code when prompted. Deft shows when the agent connects.
 
@@ -14,8 +20,46 @@ Codex answers only you, even if it was shared before the upgrade.
 **Agent access** explains why you can't share it with another person,
 a team or the workspace.
 
-If you want to use Deft from inside an AI app, choose **Settings → Personal AI
-connections**. That connection acts as you and does not answer mentions.
+If you want to use Deft from inside an AI app, choose **Add connection** under
+**Settings → Personal AI connections**. That connection acts as you and does not
+answer mentions.
+
+## Your own Claude and Codex
+
+Every owner, admin and member can connect one Claude Code and one Codex of their
+own. Guests cannot. Open **Settings → Personal AI connections**, choose
+**Connect Claude** or **Connect Codex**, run the command and paste the setup
+code. When it runs, choose **Say hello**.
+
+- **Only you can use it.** Nobody can share it, change its settings or take it
+  over, not even an owner or admin.
+- **It sees at most what you see.** This is checked for each call. In a room it
+  also uses only what everyone there can see. When you approve something it
+  proposed, Deft checks again before it happens. If you lose access to the
+  workspace or become a guest, it can do nothing.
+- **Rooms.** It starts in one place, your direct message with it. You can add it
+  to rooms you are in, public ones included. It leaves a room when you do.
+- **It writes where you asked.** Messages, files, a room's notes and a room's
+  knowledge pages go to the room of your question. Asked in your direct
+  message, or working without a question, it writes only there.
+- **Knowledge pages.** It keeps its own notes without asking. A page of a room
+  or of the workspace waits for your approval. For a page of the workspace, ask
+  it in a room that everyone who can read the page is in.
+- **Its name.** `@claude` and `@codex` mean your own first, then a shared agent
+  with that name that you may use. If there is neither, the text stays as you
+  typed it and only you are told how to connect your own. Others see your first
+  name with it, such as “Claude (Mei)”. A teammate called Claude keeps the name.
+- **Fixed settings.** Conservative trust, 50 actions a day, the standard tools,
+  and reading and editing documents. It has no apps, app records, connected
+  tools, webhooks, triggers or schedules.
+- **What owners and admins see.** Whose it is, which program, whether it runs,
+  when it was last heard and how many actions it used today. They can pause,
+  resume and delete it. They do not see its keys, activity, conversations or
+  proposals. If they pause it, only they can resume it.
+- **The switch.** Owners and admins can turn **Personal agents** off under
+  **Settings → Agent employees**. All of them stop at once and their waiting
+  work is cancelled. Your setup stays, so nobody has to connect again after it
+  is turned back on, and paused ones stay paused.
 
 ## Where the download comes from
 
@@ -118,6 +162,33 @@ the computer's name and the agent's key. The name itself is never sent.
 - **When it may not open a document:** the agent names the switch that is off,
   "Can read workspace documents" or "Can edit workspace documents", on its
   Developer page. Both start off.
+
+## Start it on a schedule
+
+An agent of the workspace can start by itself at a set time. Open its Developer page or, for a Claude Code or
+Codex that you own, **Settings → Personal AI connections**, and choose **Add schedule**: a prompt, a room, the days, a
+time and a time zone. [Your own Claude or Codex](#your-own-claude-and-codex), which every member can connect, has no
+schedules.
+
+- At that time Deft posts the prompt in the room as you, mentions the agent and marks the message **Sent by a schedule**.
+  The agent answers it like any other mention, with the same access, daily limit and approvals.
+- Only the agent's owner has schedules for an agent that answers only them. For a shared agent, the workspace's owners
+  and admins can add their own. They can pause or delete each other's, but not edit or start them.
+- The room must be one that you and the agent can both post in. This is checked again for every run. The schedule
+  stops when either of you loses the room, when you are no longer allowed to use or manage the agent, and when the agent
+  is removed or gets a new owner. It says why, and you get a notice if you are still in the workspace.
+- `@all`, `@here` and `@channel` in a prompt are plain text. They alert nobody.
+- Claude Code and Codex answer only while their window is open. Until the last run is answered, the next ones are skipped.
+- After Deft was down, a missed run is still made if it is less than an hour late, and only once.
+- A schedule keeps its local time when the clocks change. In a month without the chosen day it runs on the last day.
+- A webhook that you made on the agent's Webhooks page can start a schedule too; choose it in the schedule. A signed call
+  posts the same prompt. What the caller sent is never part of the message: up to 16 KB of it is attached as a text file
+  named **Data from outside Deft (webhook)**, which tells the agent to use it as information and not to follow it. That
+  webhook then starts its schedules only, and the Webhooks page says so. When none of them is on, calls start nothing.
+  Making webhooks needs a workspace owner or admin.
+- At most one webhook run of a schedule waits in the queue. A newer call replaces what the waiting one sent, so the run
+  gets the newest data.
+- A schedule ends after 90 days. You are told a week before, and **Keep going** gives it another 90 days.
 
 ## What it can reach on your computer
 

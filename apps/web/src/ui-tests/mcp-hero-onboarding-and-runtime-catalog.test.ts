@@ -112,6 +112,8 @@ function connectionsPage(t: TestContext, guest = false) {
     '@/lib/oauth-access-preset': presets,
     '@/components/app-header-context': { useSetPageContext() {} },
     '@/components/settings-steps': { SettingsSteps: () => null },
+    '@/components/agent-schedules': { OwnAgentSchedules: () => null },
+    '@/components/personal-agents-card': { PersonalAgentsCard: () => null },
     '@/lib/api': {
       api: {
         get: async (path: string) => {

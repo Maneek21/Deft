@@ -72,7 +72,14 @@ export type BulkInviteRowResult = {
   expiresAt: string | null;
   pendingInviteId: string | null;
   buySeatsUrl: string | null;
+  /** Hosted workspaces: whether the link was handed over to be emailed. Absent where nobody emails it. */
+  emailed?: boolean;
 };
+
+/** The answer to an invitation or a new link says `email` only where the hosting service emails them. */
+export function emailedFrom(body: { email?: unknown } | null): { emailed?: boolean } {
+  return body?.email === 'queued' || body?.email === 'not_sent' ? { emailed: body.email === 'queued' } : {};
+}
 
 export type BulkInviteSendResponse = {
   ok: boolean;
@@ -455,6 +462,7 @@ export async function runBulkInvite(
             expiresAt,
             pendingInviteId: null,
             buySeatsUrl: null,
+            ...emailedFrom(response.body),
           });
         } else {
           results.push({

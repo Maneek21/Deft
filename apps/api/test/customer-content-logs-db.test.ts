@@ -5,6 +5,7 @@ import test from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { closeDb } from '../src/lib/db.js';
 import { requestLogger } from '../src/lib/request-logger.js';
 import { contentFreeErrorHandler } from '../src/lib/content-free-error-handler.js';
@@ -99,6 +100,7 @@ test('native writes, agent replies and failed writes never log customer content'
     const replies = await client.query('SELECT content FROM messages WHERE org_id=$1 AND user_id<>$2', [org, user]);
     assert.ok(replies.rows.some(row => row.content.includes(markers.reply)), 'marked reply must be published');
 
+    await settleMessageAlerts(org);
     const projectionJobs = await client.query("SELECT data FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync'", [org]);
     assert.ok(projectionJobs.rows.length > 0, 'real notification writes must enqueue attention projection');
     const { handleNotificationAttentionSync } = await import('../src/workers/handlers/notification-attention-sync.js');

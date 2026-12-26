@@ -127,7 +127,7 @@ Open a thread to follow a decision. When a message becomes a source for a Knowle
 
 Projects support Board, Table, Timeline, and Calendar views, plus dependencies, subtasks, recurrence, comments, activity diffs, bulk actions, and agent-created drafts.
 
-Paste one title per line to preview several tasks before creating them.
+Paste one title per line to preview several tasks before creating them. Import up to 1,000 tasks from a CSV, check them first, and undo the import for a day.
 
 ![Beacon launch tasks grouped by status on the board](docs/assets/repository/tasks-board.png)
 
@@ -228,7 +228,7 @@ Important current boundaries:
 - Versioned upgrades are supported from the `v0.2.0-preview.1` baseline forward; older untracked alpha databases require a reviewed migration or fresh install.
 - Native Google, Slack, Gmail, and GitHub OAuth integrations are not part of the current self-hosted v1 promise. Use ICS for calendar subscriptions and bring external tools through your own agent or MCP runtime.
 - Agent quality depends on the configured model, scopes, workspace data, and approval policy.
-- Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
+- Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
 - This repository is open source under GNU AGPL v3.0 only.
 
 Security reports should follow [SECURITY.md](SECURITY.md). Operational support boundaries are documented in [docs/self-hosted-v1-contract.md](docs/self-hosted-v1-contract.md).

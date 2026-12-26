@@ -213,3 +213,12 @@ test('limits: very long lists of added and removed dates', () => {
   assert.deepEqual([events.length, limited], [20_000, true]);
   assert.equal(parseICS(feed(event('DTSTART:20260302T090000Z', `RDATE:${list}`, `EXDATE:${list}`)), NOW).length, 1);
 });
+
+test('a feed is read to its end only with its first line and its last', () => {
+  const whole = feed(event('DTSTART:20260302T090000Z'));
+  for (const text of [whole, `\uFEFF${whole}\r\n\r\n`, whole.replaceAll('\r\n', '\n'), whole + whole]) assert.equal(readICSFeed(text, NOW).complete, true, JSON.stringify(text));
+  const lines = whole.trim().split('\r\n');
+  for (const text of [lines.slice(1).join('\r\n'), lines.slice(0, -1).join('\r\n'), `${whole}BEGIN:VCALENDAR\r\nVERSION:2.0\r\n`, `<p>Sorry</p>\r\n${whole}`, `${whole}<p>Too many requests</p>`]) {
+    assert.equal(readICSFeed(text, NOW).complete, false, JSON.stringify(text));
+  }
+});

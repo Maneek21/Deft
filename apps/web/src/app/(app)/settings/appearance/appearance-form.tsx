@@ -5,7 +5,7 @@
 
 import { useCallback, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Check, Monitor, Moon, Plus, Sun } from 'lucide-react';
-import { HIGHLIGHT_COLOURS, HIGHLIGHTS, isCustomHighlight, type Highlight, type NamedHighlight, type ThemeMode } from '@deft/shared';
+import { HIGHLIGHT_COLOURS, HIGHLIGHTS, isCustomHighlight, type Highlight, type NamedHighlight, type ThemeMode } from '@deft/shared/appearance';
 import { StatusMark } from '@/components/status-mark';
 import { useHighlight, useTheme } from '@/components/theme-provider';
 import { keepTried, tryHighlight, useSaveAppearance, type SaveStatus } from '@/lib/appearance-sync';

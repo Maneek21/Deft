@@ -24,9 +24,10 @@ export const ENGINEERING_STATUSES: ProjectResolvedConfig['statuses'] = [
   { id: 'cancelled', label: 'Cancelled', color: '#ef4444', order: 5 },
 ];
 
+/** A small task goes to Done from any open status, also when nobody moved it on the way. The web app keeps the same list in use-project-resolved-config.ts. */
 export const ENGINEERING_TRANSITIONS: Record<StatusId, StatusId[]> = {
-  backlog: ['todo', 'in_progress', 'cancelled'],
-  todo: ['in_progress', 'backlog', 'cancelled'],
+  backlog: ['todo', 'in_progress', 'done', 'cancelled'],
+  todo: ['in_progress', 'done', 'backlog', 'cancelled'],
   in_progress: ['in_review', 'done', 'backlog', 'cancelled'],
   in_review: ['in_progress', 'done', 'cancelled'],
   done: ['in_progress', 'backlog'],

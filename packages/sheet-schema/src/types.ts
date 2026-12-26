@@ -80,6 +80,11 @@ export type SheetComputedV1 = {
   computedAt: string;
   hasVolatile: boolean;
   values: Record<string, ComputedCellValue>;
+  /**
+   * The calculation stopped before it reached every formula: at its time limit, or at its limit of steps. The formulas
+   * it did not reach read '#LIMIT!'. Absent when it finished, also when a formula's own result is '#LIMIT!'.
+   */
+  incomplete?: 'time' | 'steps';
 };
 
 /** Envelope stored in `document_versions.content_json` for spreadsheet versions. */

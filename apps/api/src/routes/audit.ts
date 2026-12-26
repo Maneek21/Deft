@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { db } from '../lib/db.js';
-import { agentEmployees, auditLog, canvases, notes, orgMembers, reminders, tasks, users, wikiPages } from '@deft/db/schema';
+import { agentEmployees, auditLog, canvases, notes, orgMembers, reminders, taskTemplates, tasks, users, wikiPages } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { eq, and, desc, inArray, notInArray, or, isNull, sql } from 'drizzle-orm';
 import type { AuthUser } from '../middleware/auth.js';
@@ -44,6 +44,10 @@ const PASS_THROUGH_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'app_runtime_registration',
   'app_runtime_session',
   'resource_relation_set',
+  // An import of tasks: the project's id and how many tasks and labels.
+  'task_import',
+  // A person's download of their own data: its size, whose it was and why it was deleted.
+  'member_export',
   'org',
 ]);
 
@@ -107,7 +111,7 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     ...events.flatMap(embeddedTaskIds),
   ];
 
-  const [messages, noteIds, documentIds, pageIds, pageEventIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds] = await Promise.all([
+  const [messages, noteIds, documentIds, pageIds, pageEventIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds, templateIds] = await Promise.all([
     loadMessagesForReader(idsOf('message'), user.id, user.org_id),
     // Notes are documents on this branch. An entry about a note is read by the rule notes had
     // (lib/legacy-note-rule.ts) AND, where the note moved to a document, by that document's own access check:
@@ -145,6 +149,9 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     // A reminder is its owner's alone.
     readableIds(idsOf('reminder'), (ids) => db.select({ id: reminders.id }).from(reminders)
       .where(and(eq(reminders.org_id, user.org_id), inArray(reminders.id, ids), eq(reminders.user_id, user.id)))),
+    // Everyone but a guest sees the workspace's own task templates (lib/task-templates.ts), and no guest reads this log.
+    readableIds(idsOf('task_template'), (ids) => db.select({ id: taskTemplates.id }).from(taskTemplates)
+      .where(and(eq(taskTemplates.org_id, user.org_id), inArray(taskTemplates.id, ids)))),
   ]);
 
   return (event: AuditEvent): boolean => {
@@ -164,21 +171,49 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
         return ids.length > 0 && ids.every((id) => visibleTaskIds.has(id));
       }
       case 'reminder': return reminderIds.has(event.entity_id);
+      case 'task_template': return templateIds.has(event.entity_id);
       default: return PASS_THROUGH_ENTITY_TYPES.has(event.entity_type);
     }
   };
 }
 
 /**
+ * An export of tasks (lib/task-csv-export.ts) or of hours (lib/task-time-export.ts) is about a project or a person,
+ * kinds that are not on the list above.
+ * Its number of rows and which list it was name nothing in the workspace, so these two are shown, and only these.
+ */
+function taskExportDetails(event: AuditEvent): Record<string, unknown> | null {
+  const lists: Record<string, string[]> = { 'tasks.exported': ['project', 'my_tasks'], 'hours.exported': ['mine', 'project', 'everyone'] };
+  if (!Object.hasOwn(lists, event.action) || !['project', 'user'].includes(event.entity_type)) return null;
+  const details = pickFields(event.metadata, ['rows', 'list']);
+  return typeof details?.rows === 'number' && lists[event.action]!.includes(String(details.list)) ? details : null;
+}
+
+/**
+ * Sign-ins a person ended (lib/sign-ins.ts) are about that person, a kind that is not on the list above.
+ * How many and whether it was every other one name nothing in the workspace, so these two are shown, and only these.
+ */
+function endedSignInsDetails(event: AuditEvent): Record<string, unknown> | null {
+  if (event.action !== 'sign_ins.ended' || event.entity_type !== 'user') return null;
+  const details = pickFields(event.metadata, ['count', 'everywhere_else']);
+  return typeof details?.count === 'number' && typeof details.everywhere_else === 'boolean' ? details : null;
+}
+
+/**
  * An entry keeps its states and metadata only when the viewer can read the
  * item it is about (`loadReadableEntities`). Otherwise it keeps who, when,
  * the action and the entity, and is marked `content_omitted`. A message
- * entry also keeps its message id, space id and action id, as before.
+ * entry also keeps its message id, space id and action id, as before. The
+ * actor of a download through a file link is no person of the workspace: its
+ * entry says so in `actor_name`.
  */
 async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   const canRead = await loadReadableEntities(events, user);
-  return events.map((event) => {
+  return events.map((entry) => {
+    const event = entry.actor_type === 'someone_with_a_link' ? { ...entry, actor_name: 'Someone with a link' } : entry;
     if (canRead(event)) return event;
+    const details = taskExportDetails(event) ?? endedSignInsDetails(event);
+    if (details) return { ...event, before_state: null, after_state: null, metadata: details };
     if (event.entity_type === 'message') {
       return {
         ...event,

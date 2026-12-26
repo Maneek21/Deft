@@ -12,8 +12,10 @@ import pg from 'pg';
 import { approveAction } from '../src/lib/agent-approval-resolver.js';
 import { persistAgentReplyWithActions } from '../src/lib/agent-action-proposals.js';
 import { HELD_AS_DESTRUCTIVE } from '../src/lib/agent-approval.js';
+import { ONE_SNAPSHOT } from '../src/lib/agent-action-rule-scope.js';
+import { readActionContentAnswers } from '../src/lib/action-content.js';
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
 import { sendMessage, taskCreate } from '../src/lib/mcp-tools/writes.js';
@@ -490,6 +492,19 @@ test('what a connected agent did on its own from a message shows its receipt in 
     assert.equal((await request(path, {}, reader)).body.includes(words), false, path);
   }
   assert.ok((await request(`/api/agent/actions/settled-by-space?space_id=${room.launch}`, {}, reader)).body.includes(`Done ${s}`), 'the answer to the message is still there');
+});
+
+test('a list hands on who reads the content; an action it did not ask about, or that changed since, names no target', skip, async () => {
+  const id = await action('post_message', { space_id: room.launch, content: 'Hello' }, { conversation: room.launch, tier: 'quick' });
+  const viewer = { id: asker, org_id: orgId, role: 'member' };
+  const answers = await db.transaction((tx) => readActionContentAnswers(tx, viewer, [id]), ONE_SNAPSHOT);
+  const named = async (handed?: typeof answers) => (await approvalReviewFacts(viewer, [id], handed)).get(id)!.target;
+  const target = { kind: 'space', id: room.launch, name: 'beacon-2-launch' };
+  assert.deepEqual([await named(), await named(answers)], [target, target]);
+  assert.equal(await named(new Map()), null, 'not asked about');
+  assert.equal(await named(new Map([[id, { ...answers.get(id)!, visible: false }]])), null, 'not theirs to read');
+  await q(`UPDATE agent_actions SET params = params || '{"content":"Hello again"}' WHERE id=$1`, [id]);
+  assert.deepEqual([await named(), await named(answers)], [target, null], 'changed since');
 });
 
 test('an app record from an unproven source is nobody’s by name, also on its signed receipt', skip, async () => {

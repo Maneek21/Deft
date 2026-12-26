@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
-import { files, messageAttachments } from '@deft/db/schema';
+import { attachmentDerivatives, files, messageAttachments } from '@deft/db/schema';
 import { db } from './db.js';
+import { PICTURE_PREVIEW_KIND, pictureSize } from './picture-preview.js';
 
 export const MAX_MESSAGE_ATTACHMENTS = 10;
 
@@ -10,12 +11,15 @@ export type MessageAttachment = {
   type: string;
   size: number;
   url: string;
+  /** A picture's size as shown, once known (lib/picture-preview.ts): chat keeps its place while it loads. */
+  width?: number;
+  height?: number;
 };
 
 type FileAttachmentRecord = Pick<
   typeof files.$inferSelect,
   'id' | 'filename' | 'mime_type' | 'size_bytes'
->;
+> & { picture?: unknown };
 
 export function toMessageAttachment(file: FileAttachmentRecord): MessageAttachment {
   return {
@@ -24,6 +28,7 @@ export function toMessageAttachment(file: FileAttachmentRecord): MessageAttachme
     type: file.mime_type,
     size: file.size_bytes,
     url: `/api/files/${file.id}`,
+    ...pictureSize(file.picture),
   };
 }
 
@@ -62,11 +67,17 @@ export async function getMessageAttachments(
     filename: files.filename,
     mime_type: files.mime_type,
     size_bytes: files.size_bytes,
+    picture: attachmentDerivatives.metadata,
   })
     .from(messageAttachments)
     .innerJoin(files, and(
       eq(messageAttachments.file_id, files.id),
       eq(messageAttachments.org_id, files.org_id),
+    ))
+    .leftJoin(attachmentDerivatives, and(
+      eq(attachmentDerivatives.org_id, files.org_id),
+      eq(attachmentDerivatives.file_id, files.id),
+      eq(attachmentDerivatives.kind, PICTURE_PREVIEW_KIND),
     ))
     .where(and(
       eq(messageAttachments.org_id, orgId),
@@ -90,8 +101,14 @@ export async function getMessageAttachments(
     filename: files.filename,
     mime_type: files.mime_type,
     size_bytes: files.size_bytes,
+    picture: attachmentDerivatives.metadata,
   })
     .from(files)
+    .leftJoin(attachmentDerivatives, and(
+      eq(attachmentDerivatives.org_id, files.org_id),
+      eq(attachmentDerivatives.file_id, files.id),
+      eq(attachmentDerivatives.kind, PICTURE_PREVIEW_KIND),
+    ))
     .where(and(
       eq(files.org_id, orgId),
       inArray(files.message_id, messageIds),

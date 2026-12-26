@@ -4,13 +4,18 @@ export type AgentMentionIdentity = {
   slug: string;
   handleAliases?: string[];
   ownedBySender?: boolean;
+  /** The sender connected it as their own Claude or Codex (lib/personal-agents.ts). */
+  connectedAsOwn?: boolean;
   mayUse?: boolean;
+  /** Handles this agent does not answer to for this sender. */
+  withoutHandles?: readonly string[];
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
 import { HANDLE_TOKEN, replaceHandles } from './conversation-text.js';
 import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND, isDeftyAlias } from './defty-identity.js';
 import { agentNameSkeleton } from './display-name.js';
+import { PERSONAL_PROGRAMS } from './personal-agent-rule.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -41,18 +46,20 @@ export function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
     [agent.slug, agent.name, ...(agent.handleAliases ?? [])]
       .map((value) => value.trim().toLowerCase())
-      .filter((value) => HANDLE_TOKEN.test(value) && !isReservedAgentHandle(value)),
+      .filter((value) => HANDLE_TOKEN.test(value) && !isReservedAgentHandle(value) && !agent.withoutHandles?.includes(value)),
   ));
 }
 
 /** Keep a sole denied match identifiable for the sender's private access notice.
  * For a collision, only usable agents compete, and the sender's own take priority.
+ * For @claude and @codex the one they connected as their own comes before a shared agent they own.
  * A program being offline never changes who owns a handle. */
-export function preferredAgentMatches(matches: AgentMentionIdentity[]): AgentMentionIdentity[] {
+export function preferredAgentMatches(handle: string, matches: AgentMentionIdentity[]): AgentMentionIdentity[] {
   if (matches.length <= 1) return matches;
   const allowed = matches.filter((agent) => agent.mayUse !== false);
   const own = allowed.filter((agent) => agent.ownedBySender);
-  return own.length ? own : allowed;
+  const connected = PERSONAL_PROGRAMS.some((program) => program === handle) ? own.filter((agent) => agent.connectedAsOwn) : [];
+  return connected.length ? connected : own.length ? own : allowed;
 }
 
 function splitNativeMentionSegments(content: string): string[] {
@@ -125,7 +132,7 @@ export function normalizePlainAgentMentions(
   const competing = new Set(competingTokens.map((token) => token.trim().toLowerCase()));
   const selected = new Map<string, AgentMentionIdentity | null>();
   for (const [alias, owners] of ownersByAlias) {
-    const matches = preferredAgentMatches([...owners.values()]);
+    const matches = preferredAgentMatches(alias, [...owners.values()]);
     selected.set(alias, !competing.has(alias) && matches.length === 1 ? matches[0]! : null);
   }
 

@@ -37,8 +37,9 @@
 // current edit) are kept, credited to those alone. A range of more than
 // COMPARE_MAX_VERSIONS versions is refused, 400 COMPARE_RANGE_TOO_LARGE, and
 // versions are read a page at a time, so a comparison holds two versions'
-// block hashes and the two ends' content, never the whole history. All of
-// it reads one repeatable-read snapshot, so history thinning that runs
+// block hashes, the last one's blocks as written (a block written the same in
+// the next version isn't hashed again) and the two ends' content, never the
+// whole history. All of it reads one repeatable-read snapshot, so history thinning that runs
 // meanwhile can't take a page's cursor or an end away.
 //
 // Access is the caller's (routes/documents.ts): can edit, never a guest
@@ -49,6 +50,7 @@ import { documentBlockAuthors, documents, documentVersions } from '@deft/db/docu
 import { blockHash, jsonToText } from '@deft/doc-schema';
 import {
   diffSheetSnapshots,
+  evaluateSheet,
   SHEET_LIMITS,
   type SheetSnapshotDiff,
   type SheetSnapshotV1,
@@ -58,6 +60,8 @@ import type { JSONContent } from '../collab/persistence.js';
 import { db } from './db.js';
 import { longestIncreasing, matchingRanges } from './document-sequence.js';
 import { DocumentRefusal } from './documents.js';
+import { finishedValues } from './sheet-values.js';
+import { getOrgTimezone } from './task-dates.js';
 import { currentDocumentJson, type VersionKind } from './document-versions.js';
 
 export type BlockChange = {
@@ -121,16 +125,39 @@ function countedWordDiff(before: string, after: string, maxCells: number): { ops
 // The block diff
 
 type KeyedBlock = { key: string; hash: string };
+type DocumentBlock = KeyedBlock & { node: JSONContent };
 type BlockStep = { key: string; change: BlockChange['change']; beforeIndex?: number; afterIndex?: number };
 
+/**
+ * blockHash of each block given to it, computed once for a block written
+ * exactly as one of the document before: from one version to the next most
+ * are. Holds one document's blocks at a time.
+ */
+function hashesFromLast(): (nodes: JSONContent[]) => string[] {
+  let last = new Map<string, string>();
+  return (nodes) => {
+    const now = new Map<string, string>();
+    const hashes = nodes.map((node) => {
+      const written = JSON.stringify(node);
+      const hash = last.get(written) ?? blockHash(node);
+      now.set(written, hash);
+      return hash;
+    });
+    last = now;
+    return hashes;
+  };
+}
+
 /** A document's top-level blocks, keyed by block id; a block with no id (or a repeated one) by its position. */
-function keyedBlocks(json: JSONContent): Array<KeyedBlock & { node: JSONContent }> {
+function keyedBlocks(json: JSONContent, hashesOf = (nodes: JSONContent[]) => nodes.map(blockHash)): DocumentBlock[] {
   const seen = new Set<string>();
-  return (json.content ?? []).map((node, index) => {
+  const nodes = json.content ?? [];
+  const hashes = hashesOf(nodes);
+  return nodes.map((node, index) => {
     const id: unknown = node.attrs?.id;
     const key = typeof id === 'string' && id !== '' && !seen.has(id) ? id : `#${index}`;
     seen.add(key);
-    return { key, hash: blockHash(node), node };
+    return { key, hash: hashes[index]!, node };
   });
 }
 
@@ -173,8 +200,11 @@ function blockSteps(before: KeyedBlock[], after: KeyedBlock[]): BlockStep[] {
 
 /** The changes from `a` to `b`: top-level blocks by id, a word diff inside each changed block (the header). */
 export function diffJson(a: JSONContent, b: JSONContent): Array<Omit<BlockChange, 'credited'>> {
-  const before = keyedBlocks(a);
-  const after = keyedBlocks(b);
+  return diffBlocks(keyedBlocks(a), keyedBlocks(b));
+}
+
+/** diffJson, of blocks already hashed. */
+function diffBlocks(before: DocumentBlock[], after: DocumentBlock[]): Array<Omit<BlockChange, 'credited'>> {
   let budget = WORD_DIFF_TOTAL_CELLS;
   return blockSteps(before, after).map((step): Omit<BlockChange, 'credited'> => {
     const beforeText = step.beforeIndex === undefined ? undefined : jsonToText(before[step.beforeIndex]!.node);
@@ -216,7 +246,7 @@ function stepKeys(before: KeyedBlock[], after: KeyedBlock[]): string[] {
   return blockSteps(before, after).map((step) => step.key);
 }
 
-const light = (json: JSONContent): KeyedBlock[] => keyedBlocks(json).map(({ key, hash }) => ({ key, hash }));
+const light = (blocks: DocumentBlock[]): KeyedBlock[] => blocks.map(({ key, hash }) => ({ key, hash }));
 
 let comparePageHook: ((page: number) => Promise<void>) | null = null;
 
@@ -270,11 +300,12 @@ export type CompareVersionsResult = {
 };
 
 export async function compareVersionsDetailed(i: {
-  orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean;
+  orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean; signal?: AbortSignal;
 }): Promise<CompareVersionsResult> {
   // One repeatable-read snapshot for the ends, the count, every page and the current content: a version deleted
   // meanwhile (history thinning, S5) is still there for this read, so a page's cursor and the ends stay valid.
-  return db.transaction(async (tx): Promise<CompareVersionsResult> => {
+  // A spreadsheet's values are compared after the read, so a long calculation holds no connection.
+  const compared = await db.transaction(async (tx): Promise<CompareVersionsResult | (() => Promise<CompareVersionsResult>)> => {
     const [docKindRow] = await tx.select({ kind: documents.kind }).from(documents)
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
     const isSpreadsheet = docKindRow?.kind === 'spreadsheet';
@@ -354,26 +385,32 @@ export async function compareVersionsDetailed(i: {
       }
       if (!endSheet) throw versionNotFound();
 
-      const fullDiff = diffSheetSnapshots(startSheet, endSheet, {
-        maxDurationMs: SHEET_LIMITS.maxServerEvalMs,
-        ...(i.agentsOnly
-          ? { filterCellKey: (key: string) => (sheetCredits.get(key)?.some((c) => c.kind === 'agent') ?? false) }
-          : {}),
-      });
-      const changes: BlockChange[] = [];
-      for (const cell of fullDiff.cellChanges) {
-        const all = sheetCredits.get(cell.cellKey) ?? [];
-        const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
-        if (i.agentsOnly && credited.length === 0) continue;
-        changes.push({
-          block_id: cell.cellKey,
-          change: cell.change,
-          ...(cell.change !== 'added' ? { before_text: `${cell.cellRef}: ${cell.beforeDisplay}` } : {}),
-          ...(cell.change !== 'removed' ? { after_text: `${cell.cellRef}: ${cell.afterDisplay}` } : {}),
-          credited,
+      const lastSheet = endSheet;
+      const timeZone = await getOrgTimezone(i.orgId, tx);
+      return async () => {
+        const valuesOf = (sheet: SheetSnapshotV1) => finishedValues(sheet, evaluateSheet(sheet, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs }), timeZone, i.signal);
+        const fullDiff = diffSheetSnapshots(startSheet, lastSheet, {
+          fromComputed: await valuesOf(startSheet),
+          toComputed: await valuesOf(lastSheet),
+          ...(i.agentsOnly
+            ? { filterCellKey: (key: string) => (sheetCredits.get(key)?.some((c) => c.kind === 'agent') ?? false) }
+            : {}),
         });
-      }
-      return { changes, sheetDiff: fullDiff };
+        const changes: BlockChange[] = [];
+        for (const cell of fullDiff.cellChanges) {
+          const all = sheetCredits.get(cell.cellKey) ?? [];
+          const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
+          if (i.agentsOnly && credited.length === 0) continue;
+          changes.push({
+            block_id: cell.cellKey,
+            change: cell.change,
+            ...(cell.change !== 'added' ? { before_text: `${cell.cellRef}: ${cell.beforeDisplay}` } : {}),
+            ...(cell.change !== 'removed' ? { after_text: `${cell.cellRef}: ${cell.afterDisplay}` } : {}),
+            credited,
+          });
+        }
+        return { changes, sheetDiff: fullDiff };
+      };
     }
 
     const credits = new Map<string, Credit[]>();
@@ -382,8 +419,10 @@ export async function compareVersionsDetailed(i: {
       if (list) list.push(c);
       else credits.set(key, [c]);
     };
-    let previous = light(startJson);
-    let endJson: JSONContent | null = null;
+    const hashesOf = hashesFromLast();
+    const startBlocks = keyedBlocks(startJson, hashesOf);
+    let previous = light(startBlocks);
+    let endBlocks: DocumentBlock[] | null = null;
     let cursor: string | null = null;
     let pages = 0;
     for (;;) {
@@ -395,13 +434,13 @@ export async function compareVersionsDetailed(i: {
         .orderBy(asc(documentVersions.created_at), asc(documentVersions.id)).limit(COMPARE_PAGE);
       for (const version of page) {
         if (version.content_removed_at) continue;
-        const json = version.content_json as JSONContent;
-        const next = light(json);
+        const blocks = keyedBlocks(version.content_json as JSONContent, hashesOf);
+        const next = light(blocks);
         for (const key of stepKeys(previous, next)) {
           credit(key, { user_id: version.created_by, agent_user_id: version.agent_user_id, version_id: version.id, kind: version.kind });
         }
         previous = next;
-        if (end && version.id === end.id) endJson = json;
+        if (end && version.id === end.id) endBlocks = blocks;
       }
       await comparePageHook?.(pages);
       pages += 1;
@@ -410,8 +449,8 @@ export async function compareVersionsDetailed(i: {
     }
 
     if (!end) {
-      endJson = await currentDocumentJson(i.orgId, i.documentId, tx);
-      const changedSince = stepKeys(previous, light(endJson));
+      endBlocks = keyedBlocks(await currentDocumentJson(i.orgId, i.documentId, tx), hashesOf);
+      const changedSince = stepKeys(previous, endBlocks);
       if (changedSince.length > 0) {
         const written = await tx.select({
           block_id: documentBlockAuthors.block_id, user_id: documentBlockAuthors.last_user_id, agent_user_id: documentBlockAuthors.last_agent_id,
@@ -423,10 +462,10 @@ export async function compareVersionsDetailed(i: {
         }
       }
     }
-    if (!endJson) throw versionNotFound();
+    if (!endBlocks) throw versionNotFound();
 
     const changes: BlockChange[] = [];
-    for (const change of diffJson(startJson, endJson)) {
+    for (const change of diffBlocks(startBlocks, endBlocks)) {
       const all = credits.get(change.block_id) ?? [];
       const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
       if (i.agentsOnly && credited.length === 0) continue;
@@ -434,6 +473,7 @@ export async function compareVersionsDetailed(i: {
     }
     return { changes };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  return typeof compared === 'function' ? compared() : compared;
 }
 
 export async function compareVersions(i: {

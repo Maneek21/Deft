@@ -4,6 +4,7 @@ import { agentEmployees, orgMembers, orgs, users } from '@deft/db/schema';
 import { refuseAgentManagement, type AgentManagementTx } from './agent-management.js';
 import { humanMentionNames, isReservedAgentHandle } from './agent-mention-normalization.js';
 import { agentNameSkeleton, nameAsRead } from './display-name.js';
+import { isPersonalAgent } from './personal-agent-rule.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
 
 const nameKey = (name: string) => nameAsRead(name).replace(/^@+/, '');
@@ -56,6 +57,8 @@ export async function workspaceAgentNames(tx: AgentManagementTx, orgId: string, 
     if (agent.deleted || agent.id === self?.id) continue;
     addName(agent.name);
     addName(agent.slug);
+    // @claude and @codex mean everyone's own agent first, so they stay free for a shared one.
+    if (isPersonalAgent(agent.overrides)) continue;
     for (const alias of readAgentHandleAliases(agent.overrides)) addName(alias);
   }
   const taken = (name: string) => names.has(nameKey(name)) || names.has(agentNameSkeleton(name));

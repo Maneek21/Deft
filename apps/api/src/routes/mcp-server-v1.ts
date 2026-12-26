@@ -40,6 +40,8 @@ import {
   type McpHumanPrincipal,
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
+import { APP_TOOL_NAMES } from '../lib/agent-tools.js';
+import { workspaceHasApps } from '../lib/workspace-apps.js';
 import { OWNER_LEFT_MESSAGE } from '../lib/agent-access-policy.js';
 import { agentMcpCallAudit } from '@deft/db/schema';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
@@ -54,10 +56,11 @@ import {
   toolSchemas,
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
-import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
+import { errorResult, type RoomReads, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
 import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
+import { PERSONAL_TOOL_REFUSAL, personalToolAllowed, withoutRefusedTools } from '../lib/mcp-tools/personal-access.js';
 import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -224,18 +227,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * A "Post messages only" employee lists send_message and ping_alive; its
  * deprecated message_post stays callable but is not listed.
  */
-function agentEmployeeCatalog(
+async function agentEmployeeCatalog(
   resolved: ResolvedGateway,
   principal: Parameters<typeof privateMcpCatalog>[0],
 ) {
   const shown = (name: string, source: 'native' | 'external') => resolved.gateway_employees.every((employee) => (
     !isAgentToolDisabled(employee.disabled_tools, name, TOOL_ALIASES, { source })
     && (!isPostMessagesOnly(employee.disabled_tools) || postingOnlyListedTool(name))
+    && (!employee.personal_agent || personalToolAllowed(name))
   ));
-  return sortedCatalog([
-    ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native')),
+  // Without an App an employee can use, its tools have nothing to work on. A call to one still runs.
+  const hasApps = await workspaceHasApps(resolved.org_id, { forEmployees: true });
+  const catalog = sortedCatalog([
+    ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native') && (hasApps || !APP_TOOL_NAMES.has(tool.name))),
     ...privateMcpCatalog(principal).filter((tool) => shown(tool.name, 'external')),
   ]);
+  if (!resolved.gateway_employees.some((employee) => employee.personal_agent)) return catalog;
+  return catalog.map((tool) => ({ ...tool, description: withoutRefusedTools(tool.description) }));
 }
 
 function tokenBoundAgentCatalog(
@@ -659,6 +667,11 @@ const REPLAYABLE_WRITES = new Set([
   'record_action_attempt', 'request_external_decision', 'report_external_outcome',
 ]);
 
+/** A personal agent alone with its owner: there is no conversation with others to mention. */
+function readsForOwnerOnly(room: RoomReads): boolean {
+  return room.personal !== undefined && room.audience.readerIds.every((id) => id === room.personal!.userId || id === room.personal!.ownerId);
+}
+
 // Private App reads have their own authority and audit, but an employee
 // still needs permission to work on the request named by the caller.
 async function dispatchPrivateRead(
@@ -670,6 +683,7 @@ async function dispatchPrivateRead(
   const namedEventId = c.req.header(REQUEST_HEADER);
   if (principal.kind === 'agent') {
     const employee = resolveAuthenticatedEmployee(principal);
+    if (employee.personal_agent && !personalToolAllowed(name)) return errorResult(PERSONAL_TOOL_REFUSAL);
     await guardStoppedRequestMcpCall({
       orgId: principal.org_id, employeeId: employee.employee_id,
       canonicalToolName: name, isWriteTool: false, args, namedEventId,
@@ -698,6 +712,11 @@ async function dispatchTool(
     const result = { isError: true, content: [{ type: 'text', text: `Unknown tool: ${toolName}` }] } satisfies ToolResult;
     await auditMcpCall({ ctx, toolName, success: false, error: `Unknown tool: ${toolName}`, metadata: auditMetadata });
     return result;
+  }
+
+  if (ctx.personal_agent && !personalToolAllowed(canonicalToolName)) {
+    await auditMcpCall({ ctx, toolName, success: false, error: PERSONAL_TOOL_REFUSAL, metadata: auditMetadata });
+    return errorResult(PERSONAL_TOOL_REFUSAL);
   }
 
   // A message refused for length is refused before it uses a daily action.
@@ -798,7 +817,7 @@ async function dispatchTool(
     });
     // Keep the primary block machine-readable. Use identical wording for
     // empty, complete and filtered lookups, including a missing target.
-    if (success && READ_TOOL_PLACES[canonicalToolName] && room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
+    if (success && READ_TOOL_PLACES[canonicalToolName] && room && room.lookups !== 'all' && !readsForOwnerOnly(room) && (place === 'held' || place === 'members')) {
       return { ...result, content: [...result.content, { type: 'text', text: ROOM_READ_NOTICE }] };
     }
     return result;
@@ -1013,7 +1032,7 @@ mcpServerV1Routes.post('/', async (c) => {
         };
       }
       const resolved = principal as ResolvedGateway;
-      const catalog = agentEmployeeCatalog(resolved, principal);
+      const catalog = await agentEmployeeCatalog(resolved, principal);
       await auditMcpDiscovery({
         resolved,
         metadata: {
@@ -1160,6 +1179,7 @@ mcpServerV1Routes.post('/', async (c) => {
         employee_id: employee.employee_id,
         employee_slug: employee.slug,
         trust_level: employee.trust_level,
+        personal_agent: employee.personal_agent,
         token_id: resolved.token_id,
         scopes: resolved.scopes ?? [],
         named_event_id: namedEventId,
@@ -1273,7 +1293,7 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   // Discovery describes capabilities; trust and approval policy is enforced
   // for the resolved caller at tools/call time. Conservative employees must
   // still be able to propose governed writes for human review.
-  const catalog = agentEmployeeCatalog(resolved, principal);
+  const catalog = await agentEmployeeCatalog(resolved, principal);
 
   await auditMcpDiscovery({
     resolved,
@@ -1447,6 +1467,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     employee_id: employee.employee_id,
     employee_slug: employee.slug,
     trust_level: employee.trust_level,
+    personal_agent: employee.personal_agent,
     token_id: resolved.token_id,
     scopes: resolved.scopes ?? [],
     named_event_id: namedEventId,

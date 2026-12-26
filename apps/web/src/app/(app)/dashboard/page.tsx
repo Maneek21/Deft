@@ -15,6 +15,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import { ConfirmEmailLine } from '@/components/confirm-email';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { formatMessageTime, formatFullDateLong } from '@/lib/time';
@@ -39,6 +40,7 @@ import {
   waitingApprovalCount,
   withoutDecided,
 } from './lib/dashboard-helpers';
+import { standupHtml } from './lib/standup-html';
 import { useInboxCount } from '@/hooks/use-inbox-count';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
@@ -47,27 +49,6 @@ import { StarterCards } from './starter-cards';
 import { NeedsYouCard } from './widgets/needs-you';
 
 registerBuiltInWidgets();
-
-// ───── helpers ─────
-
-function renderSimpleMarkdown(text: string): string {
-  if (!text) return '';
-  let html = text
-    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/^### (.+)$/gm, '<h3 style="font-size:13px;font-weight:600;margin:8px 0 3px">$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2 style="font-size:14px;font-weight:600;margin:10px 0 4px">$1</h2>')
-    .replace(/^- (.+)$/gm, '<li>$1</li>')
-    .replace(/^\d+\. (.+)$/gm, '<li>$1</li>')
-    .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul style="list-style:disc;padding-left:20px;margin:4px 0">$1</ul>')
-    .replace(/^> (.+)$/gm, '<blockquote class="deft-quote">$1</blockquote>')
-    .replace(/\n\n/g, '</p><p>')
-    .replace(/\n/g, '<br/>');
-  if (!html.startsWith('<')) html = '<p>' + html + '</p>';
-  return html;
-}
 
 /** A link inside the sentence under the date. On touch it is a box of its own, so that two lines of links do not overlap. */
 const SENTENCE_LINK = 'text-[var(--on-surface-variant)] underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:text-[var(--on-surface)] max-md:inline-flex max-md:min-h-11 max-md:items-center pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center';
@@ -631,6 +612,7 @@ function DashboardBody() {
       {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
       <div className="mx-auto w-full max-w-[1320px] px-4 pt-10 md:px-6" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
         <AIProviderBanner />
+        <ConfirmEmailLine closable />
         <Hero
           onStandup={handleStandup}
           standupGenerating={standupGenerating}
@@ -720,7 +702,7 @@ function DashboardBody() {
             <div className="flex-1 overflow-y-auto px-[18px] py-3.5">
               {core?.standup ? (
                 <div className="text-[14px] leading-[1.55] text-[var(--on-surface-variant)] [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(core.standup.summary), undefined, 'own-pictures') }} />
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(standupHtml(core.standup.summary), undefined, 'own-pictures') }} />
               ) : standupGenerating ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[var(--on-surface-variant)]">
                   <Loader2 size={16} className="animate-spin" />

@@ -1,20 +1,22 @@
 'use client';
 import { NativeMentionMarkdown } from './native-mention-markdown';
+import { isComposingKey } from '@/lib/composing-key';
 import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
+import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { SentBySchedule } from '@/components/sent-by-schedule';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
 
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
-import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { api } from '@/lib/api';
+import { api, hasReadAhead } from '@/lib/api';
 import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
-import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
@@ -22,11 +24,11 @@ import { ForwardedAnswer } from './forwarded-answer';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
-import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
+import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel, type KnowledgeMark } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
-import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { openingJoinHandled, spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
@@ -57,7 +59,7 @@ import {
   Forward,
   ScrollText,
 } from 'lucide-react';
-import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
+import { dateKeyInUserTimezone, formatDateTime, formatMessageTime, getUserTimezone, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -65,13 +67,12 @@ import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
-import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type GoesWith } from './rich-composer';
+import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type SendTurn } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
-import { TaskFromChat } from './task-from-chat';
 import { PinnedBar } from './pinned-messages';
-import { MenuKeys, moveInToolbar } from './message-tools';
+import { MenuKeys, moveInToolbar, useTimesInView } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
-import { usePins } from '@/hooks/use-pins';
+import { usePins, type PinnedMessage } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
 import { MobileActionSheet } from './mobile-action-sheet';
@@ -96,9 +97,10 @@ import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { createReminderFromArgs } from '@/lib/reminder-command';
-import { REMINDER_CHOICES } from '@/lib/message-reminders';
+import { REMINDER_CHOICES, type ReminderChoice } from '@/lib/message-reminders';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
+import { PART_MISSING } from '@/lib/load-part';
 import { ForwardDialog } from './forward-dialog';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
@@ -106,12 +108,18 @@ import {
   ConversationReads,
   applyHistoryRead,
   cursorAfterMergingRead,
+  historyRefused,
+  HistoryReadError,
   mergeMessagesById,
   serverNextCursor,
   oldestHistoryCursor,
   readHistoryBackTo,
   readHistoryPage,
 } from '@/lib/chat-history-merge';
+import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
+import { savedForSends, withPendingSends } from '@/lib/pending-sends';
+import { postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
+import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { MESSAGE_TEXT } from './message-text';
@@ -120,15 +128,16 @@ import { useMessageEdit } from '@/hooks/use-message-edit';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
-import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
-import { SpaceDocsTab } from './documents/space-docs-tab';
+import { DocumentPicker, PendingDocuments } from './documents/document-picker';
+import { SpaceDocsTab, TaskFormOnItsWay, TaskFromChat } from './chat-parts';
 import {
   approvalContinuationGate,
   approvalContinuationIdempotencyKey,
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage, type QuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useArrivalMotion } from '@/lib/motion';
 
@@ -144,6 +153,9 @@ type FileAttachment = {
   name: string;
   type: string;
   size: number;
+  /** A picture's size, once known (ProtectedImage keeps its place). */
+  width?: number;
+  height?: number;
 };
 
 type LinkPreview = {
@@ -454,7 +466,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false, answer?: Record<string, unknown>) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -468,7 +480,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     </ForwardedAnswer>;
   }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? text : renderSimpleMarkdown(text), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -476,13 +488,16 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
+    resolvePicture={answer?.is_agent_reply === true ? (href) => resolveAgentCitationLink(href, answer.citations as AgentCitation[] | undefined, Boolean(answer.web_search)) : undefined} /></div>;
 }
 
 /** Extract embedded files from message content markers */
 function getEmbeddedFiles(content: string): FileAttachment[] {
   return parseFileMarkers(content).files;
 }
+
+const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
 /** Detect clip marker in message content: [[clip:clipId:status]] */
 function parseClipMarker(content: string): { clipId: string; status: string } | null {
@@ -513,7 +528,16 @@ function ApprovalContinuationControl({
   );
 }
 
+/** A refused read says the room is not this person's to read (any more), also when they have gone on to another. */
+function forgetIfRefused(spaceId: string, status: number) {
+  if (historyRefused(status)) forgetRoomHistory(spaceId);
+}
+
+/** How many pages of earlier messages one press on a pinned message reads. */
+const PINNED_MAX_PAGES = 20;
 const NO_NOTE_IDS: readonly string[] = [];
+const NO_MEMBERS: RowMembers = [];
+const NO_MESSAGES: readonly Message[] = [];
 
 export function SpaceChat({
   spaceId,
@@ -522,6 +546,8 @@ export function SpaceChat({
   spaceTopic,
   spaceDescription,
   highlightMessageId,
+  highlightIsReply = false,
+  highlightVisit = 0,
   threadLies = 'beside',
   onNoteRoom,
   threadNoteEmployeeIds = NO_NOTE_IDS,
@@ -532,6 +558,10 @@ export function SpaceChat({
   spaceTopic?: string | null;
   spaceDescription?: string | null;
   highlightMessageId?: string;
+  /** It is in the thread beside the channel, so the channel opens at its end. */
+  highlightIsReply?: boolean;
+  /** Another number goes to that message again. */
+  highlightVisit?: number;
   /** How the thread's panel stands with this conversation. */
   threadLies?: PanelLies;
   /**
@@ -547,8 +577,29 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  // The room `messages` belong to: right after a switch they are still those of the room before.
+  const [messagesSpaceId, setMessagesSpaceId] = useState<string | null>(null);
+  const [catchUps, setCatchUps] = useState(0);
+  // The person's messages on their way to this room, and what is in its message box beside the text (lib/room-outbox.ts).
+  const outbox = useRoomOutbox<Message>(sessionCacheScope, spaceId);
+  const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments } = outbox.read();
+  const quotedMessage = outbox.read().quotes[0] ?? null;
+  const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
+  const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
+  // A saved message goes on in the row it was sent in: the id it was sent under, by the saved message's.
+  const rowKeys = useRef(new Map<string, string>());
+  const shownRowIds = useRef<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    shownRowIds.current = new Set(drawnMessages.map((message) => message.id));
+    for (const [savedId, send] of savedForSends(messages, sendsHere)) {
+      if (send.shown.has(savedId) || rowKeys.current.get(savedId) === send.message.id) continue;
+      for (const [id, sentAs] of rowKeys.current) if (sentAs === send.message.id) rowKeys.current.delete(id);
+      rowKeys.current.set(savedId, send.message.id);
+    }
+  }, [drawnMessages, messages, sendsHere]);
   const deftyUserId = org?.defty_user_id ?? null;
-  // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
+  // Defty has no such state; a connected agent in the list may be paused or stopped.
   const connectedAgentShown = messages.some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;
@@ -566,7 +617,6 @@ export function SpaceChat({
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [forwardMsgId, setForwardMsgId] = useState<string | null>(null);
-  const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
   const activeSpaceIdRef = useRef(spaceId);
   activeSpaceIdRef.current = spaceId;
   const [linkPreviews, setLinkPreviews] = useState<Map<string, LinkPreview[]>>(new Map());
@@ -574,7 +624,6 @@ export function SpaceChat({
   const [renameValue, setRenameValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const isTyping = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
@@ -594,9 +643,11 @@ export function SpaceChat({
   // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
   const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
-  const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
+  const [taskFormAwaited, setTaskFormAwaited] = useState(false);
+  // Another page: a form still on its way opens nowhere, and the composer keeps what was typed for it.
+  useEffect(() => () => { ++taskRequest.current; }, []);
   const [recapSummary, setRecapSummary] = useState<string | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
@@ -616,9 +667,6 @@ export function SpaceChat({
   const [pinsOpen, setPinsOpen] = useState(false);
   const pinsButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (pins.length === 0) setPinsOpen(false); }, [pins.length]);
-  const [quotedMessage, setQuotedMessage] = useState<QuotedMessage | null>(null);
-  // Quotes taken away by hand, so that a message still waiting to leave goes without the one it was sent with.
-  const removedQuotesRef = useRef(new WeakSet<QuotedMessage>());
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
   const currentSpace = spaces.find(space => space.id === spaceId);
@@ -647,7 +695,6 @@ export function SpaceChat({
     setRoomListShown(window, spaceId, activeTab === 'chat');
     return () => setRoomListShown(window, spaceId, false);
   }, [spaceId, activeTab]);
-  const [pendingDocuments, setPendingDocuments] = useState<PickedDocument[]>([]);
   const [documentPickerOpen, setDocumentPickerOpen] = useState(false);
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
   useDocumentCardsRefresh(sessionCacheScope);
@@ -658,7 +705,8 @@ export function SpaceChat({
   // Q06: one read per room for a while, never inside a Retry-After, and a 429 read again once it may be (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useRoomPendingApprovals(spaceId);
   // What waits under a message, then the receipts of what is finished.
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const ofThisRoom = messagesSpaceId === spaceId;
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, ofThisRoom ? messages : NO_MESSAGES, ofThisRoom && historyStatus !== 'loading' ? 1 + catchUps : 0);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
   // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
   // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
@@ -733,9 +781,7 @@ export function SpaceChat({
 
   // The green dot (170): which of the messages shown were captured as Knowledge, read as the thread panel reads them.
   const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
-
-  const plainMessageText = (content: string) => stripHtml(content);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
   const openTaskFromMessage = async (msg: Message) => {
     const request = ++taskRequest.current;
@@ -762,14 +808,9 @@ export function SpaceChat({
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
-  // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
-  useEffect(() => {
-    if (!reminderMenuId) return;
-    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [reminderMenuId]);
-
-  const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
+  // The times of "Remind me" are closed again when the menu opens the next time.
+  useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
+  useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {
     const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
@@ -873,14 +914,11 @@ export function SpaceChat({
     setShowMembers(false);
     setShowScheduled(false);
     setCreateTaskMsg(null);
-    setQuotedMessage(null);
-    setPendingFiles([]);
     setMoreMenuId(null);
     setMobileActionMsg(null);
     setEmojiPickerMsgId(null);
     setReminderMenuId(null);
     setActiveTab('chat');
-    setPendingDocuments([]);
     setDocumentPickerOpen(false);
     setPostingPrompts({});
   }, [spaceId, setThreadMessage]);
@@ -963,13 +1001,23 @@ export function SpaceChat({
 
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
-  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [historyRetrying, setHistoryRetrying] = useState(false);
   const historyStatusRef = useRef(historyStatus);
   useEffect(() => { historyStatusRef.current = historyStatus; }, [historyStatus]);
   // Orders this conversation's history reads and remembers live socket
   // changes, so a slow or superseded read never undoes newer state.
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
+  // This visit's kept messages (lib/room-history-cache.ts): shown at once, and until a read says what the room holds
+  // now they count for nothing else. `ids` are the ones still waiting for that read.
+  const keptRef = useRef<{ ids: ReadonlySet<string> }>({ ids: new Set() });
+  /** What is shown without the kept messages, which the read being applied replaces. Call once per applied read. */
+  const takeKept = useCallback(() => {
+    const { ids } = keptRef.current;
+    keptRef.current.ids = new Set();
+    return (shown: Message[]) => (ids.size > 0 ? shown.filter((message) => !ids.has(message.id)) : shown);
+  }, []);
+  /** The server refused to show this room: nothing kept of it stays on screen (nor for later: forgetIfRefused). */
+  const dropKept = useCallback(() => { setMessages(takeKept()); }, [takeKept]);
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
@@ -1041,7 +1089,8 @@ export function SpaceChat({
       if (!visit.isCurrent() || reads !== historyReadsRef.current || !reads.isLatest(ticket)) return;
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
-    } catch {
+    } catch (error) {
+      if (error instanceof HistoryReadError) forgetIfRefused(spaceId, error.status);
       if (visit.isCurrent() && reads.isLatest(ticket)) sayFailed('Could not load earlier messages. Try again.');
     } finally {
       reads.settle(ticket);
@@ -1054,9 +1103,55 @@ export function SpaceChat({
     }
   }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
 
+  // A pinned message is often older than what is shown: earlier pages are read until it is there.
+  const goingToPin = useRef<string | null>(null);
+  const goToPinned = async (pin: PinnedMessage) => {
+    if (pin.parent_id) {
+      router.push(`/chat?${new URLSearchParams({ space: spaceId, message: pin.message_id, thread: pin.parent_id })}`);
+      return;
+    }
+    if (goingToPin.current === pin.message_id) return;
+    goingToPin.current = pin.message_id;
+    const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
+    const current = () => visit.isCurrent() && goingToPin.current === pin.message_id;
+    try {
+      for (let page = 0; ; page++) {
+        const row = document.querySelector(`[data-message-id="${CSS.escape(pin.message_id)}"]`);
+        if (row) {
+          listEnd.open(false);
+          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setHighlightedId(pin.message_id);
+          setTimeout(() => setHighlightedId((id) => (id === pin.message_id ? null : id)), 3000);
+          return;
+        }
+        const cursor = earlierCursorRef.current;
+        if (!cursor || page === PINNED_MAX_PAGES) {
+          sayFailed(cursor ? 'That message is further back. Select it again to keep looking.' : "Couldn't find that message. Try again.");
+          return;
+        }
+        await loadEarlierHistory();
+        // The page read is drawn before the message is looked for again.
+        await new Promise((drawn) => setTimeout(drawn, 50));
+        // Nothing was read: it failed, which has been said, or another read is on its way.
+        if (!current() || earlierCursorRef.current === cursor) return;
+      }
+    } finally {
+      visit.dispose();
+      if (goingToPin.current === pin.message_id) goingToPin.current = null;
+    }
+  };
+
+  const goToMessageId = highlightIsReply ? undefined : highlightMessageId;
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
-    setMessages([]);
+    // A room opened a moment ago shows what it last showed while it is read. A link to one message waits for the read.
+    const history = visitRoomHistory<Message>(sessionCacheScope, spaceId);
+    const kept = goToMessageId ? [] : history.kept;
+    keptRef.current = { ids: new Set(kept.map((message) => message.id)) };
+    if (kept.length > 0) listEnd.open(true);
+    let answered = false;
+    setMessages(kept);
+    setMessagesSpaceId(spaceId);
     setHistoryStatus('loading');
     setHasEarlierHistory(false);
     earlierCursorRef.current = null;
@@ -1073,12 +1168,25 @@ export function SpaceChat({
     let cancelled = false;
     // The ticket stays in scope so every outcome of this read, including a
     // rejection, is ignored once a catch-up or retry has superseded it.
-    const ticket = reads.begin();
+    let ticket = reads.begin();
     const releaseLoad = trackReplacingRead(reads);
     async function load() {
-      const res = await api.get(`/api/messages/${spaceId}`);
+      // Once the join is handled the catch-up below reads the history, and
+      // that one read misses nothing: it takes this one's place. This one
+      // reads when the join is slow, the socket is down, or no join is due, and
+      // at once when its answer was asked for with the sign-in check.
+      const path = `/api/messages/${spaceId}`;
+      const token = localStorage.getItem('deft-access-token');
+      if (token && !hasReadAhead(path)) await openingJoinHandled(getSocket(token), spaceId);
+      if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
+      const waited = ticket;
+      ticket = reads.begin();
+      reads.settle(waited);
+      const res = await api.get(path);
+      forgetIfRefused(spaceId, res.status);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
+        if (historyRefused(res.status)) dropKept();
         setHistoryStatus('error');
         return;
       }
@@ -1086,25 +1194,28 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
+      const withoutKept = takeKept();
       // Fetched rows are authoritative; live events received during the read
       // are replayed on top.
       setMessages(previous => visit.isCurrent()
-        ? replayMessageEvents(mergeMessagesById(previous, loaded), events)
+        ? replayMessageEvents(mergeMessagesById(withoutKept(previous), loaded), events)
         : previous);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
     }
     function positionInitialHistory() {
-      listEnd.open(!highlightMessageId);
-      if (highlightMessageId) {
+      answered = true;
+      // Kept messages opened at their end already; a person who has scrolled since stays there.
+      if (kept.length === 0) listEnd.open(!goToMessageId);
+      if (goToMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
           if (cancelled || !visit.isCurrent()) return;
-          const el = document.querySelector(`[data-message-id="${highlightMessageId}"]`);
+          const el = document.querySelector(`[data-message-id="${goToMessageId}"]`);
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setHighlightedId(highlightMessageId);
+            setHighlightedId(goToMessageId);
             // Clear highlight after animation
             setTimeout(() => {
               if (!cancelled && visit.isCurrent()) setHighlightedId(null);
@@ -1120,8 +1231,13 @@ export function SpaceChat({
     void load().catch(() => {
       if (!cancelled && visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     }).finally(() => { reads.settle(ticket); releaseLoad(); });
-    return () => { cancelled = true; visit.dispose(); };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor]);
+    return () => {
+      cancelled = true;
+      visit.dispose();
+      // Only what a read has answered for is worth showing next time.
+      if (answered) history.keep(messagesRef.current);
+    };
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1134,8 +1250,10 @@ export function SpaceChat({
     setHistoryRetrying(true);
     try {
       const res = await api.get(`/api/messages/${spaceId}`);
+      forgetIfRefused(spaceId, res.status);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
+        if (historyRefused(res.status)) dropKept();
         setHistoryStatus('error');
         return;
       }
@@ -1143,7 +1261,9 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
-      setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
+      const withoutKept = takeKept();
+      setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
+      setCatchUps((count) => count + 1);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
@@ -1154,7 +1274,7 @@ export function SpaceChat({
       releaseRetry();
       setHistoryRetrying(false);
     }
-  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   useEffect(() => {
     if (!sessionCacheScope) return;
@@ -1187,7 +1307,9 @@ export function SpaceChat({
       // top-level message for this space is also buffered for replay.
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
-        if (visit.isCurrent()) noteArrival(msg.id);
+        // The person's own message on its way is on screen already.
+        const sending = msg.user_id === user?.id && outbox.read().sends.length > 0;
+        if (visit.isCurrent() && !sending) noteArrival(msg.id);
       }
       onNew(msg);
     };
@@ -1265,13 +1387,15 @@ export function SpaceChat({
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
         // messages get their current content, deletion and thread counts.
-        const shownBefore = messagesRef.current;
+        const shownBefore = messagesRef.current.filter((message) => !keptRef.current.ids.has(message.id));
         const read = await readHistoryBackTo<Message>((path: string) => api.get(path), `/api/messages/${spaceId}`, shownBefore);
         const events = reads.settle(ticket);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
+        const withoutKept = takeKept();
         setMessages((prev) => visit.isCurrent()
-          ? replayMessageEvents(applyHistoryRead(prev, read), events)
+          ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
           : prev);
+        setCatchUps((count) => count + 1);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
         if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest.id, createdAt: newest.createdAt });
@@ -1284,9 +1408,11 @@ export function SpaceChat({
         setCatchUpError(false);
         reads.finishInitialLoad(ticket);
         return 'ok';
-      } catch {
+      } catch (error) {
         reads.settle(ticket);
+        if (error instanceof HistoryReadError) forgetIfRefused(spaceId, error.status);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
+        if (error instanceof HistoryReadError && historyRefused(error.status)) dropKept();
         // This read superseded any initial read still loading. If nothing
         // loaded yet, show the full load error (its Retry reads history);
         // otherwise keep what is shown and offer the catch-up Retry.
@@ -1327,7 +1453,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1337,95 +1463,118 @@ export function SpaceChat({
     '<@$2|$1>'
   );
 
-  const handleScheduleSend = async (scheduledFor: string, html: string, text: string) => {
+  const handleScheduleSend = async (scheduledFor: string, html: string, text: string, turn: SendTurn) => {
     // Scheduled messages don't carry documents yet (the composer also turns scheduling off while any are attached).
     if (pendingDocuments.length > 0) throw new Error(SCHEDULE_WITH_DOCUMENTS);
     const requestSpaceId = spaceId;
-    const pendingFilesToSend = [...pendingFiles];
+    const { files } = outbox.read();
     let content = serializeMentions(html);
     // Embed file references as markers in the content
-    if (pendingFilesToSend.length > 0) {
-      const fileLines = pendingFilesToSend.map(
+    if (files.length > 0) {
+      const fileLines = files.map(
         (f) => `[[file:${f.id}:${f.name}:${f.type}:${f.size}:${f.url}]]`
       );
       content = content + '\n' + fileLines.join('\n');
     }
-    const response = await api.post('/api/scheduled-messages', {
-      space_id: requestSpaceId,
-      content: content || '(attached files)',
-      scheduled_for: scheduledFor,
-    });
-    if (!response.ok) {
-      throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
+    const path = '/api/scheduled-messages';
+    const post = { space_id: requestSpaceId, content: content || '(attached files)', scheduled_for: scheduledFor };
+    const id = `sending:${turn.at}`;
+    // They leave the box with the text, and come back with it. Another time does not make it another message.
+    const before = outbox.schedule(id, JSON.stringify(['scheduled', post.content]), { quote: null, files, documents: [] }, turn.at, { ...turn, path, post });
+    const { key, kept } = outbox.leave(id, []);
+    let scheduled: { scheduled_for: string };
+    try {
+      const response = await postMessage(path, post, key, kept);
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
+      }
+      scheduled = await response.json() as { scheduled_for: string };
+    } catch (error) {
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(id, null);
+      outbox.fail(id, deleted ? null : key);
+      throw error;
     }
-    if (activeSpaceIdRef.current !== requestSpaceId) return;
-    const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
+    outbox.accept(id, null);
+    // It had been scheduled the first time, for the time chosen then.
+    if (before && Date.parse(scheduled.scheduled_for) !== Date.parse(scheduledFor)) toast({ message: `This message is already scheduled for ${formatDateTime(scheduled.scheduled_for)}` });
   };
 
-  const handleRichSend = async (html: string, text: string, goesWith: GoesWith) => {
+  // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
+  const goOnAs = (sentAs: string, savedId: string | undefined) => {
+    const move = (current: string | null) => (current === sentAs ? savedId ?? null : current);
+    setFocusedId(move);
+    setHoveredId(move);
+  };
+  const rowSavedAs = (sentAs: string) => [...rowKeys.current].find(([, id]) => id === sentAs)?.[0];
+
+  // The server accepted a message of this room, wherever the person was meanwhile.
+  useEffect(() => outbox.listen(() => {}, (created, documentIds) => {
+    if (documentIds.length > 0) setPostingPrompts((current) => ({ ...current, [created.id]: documentIds }));
+    noteOwnMessage(created.id);
+    setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
+  }), [outbox, noteOwnMessage]);
+
+  // From the box of the room as it was drawn last, when Send is pressed. It can be posted after another room took the
+  // screen: then what is on screen, its rows and its scrolling are not this message's.
+  const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
+    if (!user) throw new Error('Failed to send message');
     const requestSpaceId = spaceId;
-    // What it was sent with, less what was removed while it waited. Anything added since is for the next message.
-    const quotedMessageToSend = goesWith.quote && !removedQuotesRef.current.has(goesWith.quote) ? goesWith.quote : null;
-    const pendingFilesToSend = pendingFiles.filter((file) => goesWith.files.includes(file.id));
-    const pendingDocumentsToSend = pendingDocuments.filter((doc) => goesWith.documents.includes(doc.id));
-    let content = serializeMentions(html);
+    const onScreen = () => activeSpaceIdRef.current === requestSpaceId;
+    const shown = () => (onScreen() ? messagesRef.current.filter((message) => !message.space_id || message.space_id === requestSpaceId) : []);
+    const { quotes: [quote = null], files, documents } = outbox.read();
+    // Send pressed twice before the box was drawn again: the first press took everything.
+    if (!text.trim() && files.length === 0 && documents.length === 0) return;
     // Prepend quoted message if present
-    if (quotedMessageToSend) {
-      const quoteHtml = serializeQuotedMessage(quotedMessageToSend);
-      content = quoteHtml + content;
-    }
-    const token = localStorage.getItem('deft-access-token');
-    if (token) getSocket(token).emit('typing:stop', { space_id: requestSpaceId });
-    isTyping.current = false;
+    const content = (quote ? serializeQuotedMessage(quote) : '') + serializeMentions(html);
     const body = {
       content: content || '(attached files)',
-      file_ids: pendingFilesToSend.map((file) => file.id),
-      ...(pendingDocumentsToSend.length > 0 ? { document_ids: pendingDocumentsToSend.map((doc) => doc.id) } : {}),
+      file_ids: files.map((file) => file.id),
+      ...(documents.length > 0 ? { document_ids: documents.map((doc) => doc.id) } : {}),
     };
-    if (messageIntentRef.current?.spaceId !== requestSpaceId) {
-      messageIntentRef.current = { spaceId: requestSpaceId, intent: createNativeCreateIntent(`message:${requestSpaceId}`) };
-    }
-    const intent = messageIntentRef.current.intent;
-    const intentKey = await intent.keyFor(body);
-    const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
-      headers: { 'Idempotency-Key': intentKey },
+    const sentAs = `sending:${turn.at}`;
+    const row = normalizeLiveMessage({
+      id: sentAs, space_id: spaceId, parent_id: null, content: body.content,
+      user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
+      is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
+      file_ids: body.file_ids, files: [...files],
+      metadata: documents.length > 0 ? { documents: documents.map((doc) => ({ id: doc.id })) } : null,
     });
-    if (!response.ok) {
-      throw new Error(await apiErrorMessage(response, 'Failed to send message'));
+    noteArrival(sentAs);
+    const path = `/api/messages/${requestSpaceId}`;
+    const before = outbox.begin(row, JSON.stringify(body), { quote, files, documents }, shown(), turn.at, { ...turn, path, post: body });
+    let postedUnder = before;
+    setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
+    let createdMessage: Message;
+    try {
+      // One post per room at a time, in the order they were sent.
+      await turn.come();
+      const { key, kept } = outbox.leave(sentAs, shown());
+      postedUnder = key;
+      const response = await postMessage(path, body, key, kept);
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, 'Failed to send message'));
+      }
+      createdMessage = await response.json() as Message;
+    } catch (error) {
+      // Not sent: the row goes, and the room's box has the words and attachments again.
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(sentAs, null);
+      outbox.fail(sentAs, deleted ? null : postedUnder, rowSavedAs(sentAs));
+      goOnAs(sentAs, rowSavedAs(sentAs));
+      throw error;
     }
-    const createdMessage = await response.json() as Message;
-    intent.acknowledgeSuccess(intentKey);
+    if (onScreen() && !rowSavedAs(sentAs) && !shownRowIds.current.has(createdMessage.id)) rowKeys.current.set(createdMessage.id, sentAs);
+    outbox.accept(sentAs, createdMessage);
+    goOnAs(sentAs, rowSavedAs(sentAs) ?? createdMessage.id);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
     void sayAgentsNotInRoom(createdMessage, requestSpaceId, toast, { text, html, members: orgMembers });
-    if (activeSpaceIdRef.current !== requestSpaceId) return;
-    const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
-    if (pendingDocumentsToSend.length > 0) {
-      const sentDocumentIds = new Set(pendingDocumentsToSend.map((doc) => doc.id));
-      setPendingDocuments((current) => current.filter((doc) => !sentDocumentIds.has(doc.id)));
-      setPostingPrompts((current) => ({ ...current, [createdMessage.id]: [...sentDocumentIds] }));
-    }
-    if (quotedMessageToSend) {
-      setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
-    }
-    noteArrival(createdMessage.id);
-    setMessages((prev) => (
-      prev.some((message) => message.id === createdMessage.id)
-        ? prev
-        : [...prev, {
-            ...createdMessage,
-            reactions: createdMessage.reactions ?? [],
-            reply_count: createdMessage.reply_count ?? 0,
-            latest_reply_at: createdMessage.latest_reply_at ?? null,
-            file_ids: createdMessage.file_ids ?? [],
-          }]
-    ));
-    setTimeout(scrollToBottom, 50);
   };
 
   const handleEditLastMessage = useCallback(() => {
+    // The last message is still on its way, also from an earlier box of this room: the one shown last is an older one.
+    if (outbox.read().sends.length > 0) return;
     // Find last message sent by current user
     const myMessages = messages.filter(m => m.user_id === user?.id && !m.is_deleted);
     const lastMsg = myMessages[myMessages.length - 1];
@@ -1438,7 +1587,7 @@ export function SpaceChat({
         if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }, 50);
     }
-  }, [messages, user?.id]);
+  }, [messages, outbox, user?.id]);
 
   const handleEdit = async (id: string) => {
     if (await saveEdit(id)) setMoreMenuId(null);
@@ -1482,12 +1631,12 @@ export function SpaceChat({
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleFileUploadComplete = async (result: { id: string; url: string; name: string; type: string; size: number }) => {
-    setPendingFiles((prev) => [...prev, result]);
+    outbox.change(({ files }) => ({ files: [...files, result] }));
   };
 
   const handlePaste = async (e: React.ClipboardEvent) => {
@@ -1499,7 +1648,7 @@ export function SpaceChat({
     }
     if (files.length === 0) return;
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
   };
 
   const typingText = Array.from(typingUsers.values());
@@ -1526,10 +1675,24 @@ export function SpaceChat({
   };
   // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
   const clearOfPanel = over ? 'md:pr-[400px]' : '';
-  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
-  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
   // In a sentence: "#" is for a channel only.
   const here = isDm ? displayName : `#${spaceName}`;
+
+  // What the rows do, always as of the latest draw, through functions that never change: a row need not be drawn again
+  // for them (MessageRow).
+  const rowActions = useSteadyActions<RowActions>({
+    setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
+    setEditingId, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
+    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
+    togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
+    captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
+  });
+  // The words for a day and a time change at midnight, and with the person's time zone.
+  const today = `${dateKeyInUserTimezone(new Date())} ${getUserTimezone()}`;
+  const rowKey = (id: string) => {
+    const sentAs = rowKeys.current.get(id);
+    return sentAs && !sendsHere.some((send) => send.message.id === sentAs) ? sentAs : id;
+  };
 
   return (
     <FileDropZone onUploadComplete={handleFileUploadComplete} uploadFiles={uploadFiles}>
@@ -1558,6 +1721,7 @@ export function SpaceChat({
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={async (e) => {
+                  if (isComposingKey(e)) return;
                   if (e.key === 'Enter' && renameValue.trim()) {
                     e.preventDefault();
                     const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
@@ -1680,6 +1844,7 @@ export function SpaceChat({
               dropPin(messageId);
               setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, is_pinned: false } : m)));
             }}
+            onGoTo={(pin) => { void goToPinned(pin); }}
             expanded={pinsOpen}
             onExpandedChange={setPinsOpen}
             toggleRef={pinsButtonRef}
@@ -1699,7 +1864,7 @@ export function SpaceChat({
                   <X size={16} strokeWidth={1.7} />
                 </button>
               </div>
-              <div className="max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
+              <div className="message-content max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}><NativeMentionMarkdown content={recapSummary} chat linkifyTasks broadcasts={false} ownPicturesOnly /></div>
             </div>
           )}
           <div className={clearOfPanel}>
@@ -1727,7 +1892,7 @@ export function SpaceChat({
               onRetry={() => { if (pendingBySpaceKey) void swrMutate(pendingBySpaceKey).catch(() => undefined); }}
             />
           )}
-          {historyStatus === 'ready' && messages.length === 0 && (
+          {historyStatus === 'ready' && messages.length === 0 && sendsHere.length === 0 && (
             <EmptyState
               icon={<MessageSquare size={20} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}
               title={`This is the start of ${isDm ? displayName : '#' + spaceName}`}
@@ -1735,9 +1900,7 @@ export function SpaceChat({
             />
           )}
           </div>
-          {messages
-            .filter((m) => isDrawnChatMessage(m as { metadata?: unknown }))
-            .map((msg, i, visibleMessages) => {
+          {drawnMessages.map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
@@ -1745,14 +1908,15 @@ export function SpaceChat({
             // The row's actions stay while its menu or emoji picker is open: the picker draws on the page, so the pointer
             // leaves the row to reach it, and the toolbar it hangs from must not unmount under it.
             const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
-            const hasActions = !msg.is_deleted && editingId !== msg.id;
+            // On its way to the server: nothing can be done with it yet.
+            const isSending = sendsHere.some((send) => send.message.id === msg.id);
+            const hasActions = !msg.is_deleted && !isSending && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
             // A deleted message keeps no dot.
             const knowledgeMark = msg.is_deleted ? undefined : knowledgeMarks[msg.id];
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-            const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
             const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
@@ -1767,585 +1931,61 @@ export function SpaceChat({
             });
 
             // Show "New messages" divider after the last-read message
-            const showUnreadDivider = lastReadMsgIdRef.current
+            const showUnreadDivider = historyStatus === 'ready' && lastReadMsgIdRef.current
               && prev?.id === lastReadMsgIdRef.current
               && msg.user_id !== user?.id;
 
             return (
-              <div key={msg.id} data-message-id={msg.id}>
-                {/* Day separator */}
-                {showDaySeparator && (
-                  <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
-                    <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
-                      {formatDayLabel(msg.created_at)}
-                    </span>
-                  </div>
-                )}
-
-                {/* Unread messages divider */}
-                {showUnreadDivider && (
-                  <div className="flex items-center gap-3 my-3 px-4">
-                    <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
-                    <span className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
-                      New messages
-                    </span>
-                    <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
-                  </div>
-                )}
-
-                {/* System message */}
-                {isSystemMessage && (
-                  <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
-                    <span
-                      className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
-                      data-agent-note={settledNote ? 'settled' : undefined}
-                      style={settledNote ? {
-                        // Settled: the agent answered. Muted, with no fill, in the note's own place.
-                        color: 'var(--outline)',
-                        backgroundColor: 'transparent',
-                      } : {
-                        color: 'var(--on-surface-variant)',
-                        backgroundColor: 'var(--surface-container-low)',
-                      }}
-                    >
-                      {settledNote
-                        ? <span className="message-content">{settledNote}</span>
-                        : renderContent(localDeliveryTime(displayContentForMessage(msg), msgMeta), broadcasts, false, writtenByDefty)}
-                    </span>
-                  </div>
-                )}
-
-                {/* Message row */}
-                {!isSystemMessage && <div
-                  className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlightedId === msg.id ? 'message-highlight' : ''}`}
-                  style={{
-                    background: highlightedId === msg.id ? 'var(--accent-subtle)' : 'transparent',
-                    marginTop: grouped || i === 0 || showDaySeparator ? '0px' : '6px',
-                    transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-                  }}
-                  onMouseEnter={() => setHoveredId(msg.id)}
-                  onMouseMove={() => {
-                    if (hoveredId !== msg.id) setHoveredId(msg.id);
-                  }}
-                  onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
-                  onBlurCapture={(event) => {
-                    // Not when the focus stays in the message, or comes back to it with the window.
-                    const row = event.currentTarget;
-                    if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
-                    setFocusedId((current) => (current === msg.id ? null : current));
-                  }}
-                  onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
-                >
-                  {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
-                  {hasActions && (
-                    <button
-                      type="button"
-                      aria-label={knowledgeActionsLabel('Open message actions', knowledgeMark)}
-                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
-                      style={{ color: 'var(--outline)' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMoreMenuId(null);
-                        setMobileActionMsg(msg);
-                      }}
-                    >
-                      <MoreHorizontal size={16} strokeWidth={1.8} />
-                      <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
-                    </button>
-                  )}
-
-                  {/* The tools of a message (desktop only). They show under the pointer, and when Tab reaches the message:
-                      its "…" is always there as the one Tab stop, and the arrow keys move through the others. */}
-                  {hasActions && (
-                    <div
-                      role={isHovered ? 'toolbar' : undefined}
-                      aria-label={isHovered ? 'Message actions' : undefined}
-                      onKeyDown={moveInToolbar}
-                      className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
-                      style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
-                    >
-                      {isHovered && <>
-                      {/* React button */}
-                      <div className="relative">
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className="deft-icon-button"
-                          aria-expanded={emojiPickerMsgId === msg.id}
-                          title="React"
-                          onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
-                        >
-                          <Smile size={16} strokeWidth={1.5} />
-                        </button>
-                        {emojiPickerMsgId === msg.id && (
-                          <EmojiPicker
-                            onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
-                            onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
-                          />
-                        )}
-                      </div>
-
-                      {/* Reply button */}
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        title="Reply"
-                        onClick={() => setThreadMessage(msg)}
-                      >
-                        <MessageSquare size={16} strokeWidth={1.5} />
-                      </button>
-
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
-                        title={msg.is_pinned ? 'Unpin' : 'Pin'}
-                        onClick={() => void togglePinForMessage(msg)}
-                      >
-                        <Pin size={16} strokeWidth={1.5} />
-                      </button>
-
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
-                        title={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'}
-                        onClick={() => toggleBookmark(msg.id)}
-                      >
-                        <Bookmark size={16} strokeWidth={1.5} fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} />
-                      </button>
-
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        title="Create task"
-                        onClick={() => void openTaskFromMessage(msg)}
-                      >
-                        <CheckSquare size={16} strokeWidth={1.5} />
-                      </button>
-                      </>}
-
-                      <div className="relative">
-                        <button
-                          type="button"
-                          className="deft-icon-button"
-                          aria-expanded={moreMenuId === msg.id}
-                          title="More"
-                          aria-label="More message actions"
-                          onClick={(event) => {
-                            if (moreMenuId === msg.id) {
-                              setMoreMenuId(null);
-                            } else {
-                              moreButtonRef.current = event.currentTarget;
-                              setReminderMenuId(null);
-                              setMoreMenuId(msg.id);
-                            }
-                          }}
-                        >
-                          <MoreHorizontal size={16} strokeWidth={1.5} />
-                        </button>
-                        {moreMenuId === msg.id && (
-                          <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
-                            <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
-                            {msg.user_id === user?.id && (
-                              <button type="button" role="menuitem"
-                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                                onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
-                              >
-                                <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
-                              </button>
-                            )}
-                            <button type="button" role="menuitem" onClick={() => {
-                              void copyMessageLink(msg);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              void markUnread(msg.id);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              const plain = plainMessageText(msg.content).slice(0, 200);
-                              setQuotedMessage({ userName: msg.user_name, content: plain });
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              setForwardMsgId(msg.id);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              void saveMessageToKnowledge(msg);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
-                            </button>
-                            <button type="button" role="menuitem"
-                              onClick={() => {
-                                void captureRecentDiscussion();
-                                setMoreMenuId(null);
-                              }}
-                              disabled={capturingDiscussion}
-                              className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                            >
-                              <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
-                            </button>
-                            <div>
-                              <button type="button" role="menuitem" aria-expanded={reminderMenuId === msg.id} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                                onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
-                                <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
-                              </button>
-                              {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
-                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice, index) => (
-                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); setReminderMenuId(null); void setMessageReminder(msg, choice); }}
-                                  className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
-                                  {choice.label}
-                                </button>
-                              ))}
-                            </div>
-                            {msg.user_id === user?.id && (
-                              <button type="button" role="menuitem"
-                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                                style={{ color: 'var(--danger)' }}
-                                onClick={() => {
-                                  setDeleteConfirmId(msg.id);
-                                  setMoreMenuId(null);
-                                }}
-                              >
-                                <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
-                              </button>
-                            )}
-                            </MenuKeys>
-                          </AnchoredOverlay>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {grouped ? (
-                    <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
-                      <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
-                        <div className="flex items-center justify-center gap-1 pt-[3px]">
-                          {isHovered && (
-                            <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
-                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                              {/* Beside a name the time is whole; here only the digits fit. */}
-                              {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
-                            </span>
-                          )}
-                        </div>
-                        {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
-                            own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
-                        <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
-                            The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
-                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
-                        {msg.is_deleted ? (
-                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
-                        ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
-                        ) : (
-                          <>
-                            {(() => {
-                              const clipInfo = parseClipMarker(msg.content);
-                              const meta = (msg as any).metadata;
-                              if (clipInfo) {
-                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
-                                return (
-                                  <>
-                                    <ClipCard
-                                      clipId={clipInfo.clipId}
-                                      clipStatus={meta?.clip_status || clipInfo.status}
-                                      clipSummary={meta?.clip_summary}
-                                      clipDuration={meta?.clip_duration_s}
-                                      clipUserName={meta?.clip_user_name}
-                                      clipHasTranscript={meta?.clip_has_transcript}
-                                    />
-                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
-                                    <KnowledgeDotLine mark={knowledgeMark} />
-                                  </>
-                                );
-                              }
-                              return (
-                                <>
-                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human', writtenByDefty)}
-                                    {msg.edited_at && <EditedIndicator messageId={msg.id} />}
-                                  </div>
-                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
-                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
-                                  <KnowledgeDotLine mark={knowledgeMark} />
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
-                                    <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
-                                  ))}
-                                  <MessageDocuments
-                                    metadata={meta}
-                                    sessionScope={sessionCacheScope}
-                                    spaceId={spaceId}
-                                    spaceName={spaceName}
-                                    isDm={isDm}
-                                    promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
-                                    text={msg.content}
-                                    author={messageAuthor(msg, orgMembers)}
-                                    selfId={user?.id ?? null}
-                                    onPromptClosed={(documentId) => setPostingPrompts((current) => {
-                                      const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
-                                      const next = { ...current };
-                                      if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
-                                      return next;
-                                    })}
-                                  />
-                                </>
-                              );
-                            })()}
-                            {(() => {
-                              const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-                              const blocks = meta.agent_blocks as AgentBlock[] | undefined;
-                              const citations = meta.citations as AgentCitation[] | null | undefined;
-                              const model = meta.model as string | null | undefined;
-                              const tokensIn = meta.tokens_in as number | null | undefined;
-                              const tokensOut = meta.tokens_out as number | null | undefined;
-                              if (!blocks && !citations && !model) return null;
-                              return (
-                                <AgentMessageBlocks
-                                  blocks={blocks ?? null}
-                                  citations={citations ?? null}
-                                  model={model ?? null}
-                                  tokens_in={tokensIn ?? null}
-                                  tokens_out={tokensOut ?? null}
-                                  document_edits={meta.document_edits}
-                                />
-                              );
-                            })()}
-                            <ApprovalContinuationControl
-                              show={continuationGate.show}
-                              disabled={continuationGate.disabled}
-                              onContinue={() => { void continueAfterApproval(msg.id); }}
-                            />
-                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
-                              <Fragment key={action.id}>
-                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
-                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
-                                <AgentActionCard
-                                  action={action}
-                                  variant="compact"
-                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
-                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
-                                  keepIn={sourceId}
-                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
-                                />
-                              </Fragment>
-                            ))}
-                            <MessageReactions
-                              reactions={msg.reactions}
-                              userId={user?.id}
-                              onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                              onAdd={(emoji) => handleReaction(msg.id, emoji)}
-                              emojiPickerOpen={emojiPickerMsgId === `reactions-${msg.id}`}
-                              onToggleEmojiPicker={() => setEmojiPickerMsgId(emojiPickerMsgId === `reactions-${msg.id}` ? null : `reactions-${msg.id}`)}
-                              onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
-                              orgMembers={orgMembers}
-                            />
-                            <ThreadIndicator
-                              replyCount={msg.reply_count}
-                              latestReplyAt={msg.latest_reply_at}
-                              hasUnread={(msg as any).has_unread_thread_replies}
-                              onClick={() => setThreadMessage(msg)}
-                            />
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
-                      <div className="relative h-8 w-8 flex-shrink-0 self-start">
-                        <div
-                          className="cursor-pointer hover:opacity-80"
-                          onClick={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                          }}
-                        >
-                          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
-                        </div>
-                        {sender.kind === 'human' && (presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
-                          <div
-                            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
-                            style={{
-                              background: presence.get(msg.user_id) === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
-                              border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
-                            }}
-                          />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
-                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                          <button
-                            type="button"
-                            // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
-                            className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
-                            style={{ color: 'var(--on-surface)' }}
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                            }}
-                          >
-                            {personName(msg.user_name)}
-                          </button>
-                          {sender.isAgent && <AIBadge />}
-                          {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-                          {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
-                          <span className="inline-flex items-baseline whitespace-nowrap">
-                            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
-                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                              {formatMessageTime(msg.created_at)}
-                            </span>
-                            <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
-                          </span>
-                          {msg.is_pinned && (
-                            <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
-                          )}
-                        </div>
-                        {/* By touch over the end of the name's target, so a link in the first line is pressed as itself. */}
-                        <div className="pointer-coarse:relative">
-                        {msg.is_deleted ? (
-                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
-                        ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
-                        ) : (
-                          <>
-                            {(() => {
-                              const clipInfo = parseClipMarker(msg.content);
-                              const meta = (msg as any).metadata;
-                              if (clipInfo) {
-                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
-                                return (
-                                  <>
-                                    <ClipCard
-                                      clipId={clipInfo.clipId}
-                                      clipStatus={meta?.clip_status || clipInfo.status}
-                                      clipSummary={meta?.clip_summary}
-                                      clipDuration={meta?.clip_duration_s}
-                                      clipUserName={meta?.clip_user_name}
-                                      clipHasTranscript={meta?.clip_has_transcript}
-                                    />
-                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
-                                    <KnowledgeDotLine mark={knowledgeMark} />
-                                  </>
-                                );
-                              }
-                              return (
-                                <>
-                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human', writtenByDefty)}
-                                    {msg.edited_at && <EditedIndicator messageId={msg.id} />}
-                                  </div>
-                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
-                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
-                                  <KnowledgeDotLine mark={knowledgeMark} />
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
-                                    <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
-                                  ))}
-                                  <MessageDocuments
-                                    metadata={meta}
-                                    sessionScope={sessionCacheScope}
-                                    spaceId={spaceId}
-                                    spaceName={spaceName}
-                                    isDm={isDm}
-                                    promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
-                                    text={msg.content}
-                                    author={messageAuthor(msg, orgMembers)}
-                                    selfId={user?.id ?? null}
-                                    onPromptClosed={(documentId) => setPostingPrompts((current) => {
-                                      const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
-                                      const next = { ...current };
-                                      if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
-                                      return next;
-                                    })}
-                                  />
-                                </>
-                              );
-                            })()}
-                            {(() => {
-                              const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-                              const blocks = meta.agent_blocks as AgentBlock[] | undefined;
-                              const citations = meta.citations as AgentCitation[] | null | undefined;
-                              const model = meta.model as string | null | undefined;
-                              const tokensIn = meta.tokens_in as number | null | undefined;
-                              const tokensOut = meta.tokens_out as number | null | undefined;
-                              if (!blocks && !citations && !model) return null;
-                              return (
-                                <AgentMessageBlocks
-                                  blocks={blocks ?? null}
-                                  citations={citations ?? null}
-                                  model={model ?? null}
-                                  tokens_in={tokensIn ?? null}
-                                  tokens_out={tokensOut ?? null}
-                                  document_edits={meta.document_edits}
-                                />
-                              );
-                            })()}
-                            <ApprovalContinuationControl
-                              show={continuationGate.show}
-                              disabled={continuationGate.disabled}
-                              onContinue={() => { void continueAfterApproval(msg.id); }}
-                            />
-                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
-                              <Fragment key={action.id}>
-                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
-                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
-                                <AgentActionCard
-                                  action={action}
-                                  variant="compact"
-                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
-                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
-                                  keepIn={sourceId}
-                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
-                                />
-                              </Fragment>
-                            ))}
-                            <MessageReactions
-                              reactions={msg.reactions}
-                              userId={user?.id}
-                              onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                              onAdd={(emoji) => handleReaction(msg.id, emoji)}
-                              emojiPickerOpen={emojiPickerMsgId === `reactions-${msg.id}`}
-                              onToggleEmojiPicker={() => setEmojiPickerMsgId(emojiPickerMsgId === `reactions-${msg.id}` ? null : `reactions-${msg.id}`)}
-                              onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
-                              orgMembers={orgMembers}
-                            />
-                            <ThreadIndicator
-                              replyCount={msg.reply_count}
-                              latestReplyAt={msg.latest_reply_at}
-                              hasUnread={(msg as any).has_unread_thread_replies}
-                              onClick={() => setThreadMessage(msg)}
-                            />
-                          </>
-                        )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>}
-              </div>
+              <MessageRow
+                key={rowKey(msg.id)}
+                act={rowActions}
+                msg={msg}
+                sender={sender}
+                words={displayContentForMessage(msg)}
+                today={today}
+                first={i === 0}
+                grouped={grouped}
+                showDaySeparator={showDaySeparator}
+                showUnreadDivider={Boolean(showUnreadDivider)}
+                isSystemMessage={isSystemMessage}
+                settledNote={settledNote}
+                isSending={isSending}
+                hasActions={hasActions}
+                hovered={hoveredId === msg.id}
+                isHovered={isHovered}
+                highlighted={highlightedId === msg.id}
+                menuOpen={moreMenuId === msg.id}
+                remindOpen={reminderMenuId === msg.id}
+                pickerOpen={emojiPickerMsgId === msg.id}
+                reactionPickerOpen={emojiPickerMsgId === `reactions-${msg.id}`}
+                capturingDiscussion={moreMenuId === msg.id && capturingDiscussion}
+                saved={savedMessageIds.has(msg.id)}
+                editing={editingId === msg.id}
+                editContent={editingId === msg.id ? editContent : ''}
+                editError={editingId === msg.id ? editError : null}
+                continueShown={continuationGate.show}
+                continueDisabled={continuationGate.disabled}
+                knowledgeMark={knowledgeMark}
+                presenceState={presence.get(msg.user_id)}
+                agentState={agentStates.get(msg.user_id)}
+                previews={linkPreviews.get(msg.id)}
+                prompts={postingPrompts[msg.id]}
+                placed={placedActions.get(msg.id)}
+                orgMembers={orgMembers.length > 0 ? orgMembers : NO_MEMBERS}
+                userId={user?.id}
+                sessionScope={sessionCacheScope}
+                spaceId={spaceId}
+                spaceName={spaceName}
+                isDm={isDm}
+                broadcasts={broadcasts}
+                over={over}
+                moreButtonRef={moreButtonRef}
+                scrollContainerRef={scrollContainerRef}
+              />
             );
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
+          <span role="status" className="sr-only">{sendsHere.length > 0 ? 'Sending' : ''}</span>
           {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} besidePanel={over} />}
           </div>
         </div>
@@ -2394,15 +2034,15 @@ export function SpaceChat({
             style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
-            <button type="button" onClick={() => { removedQuotesRef.current.add(quotedMessage); setQuotedMessage(null); }} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
+            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
             </button>
           </div>
         )}
 
-        <PendingDocuments documents={pendingDocuments} onRemove={(id) => setPendingDocuments((current) => current.filter((doc) => doc.id !== id))} />
+        <PendingDocuments documents={pendingDocuments} onRemove={(id) => outbox.change(({ documents }) => ({ documents: documents.filter((doc) => doc.id !== id) }))} />
 
         {/* Rich text composer — hidden while recording so the recorder
             owns the input area (single focused interaction). */}
@@ -2413,13 +2053,13 @@ export function SpaceChat({
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
+          onEmptied={outbox.emptied}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}
-          onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
+          onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}
           onAttachDocument={() => setDocumentPickerOpen(true)}
-          pendingDocuments={pendingDocuments}
-          quote={quotedMessage}
+          pendingDocumentCount={pendingDocuments.length}
           onPaste={handlePaste}
           uploading={uploading}
           uploadProgress={progress}
@@ -2437,10 +2077,22 @@ export function SpaceChat({
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
             switch (command) {
-              case 'task':
-                ++taskRequest.current;
+              case 'task': {
+                const request = ++taskRequest.current;
+                // The composer has the typed title again if this fails, so the form has to be there first.
+                setTaskFormAwaited(true);
+                try {
+                  await TaskFromChat.load();
+                } catch {
+                  throw new Error(PART_MISSING);
+                } finally {
+                  setTaskFormAwaited(false);
+                }
+                // Meanwhile another form was asked for, or the person went to another chat or page.
+                if (request !== taskRequest.current) throw new Error('The task form did not open. Try again.');
                 setCreateTaskMsg({ title: args || 'New task', description: '', messageId: '' });
                 break;
+              }
 
               case 'remind':
                 // Not understood, or refused: it throws, and the box keeps the text and says why.
@@ -2523,7 +2175,7 @@ export function SpaceChat({
           <DocumentPicker
             sessionScope={sessionCacheScope}
             alreadyPicked={pendingDocuments}
-            onPick={(picked) => setPendingDocuments((current) => [...current, ...picked.filter((doc) => !current.some((item) => item.id === doc.id))])}
+            onPick={(picked) => outbox.change(({ documents }) => ({ documents: [...documents, ...picked.filter((doc) => !documents.some((item) => item.id === doc.id))] }))}
             onClose={() => setDocumentPickerOpen(false)}
           />
         )}
@@ -2532,7 +2184,8 @@ export function SpaceChat({
         {showScheduled && <ScheduledPanel onClose={() => setShowScheduled(false)} />}
 
         {/* Create task from message */}
-        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onClose={() => { ++taskRequest.current; setCreateTaskMsg(null); }} />}
+        {taskFormAwaited && !createTaskMsg && TaskFormOnItsWay}
+        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onReopen={() => { if (previousSpaceIdRef.current === spaceId) setCreateTaskMsg(createTaskMsg); }} onClose={() => { ++taskRequest.current; setCreateTaskMsg(null); }} />}
 
         {/* Lightbox */}
         {lightboxSrc && (
@@ -2614,7 +2267,7 @@ export function SpaceChat({
               icon={<Quote size={18} strokeWidth={1.7} />}
               label="Quote"
               onClick={() => {
-                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: quoteText(mobileActionMsg.content) });
                 setMobileActionMsg(null);
               }}
             />
@@ -2720,6 +2373,716 @@ export function SpaceChat({
     </FileDropZone>
   );
 }
+
+type RowMembers = ReturnType<typeof useChatContext>['orgMembers'];
+type RowAction = Parameters<RowActions['decide']>[1];
+
+/** What a message's row does. */
+type RowActions = {
+  setHoveredId: React.Dispatch<React.SetStateAction<string | null>>;
+  setFocusedId: React.Dispatch<React.SetStateAction<string | null>>;
+  setMoreMenuId: React.Dispatch<React.SetStateAction<string | null>>;
+  setReminderMenuId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEmojiPickerMsgId: React.Dispatch<React.SetStateAction<string | null>>;
+  setMobileActionMsg: React.Dispatch<React.SetStateAction<Message | null>>;
+  setEditingId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEditContent: (content: string) => void;
+  setDeleteConfirmId: React.Dispatch<React.SetStateAction<string | null>>;
+  setForwardMsgId: React.Dispatch<React.SetStateAction<string | null>>;
+  setQuotedMessage: (quoted: { userName: string; content: string }) => void;
+  setProfileCard: (card: { userId: string; rect: { top: number; left: number; bottom: number } }) => void;
+  setLightboxSrc: React.Dispatch<React.SetStateAction<string | null>>;
+  setPostingPrompts: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  setThreadMessage: (message: Message) => void;
+  handleEdit: (id: string) => Promise<void>;
+  handleReaction: (id: string, emoji: string) => Promise<void>;
+  toggleReaction: (id: string, emoji: string) => Promise<void>;
+  togglePinForMessage: (message: Message) => Promise<void>;
+  toggleBookmark: (id: string) => Promise<void>;
+  openTaskFromMessage: (message: Message) => Promise<void>;
+  copyMessageLink: (message: Message) => Promise<void>;
+  markUnread: (id: string) => Promise<void>;
+  saveMessageToKnowledge: (message: Message) => Promise<void>;
+  captureRecentDiscussion: () => Promise<void>;
+  setMessageReminder: (message: Message, choice: ReminderChoice) => Promise<void>;
+  continueAfterApproval: (id: string) => Promise<void>;
+  decide: ReturnType<typeof useRetainedApprovalFailures>['decide'];
+  refreshApprovals: () => void;
+  reportInUse: ReturnType<typeof useHeldPlacement>['reportInUse'];
+};
+
+/** The same functions on every draw, each doing what the latest one given does. */
+function useSteadyActions<T extends { [K in keyof T]: (...args: never[]) => unknown }>(now: T): T {
+  const latest = useRef(now);
+  useLayoutEffect(() => { latest.current = now; });
+  const [steady] = useState(() => Object.fromEntries((Object.keys(now) as Array<keyof T>)
+    .map((name) => [name, (...args: never[]) => latest.current[name](...args)])) as T);
+  return steady;
+}
+
+type MessageRowProps = {
+  act: RowActions;
+  msg: Message;
+  sender: ReturnType<typeof messageSender>;
+  /** The message as it reads now: an agent's changes when its approval is settled. */
+  words: string;
+  /** Today's date where the person is, and their time zone; the row's day and time words follow them. */
+  today: string;
+  first: boolean;
+  grouped: boolean;
+  showDaySeparator: boolean;
+  showUnreadDivider: boolean;
+  isSystemMessage: boolean;
+  settledNote: string | undefined;
+  isSending: boolean;
+  hasActions: boolean;
+  /** The pointer is over it. `isHovered`: its tools show, for that or another reason. */
+  hovered: boolean;
+  isHovered: boolean;
+  highlighted: boolean;
+  menuOpen: boolean;
+  remindOpen: boolean;
+  pickerOpen: boolean;
+  reactionPickerOpen: boolean;
+  capturingDiscussion: boolean;
+  saved: boolean;
+  editing: boolean;
+  editContent: string;
+  editError: string | null;
+  continueShown: boolean;
+  continueDisabled: boolean;
+  knowledgeMark: KnowledgeMark | undefined;
+  presenceState: 'online' | 'idle' | 'offline' | undefined;
+  agentState: ReturnType<ReturnType<typeof useAgentStates>['get']>;
+  previews: LinkPreview[] | undefined;
+  prompts: string[] | undefined;
+  placed: ReadonlyArray<{ sourceId: string; action: RowAction }> | undefined;
+  orgMembers: RowMembers;
+  userId: string | undefined;
+  sessionScope: string | null;
+  spaceId: string;
+  spaceName: string;
+  isDm: boolean;
+  broadcasts: boolean;
+  over: boolean;
+  moreButtonRef: React.RefObject<HTMLButtonElement | null>;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+};
+
+/** Whether two draws of a row would be the same: every prop is, or holds the same sender, or the same cards. */
+function sameRow(before: MessageRowProps, after: MessageRowProps): boolean {
+  return (Object.keys(after) as Array<keyof MessageRowProps>).every((name) => {
+    if (Object.is(before[name], after[name])) return true;
+    if (name === 'sender') return before.sender.kind === after.sender.kind && before.sender.isAgent === after.sender.isAgent && before.sender.isDefty === after.sender.isDefty;
+    if (name !== 'placed') return false;
+    const was = before.placed ?? [];
+    const is = after.placed ?? [];
+    return was.length === is.length && was.every((one, at) => one.sourceId === is[at]!.sourceId && one.action === is[at]!.action);
+  });
+}
+
+/**
+ * One message in the list. It is drawn again only when something it shows changes: whatever it draws from is a prop,
+ * and what it does goes through `act`.
+ */
+const MessageRow = memo(function MessageRow({
+  act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
+  hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
+  editing, editContent, editError, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
+  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, over, moreButtonRef, scrollContainerRef,
+}: MessageRowProps) {
+  const {
+    setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
+    setEditingId, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
+    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
+    togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
+    captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
+  } = act;
+  const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
+  const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
+  // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
+  const clearOfPanel = over ? 'md:pr-[400px]' : '';
+  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
+  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
+  return (
+    <div data-message-id={msg.id}>
+      {/* Day separator */}
+      {showDaySeparator && (
+        <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
+          <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
+            {formatDayLabel(msg.created_at)}
+          </span>
+        </div>
+      )}
+
+      {/* Unread messages divider */}
+      {showUnreadDivider && (
+        <div className="flex items-center gap-3 my-3 px-4">
+          <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
+          <span className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
+            New messages
+          </span>
+          <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
+        </div>
+      )}
+
+      {/* System message */}
+      {isSystemMessage && (
+        <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
+          <span
+            className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
+            data-agent-note={settledNote ? 'settled' : undefined}
+            style={settledNote ? {
+              // Settled: the agent answered. Muted, with no fill, in the note's own place.
+              color: 'var(--outline)',
+              backgroundColor: 'transparent',
+            } : {
+              color: 'var(--on-surface-variant)',
+              backgroundColor: 'var(--surface-container-low)',
+            }}
+          >
+            {settledNote
+              ? <span className="message-content">{settledNote}</span>
+              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty, msgMeta)}
+          </span>
+        </div>
+      )}
+
+      {/* Message row */}
+      {!isSystemMessage && <div
+        className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlighted ? 'message-highlight' : ''} ${isSending ? 'opacity-60' : ''}`}
+        data-sending={isSending ? '' : undefined}
+        style={{
+          background: highlighted ? 'var(--accent-subtle)' : 'transparent',
+          marginTop: grouped || first || showDaySeparator ? '0px' : '6px',
+          transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
+        }}
+        onMouseEnter={() => setHoveredId(msg.id)}
+        onMouseMove={() => {
+          if (!hovered) setHoveredId(msg.id);
+        }}
+        onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
+        onBlurCapture={(event) => {
+          // Not when the focus stays in the message, or comes back to it with the window.
+          const row = event.currentTarget;
+          if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
+          setFocusedId((current) => (current === msg.id ? null : current));
+        }}
+        onMouseLeave={() => { if (!menuOpen && !pickerOpen) setHoveredId(null); }}
+      >
+        {isSending && <span className="sr-only">Sending</span>}
+        {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
+        {hasActions && (
+          <button
+            type="button"
+            aria-label={knowledgeActionsLabel('Open message actions', knowledgeMark)}
+            className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
+            style={{ color: 'var(--outline)' }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMoreMenuId(null);
+              setMobileActionMsg(msg);
+            }}
+          >
+            <MoreHorizontal size={16} strokeWidth={1.8} />
+            <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
+          </button>
+        )}
+
+        {/* The tools of a message (desktop only). They show under the pointer, and when Tab reaches the message:
+            its "…" is always there as the one Tab stop, and the arrow keys move through the others. */}
+        {hasActions && (
+          <div
+            role={isHovered ? 'toolbar' : undefined}
+            aria-label={isHovered ? 'Message actions' : undefined}
+            onKeyDown={moveInToolbar}
+            className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+            style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
+          >
+            {isHovered && <>
+            {/* React button */}
+            <div className="relative">
+              <button
+                type="button"
+                tabIndex={-1}
+                className="deft-icon-button"
+                aria-expanded={pickerOpen}
+                title="React"
+                onClick={() => setEmojiPickerMsgId(pickerOpen ? null : msg.id)}
+              >
+                <Smile size={16} strokeWidth={1.5} />
+              </button>
+              {pickerOpen && (
+                <EmojiPicker
+                  onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
+                  onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
+                />
+              )}
+            </div>
+
+            {/* Reply button */}
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              title="Reply"
+              onClick={() => setThreadMessage(msg)}
+            >
+              <MessageSquare size={16} strokeWidth={1.5} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
+              title={msg.is_pinned ? 'Unpin' : 'Pin'}
+              onClick={() => void togglePinForMessage(msg)}
+            >
+              <Pin size={16} strokeWidth={1.5} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              style={{ color: saved ? 'var(--primary)' : undefined }}
+              title={saved ? 'Remove from saved' : 'Save for later'}
+              onClick={() => toggleBookmark(msg.id)}
+            >
+              <Bookmark size={16} strokeWidth={1.5} fill={saved ? 'currentColor' : 'none'} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              title="Create task"
+              onClick={() => void openTaskFromMessage(msg)}
+            >
+              <CheckSquare size={16} strokeWidth={1.5} />
+            </button>
+            </>}
+
+            <div className="relative">
+              <button
+                type="button"
+                className="deft-icon-button"
+                aria-expanded={menuOpen}
+                title="More"
+                aria-label="More message actions"
+                onClick={(event) => {
+                  if (menuOpen) {
+                    setMoreMenuId(null);
+                  } else {
+                    moreButtonRef.current = event.currentTarget;
+                    setReminderMenuId(null);
+                    setMoreMenuId(msg.id);
+                  }
+                }}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.5} />
+              </button>
+              {menuOpen && (
+                <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
+                  <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
+                  {msg.user_id === userId && (
+                    <button type="button" role="menuitem"
+                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                      onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
+                    >
+                      <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
+                    </button>
+                  )}
+                  <button type="button" role="menuitem" onClick={() => {
+                    void copyMessageLink(msg);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    void markUnread(msg.id);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) });
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    setForwardMsgId(msg.id);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    void saveMessageToKnowledge(msg);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
+                  </button>
+                  <button type="button" role="menuitem"
+                    onClick={() => {
+                      void captureRecentDiscussion();
+                      setMoreMenuId(null);
+                    }}
+                    disabled={capturingDiscussion}
+                    className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                  >
+                    <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
+                  </button>
+                  <div>
+                    <button type="button" role="menuitem" aria-expanded={remindOpen} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                      onClick={(e) => { e.stopPropagation(); setReminderMenuId(remindOpen ? null : msg.id); }}>
+                      <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
+                    </button>
+                    {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
+                    {remindOpen && REMINDER_CHOICES.map((choice, index) => (
+                      <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); setReminderMenuId(null); void setMessageReminder(msg, choice); }}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
+                        {choice.label}
+                      </button>
+                    ))}
+                  </div>
+                  {msg.user_id === userId && (
+                    <button type="button" role="menuitem"
+                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={() => {
+                        setDeleteConfirmId(msg.id);
+                        setMoreMenuId(null);
+                      }}
+                    >
+                      <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
+                    </button>
+                  )}
+                  </MenuKeys>
+                </AnchoredOverlay>
+              )}
+            </div>
+          </div>
+        )}
+
+        {grouped ? (
+          <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+            <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
+              <div className="flex items-center justify-center gap-1 pt-[3px]">
+                {isHovered && (
+                  <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
+                    title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                    {/* Beside a name the time is whole; here only the digits fit. */}
+                    {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
+                  </span>
+                )}
+              </div>
+              {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
+                  own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
+              <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
+            </div>
+            <div className="flex-1 min-w-0">
+              {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
+                  The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
+              {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+              {msg.is_deleted ? (
+                <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
+              ) : editing ? (
+                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
+              ) : (
+                <>
+                  {(() => {
+                    const clipInfo = parseClipMarker(msg.content);
+                    const meta = (msg as any).metadata;
+                    if (clipInfo) {
+                      // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
+                      return (
+                        <>
+                          <ClipCard
+                            clipId={clipInfo.clipId}
+                            clipStatus={meta?.clip_status || clipInfo.status}
+                            clipSummary={meta?.clip_summary}
+                            clipDuration={meta?.clip_duration_s}
+                            clipUserName={meta?.clip_user_name}
+                            clipHasTranscript={meta?.clip_has_transcript}
+                          />
+                          <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                          <KnowledgeDotLine mark={knowledgeMark} />
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
+                          {msg.edited_at && <EditedIndicator messageId={msg.id} />}
+                        </div>
+                        {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                        <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
+                        <KnowledgeDotLine mark={knowledgeMark} />
+                        <SentBySchedule metadata={meta} />
+                        <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
+                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                          <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
+                        ))}
+                        <MessageDocuments
+                          metadata={meta}
+                          sessionScope={sessionScope}
+                          spaceId={spaceId}
+                          spaceName={spaceName}
+                          isDm={isDm}
+                          promptIds={msg.user_id === userId ? prompts : undefined}
+                          text={msg.content}
+                          author={messageAuthor(msg, orgMembers)}
+                          selfId={userId ?? null}
+                          onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                            const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                            const next = { ...current };
+                            if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                            return next;
+                          })}
+                        />
+                      </>
+                    );
+                  })()}
+                  {(() => {
+                    const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
+                    const blocks = meta.agent_blocks as AgentBlock[] | undefined;
+                    const citations = meta.citations as AgentCitation[] | null | undefined;
+                    const model = meta.model as string | null | undefined;
+                    const tokensIn = meta.tokens_in as number | null | undefined;
+                    const tokensOut = meta.tokens_out as number | null | undefined;
+                    if (!blocks && !citations && !model && !meta.web_search) return null;
+                    return (
+                      <AgentMessageBlocks
+                        blocks={blocks ?? null}
+                        citations={citations ?? null}
+                        model={model ?? null}
+                        tokens_in={tokensIn ?? null}
+                        tokens_out={tokensOut ?? null}
+                        document_edits={meta.document_edits}
+                        web_search={meta.web_search}
+                      />
+                    );
+                  })()}
+                  <ApprovalContinuationControl
+                    show={continueShown}
+                    disabled={continueDisabled}
+                    onContinue={() => { void continueAfterApproval(msg.id); }}
+                  />
+                  {(placed ?? []).map(({ sourceId, action }) => (
+                    <Fragment key={action.id}>
+                      {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                      <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                      <AgentActionCard
+                        action={action}
+                        variant="compact"
+                        onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
+                        onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                        keepIn={sourceId}
+                        onInUse={(inUse) => reportInUse(action.id, inUse)}
+                      />
+                    </Fragment>
+                  ))}
+                  <MessageReactions
+                    reactions={msg.reactions}
+                    userId={userId}
+                    onToggle={(emoji) => toggleReaction(msg.id, emoji)}
+                    onAdd={(emoji) => handleReaction(msg.id, emoji)}
+                    emojiPickerOpen={reactionPickerOpen}
+                    onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
+                    onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
+                    orgMembers={orgMembers}
+                  />
+                  <ThreadIndicator
+                    replyCount={msg.reply_count}
+                    latestReplyAt={msg.latest_reply_at}
+                    hasUnread={(msg as any).has_unread_thread_replies}
+                    onClick={() => setThreadMessage(msg)}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+            <div className="relative h-8 w-8 flex-shrink-0 self-start">
+              <div
+                className="cursor-pointer hover:opacity-80"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
+                }}
+              >
+                <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
+              </div>
+              {sender.kind === 'human' && (presenceState === 'online' || presenceState === 'idle') && (
+                <div
+                  className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
+                  style={{
+                    background: presenceState === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
+                    border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
+                  }}
+                />
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <button
+                  type="button"
+                  // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
+                  className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
+                  style={{ color: 'var(--on-surface)' }}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
+                  }}
+                >
+                  {personName(msg.user_name)}
+                </button>
+                {sender.isAgent && <AIBadge />}
+                {sender.isAgent && <AgentStateNote state={agentState} />}
+                {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+                <span className="inline-flex items-baseline whitespace-nowrap">
+                  <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
+                    title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                    {formatMessageTime(msg.created_at)}
+                  </span>
+                  <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
+                </span>
+                {msg.is_pinned && (
+                  <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
+                )}
+              </div>
+              {/* By touch over the end of the name's target, so a link in the first line is pressed as itself. */}
+              <div className="pointer-coarse:relative">
+              {msg.is_deleted ? (
+                <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
+              ) : editing ? (
+                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
+              ) : (
+                <>
+                  {(() => {
+                    const clipInfo = parseClipMarker(msg.content);
+                    const meta = (msg as any).metadata;
+                    if (clipInfo) {
+                      // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
+                      return (
+                        <>
+                          <ClipCard
+                            clipId={clipInfo.clipId}
+                            clipStatus={meta?.clip_status || clipInfo.status}
+                            clipSummary={meta?.clip_summary}
+                            clipDuration={meta?.clip_duration_s}
+                            clipUserName={meta?.clip_user_name}
+                            clipHasTranscript={meta?.clip_has_transcript}
+                          />
+                          <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                          <KnowledgeDotLine mark={knowledgeMark} />
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
+                          {msg.edited_at && <EditedIndicator messageId={msg.id} />}
+                        </div>
+                        {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                        <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
+                        <KnowledgeDotLine mark={knowledgeMark} />
+                        <SentBySchedule metadata={meta} />
+                        <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
+                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                          <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
+                        ))}
+                        <MessageDocuments
+                          metadata={meta}
+                          sessionScope={sessionScope}
+                          spaceId={spaceId}
+                          spaceName={spaceName}
+                          isDm={isDm}
+                          promptIds={msg.user_id === userId ? prompts : undefined}
+                          text={msg.content}
+                          author={messageAuthor(msg, orgMembers)}
+                          selfId={userId ?? null}
+                          onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                            const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                            const next = { ...current };
+                            if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                            return next;
+                          })}
+                        />
+                      </>
+                    );
+                  })()}
+                  {(() => {
+                    const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
+                    const blocks = meta.agent_blocks as AgentBlock[] | undefined;
+                    const citations = meta.citations as AgentCitation[] | null | undefined;
+                    const model = meta.model as string | null | undefined;
+                    const tokensIn = meta.tokens_in as number | null | undefined;
+                    const tokensOut = meta.tokens_out as number | null | undefined;
+                    if (!blocks && !citations && !model && !meta.web_search) return null;
+                    return (
+                      <AgentMessageBlocks
+                        blocks={blocks ?? null}
+                        citations={citations ?? null}
+                        model={model ?? null}
+                        tokens_in={tokensIn ?? null}
+                        tokens_out={tokensOut ?? null}
+                        document_edits={meta.document_edits}
+                        web_search={meta.web_search}
+                      />
+                    );
+                  })()}
+                  <ApprovalContinuationControl
+                    show={continueShown}
+                    disabled={continueDisabled}
+                    onContinue={() => { void continueAfterApproval(msg.id); }}
+                  />
+                  {(placed ?? []).map(({ sourceId, action }) => (
+                    <Fragment key={action.id}>
+                      {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                      <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                      <AgentActionCard
+                        action={action}
+                        variant="compact"
+                        onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
+                        onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                        keepIn={sourceId}
+                        onInUse={(inUse) => reportInUse(action.id, inUse)}
+                      />
+                    </Fragment>
+                  ))}
+                  <MessageReactions
+                    reactions={msg.reactions}
+                    userId={userId}
+                    onToggle={(emoji) => toggleReaction(msg.id, emoji)}
+                    onAdd={(emoji) => handleReaction(msg.id, emoji)}
+                    emojiPickerOpen={reactionPickerOpen}
+                    onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
+                    onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
+                    orgMembers={orgMembers}
+                  />
+                  <ThreadIndicator
+                    replyCount={msg.reply_count}
+                    latestReplyAt={msg.latest_reply_at}
+                    hasUnread={(msg as any).has_unread_thread_replies}
+                    onClick={() => setThreadMessage(msg)}
+                  />
+                </>
+              )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>}
+    </div>
+  );
+}, sameRow);
 
 /** Reactions row below a message */
 function MessageReactions({

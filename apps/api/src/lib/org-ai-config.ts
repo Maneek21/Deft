@@ -24,6 +24,7 @@
 // and falls back to env when missing — see `resolveApiKey` and `getModelConfig`
 // in llm.ts.
 
+import { writeAiConfig } from './personal-agent-rule.js';
 import { eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
@@ -57,6 +58,7 @@ export type OrgAIConfigRuntime = {
 };
 
 export type OrgAIConfigMasked = {
+  chat_sorting: { model: string; fallback: boolean } | null;
   api_keys: Record<LLMProvider, { configured: boolean; mask: string | null }>;
   ai_models: Partial<Record<LLMTask, ModelRoute>>;
   ollama_url: string | null;
@@ -105,7 +107,7 @@ async function readStored(orgId: string): Promise<OrgAIConfigStored> {
 }
 
 async function writeStored(orgId: string, next: OrgAIConfigStored): Promise<void> {
-  await db.update(orgs).set({ ai_config: next }).where(eq(orgs.id, orgId));
+  await writeAiConfig(orgId, next, db);
 }
 
 /**
@@ -436,7 +438,9 @@ export async function getReasonProviderReadiness(
  * for confirmation that the right key is stored.
  */
 export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMasked> {
+  const { chatSortingStatus } = await import('./llm.js');
   const stored = await readStored(orgId);
+  const keys: OrgAIConfigRuntime['api_keys'] = {};
   const api_keys: OrgAIConfigMasked['api_keys'] = {
     anthropic: { configured: false, mask: null },
     openai: { configured: false, mask: null },
@@ -447,12 +451,14 @@ export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMa
     const enc = stored.api_keys?.[p];
     if (!enc) continue;
     const plain = safeDecrypt(enc);
+    if (plain?.trim()) keys[p] = plain.trim();
     api_keys[p] = {
       configured: Boolean(plain?.trim()),
       mask: plain?.trim() ? `…${plain.slice(-4)}` : null,
     };
   }
   return {
+    chat_sorting: chatSortingStatus(orgId, { api_keys: keys, ai_models: stored.ai_models, ollama_url: stored.ollama_url }),
     api_keys,
     ai_models: stored.ai_models ?? {},
     ollama_url: stored.ollama_url ?? null,
@@ -480,6 +486,7 @@ export async function setOrgAPIKey(orgId: string, provider: LLMProvider, key: st
     delete api_keys[provider];
   }
   await writeStored(orgId, { ...stored, api_keys });
+  (await import('./llm.js')).retryChatSorting(orgId);
 }
 
 /**

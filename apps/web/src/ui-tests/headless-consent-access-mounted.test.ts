@@ -31,7 +31,7 @@ test('a personal connection can keep just the checked task access on phone and l
     };`,
   };
   const result = await build({
-    absWorkingDir: web, bundle: true, write: false, jsx: 'automatic', alias: { '@': path.join(web, 'src') },
+    absWorkingDir: web, bundle: true, write: false, jsx: 'automatic', banner: { js: 'var process = { env: {} };' }, alias: { '@': path.join(web, 'src') },
     stdin: { resolveDir: web, loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client';
       import Page from './src/app/oauth/authorize/page';

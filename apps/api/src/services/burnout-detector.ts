@@ -12,7 +12,6 @@ import { getOrgAIConfig } from '../lib/org-ai-config.js';
 import {
   orgMembers,
   users,
-  orgs,
   messages,
   spaces,
   burnoutAlerts,
@@ -23,7 +22,8 @@ import {
   taskAssignees,
 } from '@deft/db/schema';
 import { eq, and, gte, lt, sql, isNotNull, or } from 'drizzle-orm';
-import { emitToUser } from '../socket.js';
+import { syncNotificationToAttention } from '../lib/attention.js';
+import { emitVisibleNotifications } from '../lib/notification-delivery.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { calendarDayInZone, dueDaySql, resolveViewerTimezone } from '../lib/task-dates.js';
@@ -231,15 +231,6 @@ export async function detectTaskOverload(
 }
 
 export async function detectBurnout(orgId: string): Promise<void> {
-  // Get org timezone
-  const [org] = await db
-    .select({ timezone: orgs.timezone })
-    .from(orgs)
-    .where(eq(orgs.id, orgId))
-    .limit(1);
-
-  const orgTimezone = org?.timezone ?? 'UTC';
-
   // BYOK — resolve once, reuse for all per-member llm() calls below.
   const orgConfig = await getOrgAIConfig(orgId);
 
@@ -248,7 +239,6 @@ export async function detectBurnout(orgId: string): Promise<void> {
     .select({
       userId: orgMembers.user_id,
       name: users.name,
-      timezone: users.timezone,
       role: orgMembers.role,
     })
     .from(orgMembers)
@@ -388,10 +378,10 @@ export async function detectBurnout(orgId: string): Promise<void> {
       // --- SIGNAL 5: Overwork (weight 0.225) ---
       // Count days with messages after 10 PM in user's timezone, in spaces the
       // recipient can read
-      const userTimezone = member.timezone ?? orgTimezone;
+      const userTimezone = await resolveViewerTimezone({ userId: member.userId, orgId });
 
       const [lateNightRow] = await db
-        .select({ count: sql<number>`count(DISTINCT DATE(${messages.created_at} AT TIME ZONE ${userTimezone}))::int` })
+        .select({ count: sql<number>`count(DISTINCT DATE(${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${userTimezone}))::int` })
         .from(messages)
         .where(
           and(
@@ -399,7 +389,7 @@ export async function detectBurnout(orgId: string): Promise<void> {
             eq(messages.user_id, member.userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, fourteenDaysAgo),
-            sql`EXTRACT(HOUR FROM ${messages.created_at} AT TIME ZONE ${userTimezone}) >= 22`,
+            sql`EXTRACT(HOUR FROM ${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${userTimezone}) >= 22`,
             readableSpaceSql(managerId, messages.space_id, messages.org_id),
           ),
         );
@@ -523,16 +513,11 @@ RULES:
             subject_user_id: member.userId,
             confidence: burnoutScore,
           },
-        }).returning({ id: notifications.id });
+        }).returning();
+        if (notice) await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[burnout-detect] notice attention copy failed'));
 
-        // Emit via socket
-        if (notice) emitToUser(orgId, managerId, 'notification:new', {
-          id: notice.id,
-          user_id: managerId,
-          type: 'system',
-          title: `Signs of strain detected for ${member.name}`,
-          body: alertMessage,
-        });
+        // Live, if they still lead the workspace: writing it takes a while.
+        if (notice) await emitVisibleNotifications([notice]).catch(() => console.warn('[burnout-detect] live notice failed'));
       }
 
       console.log(`[burnout-detect] Alert created for <redacted> (score: <redacted>) — notified manager ${logId(managerId)}`

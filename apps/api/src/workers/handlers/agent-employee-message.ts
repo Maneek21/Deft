@@ -17,6 +17,7 @@ import {
 import { eq, and } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
+import { programPolls } from '../../lib/agent-personal-program.js';
 import { refreshDeliveryLine } from '../../lib/agent-delivery-line.js';
 import { employeeCanAccessSpace } from '../../lib/mcp-tools/employee-space-access.js';
 import {
@@ -139,6 +140,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
       return published.event.id;
     });
     if (!queued) return;
+    programPolls.notify(orgId, employeeId);
     eventId = queued;
   } catch (err) {
     console.error(`[agent-employee-message] failed to queue BYOA mention for ${logId(employeeId)}`);

@@ -72,12 +72,39 @@ export function unrestrictedTaskCondition() {
  */
 function taskNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns, watchers: boolean): SQL {
   const watcher = watchers ? sql`OR ${taskWatchedBySql(userId, task)}` : sql``;
-  return sql`(COALESCE(${task.assigneeId} = ${userId}, false)
-    OR COALESCE(${task.createdBy} = ${userId}, false)
-    OR coalesce(${task.metadata}->'visible_user_ids', '[]'::jsonb) ? ${userId}
+  return sql`(${taskRowNamesUserSql(userId, task)}
     ${watcher}
     OR COALESCE((SELECT true FROM ${taskAssignees} named_assignee
       WHERE named_assignee.task_id = ${task.id} AND named_assignee.user_id = ${userId} LIMIT 1), false))`;
+}
+
+/** What keeps a task open to a guest who left its rooms: it names them. Never NULL. (Leading its project does too.) */
+export function taskNamesPersonSql(userId: string): SQL {
+  return taskNamesUserSql(userId, TABLE_COLUMNS, false);
+}
+
+/** The part of `taskNamesUserSql` the task's own row answers: assignee, creator or named viewer. Never NULL. */
+function taskRowNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
+  return sql`COALESCE(${task.assigneeId} = ${userId}, false)
+    OR COALESCE(${task.createdBy} = ${userId}, false)
+    OR coalesce(${task.metadata}->'visible_user_ids', '[]'::jsonb) ? ${userId}`;
+}
+
+/**
+ * The projects of the live tasks of `orgId` that name `userId`, each once and
+ * never NULL: assignee, co-assignee, creator or named viewer, as
+ * `taskNamesUserSql` without watchers. It says nothing about the project
+ * itself, which may be deleted. For a list of projects read by a guest
+ * (`visibleListedProjectSql`): one read of the workspace's
+ * tasks, whatever the number of projects.
+ */
+export function namedTaskProjectIdsSql(userId: string, orgId: string): SQL {
+  return sql`SELECT DISTINCT named_task.project_id FROM ${tasks} named_task
+    WHERE named_task.org_id = ${orgId}
+      AND named_task.is_deleted = false
+      AND named_task.project_id IS NOT NULL
+      AND (${taskRowNamesUserSql(userId, taskAliasColumns('named_task'))}
+        OR named_task.id IN (SELECT named_assignee.task_id FROM ${taskAssignees} named_assignee WHERE named_assignee.user_id = ${userId}))`;
 }
 
 function taskWatchedBySql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
@@ -112,9 +139,14 @@ export function memberProjectOrNamedTaskSql(userId: string | SQLWrapper, task: T
  * the restricted rule to a guest). Always true for an owner, admin or member;
  * for them combine it with the restricted rule (`visibleTaskCondition` does
  * both). Never NULL.
+ *
+ * `knownOrgId` is for a query that itself says the task's org_id is that
+ * workspace: with a `userId` that is a value too, the role is then read once
+ * in the statement, not again for every task. The answer is the same. Leave
+ * it out wherever the query does not say so.
  */
-export function guestTaskScopeSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
-  return sql`(${fullWorkspaceViewSql(userId, task.orgId)}
+export function guestTaskScopeSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS, knownOrgId?: string): SQL {
+  return sql`(${fullWorkspaceViewSql(userId, knownOrgId === undefined ? task.orgId : sql`${knownOrgId}`)}
     OR ${memberProjectOrNamedTaskSql(userId, task)})`;
 }
 
@@ -146,20 +178,20 @@ export function restrictedTaskRuleSql(userId: string | SQLWrapper, task: TaskVis
  * read by a subquery): on `tasks` itself by default, or on `tasks` under an
  * alias (`taskAliasColumns`). Every surface that returns task rows, titles
  * or counts uses this or `visibleTaskCondition`, never `guestTaskScopeSql`
- * alone (that is the guest rule only).
+ * alone (that is the guest rule only). `knownOrgId`: see `guestTaskScopeSql`.
  */
-export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
+export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS, knownOrgId?: string): SQL {
   return sql`COALESCE((${restrictedTaskRuleSql(userId, task)}
-    AND ${guestTaskScopeSql(userId, task)}), false)`;
+    AND ${guestTaskScopeSql(userId, task, knownOrgId)}), false)`;
 }
 
 /**
  * Restricted tasks are hidden from org-wide surfaces unless the caller has a
  * direct relationship to the task, and a guest sees only the tasks of their
  * projects and the tasks that name them. The check expects queries to join
- * projects.
+ * projects. `knownOrgId`: see `guestTaskScopeSql`.
  */
-export function visibleTaskCondition(userId: string): SQL {
+export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
   const restrictedRule = or(
     unrestrictedTaskCondition(),
     eq(tasks.assignee_id, userId),
@@ -178,7 +210,7 @@ export function visibleTaskCondition(userId: string): SQL {
     )`,
   );
   // Total: a NULL (an unassigned task, a project with no lead) reads as false.
-  return sql`COALESCE((${restrictedRule} AND ${guestTaskScopeSql(userId)}), false)`;
+  return sql`COALESCE((${restrictedRule} AND ${guestTaskScopeSql(userId, TABLE_COLUMNS, knownOrgId)}), false)`;
 }
 
 /**

@@ -3,7 +3,8 @@ import { announceChatMessage } from '../../../announce-chat-message.js';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
-import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
+import { announcingMessage, enqueueMessageAlerts } from '../../../message-alerts.js';
+import { enqueueNativeMentionPublication, nativeMentionRecipients } from '../../../native-mentions.js';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql } from '../../../space-membership.js';
@@ -20,6 +21,7 @@ import {
   type DeftyWakeOutcome,
 } from '../../../defty-wake.js';
 import { emailFor, peopleViewer } from '../../../people-visibility.js';
+import { toPlainText } from '../../../plain-text.js';
 import {
   type HumanToolContext,
   requireScope,
@@ -70,16 +72,49 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
 }
 
 /**
- * Tells people about a message this person's app just saved, as the web route
- * does for a typed one (lib/announce-chat-message.ts). Called after the commit,
- * inside the idempotent request, so a replay announces nothing. The message is
- * saved whatever happens here: a failure is logged, never answered. For a room
- * made just now, the unread signal is also what tells the other person's page
- * of the room (web hooks/use-live-unread.ts).
+ * Saves a message this person's app posts, with the notices of it queued in the
+ * same transaction (lib/message-alerts.ts), as the web route does for a typed
+ * one. The web route takes no message in an archived room, so nobody is told
+ * of one there. `write` inserts it with what goes with it.
  */
-async function announceSavedMessage(
-  ctx: HumanToolContext, message: typeof messages.$inferSelect, typedContent: string, mentionedUserIds: string[],
-): Promise<void> {
+async function saveMessage<T>(
+  ctx: HumanToolContext, spaceId: string, content: string, mentionedUserIds: string[],
+  values: Pick<typeof messages.$inferInsert, 'parent_id' | 'metadata'>,
+  write: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], message: typeof messages.$inferSelect) => Promise<T>,
+): Promise<{ row: typeof messages.$inferSelect; written: T; announced: () => void }> {
+  let announced = () => {};
+  try {
+    const saved = await db.transaction(async (tx) => {
+      const [row] = await tx.insert(messages).values({ org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, ...values }).returning();
+      if (!row) throw new Error('Message insert returned no row');
+      await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id }, { kind: 'message', id: row.id }, content);
+      const [space] = await tx.select({ is_archived: spaces.is_archived }).from(spaces)
+        .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, ctx.org_id))).limit(1);
+      if (space && !space.is_archived) {
+        await enqueueMessageAlerts(tx, {
+          orgId: ctx.org_id, spaceId, messageId: row.id, senderId: ctx.user_id, mentionedUserIds, nativeRecipientIds: nativeMentionRecipients(content), content,
+          parentId: row.parent_id,
+        });
+        announced = announcingMessage(row.id);
+      }
+      return { row, written: await write(tx, row) };
+    });
+    return { ...saved, announced };
+  } catch (error) {
+    announced();
+    throw error;
+  }
+}
+
+/**
+ * Shows a message this person's app just saved, as the web route does for a
+ * typed one (lib/announce-chat-message.ts). Called after the commit, inside
+ * the idempotent request, so a replay announces nothing. The message is saved
+ * whatever happens here: a failure is logged, never answered. For a room made
+ * just now, the unread signal is also what tells the other person's page of
+ * the room (web hooks/use-live-unread.ts).
+ */
+async function announceSavedMessage(ctx: HumanToolContext, message: typeof messages.$inferSelect, typedContent: string): Promise<void> {
   try {
     const [space] = await db.select({ is_archived: spaces.is_archived }).from(spaces)
       .where(and(eq(spaces.id, message.space_id), eq(spaces.org_id, ctx.org_id))).limit(1);
@@ -88,12 +123,12 @@ async function announceSavedMessage(
     const [sender] = await db.select({ name: users.name, avatar_url: users.avatar_url, kind: users.kind })
       .from(users).where(eq(users.id, ctx.user_id)).limit(1);
     await announceChatMessage({
-      orgId: ctx.org_id, spaceId: message.space_id, senderId: ctx.user_id, senderName: sender?.name,
+      spaceId: message.space_id,
       message: {
         ...message, user_name: sender?.name, user_avatar: sender?.avatar_url, user_kind: sender?.kind,
         reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], files: [],
       },
-      typedContent, content: message.content, parentId: message.parent_id, mentionedUserIds,
+      typedContent, parentId: message.parent_id,
     });
   } catch {
     console.error('[mcp] a saved chat message could not be announced');
@@ -151,31 +186,29 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { row, receipt } = await db.transaction(async tx => {
-      const [inserted] = await tx.insert(messages).values({
-        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
-        ...(reply ? { metadata: reply.metadata } : {}),
-      }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
-        { kind: 'message', id: inserted!.id }, content);
-      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id, followedByAgent: agentTargets.followed });
-      const receipt = textResult({ id: inserted!.id });
+    const { row, written: receipt, announced } = await saveMessage(ctx, spaceId, content, mentionedUserIds, { parent_id: parentId, ...(reply ? { metadata: reply.metadata } : {}) }, async (tx, inserted) => {
+      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted.id, followedByAgent: agentTargets.followed });
+      const receipt = textResult({ id: inserted.id });
       await saveReceipt(tx, receipt);
-      return { row: inserted, receipt };
+      return receipt;
     });
-    await dispatchAgentEmployeeMessage({
-      messageId: row!.id,
-      spaceId,
-      orgId: ctx.org_id,
-      actorUserId: ctx.user_id,
-      content,
-      mentionedUserIds: deftyWakeInput.mentionedUserIds,
-      parentId,
-      targets: agentTargets,
-    });
-    await announceSavedMessage(ctx, row!, rawContent, mentionedUserIds);
+    try {
+      await dispatchAgentEmployeeMessage({
+        messageId: row.id,
+        spaceId,
+        orgId: ctx.org_id,
+        actorUserId: ctx.user_id,
+        content,
+        mentionedUserIds: deftyWakeInput.mentionedUserIds,
+        parentId,
+        targets: agentTargets,
+      });
+      await announceSavedMessage(ctx, row, rawContent);
+    } finally {
+      announced();
+    }
     // After the message itself, so Defty's no-provider answer is shown below it.
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row.id });
     return receipt;
   });
   return currentMessageWriteResult(result, ctx);
@@ -268,39 +301,37 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { row, receipt } = await db.transaction(async tx => {
-      const [inserted] = await tx.insert(messages).values({
-        org_id: ctx.org_id, space_id: spaceId!, user_id: ctx.user_id, content, parent_id: parentId,
-        ...(reply ? { metadata: reply.metadata } : {}),
-      }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
-        { kind: 'message', id: inserted!.id }, content);
-      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id, followedByAgent: agentTargets.followed });
+    const { row, written: receipt, announced } = await saveMessage(ctx, spaceId!, content, mentionedUserIds, { parent_id: parentId, ...(reply ? { metadata: reply.metadata } : {}) }, async (tx, inserted) => {
+      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted.id, followedByAgent: agentTargets.followed });
       const receipt = textResult({
-        id: inserted!.id,
+        id: inserted.id,
         target_kind: targetKind,
         target_user_id: targetUser?.id ?? null,
         target_user_name: targetUser?.name ?? null,
         target_user_email: targetUser?.email ?? null,
         space_name: spaceName,
-        url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(inserted!.id)}`,
+        url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(inserted.id)}`,
       });
       await saveReceipt(tx, receipt);
-      return { row: inserted, receipt };
+      return receipt;
     });
-    await dispatchAgentEmployeeMessage({
-      messageId: row!.id,
-      spaceId: spaceId!,
-      orgId: ctx.org_id,
-      actorUserId: ctx.user_id,
-      content,
-      mentionedUserIds: deftyWakeInput.mentionedUserIds,
-      parentId,
-      targets: agentTargets,
-    });
-    await announceSavedMessage(ctx, row!, rawContent, mentionedUserIds);
+    try {
+      await dispatchAgentEmployeeMessage({
+        messageId: row.id,
+        spaceId: spaceId!,
+        orgId: ctx.org_id,
+        actorUserId: ctx.user_id,
+        content,
+        mentionedUserIds: deftyWakeInput.mentionedUserIds,
+        parentId,
+        targets: agentTargets,
+      });
+      await announceSavedMessage(ctx, row, rawContent);
+    } finally {
+      announced();
+    }
     // After the message itself, so Defty's no-provider answer is shown below it.
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row.id });
 
     return receipt;
   });
@@ -329,6 +360,12 @@ type HumanMessagesRecentArgs = {
   until?: string;
   limit?: number;
 };
+
+/** The start of the text without its markup, when it has any: plain text is sent once, as the content. */
+function plainSnippet(content: unknown): { snippet?: string } {
+  const text = String(content ?? '');
+  return toPlainText(text) === text.replace(/\s+/g, ' ').trim() ? {} : { snippet: cleanSnippet(text) };
+}
 
 export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:messages');
@@ -393,7 +430,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     messages: messagesRows.map((row) => ({
       ...row,
       user_email: emailFor(viewer, row.user_id as string | null, (row.user_email as string | null) ?? null),
-      snippet: cleanSnippet(row.content),
+      ...plainSnippet(row.content),
       url: `/chat?space=${encodeURIComponent(String(row.space_id))}&message=${encodeURIComponent(String(row.id))}`,
     })),
   });

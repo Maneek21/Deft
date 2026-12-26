@@ -1,7 +1,7 @@
 // Routes: Manager tools — 1:1 prep, team health, manager settings
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { DrizzleQueryError, eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import {
   oneonePreps,
@@ -14,6 +14,8 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { isManager } from '../middleware/privacy-guard.js';
+import { teamCard } from '../lib/team-workload.js';
+import { logRouteFailure } from '../lib/log-metadata.js';
 
 export const managerRoutes = new Hono();
 
@@ -340,5 +342,23 @@ managerRoutes.get('/team-health', async (c) => {
   } catch (err) {
     console.error('Failed to get team health:');
     return c.json({ error: 'Failed to get team health', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/manager/team-workload — each person's active, overdue and due-this-week tasks, as they are now
+managerRoutes.get('/team-workload', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Only owners and admins can see the team’s tasks', code: 'FORBIDDEN' }, 403);
+    }
+    return c.json(await teamCard(user.org_id, user.id));
+  } catch (err) {
+    const failure = err instanceof DrizzleQueryError ? err.cause : err;
+    // Only words written here are logged: the database's own can hold values of the query.
+    if (failure instanceof Error && failure.message === 'canceling statement due to statement timeout') {
+      console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err), 'canceling statement due to statement timeout');
+    } else console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err));
+    return c.json({ error: 'Failed to get team workload', code: 'INTERNAL_ERROR' }, 500);
   }
 });

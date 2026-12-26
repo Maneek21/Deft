@@ -6,7 +6,7 @@ import {
   type Element as HappyElement,
   type HTMLTemplateElement as HappyTemplateElement,
 } from 'happy-dom';
-import { plainJson } from './convert';
+import { embedsAsLinks, plainJson } from './convert';
 import { getDocumentSchema } from './extensions';
 
 /** Elements removed (with everything inside them) before HTML is read, and counted. */
@@ -25,13 +25,13 @@ const UNSAFE_URL_PROTOCOL = /^\s*(?:javascript|vbscript|data|file|blob)\s*:/i;
 const TASK_ITEM_CHECKBOX = 'li[data-type="taskItem"] > label > input[type="checkbox"]';
 
 /**
- * A happy-dom window for untrusted HTML, closed after `use`: it runs no
+ * A happy-dom window for untrusted HTML, to be closed after use: it runs no
  * script, loads no script, stylesheet, image or frame, cannot navigate, and
  * refuses every request it would make anyway. These are happy-dom 21's
  * setting names; JavaScript evaluation and CSS, image and iframe loading are
  * off by default there, and are set off here so a default can't change it.
  */
-function withWindow<T>(use: (window: Window) => T): T {
+export function openLockedHtmlWindow(): { window: Window; close: () => void } {
   const window = new Window({
     settings: {
       enableJavaScriptEvaluation: false,
@@ -62,12 +62,22 @@ function withWindow<T>(use: (window: Window) => T): T {
       },
     },
   });
+  return {
+    window,
+    close: () => {
+      // Nothing was loaded, so there is nothing to wait for; a failure here must not become an unhandled rejection.
+      window.happyDOM.abort().catch(() => undefined);
+      window.happyDOM.close().catch(() => undefined);
+    },
+  };
+}
+
+function withWindow<T>(use: (window: Window) => T): T {
+  const { window, close } = openLockedHtmlWindow();
   try {
     return use(window);
   } finally {
-    // Nothing was loaded, so there is nothing to wait for; a failure here must not become an unhandled rejection.
-    window.happyDOM.abort().catch(() => undefined);
-    window.happyDOM.close().catch(() => undefined);
+    close();
   }
 }
 
@@ -117,6 +127,16 @@ function stripUnsafe(body: HappyElement, unsafeSelector = UNSAFE_ELEMENTS, strip
 }
 
 /**
+ * What the document schema makes of a page's body. The HTML a document's
+ * editor copies marks an embed; here, from anywhere, it is the plain link it
+ * holds: only a person in the editor makes an embed.
+ */
+function readBody(body: HappyElement): JSONContent {
+  for (const element of Array.from(body.querySelectorAll('[data-deft-embed]'))) element.removeAttribute('data-deft-embed');
+  return embedsAsLinks(plainJson(DOMParser.fromSchema(getDocumentSchema()).parse(body as unknown as globalThis.Node)));
+}
+
+/**
  * Reads untrusted HTML (a note, a paste, an import, an HTML block in
  * Markdown) into a document. The HTML is parsed once, in the locked-down
  * window above; scripts, styles, frames, embeds, forms and inline event
@@ -128,8 +148,7 @@ export function htmlToJson(html: string): { json: JSONContent; dropped: number }
   return withWindow(window => {
     const page = new window.DOMParser().parseFromString(`<!DOCTYPE html><html><body>${html}</body></html>`, 'text/html');
     const dropped = stripUnsafe(page.body);
-    const doc = DOMParser.fromSchema(getDocumentSchema()).parse(page.body as unknown as globalThis.Node);
-    return { json: plainJson(doc), dropped };
+    return { json: readBody(page.body), dropped };
   });
 }
 
@@ -157,12 +176,15 @@ export function parseHtmlInWindowForImport(
     tpl.remove();
     dropped += 1;
   }
-  const doc = DOMParser.fromSchema(getDocumentSchema()).parse(page.body as unknown as globalThis.Node);
-  return { json: plainJson(doc), dropped, title };
+  return { json: readBody(page.body), dropped, title };
 }
 
-export function htmlToJsonForImport(html: string): { json: JSONContent; dropped: number; title: string | null } {
-  return withWindow(window => parseHtmlInWindowForImport(window, html));
+/**
+ * `window`: from openLockedHtmlWindow, to read many files in one window; without it the file gets its own. Each parse
+ * makes a document of its own in the window, so no file sees another's.
+ */
+export function htmlToJsonForImport(html: string, window?: Window): { json: JSONContent; dropped: number; title: string | null } {
+  return window ? parseHtmlInWindowForImport(window, html) : withWindow(own => parseHtmlInWindowForImport(own, html));
 }
 
 /** Runs `use` with a single locked-down happy-dom Window (used by Markdown import to avoid per-block Window allocation). */
@@ -170,10 +192,10 @@ export function withLockedHtmlWindow<T>(use: (window: Window) => T): T {
   return withWindow(use);
 }
 
-/** The HTML of a node: a whole node's outer HTML, or a `doc`'s content. Used for Markdown HTML blocks. */
+/** The HTML of a node: a whole node's outer HTML, or a `doc`'s content. Used for Markdown HTML blocks. An embed is its plain link. */
 export function jsonToHtml(json: JSONContent): string {
   const schema = getDocumentSchema();
-  const node = schema.nodeFromJSON(json);
+  const node = schema.nodeFromJSON(embedsAsLinks(json));
   return withWindow(window => {
     const document = window.document as unknown as Document;
     const serializer = DOMSerializer.fromSchema(schema);

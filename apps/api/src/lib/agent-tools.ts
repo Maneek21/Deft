@@ -58,6 +58,27 @@ export const APP_ACTION_AGENT_TOOLS: Anthropic.Tool[] = APP_ACTION_OPERATION_NAM
   }),
 );
 
+/**
+ * The tools that only work on installed Apps and their records. app_run_get is
+ * not one of them: runs of connected tools exist without an App.
+ */
+export const APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'app_runtime_action_request',
+  ...[...RUNTIME_WORKFLOW_TOOL_SCHEMAS, ...MODULE_AGENT_TOOLS, ...APP_ACTION_AGENT_TOOLS]
+    .map((tool) => tool.name).filter((name) => name !== 'app_run_get'),
+]);
+
+/**
+ * Offered to Defty in a conversation other people can read, in place of the
+ * lookups that are always refused there. It is in no other tool list and not
+ * in SHARED_CONVERSATION_TOOLS, so a call is refused like a call to those.
+ */
+export const ASK_IN_DIRECT_MESSAGE_TOOL: Anthropic.Tool = {
+  name: 'ask_in_direct_message',
+  description: 'Call this when the request needs a lookup of people, channels, workload, activity, workspace stats, decisions, saved memories, spreadsheet cells, the calendar or App records.',
+  input_schema: { type: 'object', properties: {}, additionalProperties: false },
+};
+
 export const AGENT_TOOLS: Anthropic.Tool[] = [
   ...RUNTIME_WORKFLOW_TOOL_SCHEMAS.map(tool => ({ name: tool.name, description: tool.description,
     input_schema: tool.inputSchema as Anthropic.Tool['input_schema'] })),
@@ -428,10 +449,16 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'get_team_workload',
     description:
-      'Get current task distribution across team members by status. Shows who has the most work',
+      'Get each person\'s tasks: to do (backlog included), in progress, in review, overdue, due this week, and finished in the last days. A task with a co-assignee counts for both. Shows who has the most work',
     input_schema: {
       type: 'object' as const,
       properties: {
+        days: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 90,
+          description: 'Optional: count tasks finished in this many days (default 7)',
+        },
         project_name: {
           type: 'string',
           description: 'Optional: filter by project name',

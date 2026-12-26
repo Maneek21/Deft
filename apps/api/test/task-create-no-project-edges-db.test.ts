@@ -333,7 +333,9 @@ test('a summary of tasks from a discussion that mentions a project is kept, and 
 
 test('after listing projects, a discussion gets guidance for a task destination but keeps a recap question', skip, async () => {
   const request = 'Create tasks from this discussion';
-  const executedActions = [{ action: 'list_projects', actionId: null, params: {}, success: true, result: [], readOnly: true }];
+  // ask_in_direct_message changes nothing either, so it does not stand in the way.
+  const executedActions = ['list_projects', 'ask_in_direct_message'].map((action) => (
+    { action, actionId: null, params: {}, success: action === 'list_projects', result: [], readOnly: true }));
   for (const text of [
     'Can you confirm the target project for these tasks?',
     'I could not find a project. Can you specify a project for these tasks?',

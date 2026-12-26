@@ -4,6 +4,9 @@ import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/sha
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiPageVersions, wikiCitations, messages, users, spaces } from '@deft/db/schema';
+import { DEFTY_EMAIL } from '../lib/defty-identity.js';
+import { picturesAsLinks } from '../lib/defty-pictures.js';
+import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
@@ -339,7 +342,8 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     const user = c.get('user');
     const spaceId = c.req.param('spaceId');
     const body = await c.req.json();
-    const { type, title, content, source_message_id } = body;
+    const { type, title, source_message_id } = body;
+    let content = body.content;
     const metadata = cleanMetadata(body.metadata);
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
@@ -350,7 +354,6 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     if (!type || !title) {
       return c.json({ error: 'type and title are required', code: 'VALIDATION_ERROR' }, 400);
     }
-    if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // Accept both legacy 4-type names and wiki's 7 types
     const wikiType: WikiType | undefined =
@@ -365,19 +368,22 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     let sourceSpaceId: string | null = null;
     let sourceMessageExcerpt: string | null = null;
     if (typeof source_message_id === 'string' && source_message_id.trim()) {
-      const [sourceMessage] = await db.select({
+      const [sourceMessage] = await withForwardedAnswers(user.org_id, await db.select({
         id: messages.id,
         space_id: messages.space_id,
         content: messages.content,
+        metadata: messages.metadata,
+        by_defty: eq(users.email, DEFTY_EMAIL),
       })
         .from(messages)
+        .innerJoin(users, eq(users.id, messages.user_id))
         .where(and(
           eq(messages.id, source_message_id.trim()),
           eq(messages.org_id, user.org_id),
           eq(messages.space_id, spaceId),
           eq(messages.is_deleted, false),
         ))
-        .limit(1);
+        .limit(1));
 
       if (!sourceMessage) {
         return c.json({ error: 'source_message_id must reference a visible message in this space', code: 'VALIDATION_ERROR' }, 400);
@@ -386,7 +392,10 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
       sourceMessageId = sourceMessage.id;
       sourceSpaceId = sourceMessage.space_id;
       sourceMessageExcerpt = toPlainText(sourceMessage.content).slice(0, 200);
+      // Saved from an answer of Defty, or from a forward of one, the text is Defty's.
+      if (typeof content === 'string' && isAnswer(sourceMessage)) content = picturesAsLinks(content);
     }
+    if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     const entry = await createNativeKnowledge(db, user, { space_id: spaceId,
       source_space_id: sourceSpaceId, source_message_id: sourceMessageId,

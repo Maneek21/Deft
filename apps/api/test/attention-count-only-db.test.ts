@@ -9,6 +9,8 @@
  *   unread notices of either lane. In each case the badge's address is asked
  *   first for one person and the one without a lane for the next, so what each
  *   answers rests on its own back-fill, not on the list's.
+ * - Within a minute the counts rest on one back-fill: only an item still to be
+ *   made waits, and the list route makes it at once.
  * - The read right after access ends no longer counts the item.
  * - It answers the counts alone, for fewer statements than the list, and what
  *   the badge's address counts in the database is limited to Needs you there.
@@ -21,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import pg from 'pg';
 import { Hono } from 'hono';
+import { _forgetBadgeBackfillsForTest } from '../src/lib/attention.js';
 import { closeDb } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -65,7 +68,11 @@ async function counts(userId: string, when: string): Promise<Counts> {
   const nth = reads.get(when) ?? 0;
   reads.set(when, nth + 1);
   const answers = new Map<string, { counts: Counts }>();
-  for (const path of nth % 2 === 0 ? [BADGE, COUNT] : [COUNT, BADGE]) answers.set(path, await get(userId, path));
+  for (const path of nth % 2 === 0 ? [BADGE, COUNT] : [COUNT, BADGE]) {
+    // As a minute after the last read, when the back-fill runs again.
+    _forgetBadgeBackfillsForTest();
+    answers.set(path, await get(userId, path));
+  }
   const alone = answers.get(COUNT)!;
   const badge = answers.get(BADGE)!;
   const list = (await get(userId, LIST)).counts;
@@ -194,6 +201,24 @@ test('the counts alone are the list route’s, through every change of access', 
     await q("UPDATE agent_actions SET approval_status='rejected' WHERE id=$1", [actions.get(id)]);
     await counts(id, 'after the approval is decided');
   }
+});
+
+test('within a minute of a read, an item that has yet to be made waits for the list or the next minute', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = people.owner;
+  _forgetBadgeBackfillsForTest();
+  const unseen = async (path: string) => (await get(id, path)).counts.needs_you.unseen;
+  const before = await unseen(BADGE);
+  await notice(id, 'system', { action_required: true, attention_dedupe_key: `later-${randomUUID()}` });
+  assert.equal(await unseen(BADGE), before, 'the badge has not made the item yet');
+  assert.equal(await unseen(LIST), before + 1, 'the Inbox makes it at once');
+  assert.equal(await unseen(BADGE), before + 1, 'and then the badge counts it');
+  await q("UPDATE attention_items SET state='open_seen' WHERE org_id=$1 AND user_id=$2", [orgId, id]);
+  assert.equal(await unseen(BADGE), 0, 'what was seen no longer counts');
+  await notice(id, 'system', { action_required: true, attention_dedupe_key: `later-${randomUUID()}` });
+  assert.equal(await unseen(BADGE), 0);
+  _forgetBadgeBackfillsForTest();
+  assert.equal(await unseen(BADGE), 1, 'a minute later the badge makes it');
 });
 
 test('with more than 250 unread notices the counts alone raise the same 250 newest', async (t) => {

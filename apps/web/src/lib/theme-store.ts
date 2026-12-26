@@ -3,7 +3,7 @@
 // then on everything that changes them comes through here, so every reader of useTheme() and useHighlight() hears
 // about it. No React: sign-out and the account sync use it too.
 
-import { DEFAULT_HIGHLIGHT, isCustomHighlight, isHighlight, type Highlight, type ThemeMode } from '@deft/shared';
+import { DEFAULT_HIGHLIGHT, isCustomHighlight, isHighlight, type Highlight, type ThemeMode } from '@deft/shared/appearance';
 import { CUSTOM_VARIABLES, customTones, keptForm } from './custom-highlight';
 import {
   applyThemeClass, currentMode, currentTheme, DEFAULT_MODE, DEVICE_DARK, devicePrefersDark, HIGHLIGHT_STORAGE_KEY,

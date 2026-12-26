@@ -23,6 +23,7 @@ import {
   cellKey,
   createEmptySnapshot,
   encodeSheetYDoc,
+  evaluateSheet,
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   snapshotToYDoc,
@@ -32,11 +33,16 @@ import {
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { relayedAwarenessState } from '../src/collab/awareness.js';
-import { setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src/collab/limits.js';
-import { writeStore } from '../src/collab/persistence.js';
+import { COLLAB_LIMITS, setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src/collab/limits.js';
+import { SIZE_WARNING_BYTES, writeStore } from '../src/collab/persistence.js';
 import { collabStateForTest, collabTestSeams } from '../src/collab/server.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
 import { writeDocument } from '../src/lib/document-writer.js';
+import { createDocument } from '../src/lib/documents.js';
+import { finishStoredValues } from '../src/lib/sheet-values.js';
+import { writeDocumentSpreadsheetsCsv } from '../src/lib/workspace-export/render.js';
+import { Snapshot } from '../src/lib/workspace-export/snapshot.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import {
@@ -127,7 +133,7 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
     try {
       await Promise.all([clientA.waitSynced(), clientB.waitSynced()]);
 
-      // Loaded spreadsheet reserves memory using SHEET_HEAP_FACTOR (20×)
+      // Loaded spreadsheet reserves memory using SHEET_HEAP_FACTOR
       const encodedNow = collabStateForTest().encodedBytes(doc.id);
       assert.ok(encodedNow && encodedNow > 0);
       assert.ok(collabStateForTest().reservedBytes >= encodedNow * SHEET_HEAP_FACTOR);
@@ -204,7 +210,7 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
 });
 
 /** A new sheet with one live client, and the keys of its first cells. */
-async function openSheet(t: { after(fn: () => void): void }, title: string) {
+async function openSheetFor(t: { after(fn: () => void): void }, title: string) {
   const created = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
   assert.equal(created.status, 201);
   const { document: { id } } = (await created.json()) as { document: { id: string } };
@@ -239,7 +245,7 @@ test('a sheet stays live when one database write is refused, and its stored copi
   await withSheetsFlag('true', async () => {
     collabTestSeams.derivedEveryMs = 100;
     t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
-    const sheet = await openSheet(t, 'One refused write');
+    const sheet = await openSheetFor(t, 'One refused write');
     const refuse = `refuse_${sheet.id.replaceAll('-', '')}`;
     await fx!.client.query(`CREATE FUNCTION ${refuse}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
     const allow = () => fx!.client.query(`DROP FUNCTION IF EXISTS ${refuse}() CASCADE`);
@@ -263,23 +269,261 @@ test('a sheet stays live when one database write is refused, and its stored copi
   });
 });
 
-test('a sheet with a character the database cannot store stays live and keeps its changes', async (t) => {
+test('the character U+0000 is refused in a live change, and nobody else sees it', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheetFor(t, 'One odd character');
+    const col = sheet.client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).get(0);
+    const token = await tokenFor(fx!.people.admin, fx!.orgId);
+    for (const write of [
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.cells).set(sheet.a1, 'North\0wind'),
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.colMeta).set(col, { name: 'Na\0me', type: 'auto', width: 120 }),
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.colMeta).set(col, { name: 'Name', type: 'select', width: 120, options: [{ id: 'a', label: 'Op\0en' }] }),
+    ]) {
+      const other = connectCollab({ url: srv!.url, documentId: sheet.id, token });
+      try {
+        await other.waitSynced();
+        write(other.ydoc);
+        assert.equal((await other.waitClosed(3000)).code, 4413);
+      } finally {
+        other.destroy();
+      }
+    }
+    assert.equal(sheet.cells.get(sheet.a1), undefined);
+    assert.equal(sheet.client.ydoc.getMap<{ name: string }>(SHEET_YDOC_KEYS.colMeta).get(col)?.name, 'A');
+    sheet.cells.set(sheet.b1, 'Later');
+    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
+    assert.equal(sheet.client.closes.length, 0);
+  });
+});
+
+/** A sheet nobody has open whose stored state holds U+0000 in A2, B2 and the name of column A, as an earlier version could leave it. */
+async function sheetStoredWithNullCharacter(title: string) {
+  const created = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
+  const { document: { id } } = (await created.json()) as { document: { id: string } };
+  const doc = snapshotToYDoc(createEmptySnapshot(6, 3));
+  const rows = doc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+  const cols = doc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+  const cells = doc.getMap(SHEET_YDOC_KEYS.cells);
+  cells.set(cellKey(rows[1]!, cols[0]!), 'South\0wind');
+  cells.set(cellKey(rows[1]!, cols[1]!), '\0');
+  cells.set(cellKey(rows[2]!, cols[0]!), 'East');
+  doc.getMap(SHEET_YDOC_KEYS.colMeta).set(cols[0]!, { name: 'Wi\0nd', type: 'auto', width: 120 });
+  await writeStore(db, { documentId: id, orgId: fx!.orgId, kind: 'spreadsheet', state: Y.encodeStateAsUpdate(doc), derived: null, editedBy: null, editedAt: null });
+  doc.destroy();
+  return { id, a2: cellKey(rows[1]!, cols[0]!), b2: cellKey(rows[1]!, cols[1]!), a3: cellKey(rows[2]!, cols[0]!), rows, cols };
+}
+
+test('a sheet stored with U+0000 is read, opened, changed and sorted without it', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
   await withSheetsFlag('true', async () => {
     collabTestSeams.derivedEveryMs = 100;
     t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
-    const sheet = await openSheet(t, 'One odd character');
-    sheet.cells.set(sheet.a1, 'North\0wind');
-    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.a1) === 'North\0wind', 'the live state is stored', 10_000);
-    sheet.cells.set(sheet.b1, 'Later');
-    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
-    const read = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`);
-    assert.equal(read.status, 200);
-    assert.equal(((await read.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot.cells[sheet.b1], 'Later');
-    assert.equal(sheet.client.closes.length, 0);
-    // Without the character the copies follow.
-    sheet.cells.set(sheet.a1, 'Northwind');
-    await pollUntil(async () => (await sheet.stored()).snapshot_json.cells[sheet.a1] === 'Northwind', 'the copies are stored', 45_000);
+    const read = async (id: string) => {
+      const response = await fx!.request(fx!.people.member, 'GET', `/api/documents/${id}/sheet`);
+      assert.equal(response.status, 200);
+      return ((await response.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot;
+    };
+
+    const sorted = await sheetStoredWithNullCharacter('Sorted while closed');
+    assert.equal((await read(sorted.id)).cells[sorted.a2], 'Southwind');
+    const sort = await fx!.request(fx!.people.member, 'POST', `/api/documents/${sorted.id}/sheet/sort`, { col_id: sorted.cols[0], direction: 'asc', preserve_header_row: true });
+    assert.equal(sort.status, 200);
+    const after = await read(sorted.id);
+    assert.deepEqual([after.rows[1], after.rows[2]], [sorted.rows[2], sorted.rows[1]]);
+    assert.equal(after.colMeta[sorted.cols[0]!]!.name, 'Wind');
+
+    const changed = await sheetStoredWithNullCharacter('Changed while closed');
+    await writeDocument({
+      documentId: changed.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'import',
+      mutate: (ydoc) => {
+        const cells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+        assert.equal(cells.get(changed.a2), 'Southwind', 'what was read is what the sheet holds');
+        cells.set(changed.a3, 'West');
+      },
+    });
+    assert.deepEqual((await read(changed.id)).cells, { [changed.a2]: 'Southwind', [changed.a3]: 'West' });
+
+    const opened = await sheetStoredWithNullCharacter('Opened');
+    const client = connectCollab({ url: srv!.url, documentId: opened.id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+    t.after(() => client.destroy());
+    await client.waitSynced();
+    const cells = client.ydoc.getMap(SHEET_YDOC_KEYS.cells);
+    assert.equal(cells.get(opened.a2), 'Southwind');
+    assert.equal(cells.has(opened.b2), false);
+    cells.set(opened.a3, 'North');
+    await pollUntil(async () => {
+      const { rows: [row] } = await fx!.client.query('SELECT snapshot_json FROM document_spreadsheets WHERE document_id = $1', [opened.id]);
+      return row.snapshot_json.cells[opened.a3] === 'North' && row.snapshot_json.cells[opened.a2] === 'Southwind';
+    }, 'the stored copies follow', 20_000);
+    assert.equal(client.closes.length, 0);
+  });
+});
+
+test('what is stored and exported of TODAY() has the date of the workspace', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    t.after(() => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, org.timezone]));
+    // A zone with another date than UTC, at any hour.
+    const zone = new Date().getUTCHours() < 11 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati';
+    await fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+    const today = () => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+    const date = today();
+    const day = '=TEXT(TODAY(),"YYYY-MM-DD")';
+    const stored = async (id: string) => (await fx!.client.query(
+      'SELECT d.content_text, s.computed_json FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1', [id],
+    )).rows[0] as { content_text: string; computed_json: SheetComputedV1 };
+    const holds = async (id: string, how: string) => {
+      const row = await stored(id);
+      if (date !== today()) return; // midnight came in between
+      assert.ok(Object.values(row.computed_json.values).some((value) => value.d === date), `${how}: the stored values`);
+      assert.ok(row.content_text.includes(date), `${how}: the search text`);
+    };
+    const upload = { csv: `Day\n"${day.replaceAll('"', '""')}"\n`, has_header: true, import_formulas: true };
+
+    const created = await fx!.request(fx!.people.member, 'POST', '/api/documents/import-csv', { drive_id: fx!.workspaceDriveId, title: 'From a file', ...upload });
+    assert.equal(created.status, 201);
+    const { document: { id: fromFile } } = (await created.json()) as { document: { id: string } };
+    await holds(fromFile, 'a new sheet from a file');
+
+    const snapshot = createEmptySnapshot(2, 1);
+    snapshot.cells[cellKey(snapshot.rows[0]!, snapshot.cols[0]!)] = day;
+    const { id: made } = await createDocument({ orgId: fx!.orgId, userId: fx!.people.member, driveId: fx!.workspaceDriveId, kind: 'spreadsheet', title: 'Made', sheet: snapshot });
+    await holds(made, 'a new sheet with cells');
+
+    const sheet = await openSheetFor(t, 'Edited');
+    sheet.cells.set(sheet.a1, day);
+    await pollUntil(async () => (await stored(sheet.id)).computed_json.hasVolatile, 'the edit is stored', 20_000);
+    await holds(sheet.id, 'an open sheet');
+
+    const written = await openSheetFor(t, 'Written');
+    await writeDocument({
+      documentId: written.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'import',
+      mutate: (ydoc) => { ydoc.getMap(SHEET_YDOC_KEYS.cells).set(written.a1, day); },
+    });
+    await holds(written.id, 'a write');
+
+    const imported = await openSheetFor(t, 'Imported');
+    const res = await fx!.request(fx!.people.member, 'POST', `/api/documents/${imported.id}/sheet/import-csv`, { ...upload, mode: 'replace' });
+    assert.equal(res.status, 200, await res.clone().text());
+    await holds(imported.id, 'a file put into a sheet');
+
+    // Values cut off by the clock are finished later.
+    const cut = { ...evaluateSheet(snapshot), incomplete: 'time' };
+    await fx!.client.query('UPDATE document_spreadsheets SET computed_json = $2 WHERE document_id = $1', [made, JSON.stringify(cut)]);
+    await fx!.client.query("UPDATE documents SET content_text = '' WHERE id = $1", [made]);
+    await finishStoredValues(fx!.orgId, made);
+    assert.equal((await stored(made)).computed_json.incomplete, undefined);
+    await holds(made, 'finished values');
+
+    // Values stored on an earlier day are calculated again for a file of the whole workspace.
+    await fx!.client.query('UPDATE document_spreadsheets SET computed_json = $2 WHERE document_id = $1',
+      [made, JSON.stringify(evaluateSheet(snapshot, { now: new Date('2020-02-03T12:00:00Z') }))]);
+    const files = new Map<string, string>();
+    const reader = await Snapshot.open({ databaseUrl: url! });
+    try {
+      await writeDocumentSpreadsheetsCsv(reader, {
+        writeText: async (path: string, text: string) => { files.set(path, text); }, omit: async () => {},
+      } as unknown as Parameters<typeof writeDocumentSpreadsheetsCsv>[1], { orgId: fx!.orgId, scope: { kind: 'workspace' } });
+    } finally {
+      await reader.close();
+    }
+    if (date === today()) assert.equal(files.get(`spreadsheets/${made}.csv`)?.trim(), date);
+  });
+});
+
+test('TODAY() is the date in the workspace\'s time zone, open or closed, for people, files and agents', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheetFor(t, 'Dates');
+    sheet.cells.set(sheet.a1, '=TODAY()');
+    sheet.cells.set(sheet.b1, '=TEXT(TODAY(),"YYYY-MM-DD")');
+    await pollUntil(async () => (await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { populated_cell_count: number } })
+      .sheet.populated_cell_count === 2, 'the formulas are there');
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    t.after(() => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, org.timezone]));
+    // These two never have the same date.
+    const zones = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'];
+    const check = async () => {
+      for (const zone of zones) {
+        await fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+        const date = () => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+        const before = date();
+        const body = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { computed: SheetComputedV1 } };
+        const csv = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet/export.csv`)).text();
+        const agent = await readSheetRangeForAgent(fx!.orgId, fx!.people.member, { document_id: sheet.id, range: 'B1' });
+        const page = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}`)).json() as { document: { time_zone?: string } };
+        if (before !== date()) continue; // midnight came in between
+        assert.equal(body.sheet.computed.values[sheet.b1]?.d, before, zone);
+        assert.ok(csv.includes(before), `${zone}: ${csv}`);
+        assert.ok(JSON.stringify(agent.result).includes(before), zone);
+        assert.equal(page.document.time_zone, zone);
+      }
+    };
+    await check();
+    sheet.client.destroy();
+    await collabStateForTest().unloadIdle(5000);
+    await check();
+  });
+});
+
+test('an open sheet is stored in the time zone the workspace has now', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    const setZone = (zone: string) => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+    t.after(() => setZone(org.timezone));
+    // These two never have the same date.
+    const [first, second] = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'] as const;
+    const dateIn = (zone: string) => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+    await setZone(first);
+    const sheet = await openSheetFor(t, 'Zone');
+    const stored = async () => (await fx!.client.query(
+      'SELECT d.content_text, s.snapshot_json, s.computed_json FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1', [sheet.id],
+    )).rows[0] as { content_text: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 };
+    /** Types `text` next to the date, and gives what is stored once the text is. */
+    const edit = async (text: string) => {
+      sheet.cells.set(sheet.b1, text);
+      await pollUntil(async () => (await stored()).snapshot_json.cells[sheet.b1] === text, `${text} is stored`, 20_000);
+      return stored();
+    };
+    sheet.cells.set(sheet.a1, '=TEXT(TODAY(),"YYYY-MM-DD")');
+    const before = dateIn(first);
+    const opened = await edit('opened');
+    if (before === dateIn(first)) assert.equal(opened.computed_json.values[sheet.a1]?.d, before);
+
+    await setZone(second);
+    const date = dateIn(second);
+    const row = await edit('moved');
+    const body = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { computed: SheetComputedV1 } };
+    const csv = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet/export.csv`)).text();
+    if (date === dateIn(second)) {
+      assert.equal(row.computed_json.values[sheet.a1]?.d, date, 'the stored values');
+      assert.ok(row.content_text.includes(date), 'the search text');
+      assert.equal(body.sheet.computed.values[sheet.a1]?.d, date, 'the sheet that is read');
+      assert.ok(csv.includes(date), 'the exported file');
+    }
+
+    // The zone can't be read: the sheet is stored all the same, in the zone it has.
+    await setZone(first);
+    const select = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let refused = 0;
+    const mocked = t.mock.method(db, 'select', (...args: unknown[]) => {
+      if (Object.keys(args[0] ?? {}).join() === 'workspaceTimeZone') {
+        refused += 1;
+        throw new Error('no connection');
+      }
+      return select(...args);
+    });
+    const kept = await edit('kept');
+    mocked.mock.restore();
+    assert.ok(refused > 0);
+    if (date === dateIn(second)) assert.equal(kept.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
   });
 });
 
@@ -626,6 +870,331 @@ test('writeDocument mutates an unloaded spreadsheet and broadcasts to live clien
   });
 });
 
+test('edits to an open sheet are checked without copying it, and a refused one leaves the sheet and later edits as they were', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    // The budget below holds this sheet only: one that an earlier test left open would take its room.
+    await collabStateForTest().unloadIdle(5000);
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Checked Edits',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+    const observer = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+    const editor = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.admin, fx!.orgId) });
+    const seen = (key: string) => observer.ydoc.getMap(SHEET_YDOC_KEYS.cells).get(key);
+    const arrives = (key: string, value: unknown) => pollUntil(() => seen(key) === value, `the observer receives ${String(value)}`);
+    const fullChecks = () => collabStateForTest().sheetFullChecks;
+    let restoreBudget: (() => void) | undefined;
+    try {
+      await Promise.all([observer.waitSynced(), editor.waitSynced()]);
+      const rows = editor.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+      const cols = editor.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+      const cells = editor.ydoc.getMap(SHEET_YDOC_KEYS.cells);
+      const at = (row: number, col: number) => cellKey(rows[row]!, cols[col]!);
+      cells.set(at(0, 0), 'first');
+      await arrives(at(0, 0), 'first');
+
+      const before = fullChecks();
+      for (let i = 0; i < 40; i += 1) cells.set(at(i, 1), i);
+      editor.ydoc.getArray(SHEET_YDOC_KEYS.rows).insert(3, ['rInserted']);
+      cells.delete(at(0, 0));
+      cells.set(at(1, 0), 'last');
+      await arrives(at(1, 0), 'last');
+      assert.equal(fullChecks(), before, 'none of these copied the sheet');
+      assert.equal(seen(at(39, 1)), 39);
+      assert.equal(seen(at(0, 0)), undefined);
+
+      // A write by the server: the next edit is checked in full, the one after it isn't.
+      await writeDocument({
+        documentId: doc.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'restore',
+        mutate: (ydoc) => { ydoc.getMap(SHEET_YDOC_KEYS.cells).set(at(2, 0), 'written'); },
+      });
+      await arrives(at(2, 0), 'written');
+      assert.equal(observer.ydoc.getArray(SHEET_YDOC_KEYS.rows).length, rows.length + 1);
+      cells.set(at(3, 0), 'after the write');
+      await arrives(at(3, 0), 'after the write');
+      assert.equal(fullChecks(), before + 1);
+      cells.set(at(4, 0), 'and again');
+      await arrives(at(4, 0), 'and again');
+      assert.equal(fullChecks(), before + 1);
+
+      // The budget weighs the sheet's exact size, not what the edits since were charged.
+      const exact = collabStateForTest().encodedBytes(doc.id)!;
+      restoreBudget = setCollabLimitsForTest({ memoryBudgetBytes: Math.ceil((exact * 2 + 1_000) * SHEET_HEAP_FACTOR) });
+      cells.set(at(5, 0), 'within the budget');
+      await arrives(at(5, 0), 'within the budget');
+      restoreBudget();
+      restoreBudget = undefined;
+
+      // Refused before anyone sees it; the sheet stays, and the next edit is taken.
+      cells.set(at(6, 0), { nested: { deeply: true } });
+      assert.equal((await editor.waitClosed(3000)).code, 4413);
+      assert.equal(seen(at(6, 0)), undefined);
+      const next = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.admin, fx!.orgId) });
+      try {
+        await next.waitSynced();
+        assert.equal(next.ydoc.getMap(SHEET_YDOC_KEYS.cells).get(at(6, 0)), undefined);
+        next.ydoc.getMap(SHEET_YDOC_KEYS.cells).set(at(7, 0), 'good');
+        await arrives(at(7, 0), 'good');
+      } finally {
+        next.destroy();
+      }
+    } finally {
+      restoreBudget?.();
+      editor.destroy();
+      observer.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+/** A new sheet, open in the live editor of `person`, whose edits are being checked without a copy. */
+async function openSheet(title: string, person: string) {
+  const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
+  assert.equal(createRes.status, 201);
+  const { document: doc } = (await createRes.json()) as { document: { id: string } };
+  const client = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(person, fx!.orgId) });
+  await client.waitSynced();
+  const rows = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
+  const cols = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+  const ids = rows.toArray();
+  const cells = client.ydoc.getMap<unknown>(SHEET_YDOC_KEYS.cells);
+  const settled = () => pollUntil(() => !client.provider.hasUnsyncedChanges, `${title}: the server takes the edits`);
+  cells.set(cellKey(ids[0]!, cols[0]!), 'first');
+  await settled();
+  return {
+    id: doc.id, client, rows, cells, settled,
+    at: (row: number, col: number) => cellKey(ids[row]!, cols[col]!),
+    bound: () => collabStateForTest().approxBytes(doc.id)!,
+    bytes: () => collabStateForTest().encodedBytes(doc.id)!,
+  };
+}
+type OpenSheet = Awaited<ReturnType<typeof openSheet>>;
+
+test('after a full check, rows put in the middle or several at once are checked without a copy again', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheet('Rows In The Middle', fx!.people.member);
+    const fullChecks = () => collabStateForTest().sheetFullChecks;
+    try {
+      for (const ids of [['rMiddle1'], ['rMiddle2', 'rMiddle3', 'rMiddle4']]) {
+        // A write by the server: the next edit is checked in full.
+        await writeDocument({
+          documentId: sheet.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'restore',
+          mutate: (ydoc) => { ydoc.getMap(SHEET_YDOC_KEYS.cells).set(sheet.at(2, 0), ids[0]!); },
+        });
+        await pollUntil(() => sheet.cells.get(sheet.at(2, 0)) === ids[0], 'the written cell arrives');
+        const before = fullChecks();
+        sheet.rows.insert(5, ids);
+        await sheet.settled();
+        assert.equal(fullChecks(), before + 1);
+        sheet.rows.insert(8, ids.map((id) => `${id.slice(0, -1)}x${id.slice(-1)}`));
+        await sheet.settled();
+        sheet.cells.set(sheet.at(1, 1), ids[0]!);
+        await sheet.settled();
+        assert.equal(fullChecks(), before + 1, `${ids.length} at once`);
+      }
+      assert.deepEqual(sheet.client.closes, []);
+    } finally {
+      sheet.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('a frame that was not applied whole, or that is held back, leaves the next one to the full check', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheet('Not Applied Whole', fx!.people.member);
+    const fullChecks = () => collabStateForTest().sheetFullChecks;
+    const { integrate, delete: remove } = Y.Item.prototype;
+    const { error } = console;
+    const other = rawCollab(srv!.url);
+    try {
+      /** Has the server fail to apply the next frame, at its first item or its first deletion. */
+      const failNext = (method: 'integrate' | 'delete') => {
+        collabTestSeams.afterSizeCheck = () => {
+          collabTestSeams.afterSizeCheck = null;
+          console.error = () => undefined;
+          Y.Item.prototype[method] = () => {
+            Object.assign(Y.Item.prototype, { integrate, delete: remove });
+            throw new Error('not applied');
+          };
+        };
+      };
+      for (const [method, edit] of [
+        ['integrate', () => sheet.cells.set(sheet.at(1, 0), 'x')], ['delete', () => sheet.cells.delete(sheet.at(0, 0))],
+      ] as const) {
+        const before = fullChecks();
+        failNext(method);
+        edit();
+        await pollUntil(() => collabTestSeams.afterSizeCheck === null && Y.Item.prototype[method] === { integrate, delete: remove }[method], `${method} fails once`);
+        await sheet.settled();
+        console.error = error;
+        assert.equal(fullChecks(), before, 'the frame itself was checked alone');
+        // Another person's edit, which doesn't wait for the lost one.
+        const editor = connectCollab({ url: srv!.url, documentId: sheet.id, token: await tokenFor(fx!.people.admin, fx!.orgId) });
+        try {
+          await editor.waitSynced();
+          const settled = () => pollUntil(() => !editor.provider.hasUnsyncedChanges, 'the server takes the edit');
+          await settled();
+          assert.ok(fullChecks() > before, `${method}: the next frame is checked in full`);
+        } finally {
+          editor.destroy();
+        }
+        // Made good, so the document holds everything again.
+        sheet.client.provider.forceSync();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await sheet.settled();
+        sheet.cells.set(sheet.at(3, 0), method);
+        await sheet.settled();
+      }
+
+      await other.authenticate(`doc:${sheet.id}`, await tokenFor(fx!.people.admin, fx!.orgId));
+      const waiting = new Y.Doc();
+      waiting.clientID = 90;
+      const updates: Uint8Array[] = [];
+      waiting.on('update', (update: Uint8Array) => updates.push(update));
+      waiting.getMap(SHEET_YDOC_KEYS.cells).set(sheet.at(4, 0), 'one');
+      waiting.getMap(SHEET_YDOC_KEYS.cells).set(sheet.at(4, 1), 'two');
+      other.send(collabFrames.update(`doc:${sheet.id}`, updates[1]!));
+      other.send(collabFrames.update(`doc:${sheet.id}`, Uint8Array.of(0, 0)));
+      const before = fullChecks();
+      await pollUntil(() => fullChecks() === before + 2, 'both frames are checked in full');
+      other.send(collabFrames.update(`doc:${sheet.id}`, updates[0]!));
+      await pollUntil(() => sheet.cells.get(sheet.at(4, 1)) === 'two', 'the frame held back is applied');
+    } finally {
+      console.error = error;
+      collabTestSeams.afterSizeCheck = null;
+      Object.assign(Y.Item.prototype, { integrate, delete: remove });
+      other.ws.terminate();
+      sheet.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('at a tight memory budget open sheets are measured one after another until it is met, and an edit is refused only after that', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    await collabStateForTest().unloadIdle(5000);
+    const sheets: OpenSheet[] = [];
+    const restores: Array<() => void> = [];
+    try {
+      for (const title of ['Loose One', 'Loose Two', 'Loose Three']) sheets.push(await openSheet(title, fx!.people.member));
+      const [one, two, three] = sheets as [OpenSheet, OpenSheet, OpenSheet];
+      const measured = () => collabStateForTest().sheetMeasurements;
+      const slack = (sheet: OpenSheet) => sheet.bound() - sheet.bytes();
+      const loosen = async () => {
+        for (const sheet of [one, two]) {
+          sheet.client.ydoc.transact(() => { for (let i = 0; i < 60; i += 1) sheet.cells.set(sheet.at(i, 2), measured() + i); });
+          await sheet.settled();
+          assert.ok(slack(sheet) > 5_000, 'its charge is far above its size');
+        }
+      };
+      /** The budget the next small edit of the third sheet needs when `freed` bytes of the bounds are given back. */
+      const tighten = (freed: number) => restores.push(setCollabLimitsForTest({
+        memoryBudgetBytes: collabStateForTest().reservedBytes + (three.bound() + 1_000 - freed) * SHEET_HEAP_FACTOR,
+      }));
+
+      await loosen();
+      let before = measured();
+      tighten(slack(one) - 1_000);
+      three.cells.set(three.at(1, 0), 'one is enough');
+      await three.settled();
+      assert.equal(measured(), before + 1);
+      assert.ok(slack(one) < 200);
+      assert.ok(slack(two) > 5_000, 'not measured');
+      restores.pop()!();
+
+      await loosen();
+      before = measured();
+      tighten(slack(one) + slack(two) - 1_000);
+      three.cells.set(three.at(2, 0), 'both are needed');
+      await three.settled();
+      assert.ok(measured() >= before + 2);
+      assert.ok(slack(one) < 200 && slack(two) < 200);
+      restores.pop()!();
+
+      await loosen();
+      before = measured();
+      tighten(slack(one) + slack(two) + 5_000);
+      three.cells.set(three.at(3, 0), 'not even then');
+      assert.equal((await three.client.waitClosed(3000)).code, 4429);
+      assert.ok(measured() >= before + 2, 'measured before the refusal');
+      assert.ok(slack(one) < 200 && slack(two) < 200);
+      restores.pop()!();
+      assert.deepEqual([one.client.closes, two.client.closes], [[], []]);
+    } finally {
+      for (const restore of restores.reverse()) restore();
+      for (const sheet of sheets) sheet.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+    assert.equal(collabStateForTest().reservedBytes, 0);
+  });
+});
+
+test('a sheet above the warning size that does not carry the warning yet is measured without a copy, and once', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    await collabStateForTest().unloadIdle(5000);
+    const large = await openSheet('Above The Warning Size', fx!.people.member);
+    const small = await openSheet('Beside It', fx!.people.member);
+    const other = rawCollab(srv!.url);
+    const restores: Array<() => void> = [];
+    try {
+      const measured = () => collabStateForTest().sheetMeasurements;
+      large.client.ydoc.transact(() => { for (let i = 0; i < 60; i += 1) large.cells.set(large.at(i, 2), i); });
+      await large.settled();
+      restores.push(setCollabLimitsForTest({ docWarnBytes: 100 }));
+      const { memoryBudgetBytes } = COLLAB_LIMITS;
+      const refuse = async (sheet: OpenSheet) => {
+        restores.push(setCollabLimitsForTest({ memoryBudgetBytes: 1 }));
+        sheet.cells.set(sheet.at(1, 0), 'no room');
+        assert.equal((await sheet.client.waitClosed(3000)).code, 4429);
+        restores.pop()!();
+        assert.equal(COLLAB_LIMITS.memoryBudgetBytes, memoryBudgetBytes);
+      };
+      let before = measured();
+      const fullChecks = collabStateForTest().sheetFullChecks;
+      await refuse(small);
+      assert.ok(measured() > before);
+      assert.equal(large.client.ydoc.getMap('deft_meta').get('size_warning'), undefined);
+      assert.equal(large.bound(), large.bytes() + SIZE_WARNING_BYTES);
+      assert.equal(collabStateForTest().sheetFullChecks, fullChecks);
+
+      // A full check counts the warning's few bytes exactly. After a frame that brings nothing,
+      // measuring can't lower the bound, and happens once.
+      large.client.ydoc.getMap(SHEET_YDOC_KEYS.meta).set('frozenRows', 2);
+      await large.settled();
+      assert.ok(large.bound() < large.bytes() + SIZE_WARNING_BYTES);
+      await other.authenticate(`doc:${large.id}`, await tokenFor(fx!.people.admin, fx!.orgId));
+      const bound = large.bound();
+      other.send(collabFrames.update(`doc:${large.id}`, Uint8Array.of(0, 0)));
+      await pollUntil(() => large.bound() > bound, 'the frame is charged');
+      before = measured();
+      await refuse(large);
+      assert.equal(measured(), before + 1);
+      restores.push(setCollabLimitsForTest({ memoryBudgetBytes: 1 }));
+      const settled = large.bound();
+      other.send(collabFrames.update(`doc:${large.id}`, Uint8Array.of(0, 0)));
+      await pollUntil(() => large.bound() > settled, 'a frame that adds nothing is taken without room');
+      assert.equal(measured(), before + 1, 'nothing was applied since');
+      restores.pop()!();
+    } finally {
+      for (const restore of restores.reverse()) restore();
+      other.ws.terminate();
+      large.client.destroy();
+      small.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
 test('spreadsheet scratch memory budget refuses socket updates with 4429 when memory is tight and releases reservations', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
 
@@ -651,11 +1220,8 @@ test('spreadsheet scratch memory budget refuses socket updates with 4429 when me
       // validation copy (another SHEET_HEAP_FACTOR × state) cannot fit.
       restoreBudget = setCollabLimitsForTest({ memoryBudgetBytes: Math.floor(loadedReserved * 1.2) });
 
-      const rows = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
-      const cols = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
-      client.ydoc.transact(() => {
-        client.ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(rows[0]!, cols[0]!), 'over-scratch-budget');
-      });
+      // An edit of the sheet's settings is only ever checked on a copy (an edit of a cell needs none).
+      client.ydoc.getMap(SHEET_YDOC_KEYS.meta).set('frozenRows', 2);
       const closed = await client.waitClosed(3000);
       assert.equal(closed.code, 4429);
     } finally {

@@ -50,6 +50,7 @@ function parseGroup(value: string | undefined): TaskTableSort | null {
 const rawQuerySchema = z.object({
   project_id: z.string().min(1).optional(),
   mine: z.enum(['true', 'false']).optional(),
+  person: z.string().min(1).max(128).optional(),
   assignee: z.string().optional(),
   priority: z.string().optional(),
   status: z.string().optional(),
@@ -69,6 +70,9 @@ export function parseTaskTableQuery(input: Record<string, string | undefined>) {
   if (!parsed.data.project_id && parsed.data.mine !== 'true') {
     return { success: false as const, error: new Error('project_id or mine=true is required') };
   }
+  if (parsed.data.person && parsed.data.mine !== 'true') {
+    return { success: false as const, error: new Error('person needs mine=true') };
+  }
   const sorts = parseSort(parsed.data.sort);
   const group = parseGroup(parsed.data.group);
   if (sorts === null || (parsed.data.group && group === null)) {
@@ -87,6 +91,8 @@ export function parseTaskTableQuery(input: Record<string, string | undefined>) {
     data: {
       projectId: parsed.data.project_id ?? null,
       mine: parsed.data.mine === 'true',
+      /** Whose tasks `mine` lists; null is the reader's own. Allowed by `personListRefusal` (team-workload.ts). */
+      personId: parsed.data.person ?? null,
       assigneeIds: csv(parsed.data.assignee),
       priorities,
       statuses,

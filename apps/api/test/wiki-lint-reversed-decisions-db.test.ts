@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, mock, test } from 'node:test';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
 
@@ -130,11 +130,11 @@ async function lintNotes(f: Fixture, pageId: string): Promise<Array<{ issue: str
 }
 
 /**
- * Scope only handleWikiLint's top-level org discovery to the disposable fixture org
+ * Scope only handleWikiLint's top-level org discovery to the disposable fixture org (or orgs)
  * so canonical CI seed orgs in deft_test are never modified; every query inside
  * lintOrg runs unmocked against real Postgres.
  */
-async function runWikiLintForOrg(orgId: string, workers = 1): Promise<void> {
+async function runWikiLintForOrg(orgId: string | string[], workers = 1): Promise<void> {
   const selectDistinct = db.selectDistinct.bind(db);
   const stub = mock.method(db, 'selectDistinct', ((...args: any[]) => {
     const query = (selectDistinct as any)(...args);
@@ -143,7 +143,7 @@ async function runWikiLintForOrg(orgId: string, workers = 1): Promise<void> {
       const builder = from(table);
       if (table !== wikiPages) return builder;
       const where = builder.where.bind(builder);
-      builder.where = (condition: any) => where(and(condition, eq(wikiPages.org_id, orgId)));
+      builder.where = (condition: any) => where(and(condition, inArray(wikiPages.org_id, [orgId].flat())));
       return builder;
     };
     return query;
@@ -336,6 +336,21 @@ test('an old page gets each note once in 90 days and keeps its confidence and da
   });
 });
 
+test('Health check and Stats list what has a low confidence, not a decision that was reversed', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    await insertWikiPage(f, { title: 'Reversed', confidence: 0.2, tags: ['reversed'] });
+    const open = await insertWikiPage(f, { title: 'Active and unsure', confidence: 0.1, tags: null });
+    const fact = await insertWikiPage(f, { type: 'fact', title: 'A fact with that tag', confidence: 0.2, tags: ['reversed'] });
+    const read = async (path: string) => (await f.app.request(`/api/wiki/${path}`)).json();
+    const [doctor, stats] = [await read('doctor'), await read('stats')];
+    assert.deepEqual(doctor.issues.low_confidence.map((page: any) => page.id), [open, fact]);
+    assert.equal(doctor.summary.low_confidence, 2);
+    assert.deepEqual(stats.needs_review.map((page: any) => page.id), [open, fact]);
+  });
+});
+
 test('notes that earlier versions wrote count, those of another workspace do not, and the log line says what was found', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (other) => {
     await withFixture(async (f) => {
@@ -389,6 +404,57 @@ test('Activity starts with the pages that are back, before the notes of the same
       assert.equal(pages.length, 2 * 4 + 40 * 3, 'every entry is there, page by page');
       assert.equal(new Set(pages.map((entry: any) => entry.id)).size, pages.length, 'and once');
     }
+  });
+});
+
+test('the notes about a workspace have the time of its own check, not of the one before it', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (one) => withFixture(async (two) => {
+    for (const f of [one, two]) {
+      // Two linked pages, so that the model is asked, and a third to note.
+      const linked = [await insertWikiPage(f, { type: 'fact', title: 'Office hours', confidence: 0.9 }), await insertWikiPage(f, { type: 'fact', title: 'Opening', confidence: 0.9 })];
+      await f.client.query('INSERT INTO wiki_links (id, org_id, source_page_id, target_page_id) VALUES ($1, $2, $3, $4)', [randomUUID(), f.orgId, ...linked]);
+      await insertWikiPage(f, { type: 'fact', title: 'Door code', confidence: 0.4 });
+      await f.client.query('UPDATE orgs SET ai_config = $2::jsonb WHERE id = $1', [f.orgId, JSON.stringify({ ai_models: { extract: { provider: 'ollama', model: 'made-up', baseUrl: 'http://model.test' } } })]);
+    }
+    const now = async () => String((await one.client.query('SELECT localtimestamp::text AS now')).rows[0].now);
+    const answered: string[] = [];
+    const realFetch = globalThis.fetch;
+    const stub = mock.method(globalThis, 'fetch', (async (input: any, init?: any) => {
+      if (!String(input?.url ?? input).startsWith('http://model.test/')) return realFetch(input, init);
+      answered.push(await now());
+      return new Response(JSON.stringify({ message: { content: '[]' } }), { status: 200 });
+    }) as typeof fetch);
+    try {
+      await runWikiLintForOrg([one.orgId, two.orgId]);
+    } finally {
+      stub.mock.restore();
+    }
+    assert.equal(answered.length, 2);
+    const { rows } = await one.client.query(
+      `SELECT count(DISTINCT created_at)::int AS times, min(created_at) > $2::timestamp AS after_first FROM wiki_ops_log
+       WHERE org_id = ANY($1::text[]) GROUP BY org_id ORDER BY 2`, [[one.orgId, two.orgId], answered[0]]);
+    assert.deepEqual(rows, [{ times: 1, after_first: false }, { times: 1, after_first: true }]);
+  }));
+});
+
+test('the notes are written many at a time, and none is lost where one batch ends', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    await f.client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, confidence, tags, is_deleted, version, created_at, updated_at)
+      SELECT $1 || n, $1, 'org', 'fact', 'Page ' || n, 'wiki-lint-' || $1 || n, 'Text', 0.4, '{}', false, 1, now() - interval '120 days', now() - interval '120 days'
+      FROM generate_series(1, 501) n`, [f.orgId]);
+    const insert = db.insert.bind(db);
+    let statements = 0;
+    const stub = mock.method(db, 'insert', ((table: any) => { if (table === wikiOpsLog) statements++; return insert(table); }) as typeof db.insert);
+    try {
+      await runWikiLintForOrg(f.orgId);
+    } finally {
+      stub.mock.restore();
+    }
+    assert.equal(statements, 3 * 2);
+    const { rows } = await f.client.query(
+      `SELECT details->>'issue' AS issue, count(*)::int AS notes, count(DISTINCT page_id)::int AS pages FROM wiki_ops_log
+       WHERE org_id = $1 AND details->>'message' LIKE 'Page "' || (SELECT title FROM wiki_pages WHERE id = page_id) || '" %' GROUP BY 1 ORDER BY 1`, [f.orgId]);
+    assert.deepEqual(rows, ['low_confidence', 'orphaned', 'stale'].map((issue) => ({ issue, notes: 501, pages: 501 })));
   });
 });
 

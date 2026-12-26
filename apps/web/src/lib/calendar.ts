@@ -1,8 +1,9 @@
 // ═══ Shared Calendar Types & Helpers ═══
 
-import { dateKeyInUserTimezone } from '@/lib/time';
+import { dateKeyInUserTimezone, formatCalendarDateLong, formatDateTime, formatEventTime } from '@/lib/time';
 import { legacyNotesHref } from '@/lib/legacy-notes-redirect';
 import { dueDateKey } from './due-date';
+import { eventKey, shortDay } from './event-repeat';
 
 export type CalTask = {
   id: string; number: number; title: string; status: string; priority: string;
@@ -16,6 +17,13 @@ export type CalEvent = {
   documents?: Array<{ id: string; title: string }>;
   /** False when the viewer is an attendee of someone else's event: read-only. */
   viewer_is_owner?: boolean;
+  /** True when the viewer is on someone else's event and can say yes, maybe or no. */
+  viewer_can_reply?: boolean;
+  /** Set when the event meets in a channel: that channel, or null when the viewer can't open it. */
+  meeting_channel?: { id: string; name: string | null } | null;
+  /** One date of an event that repeats: which, and the first date, which an edit changes. */
+  event_date?: string;
+  series?: { start: string; end: string | null };
 };
 
 /** `legacy`: the id is an old note id (from the API's `notes` key), not a document id. */
@@ -41,7 +49,15 @@ export type CalBrief = {
   brief_text: string;
   created_at: string;
   generator?: 'agent' | 'fallback' | 'native' | null;
+  /** The date a repeating event's brief is for. */
+  event_date?: string | null;
 };
+
+/** The brief of an entry of the calendar: a repeating event has one at a time, for one of its dates. */
+export function briefFor(briefs: Map<string, CalBrief> | undefined, event: Pick<CalEvent, 'id' | 'event_date'>): CalBrief | undefined {
+  const brief = briefs?.get(event.id);
+  return brief && (!event.event_date || brief.event_date === event.event_date) ? brief : undefined;
+}
 
 // ═══ Constants ═══
 
@@ -83,6 +99,12 @@ export const ITEM_COLORS: Record<keyof typeof ITEM_TINTS, string> = {
 export function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+/** The day after a YYYY-MM-DD day; what is no such day, as while a year is typed, stays as it is. */
+export const dayAfter = (dateKey: string): string => {
+  const next = new Date(Date.parse(dateKey) + 86_400_000);
+  return Number.isNaN(next.getTime()) ? dateKey : next.toISOString().slice(0, 10);
+};
 
 export function buildMonthGrid(firstOfMonth: Date): Date[] {
   const startDow = firstOfMonth.getDay();
@@ -128,13 +150,62 @@ export function eventDayKey(event: Pick<CalEvent, 'timestamp' | 'metadata'>): st
   return dateKeyInUserTimezone(event.timestamp);
 }
 
-// ICS dates use UTC midnight as a date label. Step through those labels so
+const DAY_MS = 86_400_000;
+
+// All-day dates use UTC midnight as a date label. Step through those labels so
 // daylight saving changes never repeat or skip a date.
-function icsEndDay(value: unknown): number | null {
+function allDayEnd(value: unknown): number | null {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(T00:00:00(\.0+)?Z)?$/.test(value)) return null;
   const day = value.slice(0, 10);
   const date = new Date(day);
   return Number.isFinite(date.getTime()) && date.toISOString().startsWith(day) ? date.getTime() : null;
+}
+
+type EventTimes = Pick<CalEvent, 'timestamp' | 'metadata'>;
+
+/**
+ * The first and the last day an event is on. An all-day event ends the day
+ * before its end; any other is on the viewer's days, and an end at midnight
+ * does not take in the day it begins. Without a usable end it is one day.
+ */
+export function eventDays(event: EventTimes): { first: string; last: string } {
+  const first = eventDayKey(event);
+  const start = Date.parse(isDateOnlyEvent(event) ? first : event.timestamp);
+  if (isDateOnlyEvent(event)) {
+    const end = allDayEnd(event.metadata?.end);
+    return { first, last: end !== null && end > start ? new Date(end - DAY_MS).toISOString().slice(0, 10) : first };
+  }
+  const end = Date.parse(event.metadata?.end ?? '');
+  return { first, last: end > start ? dateKeyInUserTimezone(new Date(end - 1)) : first };
+}
+
+/** "Friday, March 12, 2027", or the first and the last day of a longer event. */
+export function eventDaysLabel(event: EventTimes): string {
+  const { first, last } = eventDays(event);
+  return first === last ? formatCalendarDateLong(first) : `${formatCalendarDateLong(first)} – ${formatCalendarDateLong(last)}`;
+}
+
+/** "10:00 AM – 11:00 AM" or "All day"; an event of several days has the days with it. */
+export function eventTimeRange(event: EventTimes): string {
+  const { first, last } = eventDays(event);
+  const start = event.metadata?.start || event.timestamp;
+  const end = event.metadata?.end;
+  if (isAllDayEvent(event)) return first === last ? 'All day' : `${shortDay(first, false)} – ${shortDay(last, false)}, all day`;
+  if (first !== last) return `${formatDateTime(start)} – ${formatDateTime(end)}`;
+  return `${formatEventTime(start)}${end && Number.isFinite(Date.parse(end)) ? ` – ${formatEventTime(end)}` : ''}`;
+}
+
+/** What an event says of its time on one of its days: its start, "Until 4:00 PM" on a later last day, or "All day". */
+export function eventTimeOnDay(event: EventTimes, day: string): string {
+  if (isAllDayEvent(event)) return 'All day';
+  if (eventDayKey(event) === day) return formatEventTime(event.metadata?.start || event.timestamp);
+  return dateKeyInUserTimezone(event.metadata.end) === day ? `Until ${formatEventTime(event.metadata.end)}` : 'All day';
+}
+
+/** Above the hours of a day rather than in them: an all-day event, one without a start, and one of a day or longer. */
+export function isAboveHours(event: EventTimes): boolean {
+  const { start, end } = event.metadata ?? {};
+  return isAllDayEvent(event) || !start || Date.parse(end) - Date.parse(start) >= DAY_MS;
 }
 
 export function bucketByDay(data: CalendarData, visible?: { from: Date; to: Date }): Map<string, DayBucket> {
@@ -149,23 +220,24 @@ export function bucketByDay(data: CalendarData, visible?: { from: Date; to: Date
     if (!key) continue;
     ensure(key).tasks.push(t);
   }
-  const dayMs = 86_400_000;
   const from = visible ? Date.parse(toDateKey(visible.from)) : -Infinity;
-  const until = visible ? Date.parse(toDateKey(visible.to)) + dayMs : Infinity;
+  const until = visible ? Date.parse(toDateKey(visible.to)) : Infinity;
   const seen = new Set<string>();
   for (const e of data.events) {
-    if (e.source !== 'ics' || !isDateOnlyEvent(e)) {
-      ensure(eventDayKey(e)).events.push(e);
+    // An outside calendar's event is one row, however often it was read.
+    if (e.source === 'ics') {
+      if (seen.has(eventKey(e))) continue;
+      seen.add(eventKey(e));
+    }
+    const { first, last } = eventDays(e);
+    if (first === last) {
+      ensure(first).events.push(e);
       continue;
     }
-    if (seen.has(e.id)) continue;
-    seen.add(e.id);
-    const start = Date.parse(e.timestamp);
-    const end = icsEndDay(e.metadata?.end);
-    const first = Math.max(start, from);
+    const begin = Math.max(Date.parse(first), from);
     // Even without a view, bound work to the API's 45 days plus both partial days.
-    const stop = Math.min(until, first + 47 * dayMs, end !== null && end > start ? end : start + dayMs);
-    for (let day = first; day < stop; day += dayMs) {
+    const stop = Math.min(until, begin + 46 * DAY_MS, Date.parse(last));
+    for (let day = begin; day <= stop; day += DAY_MS) {
       ensure(new Date(day).toISOString().slice(0, 10)).events.push(e);
     }
   }

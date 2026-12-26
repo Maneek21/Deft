@@ -9,7 +9,9 @@
 // mention's kind and id (a name, say) is ever shown.
 
 import { Fragment, type CSSProperties, type ReactNode } from 'react';
-import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
+import { embedPlainLink } from '@deft/doc-schema/embeds';
+import { NativeMentionKindSchema } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 
 type BodyNode = { type?: unknown; text?: unknown; attrs?: Record<string, unknown> | null; content?: unknown };
@@ -20,6 +22,11 @@ const childrenOf = (node: BodyNode): BodyNode[] =>
 
 /** The body's lines, each its inline nodes (the lines lib/suggestion-review.ts's blockText reads): empty ones dropped. */
 function bodyLines(node: BodyNode, out: BodyNode[][] = []): BodyNode[][] {
+  const embed = embedPlainLink({ type: String(node.type), attrs: node.attrs });
+  if (embed) {
+    out.push([{ type: 'text', text: `${embed.text}: ${embed.href}` }]);
+    return out;
+  }
   if (node.type === 'image') {
     if (typeof node.attrs?.alt === 'string' && node.attrs.alt) out.push([{ type: 'text', text: node.attrs.alt }]);
     return out;

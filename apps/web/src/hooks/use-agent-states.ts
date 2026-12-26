@@ -34,7 +34,7 @@ function useAgentRows(wanted: boolean): { rows: AgentRow[] | undefined; failed: 
 }
 
 /**
- * Which connected agents are paused, stopped or over budget, by user id. If the
+ * Which connected agents are paused or stopped, by user id. If the
  * first read fails, nothing is said rather than something guessed.
  */
 export function useAgentStates(wanted: boolean): AgentStates {
@@ -77,7 +77,7 @@ export function useSetupCodeNote(agent: (AgentContact & { id: string }) | null):
     { shouldRetryOnError: false },
   );
   if (!agent || (unsure && !data && !error)) return null;
-  return setupCodeNote(data ? { ...agent, ...data } : { runtime_kind: agent.runtime_kind });
+  return setupCodeNote(data ? { ...agent, ...data } : { runtime_kind: agent.runtime_kind, can_have_schedules: agent.can_have_schedules });
 }
 
 /**

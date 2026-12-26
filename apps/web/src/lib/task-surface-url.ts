@@ -11,13 +11,15 @@ export function taskSurfaceHref(search: Search, patch: Record<string, string | n
   }
   if (!params.has('project') && params.get('view') !== 'my' && resolvedProjectId
     && !Object.prototype.hasOwnProperty.call(patch, 'project')) params.set('project', resolvedProjectId);
+  // Only the list across projects can be another person's.
+  if (params.get('view') !== 'my') params.delete('person');
   return `/tasks${params.size ? `?${params}` : ''}`;
 }
 
 export function taskProjectHref(search: Search, projectId: string) {
   return taskSurfaceHref(search, {
     project: projectId, view: parseTaskSurfaceView(search.get('view')),
-    task: null, module_return: null,
+    task: null, module_return: null, updates: null,
     ...(search.get('filterProject') !== projectId ? { filterProject: null } : {}),
   });
 }
@@ -32,4 +34,16 @@ export function taskFiltersFromSearch(search: Search): Filters {
 
 export function isCurrentTaskRoute(requested: string, current: string) {
   return requested === current;
+}
+
+const ACTIVE = 'todo,in_progress,in_review';
+
+/** The list behind a number on the Team card: that person's tasks, filtered to the ones it counts. The dates are the server's. */
+export function personTasksHref(
+  personId: string, count: 'active' | 'overdue' | 'due_this_week', days: { today: string; yesterday: string; week_end: string },
+) {
+  const params = new URLSearchParams({ view: 'my', person: personId, status: count === 'active' ? ACTIVE : `backlog,${ACTIVE}` });
+  if (count === 'due_this_week') params.set('dateFrom', days.today);
+  if (count !== 'active') params.set('dateTo', count === 'overdue' ? days.yesterday : days.week_end);
+  return `/tasks?${params}`;
 }

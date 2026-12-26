@@ -1,4 +1,4 @@
-import { canWriteMemoryScope } from '@deft/shared';
+import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 
 /**
  * The scopes the create form offers, in order. `space` is left out for

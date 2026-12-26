@@ -155,7 +155,7 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
         and ${target} and ${agent.personal}
         and ${work.kind === 'operator' && work.review
           // Null, so not refused, when nobody owns it.
-          ? sql`${agent.liveOwner} <> coalesce(${work.actor}, '')`
+          ? sql`${agent.reviewer} <> coalesce(${work.actor}, '')`
           : sql`(${agent.liveOwner} = ${work.actor}) is not true`})`;
     }
     case 'attention':

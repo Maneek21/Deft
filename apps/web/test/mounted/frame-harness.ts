@@ -13,22 +13,35 @@ const STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
   'simple-peer': 'export default class Peer {}',
 };
-const ENTRY = `import { createElement } from 'react';
+const ENTRY = `import { createElement, startTransition, use, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { useSetPageContext } from '@/components/app-header-context';
+import { ChatContext } from '@/lib/chat-context';
+import { visitRoomHistory } from '@/lib/room-history-cache';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import * as boards from '@/lib/task-board-memory';
 import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
 setActiveSessionCacheScope('mounted-session');
+// The rooms kept to be shown at once: what one holds, and keeping one.
+window.__deftKept = (id) => visitRoomHistory('mounted-session', id).kept.length;
+window.__deftKeep = (id) => visitRoomHistory('mounted-session', id).keep([{ id: 'm-' + id, space_id: id }]);
+window.__deftBoards = boards;
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
 localStorage.setItem('deft-access-token', 'mounted-test-token');
-function Page() {
+function Page({ until }) {
+  if (until) use(until);
+  window.__deftNoAccessNotice = useContext(ChatContext).accessLostSpaceId; // the chat page says so for this room
   useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
   return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }
-createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page))));`;
+const root = createRoot(document.getElementById('root'));
+const show = (until) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page, { until }))));
+show();
+// As Next.js changes pages: React renders the next one, and the last one stays on screen until the promise is kept.
+window.__deftNextPage = (until) => startTransition(() => show(until));`;
 
 export const PEOPLE = [{ id: 'u-priya', name: 'Priya Shah', kind: 'human', avatar_url: null }, ...Array.from({ length: 14 }, (_, i) => ({ id: `u-${i}`, name: `Person ${String(i).padStart(2, '0')}`, kind: 'human', avatar_url: null }))];
 export const SPACES = [
@@ -88,7 +101,7 @@ export const SERVER = `(() => { return (method, bare) => {
 
 /** The script to run in a page that has a #root. `page` is a page's file under src/app, in place of the empty one. */
 export async function frameScript(page?: string): Promise<string> {
-  const entry = page ? `import RealPage from ${JSON.stringify(path.join(web, 'src/app', page))};\n${ENTRY.replace('createElement(Page)', 'createElement(RealPage)')}` : ENTRY;
+  const entry = page ? `import RealPage from ${JSON.stringify(path.join(web, 'src/app', page))};\n${ENTRY.replace('createElement(Page, ', 'createElement(RealPage, ')}` : ENTRY;
   const result = await build({
     stdin: { contents: entry, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },

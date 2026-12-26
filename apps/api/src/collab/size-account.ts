@@ -74,13 +74,14 @@ export function boundFor(doc: Y.Doc, bytes: number): number {
   return bytes + (blocksNeedingIds(doc) + heldBackStructs(doc)) * ID_WRITEBACK_BYTES;
 }
 
+/** An update's structs and deletions, read without applying it. */
+export type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
+
 /**
  * The structs a change carries plus the live structs its deletions remove:
  * each can lead normalization to write at most ID_WRITEBACK_BYTES back.
- * Decodes the update without applying it; throws when it is malformed.
  */
-function rewritable(update: Uint8Array, live: Y.Doc | null): number {
-  const { structs, ds } = Y.decodeUpdate(update);
+function rewritable({ structs, ds }: DecodedUpdate, live: Y.Doc | null): number {
   let count = 0;
   for (const struct of structs) if (struct instanceof Y.Item) count += 1;
   if (!live) return count;
@@ -105,10 +106,40 @@ function rewritable(update: Uint8Array, live: Y.Doc | null): number {
  * What a change is charged: its size, plus ID_WRITEBACK_BYTES for every
  * struct it carries and every live struct of `live` its deletions remove.
  * With `live` null (a whole state, or a document not loaded), only its own
- * structs. Throws when the update is malformed.
+ * structs. Decodes the update without applying it (unless `decoded` is given);
+ * throws when it is malformed.
  */
-export function chargeFor(update: Uint8Array, live: Y.Doc | null): number {
-  return update.byteLength + rewritable(update, live) * ID_WRITEBACK_BYTES;
+export function chargeFor(update: Uint8Array, live: Y.Doc | null, decoded: DecodedUpdate = Y.decodeUpdate(update)): number {
+  return update.byteLength + rewritable(decoded, live) * ID_WRITEBACK_BYTES;
+}
+
+/**
+ * True when `update` leaves `live` no larger, as near as the update alone
+ * can tell: it only deletes what `live` holds, or it brings no more characters
+ * and elements than it deletes (two paragraphs joined, a character typed over
+ * another) in few bytes. Deletions of what `live` does not hold yet are kept by
+ * Yjs until it arrives, so those have to be few bytes too.
+ */
+export function onlyTakesAway(update: Uint8Array, live: Y.Doc, { structs, ds }: DecodedUpdate): boolean {
+  let brought = 0;
+  for (const struct of structs) if (struct instanceof Y.Item) brought += struct.length;
+  let taken = 0;
+  let unknown = false;
+  for (const [client, ranges] of ds.clients) {
+    const known = live.store.clients.get(client);
+    const held = Y.getState(live.store, client);
+    for (const { clock, len } of ranges) {
+      const end = clock + len;
+      if (end > held) unknown = true;
+      if (!known || clock >= held) continue;
+      for (let i = Y.findIndexSS(known, clock); i < known.length && known[i]!.id.clock < end; i += 1) {
+        const struct = known[i]!;
+        if (struct instanceof Y.Item && !struct.deleted) taken += Math.min(end, struct.id.clock + struct.length) - Math.max(clock, struct.id.clock);
+      }
+    }
+  }
+  if (structs.length === 0 && !unknown) return true;
+  return brought <= taken && update.byteLength <= taken + ID_WRITEBACK_BYTES;
 }
 
 export class SizeAccount {
@@ -118,6 +149,8 @@ export class SizeAccount {
   private baseCovered = 0;
   /** The cumulative charge of every admission, less those dropped. */
   private charged = 0;
+  /** The cumulative charge the latest measurement covered, whether or not the estimate stands on it. */
+  private measured = 0;
   private last = 0;
   /** The charge of each admission not yet settled (in flight: a frame being handled, a write being stored). */
   private readonly unsettled = new Map<number, number>();
@@ -134,6 +167,11 @@ export class SizeAccount {
   /** How many entries the account keeps (its admissions in flight): constant however many changes pass. */
   get retained(): number {
     return this.unsettled.size;
+  }
+
+  /** True when changes have been applied since the latest measurement, so measuring again could lower the estimate. */
+  get loose(): boolean {
+    return this.covered() > this.measured;
   }
 
   /** True when a change charged `charge` may pass without measuring: the bound with it stays below the fast threshold (90% of the cap). */
@@ -174,6 +212,7 @@ export class SizeAccount {
    * estimate becomes that bound when it is the smaller.
    */
   rebase(bytes: number, covered: number): void {
+    this.measured = Math.max(this.measured, covered);
     if (bytes + (this.charged - covered) > this.estimate) return;
     this.base = bytes;
     this.baseCovered = covered;

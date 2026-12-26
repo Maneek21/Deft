@@ -3,8 +3,8 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { FileText } from 'lucide-react';
-import { nativeMentionRef, type NativeMentionKind } from '@deft/shared';
-import { resolveNativeReference, nativeMentionSessionKey, type NativeProjection } from '@/lib/native-mentions';
+import { nativeMentionPlaceholder, nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
+import { nativeMentionSessionKey, watchNativeReference, type NativeProjection, type NativeReferenceAnswer } from '@/lib/native-mentions';
 import { UserProfileCard } from './user-profile-card';
 import { useChatContext } from '@/lib/chat-context';
 
@@ -37,19 +37,11 @@ export function NativeReferenceLabel({ item, onOpen, onRequest, children }: {
 
 export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id: string }) {
   const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
-  const [resolved, setResolved] = useState<{ key: string; item: NativeProjection } | null>(null);
+  const [resolved, setResolved] = useState<NativeReferenceAnswer | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const { openDmWith } = useChatContext();
   const key = nativeMentionSessionKey();
-  useEffect(() => {
-    let live = true;
-    const update = () => { const session = nativeMentionSessionKey();
-      void resolveNativeReference(ref).then(item => { if (live) setResolved({ key: session, item }); }); };
-    update();
-    window.addEventListener('focus', update);
-    const timer = setInterval(update, 30_000);
-    return () => { live = false; clearInterval(timer); window.removeEventListener('focus', update); };
-  }, [ref]);
+  useEffect(() => watchNativeReference(ref, setResolved), [ref]);
   const item = resolved?.key === key ? resolved.item : null;
   if (!item) return <span className={css} style={style}>@…</span>;
   if (item.state !== 'available') return <span className={css} style={style}>Unavailable reference</span>;
@@ -60,4 +52,13 @@ export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id:
   return <NativeReferenceLabel item={item} onOpen={setAnchor} onRequest={() => { void openDmWith(id); }}>
     {anchor && createPortal(<UserProfileCard userId={id} anchorRect={anchor} onClose={() => setAnchor(null)} />, document.body)}
   </NativeReferenceLabel>;
+}
+
+/** The name alone, for a line that is itself a link: nothing to press, and the same answer to who may read it. In a quote someone who may not reads the general word. */
+export function NativeReferenceName({ kind, id, quoted = false }: { kind: NativeMentionKind; id: string; quoted?: boolean }) {
+  const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
+  const [resolved, setResolved] = useState<NativeReferenceAnswer | null>(null);
+  useEffect(() => watchNativeReference(ref, setResolved), [ref]);
+  const item = resolved?.key === nativeMentionSessionKey() ? resolved.item : null;
+  return <>{!item ? '@…' : item.state === 'available' ? `@${item.label}` : quoted ? nativeMentionPlaceholder(kind) : 'Unavailable reference'}</>;
 }

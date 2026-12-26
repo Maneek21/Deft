@@ -5,7 +5,7 @@ import * as Y from 'yjs';
 export type CollabLimits = {
   /** Documents loaded (or reserved for loading) in this process at once. */
   maxLoadedDocuments: number;
-  /** The memory estimate (encoded bytes × HEAP_FACTOR, summed) above which no new document loads. */
+  /** The most the memory estimate (encoded bytes × the heap factor, summed, copies included) may reach; the last GROWTH_ROOM of it is not for opening documents. */
   memoryBudgetBytes: number;
   /** A document's encoded live state at which `deft_meta.size_warning` turns on. */
   docWarnBytes: number;
@@ -41,12 +41,26 @@ export const COLLAB_LIMITS: CollabLimits = {
 export const HEAP_FACTOR = 13;
 
 /**
- * Heap bytes a loaded spreadsheet costs per byte of its encoded Yjs state
- * (spec §12.1). Empirical 40k-cell Yjs heap factor is ~15.1×; 20× includes
- * transient headroom for SheetEvaluator + snapshot_json + computed_json +
- * scratch validation copies inside the shared 100 MiB collab memory budget.
+ * Heap bytes a loaded spreadsheet costs per byte of its encoded Yjs state,
+ * with the derived snapshot kept beside it. Measured 24 Dec 2026 on Node
+ * 22.24 with yjs 13.6.33 at 40,000 cells: 14.5× (text, numbers and formulas),
+ * 15.4× (numbers), 14.7× (typed by three people in random order, a fifth of
+ * the cells overwritten). A copy made to check or write a sheet is counted
+ * on its own, while it exists.
  */
-export const SHEET_HEAP_FACTOR = 20;
+export const SHEET_HEAP_FACTOR = 16;
+
+/** The least a document counts in the memory estimate until it has loaded (never more than the largest document would). */
+export const MIN_RESERVED_BYTES = 1024 * 1024;
+
+/**
+ * What a document that has no stored live state yet may encode to, per byte
+ * of its stored JSON. Measured 24 Dec 2026: 0.85–0.95 for text, 1.22–1.36 for sheets.
+ */
+export const UNSTORED_STATE_FACTOR = 1.5;
+
+/** The share of the memory budget kept for documents already open to grow into: no document is opened into it. */
+export const GROWTH_ROOM = 0.15;
 
 /** A WebSocket frame larger than this is refused by the socket itself (close 1009). */
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;

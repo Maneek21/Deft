@@ -56,6 +56,8 @@ export class Snapshot {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       await client.query(`SET LOCAL search_path TO pg_catalog, "${schema}"`);
       await client.query("SET LOCAL TIME ZONE 'UTC'");
+      // As on the server's own connections (db.ts): compiling these statements costs more than running them.
+      await client.query('SET LOCAL jit = off');
       // The snapshot is taken by the first statement; now() is the transaction start.
       const result = await client.query<{ as_of: Date }>('SELECT now() AS as_of');
       return new Snapshot(client, batchSize, options.onFetch, result.rows[0]!.as_of, schema);

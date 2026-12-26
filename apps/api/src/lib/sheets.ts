@@ -1,32 +1,44 @@
 // Read/write helpers for Drive Spreadsheets (PR 2).
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { documents, documentSpreadsheets } from '@deft/db/documents';
+import { orgs } from '@deft/db/schema';
 import {
-  applySnapshotToYDoc,
-  cellKey,
-  CsvLimitError,
-  csvToSheetSnapshot,
   evaluateSheet,
-  generateColId,
-  generateRowId,
-  planRowSort,
+  removeNullCharacters,
   SHEET_LIMITS,
-  SHEET_YDOC_KEYS,
-  sheetToCsv,
+  yDocSheetAxes,
   yDocToSnapshot,
-  type CellRawValue,
   type SheetComputedV1,
   type SheetSnapshotV1,
   type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
-import { DocumentWriteRefused, readLiveDocument, writeDocument } from '../collab/server.js';
+import type { SheetBase } from '../collab/prepared-sheet-change.js';
+import { DocumentWriteRefused, readFromLiveDocument, readLiveDocument, writeDocument } from '../collab/server.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { sheetsEnabled } from './sheets-flag.js';
+import { getOrgTimezone } from './task-dates.js';
+import { acquireImpexUploadSlot, withAwaitedImpexSlot } from './impex-admission.js';
+import {
+  applyImportedSheet,
+  mayBeCutOff,
+  SHEET_SORT_STATE_MAX_CHARS,
+  SheetJobRefusal,
+  SheetUnreadable,
+  type CsvFile,
+  type ImportFormat,
+  type ImportMode,
+  type NewSheet,
+  type SheetSource,
+  type XlsxFile,
+} from './sheet-jobs.js';
+import type { XlsxPreview } from './sheet-xlsx-import.js';
+import { runSheetJob, SMALL_SHEET_BYTES } from './sheet-worker-runner.js';
+import { XLSX_IMPORT_LIMITS, XlsxError, xlsxFileTooLarge } from './xlsx-reader.js';
 
 type Reader = Pick<typeof db, 'select'>;
 
@@ -39,6 +51,8 @@ export type CurrentSheetState = {
   colCount: number;
   populatedCellCount: number;
   fromLive: boolean;
+  /** The workspace's, which TODAY() and NOW() are read in. */
+  timeZone: string;
 };
 
 /**
@@ -50,7 +64,10 @@ export type CurrentSheetState = {
  *   evaluates in-process without mutating `revision`.
  * - When idle and `computed_revision === documents.revision`, serves
  *   `computed_json` directly unless the sheet contains volatile formulas
- *   (`TODAY`/`NOW`).
+ *   (`TODAY`/`NOW`) or its calculation was cut off by the clock.
+ *
+ * The values may be cut off again: `computed.incomplete` says so, and
+ * finishedValues (sheet-values.ts) finishes them.
  *
  * Returns null if spreadsheets are disabled, the document does not exist,
  * is deleted, or is not a spreadsheet. Caller must enforce access checks.
@@ -68,6 +85,7 @@ export async function readCurrentSheet(
     kind: documents.kind,
     revision: documents.revision,
     is_deleted: documents.is_deleted,
+    time_zone: orgs.timezone,
     ydoc_state: documentSpreadsheets.ydoc_state,
     snapshot_json: documentSpreadsheets.snapshot_json,
     computed_json: documentSpreadsheets.computed_json,
@@ -84,6 +102,7 @@ export async function readCurrentSheet(
         eq(documentSpreadsheets.org_id, documents.org_id),
       ),
     )
+    .innerJoin(orgs, eq(orgs.id, documents.org_id))
     .where(and(
       eq(documents.id, documentId),
       eq(documents.org_id, orgId),
@@ -101,7 +120,7 @@ export async function readCurrentSheet(
     try {
       Y.applyUpdate(doc, liveBytes);
       const snapshot = yDocToSnapshot(doc);
-      const computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return {
         documentId: row.id,
         revision: docRevision,
@@ -111,6 +130,7 @@ export async function readCurrentSheet(
         colCount: snapshot.cols.length,
         populatedCellCount: Object.keys(snapshot.cells).length,
         fromLive: true,
+        timeZone: row.time_zone,
       };
     } catch {
       // Fall through to persisted state if live doc is transiently invalid.
@@ -126,8 +146,9 @@ export async function readCurrentSheet(
     const doc = new Y.Doc();
     try {
       Y.applyUpdate(doc, new Uint8Array(row.ydoc_state));
+      removeNullCharacters(doc);
       const snapshot = yDocToSnapshot(doc);
-      const computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return {
         documentId: row.id,
         revision: docRevision,
@@ -137,6 +158,7 @@ export async function readCurrentSheet(
         colCount: snapshot.cols.length,
         populatedCellCount: Object.keys(snapshot.cells).length,
         fromLive: false,
+        timeZone: row.time_zone,
       };
     } catch {
       // Fall through to stored snapshot_json if ydoc_state fails to decode.
@@ -147,8 +169,9 @@ export async function readCurrentSheet(
 
   const snapshot = row.snapshot_json as SheetSnapshotV1;
   let computed = row.computed_json as SheetComputedV1;
-  if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile) {
-    computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile
+    || computed.incomplete === 'time' || (computed.incomplete === undefined && mayBeCutOff(computed))) {
+    computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   }
 
   return {
@@ -160,37 +183,96 @@ export async function readCurrentSheet(
     colCount: row.col_count,
     populatedCellCount: row.populated_cell_count,
     fromLive: false,
+    timeZone: row.time_zone,
   };
 }
 
-/** `expected_state` longer than this is not read (a fingerprint of a sheet at its size caps is far smaller). */
-export const SHEET_SORT_STATE_MAX_CHARS = 1_000_000;
+/** A spreadsheet's row and column ids, in order. */
+export type SheetAxes = { rows: string[]; cols: string[] };
 
 /**
- * Whether `ydoc` is exactly the sheet state a sorter's fingerprint names:
- * `expectedState` is base64 of `Y.encodeSnapshot(Y.snapshot(doc))` taken on
- * the sorter's own copy (its state vector plus its deletions, so a cell
- * someone cleared counts as a change too). Anything that doesn't decode is
- * simply not this state.
+ * The rows and columns readCurrentSheet would give, live edits included,
+ * without reading a cell or calculating anything: from the live copy when the
+ * sheet is open here, else from the stored snapshot, or from the stored live
+ * state when that is newer. Null where readCurrentSheet is null. The caller
+ * checks access.
  */
-function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
-  if (expectedState.length === 0 || expectedState.length > SHEET_SORT_STATE_MAX_CHARS) return false;
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(expectedState)) return false;
+export async function readCurrentSheetAxes(orgId: string, documentId: string): Promise<SheetAxes | null> {
+  if (!sheetsEnabled()) return null;
+  const sheet = and(
+    eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false), eq(documents.kind, 'spreadsheet'),
+  );
+  const joined = and(eq(documentSpreadsheets.document_id, documents.id), eq(documentSpreadsheets.org_id, documents.org_id));
+  const [found] = await db.select({ id: documents.id }).from(documents).innerJoin(documentSpreadsheets, joined).where(sheet).limit(1);
+  if (!found) return null;
   try {
-    const expected = Y.decodeSnapshot(new Uint8Array(Buffer.from(expectedState, 'base64')));
-    return Y.equalSnapshots(Y.snapshot(ydoc), expected);
+    const live = readFromLiveDocument(documentId, orgId, ({ document, kind }) => (kind === 'spreadsheet' ? yDocSheetAxes(document) : null));
+    if (live) return live;
   } catch {
-    return false;
+    // As readCurrentSheet: a live copy that can't be read falls through to what is stored.
   }
+  const [row] = await db.select({
+    newer_state: sql<Buffer | null>`CASE WHEN ${documentSpreadsheets.computed_revision} < ${documents.revision} THEN ${documentSpreadsheets.ydoc_state} END`,
+    rows: sql<string[]>`${documentSpreadsheets.snapshot_json} -> 'rows'`,
+    cols: sql<string[]>`${documentSpreadsheets.snapshot_json} -> 'cols'`,
+  }).from(documents).innerJoin(documentSpreadsheets, joined).where(sheet).limit(1);
+  if (!row) return null;
+  if (row.newer_state) {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, new Uint8Array(row.newer_state));
+      return yDocSheetAxes(doc);
+    } catch {
+      // Falls through to the stored snapshot.
+    } finally {
+      doc.destroy();
+    }
+  }
+  return { rows: row.rows, cols: row.cols };
+}
+
+export { SHEET_SORT_STATE_MAX_CHARS };
+
+/** A refusal from a sheet job (sheet-jobs.ts), as the routes answer it. Anything else is thrown as it is. */
+function rethrowJobError(error: unknown): never {
+  if (error instanceof SheetUnreadable) throw new DocumentWriteRefused('INVALID_CONTENT');
+  if (!(error instanceof SheetJobRefusal)) throw error;
+  if (error.message === '' && (error.code === 'REVISION_CHANGED' || error.code === 'TOO_LARGE' || error.code === 'INVALID_CONTENT')) throw new DocumentWriteRefused(error.code);
+  throw new DocumentRefusal(error.status, error.code, error.message);
+}
+
+const sheetWhere = (orgId: string, documentId: string) => and(
+  eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false), eq(documents.kind, 'spreadsheet'),
+);
+const sheetJoin = and(eq(documentSpreadsheets.document_id, documents.id), eq(documentSpreadsheets.org_id, documents.org_id));
+
+/** The sheet as it is now, pending live edits included, to make a change from. Checks no access. */
+async function readSheetBase(orgId: string, documentId: string): Promise<SheetBase> {
+  const state = readLiveDocument(documentId, orgId);
+  if (state) return { source: { state }, revision: 0 };
+  const [row] = await db.select({
+    revision: documents.revision, state: documentSpreadsheets.ydoc_state,
+    snapshotJson: sql<string | null>`CASE WHEN ${documentSpreadsheets.ydoc_state} IS NULL THEN ${documentSpreadsheets.snapshot_json}::text END`,
+  }).from(documents).innerJoin(documentSpreadsheets, sheetJoin).where(sheetWhere(orgId, documentId)).limit(1);
+  if (!row) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  return { source: row.state ? { state: new Uint8Array(row.state) } : { snapshotJson: row.snapshotJson! }, revision: Number(row.revision) };
 }
 
 /**
  * Server-mediated permanent row sort (spec §1.3), fenced so that a person
  * sorts the sheet they are looking at.
- * Acquires the document writer lock via `writeDocument`, flushes pending live
- * edits first, reorders non-tombstoned `sheet_rows` atomically without clearing
- * `sheet_deleted_rows` (so delayed socket row deletions still hide deleted rows),
- * and persists the new snapshot + evaluated values.
+ * The sort is worked out first, from a copy of the sheet and in a worker for a
+ * large one (sheet-worker-runner.ts). Then `writeDocument` takes the document
+ * writer lock, flushes pending live edits, and stores it, only if the sheet is
+ * still exactly that copy. It reorders non-tombstoned `sheet_rows` atomically
+ * without clearing `sheet_deleted_rows` (so delayed socket row deletions still
+ * hide deleted rows), and persists the new snapshot + evaluated values.
+ *
+ * The sheet as it was is saved as the version "Before sort", in the same
+ * transaction.
+ *
+ * A sheet whose calculation can't finish is refused `CALCULATION_INCOMPLETE`
+ * and left as it is: cells without a value have no place in the order.
  *
  * What is sorted and how formulas follow is planRowSort's (Excel's rules): the
  * block starts at the first row below the header that has content, and runs
@@ -205,7 +287,8 @@ function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
  *   fingerprint that is stale or doesn't decode.
  * - `expectedRevision` (other callers): the stored revision, which every
  *   store bumps, pending live edits included.
- * Both refuse with `REVISION_CHANGED` (409).
+ * Both refuse with `REVISION_CHANGED` (409), as does any edit that lands while
+ * the sort is worked out.
  */
 export async function sortSheetPermanently(i: {
   orgId: string;
@@ -216,6 +299,8 @@ export async function sortSheetPermanently(i: {
   preserveHeaderRow?: boolean;
   expectedRevision?: number;
   expectedState?: string;
+  /** The caller went away: the work stops. */
+  signal?: AbortSignal;
 }): Promise<{ revision: number; rowCount: number }> {
   if (!sheetsEnabled()) {
     throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
@@ -225,7 +310,7 @@ export async function sortSheetPermanently(i: {
   if (!roleAtLeast(role, 'edit')) {
     throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to sort this spreadsheet');
   }
-  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted, bytes: documents.size_bytes })
     .from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
     .limit(1);
@@ -234,41 +319,39 @@ export async function sortSheetPermanently(i: {
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets support sorting');
   }
 
-  let rowCount = 0;
-  const written = await writeDocument({
+  let from!: SheetBase;
+  const timeZone = await getOrgTimezone(i.orgId);
+  const { result } = await runSheetJob<'sort'>(Number(docRow.bytes), async () => {
+    from = await readSheetBase(i.orgId, i.documentId);
+    return {
+      kind: 'sort', timeZone, source: from.source, colId: i.colId, direction: i.direction,
+      preserveHeaderRow: i.preserveHeaderRow, expectedState: i.expectedState,
+    };
+  }, { signal: i.signal }).catch(rethrowJobError);
+
+  const written = await withAutomaticVersionsPaused(i.orgId, i.documentId, () => writeDocument({
     orgId: i.orgId,
     documentId: i.documentId,
     actor: { kind: 'user', userId: i.userId },
     expectedRevision: i.expectedRevision,
     reason: 'sheet_sort',
-    mutate: (ydoc) => {
-      if (i.expectedState !== undefined && !sheetStateMatches(ydoc, i.expectedState)) {
-        throw new DocumentWriteRefused('REVISION_CHANGED');
-      }
-      const snapshot = yDocToSnapshot(ydoc);
-      if (!snapshot.cols.includes(i.colId)) {
-        throw new DocumentRefusal(400, 'COLUMN_NOT_FOUND', 'Column not found');
-      }
-      const computed = evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-      const pinnedCount = i.preserveHeaderRow === false
-        ? 0
-        : i.preserveHeaderRow === true
-          ? Math.min(snapshot.rows.length, Math.max(1, snapshot.meta.frozenRows))
-          : Math.min(snapshot.rows.length, snapshot.meta.frozenRows);
-      const plan = planRowSort({ snapshot, values: computed.values, colId: i.colId, direction: i.direction, pinnedCount });
-      rowCount = plan.rows.length;
-
-      ydoc.transact(() => {
-        const yRows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-        if (yRows.length > 0) yRows.delete(0, yRows.length);
-        if (plan.rows.length > 0) yRows.push(plan.rows);
-        const yCells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-        for (const [key, formula] of Object.entries(plan.formulaUpdates)) yCells.set(key, formula);
+    prepared: { from, change: result.change },
+    // The sheet is no longer the one the sort was worked out from.
+    mutate: () => { throw new DocumentWriteRefused('REVISION_CHANGED'); },
+    // The way back commits with the sort, or not at all.
+    inTransaction: async (tx, { beforeSheet }) => {
+      await createVersionInTx(tx, {
+        orgId: i.orgId,
+        documentId: i.documentId,
+        kind: 'restore',
+        name: 'Before sort',
+        createdBy: i.userId,
+        json: { format: 'sheet.v1', sheet: beforeSheet } as unknown as JSONContent,
       });
     },
-  });
+  }));
 
-  return { revision: written.revision, rowCount };
+  return { revision: written.revision, rowCount: result.rowCount };
 }
 
 function safeCsvFilename(title: string): string {
@@ -277,45 +360,102 @@ function safeCsvFilename(title: string): string {
 }
 
 /**
- * Exports a spreadsheet's current live evaluated values as RFC 4180 CSV with
- * mandatory CWE-1236 formula-injection neutralization (spec §9.2).
+ * What an export reads: the live copy, else a stored state newer than the
+ * stored values, else the stored snapshot with its values. One that can't be
+ * read gives way to the next, as in readCurrentSheet: `skipLive`, then `skipState`.
  */
-export async function exportSheetAsCsv(i: {
-  orgId: string;
-  userId: string;
-  documentId: string;
-  strictNeutralize?: boolean;
-}): Promise<{ csv: string; filename: string }> {
+async function readExportSource(orgId: string, documentId: string, skipLive: boolean, skipState: boolean): Promise<SheetSource> {
+  const live = skipLive ? null : readLiveDocument(documentId, orgId);
+  if (live) return { state: live };
+  const newer = skipState ? sql`false` : sql`${documentSpreadsheets.computed_revision} < ${documents.revision} AND ${documentSpreadsheets.ydoc_state} IS NOT NULL`;
+  const [row] = await db.select({
+    state: sql<Buffer | null>`CASE WHEN ${newer} THEN ${documentSpreadsheets.ydoc_state} END`,
+    snapshotJson: sql<string>`CASE WHEN ${newer} THEN NULL ELSE ${documentSpreadsheets.snapshot_json}::text END`,
+    computedJson: sql<string | null>`CASE WHEN ${newer} THEN NULL ELSE ${documentSpreadsheets.computed_json}::text END`,
+  }).from(documents).innerJoin(documentSpreadsheets, sheetJoin).where(sheetWhere(orgId, documentId)).limit(1);
+  if (!row) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  return row.state ? { state: new Uint8Array(row.state) } : { snapshotJson: row.snapshotJson, computedJson: row.computedJson };
+}
+
+type SheetExport = { orgId: string; userId: string; documentId: string; signal?: AbortSignal };
+
+/** The spreadsheet's current values as a file, for anyone who can open it. */
+async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, format: ImportFormat): Promise<{ title: string; body: string | Uint8Array }> {
   if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
 
-  const [docRow] = await db.select({ title: documents.title, kind: documents.kind, is_deleted: documents.is_deleted })
+  const [docRow] = await db.select({ title: documents.title, kind: documents.kind, is_deleted: documents.is_deleted, bytes: documents.size_bytes })
     .from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
     .limit(1);
   if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   if (docRow.kind !== 'spreadsheet') {
-    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets can be exported as CSV');
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets can be exported as ${format}`);
   }
 
-  const sheet = await readCurrentSheet(i.orgId, i.documentId);
-  if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const timeZone = await getOrgTimezone(i.orgId);
+  const make = async (holdsSlot: boolean): Promise<string | Uint8Array> => {
+    // The stored snapshot is the last one there is.
+    for (let unreadable = 0; unreadable <= 2; unreadable += 1) {
+      try {
+        const { result } = await runSheetJob<'export'>(Number(docRow.bytes), async () => ({
+          kind: 'export', timeZone, source: await readExportSource(i.orgId, i.documentId, unreadable > 0, unreadable > 1),
+          format, title: docRow.title, strictNeutralize: i.strictNeutralize,
+        }), { signal: i.signal, holdsSlot });
+        return result.body;
+      } catch (error) {
+        if (!(error instanceof SheetUnreadable)) rethrowJobError(error);
+      }
+    }
+    throw new DocumentWriteRefused('INVALID_CONTENT');
+  };
+  // Only someone who may have the file waits for a turn.
+  const body = format === 'Excel' ? await withAwaitedImpexSlot(2, i.signal, () => make(true)) : await make(false);
 
   // M8 post-live-read access recheck before returning live cells.
   const roleNow = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!roleNow) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-
-  const csv = sheetToCsv(sheet.snapshot, sheet.computed, { strictNeutralize: i.strictNeutralize === true });
-  return { csv, filename: safeCsvFilename(docRow.title) };
+  return { title: docRow.title, body };
 }
 
-function mapCsvErrorToRefusal(error: unknown): never {
-  if (error instanceof CsvLimitError) {
-    const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
-    throw new DocumentRefusal(status, error.code, error.message);
+/**
+ * Exports a spreadsheet's current live evaluated values as RFC 4180 CSV with
+ * mandatory CWE-1236 formula-injection neutralization (spec §9.2).
+ */
+export async function exportSheetAsCsv(i: SheetExport & { strictNeutralize?: boolean }): Promise<{ csv: string; filename: string }> {
+  const { title, body } = await exportSheet(i, 'CSV');
+  return { csv: body as string, filename: safeCsvFilename(title) };
+}
+
+/** Exports a spreadsheet's current values as an Excel file: results, never formulas. */
+export async function exportSheetAsXlsx(i: SheetExport): Promise<{ bytes: Uint8Array; title: string }> {
+  const { title, body } = await exportSheet(i, 'Excel');
+  return { bytes: body as Uint8Array, title };
+}
+
+/** Refuses anyone who can't edit this spreadsheet. Returns its stored size. */
+async function requireSheetImportAccess(
+  i: { orgId: string; userId: string; documentId: string },
+  format: 'CSV' | 'Excel',
+): Promise<number> {
+  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
+  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (!roleAtLeast(role, 'edit')) {
+    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', format === 'CSV'
+      ? 'You need edit access to import CSV into this spreadsheet'
+      : 'You need edit access to import an Excel file into this spreadsheet');
   }
-  throw error;
+  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted, bytes: documents.size_bytes })
+    .from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
+    .limit(1);
+  if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (docRow.kind !== 'spreadsheet') {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets accept ${format} import`);
+  }
+  return Number(docRow.bytes);
 }
 
 /**
@@ -333,37 +473,39 @@ export async function importCsvIntoSheet(i: {
   hasHeader?: boolean;
   importFormulas?: boolean;
   expectedRevision?: number;
+  signal?: AbortSignal;
 }): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
-  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
-  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  if (!roleAtLeast(role, 'edit')) {
-    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to import CSV into this spreadsheet');
-  }
-  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
-    .from(documents)
-    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
-    .limit(1);
-  if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  if (docRow.kind !== 'spreadsheet') {
-    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets accept CSV import');
-  }
+  const sheetBytes = await requireSheetImportAccess(i, 'CSV');
+  return importFileIntoSheet(i, {
+    type: 'csv', csv: i.csv, delimiter: i.delimiter, hasHeader: i.hasHeader ?? true, importFormulas: i.importFormulas ?? false,
+  }, sheetBytes + i.csv.length);
+}
 
-  let imported: SheetSnapshotV1;
-  try {
-    imported = csvToSheetSnapshot(i.csv, {
-      delimiter: i.delimiter,
-      hasHeader: i.hasHeader ?? true,
-      importFormulas: i.importFormulas ?? false,
-    });
-  } catch (error) {
-    mapCsvErrorToRefusal(error);
-  }
-
+/**
+ * Puts an imported file in the place of the sheet, or below it, with a version
+ * from before and after. The file is read and the sheet worked out first, in a
+ * worker for a large one; when somebody edits the sheet meanwhile, the read
+ * file goes into the sheet as it is then.
+ */
+async function importFileIntoSheet(i: {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  mode?: ImportMode;
+  expectedRevision?: number;
+  signal?: AbortSignal;
+}, file: CsvFile | XlsxFile, bytes: number, holdsSlot = false): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
   const mode = i.mode ?? 'replace';
-  let rowCount = 0;
-  let colCount = 0;
-  let populatedCellCount = 0;
+  const format: ImportFormat = file.type === 'csv' ? 'CSV' : 'Excel';
+  const timeZone = await getOrgTimezone(i.orgId);
+  let from!: SheetBase;
+  const { result } = await runSheetJob<'import'>(bytes, async () => {
+    from = await readSheetBase(i.orgId, i.documentId);
+    return { kind: 'import', timeZone, source: from.source, file, mode };
+  }, { signal: i.signal, holdsSlot }).catch(rethrowJobError);
+  // Access lost meanwhile refuses the import; the writer checks it once more.
+  if (holdsSlot || bytes > SMALL_SHEET_BYTES) await requireSheetImportAccess(i, format);
+  let size = result.size;
 
   const written = await withAutomaticVersionsPaused(i.orgId, i.documentId, () => writeDocument({
     orgId: i.orgId,
@@ -371,85 +513,13 @@ export async function importCsvIntoSheet(i: {
     actor: { kind: 'user', userId: i.userId },
     expectedRevision: i.expectedRevision,
     reason: 'import',
+    ...(result.change ? { prepared: { from, change: result.change } } : {}),
     mutate: (ydoc) => {
-      if (mode === 'replace') {
-        applySnapshotToYDoc(ydoc, imported);
-        rowCount = imported.rows.length;
-        colCount = imported.cols.length;
-        populatedCellCount = Object.keys(imported.cells).length;
-        return;
+      try {
+        size = applyImportedSheet(ydoc, JSON.parse(result.importedJson) as SheetSnapshotV1, mode, format);
+      } catch (error) {
+        rethrowJobError(error);
       }
-
-      // Append mode: preserve existing rows/cols and append imported rows fail-closed.
-      const current = yDocToSnapshot(ydoc);
-      const nextCols = [...current.cols];
-      const existingColSet = new Set(nextCols);
-      const nextColMeta = { ...current.colMeta };
-      while (nextCols.length < imported.cols.length) {
-        if (nextCols.length >= SHEET_LIMITS.maxCols) {
-          throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxCols} columns`);
-        }
-        const newColId = generateColId(existingColSet);
-        existingColSet.add(newColId);
-        nextCols.push(newColId);
-        const srcColId = imported.cols[nextCols.length - 1]!;
-        nextColMeta[newColId] = imported.colMeta[srcColId]!;
-      }
-
-      if (current.rows.length + imported.rows.length > SHEET_LIMITS.maxRows) {
-        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxRows} rows`);
-      }
-
-      const existingRowSet = new Set(current.rows);
-      const addedRowIds: string[] = [];
-      const rowIdMap = new Map<string, string>();
-      for (const srcRowId of imported.rows) {
-        const newRowId = generateRowId(existingRowSet);
-        existingRowSet.add(newRowId);
-        addedRowIds.push(newRowId);
-        rowIdMap.set(srcRowId, newRowId);
-      }
-
-      const colIdMap = new Map<string, string>();
-      for (let c = 0; c < imported.cols.length; c += 1) {
-        colIdMap.set(imported.cols[c]!, nextCols[c]!);
-      }
-
-      const existingPopulated = Object.keys(current.cells).length;
-      const importedEntries = Object.entries(imported.cells);
-      if (existingPopulated + importedEntries.length > SHEET_LIMITS.maxPopulatedCells) {
-        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxPopulatedCells} populated cells`);
-      }
-
-      ydoc.transact(() => {
-        const yRows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-        const yCols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
-        const yColMeta = ydoc.getMap(SHEET_YDOC_KEYS.colMeta);
-        const yCells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
-        const addedCols = nextCols.slice(current.cols.length);
-        if (addedCols.length > 0) {
-          yCols.push(addedCols);
-          for (const cid of addedCols) yColMeta.set(cid, nextColMeta[cid]);
-        }
-        if (addedRowIds.length > 0) yRows.push(addedRowIds);
-        for (const [oldKey, rawVal] of importedEntries) {
-          const [oldR, oldC] = oldKey.split(':') as [string, string];
-          const newR = rowIdMap.get(oldR);
-          const newC = colIdMap.get(oldC);
-          if (!newR || !newC) continue;
-          let remapped = rawVal;
-          if (typeof rawVal === 'string' && rawVal.startsWith('=')) {
-            remapped = rawVal.replace(/#\{(!?)([rc][0-9A-Za-z]{1,12}):(!?)([rc][0-9A-Za-z]{1,12})\}/g,
-              (_m, absR: string, r: string, absC: string, c: string) =>
-                `#{${absR}${rowIdMap.get(r) ?? r}:${absC}${colIdMap.get(c) ?? c}}`);
-          }
-          yCells.set(cellKey(newR, newC), remapped);
-        }
-      });
-
-      rowCount = current.rows.length + addedRowIds.length;
-      colCount = nextCols.length;
-      populatedCellCount = existingPopulated + importedEntries.length;
     },
     inTransaction: async (tx, { beforeSheet, afterSheet }) => {
       const now = new Date();
@@ -459,7 +529,7 @@ export async function importCsvIntoSheet(i: {
           orgId: i.orgId,
           documentId: i.documentId,
           kind: 'import',
-          name: 'Before CSV import',
+          name: `Before ${format} import`,
           createdBy: i.userId,
           json: beforeEnv as unknown as JSONContent,
           createdAt: new Date(now.getTime() - 1),
@@ -471,7 +541,7 @@ export async function importCsvIntoSheet(i: {
           orgId: i.orgId,
           documentId: i.documentId,
           kind: 'import',
-          name: mode === 'append' ? 'CSV import (appended)' : 'CSV import',
+          name: mode === 'append' ? `${format} import (appended)` : `${format} import`,
           createdBy: i.userId,
           json: afterEnv as unknown as JSONContent,
           createdAt: now,
@@ -480,5 +550,75 @@ export async function importCsvIntoSheet(i: {
     },
   }));
 
-  return { revision: written.revision, rowCount, colCount, populatedCellCount };
+  return { revision: written.revision, ...size! };
+}
+
+/** The bytes of an uploaded file, read only as far as the size limit. One upload at a time for each person. */
+async function readXlsxUpload(userId: string, body: ReadableStream<Uint8Array> | null, contentLength: number | null): Promise<Uint8Array> {
+  if (contentLength !== null && contentLength > XLSX_IMPORT_LIMITS.maxFileBytes) throw xlsxFileTooLarge();
+  if (!body) return new Uint8Array(0);
+  const release = acquireImpexUploadSlot(userId);
+  const reader = body.getReader();
+  try {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > XLSX_IMPORT_LIMITS.maxFileBytes) throw xlsxFileTooLarge();
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    release();
+  }
+}
+
+type XlsxUpload = {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  body: ReadableStream<Uint8Array> | null;
+  contentLength: number | null;
+  /** The caller went away: reading the file stops. */
+  signal?: AbortSignal;
+};
+
+async function withXlsxUpload<T>(i: XlsxUpload, use: (bytes: Uint8Array, sheetBytes: number) => Promise<T>): Promise<T> {
+  const sheetBytes = await requireSheetImportAccess(i, 'Excel');
+  try {
+    const bytes = await readXlsxUpload(i.userId, i.body, i.contentLength);
+    return await withAwaitedImpexSlot(2, i.signal, () => use(bytes, sheetBytes));
+  } catch (error) {
+    if (i.signal?.aborted) throw new DocumentRefusal(400, 'CANCELLED', 'This request was cancelled.');
+    if (error instanceof XlsxError) throw new DocumentRefusal(error.status, error.code, error.message);
+    return rethrowJobError(error);
+  }
+}
+
+/** An Excel file's size as runSheetJob counts it: its parts are packed about ten to one. */
+const xlsxWork = (bytes: Uint8Array) => bytes.byteLength * 10;
+
+/** What importing this Excel file would give. Writes nothing. */
+export async function previewXlsxImport(i: XlsxUpload): Promise<XlsxPreview> {
+  return withXlsxUpload(i, async (bytes) => (
+    await runSheetJob<'preview'>(xlsxWork(bytes), () => ({ kind: 'preview', bytes }), { signal: i.signal, holdsSlot: true })
+  ).result);
+}
+
+/** Imports the first visible tab of an Excel file into an existing spreadsheet (replace or append), as the CSV import does. */
+export async function importXlsxIntoSheet(i: XlsxUpload & {
+  mode?: 'replace' | 'append';
+  hasHeader?: boolean;
+  expectedRevision?: number;
+}): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
+  return withXlsxUpload(i, (bytes, sheetBytes) => importFileIntoSheet(i, { type: 'xlsx', bytes, hasHeader: i.hasHeader ?? true }, sheetBytes + xlsxWork(bytes), true));
+}
+
+/** A new sheet's content from CSV text, for createDocumentInTx (`sheetContent`). */
+export async function readCsvAsNewSheet(orgId: string, file: Omit<CsvFile, 'type'>, signal?: AbortSignal): Promise<NewSheet> {
+  const timeZone = await getOrgTimezone(orgId);
+  return (await runSheetJob<'create'>(file.csv.length, () => ({ kind: 'create', timeZone, file: { type: 'csv', ...file } }), { signal }).catch(rethrowJobError)).result;
 }

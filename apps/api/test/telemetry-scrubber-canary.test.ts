@@ -32,6 +32,9 @@ const SETUP_TOKEN = 'Zx9kQ2mN7pL4vR8tY1wE3aS6dF0gH5jK';
 const SETUP_LINK = `https://acme-robotics.deft.ing/signup#setup=${SETUP_TOKEN}`;
 const INVITE_JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoiaW52aXRlZSJ9.aW52aXRlLXNpZ25hdHVyZQ';
 const INVITE_LINK = `https://acme-robotics.deft.ing/invite#token=${INVITE_JWT}`;
+// The same link as an invitation email writes it: the token's parts in hexadecimal.
+const MAILED_PARTS = INVITE_JWT.split('.').map((part) => Buffer.from(part, 'base64url').toString('hex'));
+const MAILED_LINK = `https://acme-robotics.deft.ing/invite#mail=${MAILED_PARTS.join('.')}`;
 const AI_KEY = 'sk-ant-api03-Q2FuYXJ5S2V5Rm9yVGVzdHM';
 const SHORT_AI_KEY = 'sk-proj-c4n4ry';
 const JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6InVzZXItMSIsIm9yZ19pZCI6Im9yZy0xIn0.dGVzdHNpZ25hdHVyZQ';
@@ -49,12 +52,12 @@ const WORKSPACE_UUID = '3c9d0f6e-2b1a-4c8d-9e7f-5a6b7c8d9e0f';
 const CANARIES = [
   EMAIL, 'priya', 'sharma', 'acme', 'robotics', SETUP_TOKEN, SETUP_LINK, INVITE_LINK, INVITE_JWT, 'eyJ', AI_KEY,
   'Q2FuYXJ5', SHORT_AI_KEY, 'c4n4ry', JWT, MESSAGE_TEXT, 'launch plan', 'friday', FILE_NAME, 'board-report', '.pdf',
-  WORKSPACE, WORKSPACE_SLUG, 'deft.ing', 'signup#', 'invite#', 'setup=', 'token=', NOTE_TEXT, 'blue chair', WORKSPACE_UUID,
+  WORKSPACE, WORKSPACE_SLUG, 'deft.ing', 'signup#', 'invite#', 'setup=', 'token=', 'mail=', ...MAILED_PARTS, NOTE_TEXT, 'blue chair', WORKSPACE_UUID,
 ];
 
 /** One message carrying every canary, quoted and unquoted. */
 const LOADED_MESSAGE = `Upload of ${FILE_NAME} for ${EMAIL} in ${WORKSPACE} failed: "${MESSAGE_TEXT}" `
-  + `while ${PERSON} opened ${SETUP_LINK} and ${INVITE_LINK} with key ${AI_KEY} (or ${SHORT_AI_KEY}) `
+  + `while ${PERSON} opened ${SETUP_LINK} and ${INVITE_LINK} or ${MAILED_LINK} with key ${AI_KEY} (or ${SHORT_AI_KEY}) `
   + `and session ${JWT} on ${WORKSPACE_SLUG}`;
 
 /** A stack whose frames name the canaries in function names and paths. */
@@ -66,6 +69,7 @@ function loadedStack(firstLine: string): string {
     `    at readFile (/home/${WORKSPACE_SLUG}/uploads/${FILE_NAME}:1:1)`,
     `    at openLink (${SETUP_LINK}:2:3)`,
     `    at Object.<anonymous> (${INVITE_LINK.replace('#', '/')}:4:5)`,
+    `    at openMail (${MAILED_LINK}:6:7)`,
     `    at ${AI_KEY} (${APP_ROOT}/apps/api/src/lib/agent-llm.ts:9:9)`,
     `    at "${MESSAGE_TEXT}" (${APP_ROOT}/apps/api/src/lib/agent-runner.ts:3:3)`,
   ].join('\n');
@@ -139,6 +143,7 @@ test('no canary survives any capture path into the batch that leaves the cell', 
   for (const body of [
     { type: 'error', error_class: 'TypeError', message: LOADED_MESSAGE, stack: browserStack, page: `/chat/${WORKSPACE_SLUG}/${FILE_NAME}?email=${EMAIL}#setup=${SETUP_TOKEN}` },
     { type: 'rejection', error_class: EMAIL, message: `Uncaught (in promise) ${LOADED_MESSAGE}`, stack: browserStack, page: `/invite#token=${INVITE_JWT}` },
+    { type: 'error', error_class: 'SyntaxError', message: `Could not read ${MAILED_LINK}`, stack: browserStack, page: `/invite#mail=${MAILED_PARTS.join('.')}` },
     { type: 'api', method: 'GET', api_path: `/api/spaces/${WORKSPACE_SLUG}/messages?q=${encodeURIComponent(MESSAGE_TEXT)}&key=${AI_KEY}`, status: 502, request_id: WORKSPACE_UUID, page: `/settings/${EMAIL}` },
     { type: 'api', method: 'GET', api_path: `/api/files/${FILE_NAME}`, status: 500, page: `/notes/${WORKSPACE_SLUG}` },
     { type: 'error', error_class: 'TypeError', message: "Cannot read properties of undefined (reading 'title')", page: '/tasks/:id' },

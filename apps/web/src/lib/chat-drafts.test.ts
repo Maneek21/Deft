@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import {
   CHAT_DRAFT_MAX_AGE_MS, CHAT_DRAFT_MAX_BYTES, CHAT_DRAFT_MAX_COUNT,
-  chatDraftKey, clearAllChatDrafts, endChatDrafts, keepOnlyChatDraftsFor, mayWriteChatDraft, readChatDraft, writeChatDraft,
+  chatDraftKey, clearAllChatDrafts, endChatDrafts, draftWaitsForItsPerson, keepOnlyChatDraftsFor, readChatDraft, writeChatDraft,
 } from './chat-drafts';
 
 // A Storage stand-in; `full` makes setItem throw like a full or blocked storage.
@@ -151,10 +151,11 @@ test('a session that ended keeps the person’s drafts in this tab, for them alo
   store.setItem(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a')!, JSON.stringify({ v: 1, savedAt: Date.now(), doc: doc('someone else') }));
   endChatDrafts();
   assert.deepEqual(kept(), [mine]);
-  assert.equal(mayWriteChatDraft(mine!), false, 'nobody is signed in: nothing of theirs is sent');
+  assert.equal(draftWaitsForItsPerson(mine), true);
   writeChatDraft(mine, doc('half a sentence, and the last words'));
   endChatDrafts(); // the sign-in page, and the sign-in itself
   keepOnlyChatDraftsFor(ME);
+  assert.equal(draftWaitsForItsPerson(mine), false, 'they are back');
   assert.deepEqual(readChatDraft(mine), doc('half a sentence, and the last words'));
 });
 

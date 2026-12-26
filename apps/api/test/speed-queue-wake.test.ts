@@ -1303,7 +1303,7 @@ test('writers: no holder hints and no lease notices; a renewal is the plain stat
   assert.match(renew, /RETURNING id\n/);
 });
 
-test('writer SQL: due-now marker on run times; a release sends a due-now wake only when a waiter of its space is visible', () => {
+test('writer SQL: due-now marker on run times; a release sends a due-now wake only when a waiter of its workspace is visible', () => {
   const helpers = sourceOf('queue-wake-sql.ts');
   assert.match(functionBody(helpers, 'export function queueWakeNotify('),
     /CASE WHEN \(\$\{at\}\)::timestamptz <= now\(\) THEN '!' ELSE '' END/, 'a run time due at write says so');
@@ -1311,7 +1311,8 @@ test('writer SQL: due-now marker on run times; a release sends a due-now wake on
   assert.match(release, /queueWakeNotify\(sql`\$\{row\}\.queue`, sql`now\(\)`\)/, 'the wake is a due-now notice');
   assert.match(release, /WHERE EXISTS \(/, 'sent only when a waiter is visible');
   assert.match(release, /waiting\.run_at <= now\(\)/, 'only a due waiter');
-  assert.match(release, /waiting\.data->>'spaceId' = \$\{row\}\.data->>'spaceId'/, 'of the same space');
+  assert.match(release, /waiting\.org_id = \$\{row\}\.org_id/, 'of the same workspace');
+  assert.doesNotMatch(release, /spaceId|count\(/, 'whichever its space, however many replies run: the claim decides');
   assert.match(release, /\$\{row\}\.name = 'agent-reply'/, 'nothing for any other job');
 });
 
@@ -1412,7 +1413,7 @@ test('payload size: the largest notice for the real queues is far under the 8000
   const queues = readFileSync(new URL('../src/lib/queues.ts', import.meta.url), 'utf8');
   const block = queues.slice(queues.indexOf('export const QUEUE_NAMES'), queues.indexOf('} as const;'));
   const names = [...block.matchAll(/:\s*'([^']+)'/g)].map((m) => m[1]!);
-  assert.deepEqual(names.sort(), ['agent-jobs', 'scheduled-jobs']);
+  assert.deepEqual(names.sort(), ['agent-jobs', 'scheduled-jobs', 'task-effects', 'web-sends']);
   const shapes = names.flatMap((queue) => [`${queue}:${'9'.repeat(15)}`, `${queue}:${'9'.repeat(15)}!`]);
   const largest = Math.max(...shapes.map((shape) => Buffer.byteLength(shape, 'utf8')));
   console.log(`[speed-queue-wake] largest notice payload: ${largest} bytes (limit 7999)`);
@@ -1497,16 +1498,26 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     // Takeover only completes employee deliveries. None are agent-reply jobs
     // that could release a same-space waiter. The sweep uses enqueue.
     'lib/agent-stopped-work.ts': ['none'],
+    // A newer webhook call replaces the data of the run that waits (no run time changes); a new run uses enqueue.
+    'lib/agent-schedules.ts': ['none'],
     'lib/chat-observation.ts': ['wake'],
     // outbox insert, completion of the outbox job (settles), reschedule, sent copy, reconcile.
     'lib/email-outbox-store.ts': ['wake', 'none', 'wake', 'wake', 'wake'],
+    // insert with the status change, then release of a held job.
+    'lib/task-status-effects.ts': ['wake', 'wake'],
+    // the `applied` mark on its own running row (no run time changes).
+    'workers/handlers/task-status-effects.ts': ['none'],
+    // insert with the change that starts a rule, then release of a held run.
+    'lib/task-rules.ts': ['wake', 'wake'],
+    // the `applied` mark on its own running row (no run time changes).
+    'workers/handlers/workflow-execute.ts': ['none'],
   };
   assert.deepEqual(found, expected);
 });
 
 test('writers: Drizzle writers send their notice inside the write statement (RETURNING), not as an extra statement', async () => {
   const { readFileSync } = await import('node:fs');
-  for (const file of ['chat-observation.ts', 'app-automation-scan-progress.ts', 'email-outbox-store.ts']) {
+  for (const file of ['chat-observation.ts', 'app-automation-scan-progress.ts', 'email-outbox-store.ts', 'task-status-effects.ts']) {
     const text = readFileSync(new URL(`../src/lib/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(text, /notifyQueueWake\(/, `${file}: no separate notify statement`);
     assert.match(text, /queueWakeReturning\(\)/, `${file}: the notice rides in RETURNING`);

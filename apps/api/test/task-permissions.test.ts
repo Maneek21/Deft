@@ -21,8 +21,8 @@ const ENGINEERING_CONFIG: ProjectResolvedConfig = {
     { id: 'cancelled', label: 'Cancelled', color: '#ef4444', order: 5 },
   ],
   allowed_transitions: {
-    backlog: ['todo', 'in_progress', 'cancelled'],
-    todo: ['in_progress', 'backlog', 'cancelled'],
+    backlog: ['todo', 'in_progress', 'done', 'cancelled'],
+    todo: ['in_progress', 'done', 'backlog', 'cancelled'],
     in_progress: ['in_review', 'done', 'backlog', 'cancelled'],
     in_review: ['in_progress', 'done', 'cancelled'],
     done: ['in_progress', 'backlog'],
@@ -109,8 +109,13 @@ test('isValidTransition Engineering: todo -> in_review disallowed', () => {
   assert.equal(isValidTransition('todo', 'in_review', ENGINEERING_CONFIG), false);
 });
 
-test('isValidTransition Engineering: backlog -> done disallowed', () => {
-  assert.equal(isValidTransition('backlog', 'done', ENGINEERING_CONFIG), false);
+test('isValidTransition Engineering: backlog and todo -> done allowed', () => {
+  assert.equal(isValidTransition('backlog', 'done', ENGINEERING_CONFIG), true);
+  assert.equal(isValidTransition('todo', 'done', ENGINEERING_CONFIG), true);
+});
+
+test('isValidTransition Engineering: cancelled -> done disallowed', () => {
+  assert.equal(isValidTransition('cancelled', 'done', ENGINEERING_CONFIG), false);
 });
 
 test('isValidTransition Engineering: in_progress -> in_review allowed', () => {

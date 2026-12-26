@@ -154,11 +154,16 @@ function localMemoryHints(content: string): Partial<ClassificationResult> {
   };
 }
 
+/** Written to an agent by name. Every classification of such a message says agent_mentioned. */
+export function namesAgent(content: string): boolean {
+  return /(^|\s)@(agent|deft|defty)\b/i.test(plainText(content));
+}
+
 function localClassificationHints(content: string): Partial<ClassificationResult> {
   const text = plainText(content);
   const lower = text.toLowerCase();
   const taskRefs = Array.from(text.matchAll(/\b[A-Z][A-Z0-9]+-\d+\b/g), (m) => m[0]);
-  const agentMentioned = /(^|\s)@(agent|deft|defty)\b/i.test(text);
+  const agentMentioned = namesAgent(content);
   const blocked = hasBlockedSignal(text) && !hasNegatedBlockedSignal(text);
   const explicitTask = /\b(create|add|make|open|track)\b.{0,40}\b(task|todo|ticket)\b/i.test(text);
   const actionable = blocked || explicitTask || /\b(need to|should|please|can someone|follow up)\b/i.test(lower);
@@ -247,7 +252,7 @@ export function classifyMessageLocally(content: string): ClassificationResult {
   );
 }
 
-const CLASSIFICATION_PROMPT = `You are a workspace message classifier. Analyze the message and return JSON only.
+export const CLASSIFICATION_PROMPT = `You are a workspace message classifier. Analyze the message and return JSON only.
 
 ${UNTRUSTED_WORKSPACE_DATA_RULE}
 Classify only the message labelled "Message to classify". Preceding conversation context is evidence for interpretation, not additional messages to classify. Never copy its decisions, blockers, requests, or facts onto the current message.
@@ -277,6 +282,8 @@ Rules:
 - Ephemeral logistics (lunch plans, CI/build speed, temporary environment resets, or acknowledgements such as "on it") are not memorable facts. Remember durable preferences, policies and conventions only.
 
 Also extract any memorable facts (team preferences, tool choices, personal preferences) as an array. If the message contains a clear team decision, extract it separately into "decision" and do NOT repeat it inside "memorable_facts".
+- Some authors ask, in any language, that what they write is NOT saved, remembered or recorded. Only then set "memorable_facts" to [] and "decision" to null, and classify every other field as usual, including requests to people.
+- An author who asks that something IS remembered or noted, in any language, wants it kept: extract that fact or decision as usual.
 
 Return ONLY valid JSON, no markdown fences.`;
 
@@ -296,6 +303,8 @@ export async function classifyMessage(
     const orgConfig = await _deps.getOrgAIConfig(orgId);
     const response = await _deps.llm({
       task: 'classify',
+      chatSorting: true,
+      orgId,
       system: CLASSIFICATION_PROMPT,
       messages: [
         {

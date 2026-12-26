@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { X } from 'lucide-react';
-import type { CustomHighlight } from '@deft/shared';
+import type { CustomHighlight } from '@deft/shared/appearance';
 import { fromHsv, toHsv, typedColour, type Hsv } from '@/lib/custom-highlight';
 
 const within = (value: number, most: number) => Math.min(most, Math.max(0, value));

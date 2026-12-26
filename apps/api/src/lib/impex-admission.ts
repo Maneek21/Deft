@@ -25,11 +25,15 @@ const MAX_PROCESSING_WEIGHT = 2;
 const MAX_CONCURRENT_UPLOADS = 2;
 const MAX_UPLOADS_PER_USER = 1;
 
+/** How long a sheet job waits for its turn, and how many wait at once, before the answer is BUSY. */
+const waiting = { maxMs: 20_000, max: 8 };
+
 let activeProcessingWeight = 0;
+const waiters: Array<{ weight: ImpexWorkWeight; start: (release: () => void) => void }> = [];
 let activeUploads = 0;
 const activeUploadsByUser = new Map<string, number>();
 
-/** Acquire processing weight (`2` for `.docx`/`.zip` import or `.docx` export, `1` for `.md`/`.html` import). */
+/** Acquire processing weight (`2` for `.docx`/`.zip`/`.xlsx` import or `.docx`/`.xlsx` export, `1` for `.md`/`.html` import and for a large sheet's sort or CSV). */
 export function acquireImpexProcessingSlot(weight: ImpexWorkWeight): () => void {
   if (activeProcessingWeight + weight > MAX_PROCESSING_WEIGHT) {
     throw new ImpexBusyError();
@@ -40,7 +44,49 @@ export function acquireImpexProcessingSlot(weight: ImpexWorkWeight): () => void 
     if (released) return;
     released = true;
     activeProcessingWeight = Math.max(0, activeProcessingWeight - weight);
+    startWaiting();
   };
+}
+
+/** Gives the free weight to those waiting, first come first served. */
+function startWaiting(): void {
+  while (waiters[0] && activeProcessingWeight + waiters[0].weight <= MAX_PROCESSING_WEIGHT) {
+    const next = waiters.shift()!;
+    next.start(acquireImpexProcessingSlot(next.weight));
+  }
+}
+
+/** acquireImpexProcessingSlot, but waits for a free slot: BUSY only after a long wait or when many already wait. */
+export function waitForImpexProcessingSlot(weight: ImpexWorkWeight, signal?: AbortSignal): Promise<() => void> {
+  if (waiters.length === 0 && activeProcessingWeight + weight <= MAX_PROCESSING_WEIGHT) return Promise.resolve(acquireImpexProcessingSlot(weight));
+  if (signal?.aborted || waiters.length >= waiting.max) return Promise.reject(new ImpexBusyError());
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', giveUp);
+    };
+    const waiter = { weight, start: (release: () => void) => { done(); resolve(release); } };
+    const giveUp = () => {
+      done();
+      const at = waiters.indexOf(waiter);
+      if (at >= 0) waiters.splice(at, 1);
+      startWaiting();
+      reject(new ImpexBusyError());
+    };
+    const timer = setTimeout(giveUp, waiting.maxMs);
+    signal?.addEventListener('abort', giveUp, { once: true });
+    waiters.push(waiter);
+  });
+}
+
+/** `fn` inside a processing slot it waits for, always releasing on exit. */
+export async function withAwaitedImpexSlot<T>(weight: ImpexWorkWeight, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  const release = await waitForImpexProcessingSlot(weight, signal);
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 /** Run `fn` inside a shared processing slot, always releasing on exit. */
@@ -79,6 +125,13 @@ export function _getImpexAdmissionStatsForTest() {
     activeUploads,
     activeUploadUsers: activeUploadsByUser.size,
   };
+}
+
+/** Shortens the wait for a slot. Returns the restore. */
+export function _setImpexWaitForTest(maxMs: number): () => void {
+  const previous = waiting.maxMs;
+  waiting.maxMs = maxMs;
+  return () => { waiting.maxMs = previous; };
 }
 
 export function _resetImpexAdmissionForTest(): void {

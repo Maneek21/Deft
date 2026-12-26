@@ -3,7 +3,7 @@
 import { useState, useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { api } from '@/lib/api';
-import { PREFIX_MAX, PREFIX_MIN, projectPrefixFrom } from '@/lib/project-prefix';
+import { PREFIX_MAX, PREFIX_MIN, PROJECT_NAME_MAX, projectPrefixFrom } from '@/lib/project-prefix';
 import { AppDialog } from './overlay-primitives';
 
 /** The colours a project can have. The colour is the project's data, not the interface's. */
@@ -73,10 +73,10 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
   useEffect(() => {
     if (name && !prefixManuallyEdited) {
       const words = name.split(/\s+/).filter(Boolean);
-      let auto = words.map((w) => w[0]).join('').toUpperCase().slice(0, 4);
+      let auto = projectPrefixFrom(words.map((w) => w[0]).join('')).slice(0, 4);
       // API requires min 2 chars — pad with next letters from the first word
       if (auto.length < PREFIX_MIN && words[0]) {
-        auto = words[0].slice(0, 4).toUpperCase();
+        auto = projectPrefixFrom(words[0]).slice(0, 4);
       }
       setPrefix(auto);
     }
@@ -146,7 +146,7 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
       <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4">
         <label className="block">
           <span className="deft-label mb-1 block">Name</span>
-          <input ref={nameRef} type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Mobile App" className="deft-input" />
+          <input ref={nameRef} type="text" value={name} maxLength={PROJECT_NAME_MAX} onChange={(e) => setName(e.target.value)} placeholder="e.g. Mobile App" className="deft-input" />
         </label>
 
         <div>

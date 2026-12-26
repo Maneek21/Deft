@@ -183,8 +183,8 @@ function topLevelParts(tokens: Token[]): Token[][] {
 }
 
 /** An index on an existing table must not be able to throw on rows the previous release wrote:
- * keys are plain columns, and a predicate is only `col IS [NOT] NULL|TRUE|FALSE`, `col <op> literal`
- * or `col [NOT] IN (literals)` joined by AND/OR. Anything else (expressions, casts, function
+ * keys are plain columns, and a predicate is only `col IS [NOT] NULL|TRUE|FALSE`, `col <op> literal`,
+ * `col [NOT] IN (literals)` or one of the two forms of `jsonKeyTest` joined by AND/OR. Anything else (expressions, casts, function
  * calls, LIKE, arithmetic) fails closed. */
 function plainIndex(tokens: Token[]): boolean {
   let i = 0;
@@ -207,7 +207,34 @@ function plainIndex(tokens: Token[]): boolean {
   return i >= tokens.length || (word(tokens[i], 'WHERE') && safePredicate(tokens.slice(i + 1)));
 }
 
-function safePredicate(all: Token[]): boolean {
+/** `col -> 'key' = 'text'::jsonb` or `jsonb_typeof(col -> 'key') = 'text'` at `at`: the index after it, or -1.
+ * Reading a key of a jsonb value and its type cannot fail on any row. */
+function jsonKeyTest(t: Token[], at: number): number {
+  const key = (i: number) => word(t[i]) && !word(t[i], 'NOT', 'IS', 'AND', 'OR', 'IN', 'NULL', 'TRUE', 'FALSE')
+    && punct(t[i + 1], '-') && punct(t[i + 2], '>') && t[i + 3]?.kind === 'string';
+  if (key(at) && punct(t[at + 4], '=') && t[at + 5]?.kind === 'string'
+    && punct(t[at + 6], ':') && punct(t[at + 7], ':') && word(t[at + 8], 'JSONB')) return at + 9;
+  if (word(t[at], 'JSONB_TYPEOF') && punct(t[at + 1], '(') && key(at + 2) && punct(t[at + 6], ')')
+    && punct(t[at + 7], '=') && t[at + 8]?.kind === 'string') return at + 9;
+  return -1;
+}
+
+/** Each whole condition that is a `jsonKeyTest` reads as a plain `x IS TRUE` from here on. */
+function plainJsonKeyTests(t: Token[]): Token[] {
+  const result: Token[] = [];
+  for (let i = 0; i < t.length;) {
+    const starts = i === 0 || punct(t[i - 1], '(') || word(t[i - 1], 'AND', 'OR');
+    const end = starts ? jsonKeyTest(t, i) : -1;
+    if (end > 0 && (end === t.length || punct(t[end], ')') || word(t[end], 'AND', 'OR'))) {
+      result.push(...['X', 'IS', 'TRUE'].map((text): Token => ({ kind: 'word', text })));
+      i = end;
+    } else result.push(t[i++]!);
+  }
+  return result;
+}
+
+function safePredicate(tokens: Token[]): boolean {
+  const all = plainJsonKeyTests(tokens);
   // A name directly followed by "(" is a function call, even with no arguments.
   if (all.some((token, i) => punct(token, '(') && word(all[i - 1]) && !word(all[i - 1], 'IN', 'AND', 'OR', 'NOT', 'IS'))) return false;
   const t = all.filter((token) => !punct(token, '(') && !punct(token, ')')); // grouping only

@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useEffect, useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { avatarDataUrl } from '@/lib/avatar-image';
@@ -9,8 +10,11 @@ import { useAuth } from '@/lib/auth-context';
 import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
+import { EmailAddressField } from '@/components/confirm-email';
+import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { DO_NOT_DISTURB } from '@/hooks/use-own-status';
 import { TwoStepSettings } from '@/components/two-step-settings';
+import { SignIns } from '@/components/sign-ins';
 import { changedProfile, changedStatus, EMPTY_PROFILE, followAccount, profileOf, type NotificationChannels, type ProfileForm } from '@/lib/profile-form';
 
 const COMMON_TIMEZONES = [
@@ -58,13 +62,14 @@ const NOTIFICATION_CHANNELS: Array<{
   { key: 'chat', label: 'Chat', description: 'Messages, mentions, and replies in spaces you follow.' },
   { key: 'tasks', label: 'Tasks', description: 'Assignments, status changes, comments, and due-date updates.' },
   { key: 'approvals', label: 'Approvals', description: 'Agent actions and governance items waiting on review.' },
-  { key: 'calendar', label: 'Calendar', description: 'Meeting reminders, prep, and connected calendar changes.' },
+  { key: 'calendar', label: 'Calendar', description: 'Invitations, meeting prep, and connected calendar changes. A reminder you set always comes.' },
   { key: 'agents', label: 'Agents', description: 'Agent activity, handoffs, health, and completion receipts.' },
 ];
 
 export default function ProfileSettingsPage() {
   const [section, setSection] = useState<'identity' | 'preferences' | 'security'>('identity');
   const { user, refreshUser, replaceUser, logout } = useAuth();
+  const preferencesHeading = useRef<HTMLHeadingElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // What the form shows, and what the account held when it was last heard of: a save sends the difference.
   const [{ form, saved }, setProfile] = useState({ form: EMPTY_PROFILE, saved: EMPTY_PROFILE });
@@ -87,6 +92,8 @@ export default function ProfileSettingsPage() {
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [passwordSaving, setPasswordSaving] = useState(false);
+  /** Two-step set-ups finished here: each ends the other sign-ins, so their list is read again. */
+  const [enrolments, setEnrolments] = useState(0);
 
   const timezoneOptions = useMemo(() => {
     const browserTz = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
@@ -180,6 +187,7 @@ export default function ProfileSettingsPage() {
   };
 
   const handlePasswordChange = async () => {
+    if (passwordSaving || !currentPassword || newPassword.length < 8) return;
     setPasswordSaving(true);
     setPasswordMessage('');
     setPasswordError('');
@@ -199,6 +207,12 @@ export default function ProfileSettingsPage() {
     } finally {
       setPasswordSaving(false);
     }
+  };
+
+  // The pressed link is gone with its section, so the focus goes on at the one that opens.
+  const openNotifications = () => {
+    flushSync(() => setSection('preferences'));
+    preferencesHeading.current?.focus();
   };
 
   return (
@@ -237,6 +251,7 @@ export default function ProfileSettingsPage() {
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Title</span>
                   <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Founder, Head Grower, Ops Lead..." className="deft-input w-full" />
                 </label>
+                <EmailAddressField />
                 <div className="min-w-0 space-y-2 md:col-span-2">
                   <div className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Avatar</div>
                   <div className="-mx-1 flex w-full max-w-full gap-2 overflow-x-auto px-1 pb-2">
@@ -303,7 +318,7 @@ export default function ProfileSettingsPage() {
             </div>
 
             <div hidden={section !== 'preferences'} className="deft-soft-card p-5">
-              <h2 className="mb-4 deft-section-title">
+              <h2 ref={preferencesHeading} tabIndex={-1} className="mb-4 deft-section-title outline-none">
                 Availability and preferences
               </h2>
               <div className="grid gap-4 md:grid-cols-2">
@@ -360,6 +375,7 @@ export default function ProfileSettingsPage() {
                     <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. A message in a channel you're in that uses one of these words or phrases alerts you. Muted channels stay silent.</span>
                   </label>
                   <BrowserNotificationSettings />
+                  <MissedMailSetting />
                 </div>
                 <p className="min-w-0 text-[12px] md:col-span-2">
                   <Link href="/settings/documents#agent-edits" className="font-medium underline-offset-2 hover:underline" style={{ color: 'var(--primary)' }}>
@@ -427,18 +443,21 @@ export default function ProfileSettingsPage() {
                 <KeyRound size={16} />
                 Password
               </h2>
-              <div className="space-y-3">
-                <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />
-                <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="deft-input w-full" />
+              <form onSubmit={(event) => { event.preventDefault(); void handlePasswordChange(); }} className="space-y-3">
+                {/* Tells a password manager whose password this is. */}
+                <input type="text" name="username" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
+                <input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />
+                <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="deft-input w-full" />
                 {passwordError && <div className="text-[12px]" style={{ color: 'var(--status-red)' }}>{passwordError}</div>}
                 {passwordMessage && <div className="text-[12px]" style={{ color: 'var(--status-green)' }}>{passwordMessage}</div>}
-                <button type="button" onClick={handlePasswordChange} disabled={passwordSaving || !currentPassword || newPassword.length < 8} className="deft-btn deft-btn-secondary w-full">
+                <button type="submit" disabled={passwordSaving || !currentPassword || newPassword.length < 8} className="deft-btn deft-btn-secondary w-full">
                   {passwordSaving && <Loader2 size={13} className="animate-spin" />}
                   Change password
                 </button>
-              </div>
+              </form>
             </div>
-            {section === 'security' && <TwoStepSettings />}
+            {section === 'security' && <TwoStepSettings onEnrolled={() => setEnrolments((count) => count + 1)} />}
+            {section === 'security' && <SignIns key={enrolments} onOpenNotifications={openNotifications} />}
         </section>
       </div>
     </div>

@@ -22,7 +22,7 @@ import { onDocumentStored, type DocumentStoredEvent } from '../src/collab/persis
 import { collabTestSeams } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
 import { startDocumentAuthorship, withLiveCredits } from '../src/lib/document-authors.js';
-import { setComparePageHookForTest } from '../src/lib/document-diff.js';
+import { diffJson, setComparePageHookForTest } from '../src/lib/document-diff.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { HISTORY_MAX_BYTES, thinHistory } from '../src/workers/handlers/document-history-retention.js';
@@ -230,6 +230,35 @@ test('compare credits each change to the person or agent whose version made it',
   const foreign = await call(people.member, 'GET', comparePath(documentId, other.ids.monday, ids.removal));
   assert.equal(foreign.status, 404);
   assert.equal(foreign.body.code, 'VERSION_NOT_FOUND');
+});
+
+test('over several pages of versions, each change is credited as comparing every version with the one before it says', { skip: !url && SKIP }, async () => {
+  const { member } = fx!.people;
+  const say = (n: number, text: string) => p(`b${n}`, text);
+  // Blocks that stay, one that changes back and forth, one that moves, one removed and put back, and two written alike.
+  const versions = Array.from({ length: 24 }, (_, v) => {
+    const blocks = [say(1, 'Stays'), say(2, v % 3 === 1 ? 'There' : 'Back'), say(3, `Edited ${Math.floor(v / 5)}`), say(4, 'Alike'), say(5, 'Alike')];
+    if (v % 4 !== 2) blocks.push(say(6, 'Comes and goes'));
+    if (v % 7 === 3) blocks.reverse();
+    return doc(...blocks);
+  });
+  const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Many versions', json: versions.at(-1)! });
+  const ids: string[] = [];
+  for (const [v, json] of versions.entries()) {
+    ids.push(await insertVersion(documentId, { kind: 'auto', at: `2026-11-${String(v + 1).padStart(2, '0')}T09:00:00`, json, createdBy: member }));
+  }
+  const expected = (from: number, to: number) => diffJson(versions[from]!, versions[to]!).map((change) => ({
+    ...change,
+    credited: ids.slice(from + 1, to + 1).filter((_, i) => diffJson(versions[from + i]!, versions[from + i + 1]!).some((step) => step.block_id === change.block_id))
+      .map((version_id) => ({ user_id: member, agent_user_id: null, version_id, kind: 'auto' })),
+  }));
+  for (const [from, to] of [[0, 23], [2, 3], [5, 17], [0, 22]] as const) {
+    const res = await call(member, 'GET', comparePath(documentId, ids[from]!, ids[to]!));
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.changes, expected(from, to), `${from} to ${to}`);
+  }
+  const current = await call(member, 'GET', comparePath(documentId, ids[2]!, 'current'));
+  assert.deepEqual(current.body.changes, expected(2, 23));
 });
 
 test('agents_only keeps only changes from agent versions ("what did agents change since Monday?")', { skip: !url && SKIP }, async () => {

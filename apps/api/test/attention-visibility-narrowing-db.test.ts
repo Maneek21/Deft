@@ -55,7 +55,8 @@ import {
 import { actionReviewAssignmentSql } from '../src/lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from '../src/lib/module-action-visibility.js';
-import { nativeNotificationAccessSql } from '../src/lib/native-mention-visibility.js';
+import { leadsWorkspaceSql, nativeNotificationAccessSql, noticeForLeadersSql } from '../src/lib/native-mention-visibility.js';
+import { signOffNoticeVisibleSql } from '../src/lib/task-sign-off-sql.js';
 import {
   ATTENTION_SOURCE_TYPES,
   ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE,
@@ -68,8 +69,9 @@ import {
   type AttentionSourceScope,
 } from '../src/lib/attention.js';
 import {
-  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as referenceVisibleAttentionCondition,
+  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as release170AttentionCondition,
 } from './fixtures/attention-rule-170-reference.js';
+import { visibleAttentionCondition as referenceVisibleAttentionCondition } from './fixtures/attention-rule-with-calendar-reference.js';
 import { planningGrowth as statementPlanningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -106,6 +108,7 @@ const deliveries: string[] = [];
  * the guest (only the guest sees it).
  */
 const docs = { open: randomUUID(), private: randomUUID(), guestShared: randomUUID() };
+const signOffs = { open: randomUUID(), limited: randomUUID(), trash: randomUUID() };
 const docDrives = { open: randomUUID(), private: randomUUID() };
 /**
  * Requests for access (B3), all by the guest: pending for the open-drive document (its owners and admins can
@@ -321,6 +324,17 @@ before(async () => {
     VALUES($1,$4,$5,$7,'view','pending',NULL,NULL),($2,$4,$5,$7,'edit','granted',$8,now()),($3,$4,$6,$7,'view','pending',NULL,NULL)`,
   [accessRequests.pendingOpen, accessRequests.decidedOpen, accessRequests.pendingPrivate, orgId, docs.open, docs.private, people.guest, people.owner]);
 
+  // Sign-offs: of a task everybody but the guest sees, of one limited to its creator, and of one in the trash.
+  const signProject = randomUUID();
+  await q("INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,'Signs','SIGN')", [signProject, orgId]);
+  for (const [at, [name, metadata, deleted]] of ([['open', null, false], ['limited', { visibility: 'restricted', visible_user_ids: [] }, false], ['trash', null, true]] as const).entries()) {
+    const signTask = randomUUID();
+    await q(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by,metadata,is_deleted) VALUES($1,$2,$3,$4,'signed',$5,$6,$7)`,
+      [signTask, orgId, signProject, at + 1, people.owner, metadata && JSON.stringify(metadata), deleted]);
+    await q(`INSERT INTO task_sign_offs(id,org_id,task_id,asked_by,person_id,version,status,closed_at) VALUES($1,$2,$3,$4,$4,'v','signed_off',now())`,
+      [signOffs[name], orgId, signTask, people.owner]);
+  }
+
   // Each person gets items of every source type: every source of the ruled types, and for every
   // type a set of legacy-notification metadata (none, a room, a message, a mention delivery, a document).
   const allMessages = [...Object.values(messagesByRoom), deletedMessage];
@@ -341,6 +355,7 @@ before(async () => {
     if (type === 'space') return [...Object.values(rooms), randomUUID()];
     if (type === 'agent_action') return [...actions, randomUUID()];
     if (type === 'native_mention') return [...deliveries, randomUUID()];
+    if (type === 'task_sign_off') return [...Object.values(signOffs), randomUUID()];
     if (type === 'document') return [...Object.values(docs), randomUUID()];
     if (type === 'document_access_request') return [...Object.values(accessRequests), randomUUID()];
     return [randomUUID()];
@@ -422,7 +437,7 @@ after(async () => {
       await q('DELETE FROM agent_employees WHERE org_id=$1', [otherOrgId]);
       for (const table of ['attention_events', 'attention_items', 'native_mention_deliveries', 'native_reference_states',
         'agent_action_approvers', 'agent_actions', 'agent_channel_events', 'agent_plans', 'agent_employees', 'messages',
-        'document_shares', 'document_access_requests', 'documents', 'drive_members', 'drives']) {
+        'document_shares', 'document_access_requests', 'documents', 'drive_members', 'drives', 'task_sign_offs', 'tasks', 'projects']) {
         await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
       }
       await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -564,6 +579,11 @@ test('each access rule shows and hides the items it should, under the whole rule
     ["guest, the member's approval", guest, item(guest, 'agent_action', actions[0]!), false],
     // The legacy-notification check (variants: see `legacy`), on task items whose source names no task,
     // so the task rule (a guest sees only the tasks they may see, task-visibility.ts) passes them.
+    ['member, sign-off of a task', member, item(member, 'task_sign_off', signOffs.open), true],
+    ['guest, sign-off of a task of no project of theirs', guest, item(guest, 'task_sign_off', signOffs.open), false],
+    ['owner, sign-off of a limited task they made', people.owner, item(people.owner, 'task_sign_off', signOffs.limited), true],
+    ['admin, sign-off of a task limited to others', people.admin, item(people.admin, 'task_sign_off', signOffs.limited), false],
+    ['owner, sign-off of a task in the trash', people.owner, item(people.owner, 'task_sign_off', signOffs.trash), false],
     ['member, task item, no metadata', member, item(member, 'task', null, 0), true],
     ['member, task item, legacy notice of their private room', member, item(member, 'task', null, 2), true],
     ['member, task item, legacy notice of the admin-only room', member, item(member, 'task', null, 3), false],
@@ -623,7 +643,7 @@ function everyScopeShape(): Array<[string, AttentionSourceScope]> {
   ];
 }
 
-test('the notice rule other statements use is release 170\'s, character for character', () => {
+test('the notice rule other statements use is release 170\'s, the check of a sign-off and that of a notice for leaders, character for character', () => {
   const dialect = new PgDialect();
   const shapes: Array<[string, (rule: typeof nativeNotificationAccessSql) => SQL]> = [
     ['a notification, the reader a value', (rule) => rule(people.member, sql`${notifications.metadata}`, sql`${notifications.org_id}`)],
@@ -631,14 +651,30 @@ test('the notice rule other statements use is release 170\'s, character for char
     ['an attention item', (rule) => rule(people.member, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
       sql`${attentionItems.link}`, sql`${attentionItems.kind}`)],
   ];
+  // A notice about a sign-off of a task (172.11) takes one check more, one for owners and admins another; nothing else of the rule differs.
+  const withSignOffs: typeof nativeNotificationAccessSql = (userId, metadata, org, ...rest) =>
+    sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${noticeForLeadersSql(metadata)} OR ${leadsWorkspaceSql(userId, org)}))`;
   for (const [name, build] of shapes) {
-    assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(referenceNotificationAccessSql)), name);
+    assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(withSignOffs)), name);
   }
-  // A scope that asks none of the checks the rule now shares plans exactly the reference's statement.
+  // A scope that asks none of the checks the rule now shares plans exactly release 170's statement, but for that check
+  // and the names of the two types that have got a rule since.
+  const named = "NOT IN ('task', 'task_sign_off', 'agent_channel_event', 'calendar', ";
   for (const scope of [[], ['message'], ['space'], ['agent_action'], ['task'], ['agent_channel_event'],
     { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }] as AttentionSourceScope[]) {
-    assert.deepEqual(dialect.sqlToQuery(visibleAttentionCondition(people.member, scope)),
-      dialect.sqlToQuery(referenceVisibleAttentionCondition(people.member, scope)), JSON.stringify(scope));
+    const reader = people.member, metadata = sql`${attentionItems.metadata}`, org = sql`${attentionItems.org_id}`;
+    const place = [sql`${attentionItems.link}`, sql`${attentionItems.kind}`] as const;
+    const reference = dialect.sqlToQuery(release170AttentionCondition(reader, scope));
+    // The same statement with that check in its notice rule, and the new types among those with a rule.
+    const text = (rule: SQL) => dialect.sqlToQuery(rule);
+    const notice = text(referenceNotificationAccessSql(reader, metadata, org, ...place)), now = text(withSignOffs(reader, metadata, org, ...place));
+    const unnumbered = (query: string) => query.replace(/\$\d+/g, '$');
+    const actual = text(visibleAttentionCondition(reader, scope));
+    assert.equal(actual.sql.split(named).length, 2, 'each new type is named once');
+    const expected = unnumbered(reference.sql).replace(unnumbered(notice.sql), () => unnumbered(now.sql))
+      .replace("NOT IN ('task', 'agent_channel_event', ", named);
+    assert.equal(unnumbered(actual.sql), expected, JSON.stringify(scope));
+    assert.deepEqual(new Set(actual.params), new Set(reference.params), JSON.stringify(scope));
   }
 });
 
@@ -927,7 +963,9 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     const plainItems = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
       eq(attentionItems.source_type, 'agent_action'), inArray(attentionItems.source_id, plainActions));
     const read = await readAttentionWithSourceTypes(plainItems, async (tx, scope) => {
-      assert.deepEqual(scope, { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }, `${name}: what the read found`);
+      const { notices, ...found } = scope;
+      assert.deepEqual(found, { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }, `${name}: what the read found`);
+      assert.ok(notices && !notices.wiki && !notices.work, `${name}: none came from a notice of a page, a task or a project`);
       return tx.select({ id: attentionItems.id }).from(attentionItems).where(and(plainItems, visibleAttentionCondition(person, scope)));
     });
     const plainExpected = new Set(items.filter((item) => whole.has(item.id) && plainActions.includes(item.source_id)).map((item) => item.id));
@@ -1253,9 +1291,11 @@ test('the rule shows exactly what release 170\'s reference showed, for every vie
     // Every viewer the file makes, over every item of the workspace (anyone's: the rule is the viewer's access).
     assert.ok(deftyUser, 'Defty\'s user is known');
     const viewers: Record<string, string> = { ...people, employee: employeeUser, 'other workspace\'s employee': otherEmployeeUser, defty: deftyUser };
+    // Release 170 had no items about sign-offs; what they show is in the matrix above.
+    const compares = sql`${attentionItems.id} NOT LIKE 'bulk-%' AND ${attentionItems.source_type} <> 'task_sign_off'`;
     const shown = async (rule: typeof visibleAttentionCondition, viewer: string, scope: AttentionSourceScope) => (await db
       .select({ id: attentionItems.id }).from(attentionItems)
-      .where(and(eq(attentionItems.org_id, orgId), sql`${attentionItems.id} NOT LIKE 'bulk-%'`, rule(viewer, scope))))
+      .where(and(eq(attentionItems.org_id, orgId), compares, rule(viewer, scope))))
       .map((row) => row.id).sort();
     let compared = 0;
     let shownTotal = 0;
@@ -1266,6 +1306,16 @@ test('the rule shows exactly what release 170\'s reference showed, for every vie
         compared += 1;
         shownTotal += now.length;
       }
+    }
+    // One statement for everyone's items, each checked for its own owner, shows each person what the reference shows them.
+    const owners = new Map((await db.select({ id: attentionItems.id, owner: attentionItems.user_id }).from(attentionItems)
+      .where(and(eq(attentionItems.org_id, orgId), compares))).map((row) => [row.id, row.owner]));
+    for (const [scopeName, scope] of everyScopeShape()) {
+      const expected: string[] = [];
+      for (const person of Object.values(people)) expected.push(...(await shown(referenceVisibleAttentionCondition, person, scope)).filter((id) => owners.get(id) === person));
+      const together = await db.select({ id: attentionItems.id }).from(attentionItems).where(and(eq(attentionItems.org_id, orgId),
+        inArray(attentionItems.id, [...owners.keys()]), visibleAttentionCondition(sql`${attentionItems.user_id}`, scope)));
+      assert.deepEqual(together.map((row) => row.id).sort(), expected.sort(), `everyone at once, ${scopeName}`);
     }
     assert.ok(compared >= 60 * 8 && shownTotal > 0, `compared ${compared} viewer and scope pairs, ${shownTotal} items shown`);
     // The added items reach both outcomes for the guest, under the whole rule.

@@ -1,11 +1,15 @@
+import { isPersonalAgent, personalAgentsOnFor } from '../lib/personal-agent-rule.js';
 import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, inArray, ne, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
+import { nameOrderSql } from '../lib/name-order.js';
+import { againAfterDeadlock, waitAfterDeadlock } from '../lib/deadlock.js';
+import { avatarColumn, avatarFor } from '../lib/avatar-address.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import {
   users,
@@ -31,37 +35,45 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
-import { currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
+import { employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
-import { generalGuestsFor, keepGeneralGuests } from '../lib/general-guests.js';
+import { generalGuestsFor, generalRoomOf, keepGeneralGuests } from '../lib/general-guests.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { startTaskRules } from '../lib/task-rules.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
 import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecretRecoveryUrl } from '../lib/secret-links.js';
+import { inviteMailStates, sendInviteMail } from '../lib/invite-mail.js';
 import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
+import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
+import { tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
 import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents, rememberDepartedOwnerInTx } from '../lib/agent-ownership.js';
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
-  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, endNamedDocumentAccessInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  lockNamedDrivesInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
+import { endMemberFileLinksInTx, fileLinksEnabled, stayingLinks, type StayingLink } from '../lib/drive-file-links.js';
+import { cancelPendingScheduledMessages } from '../lib/scheduled-message-cancel.js';
+import { endMemberExportsInTx, kickMemberExports } from '../lib/member-exports.js';
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
-import { visibleProjectSql } from '../lib/project-visibility.js';
+import { visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
@@ -177,7 +189,7 @@ async function getCurrentMembership(orgId: string, userId: string) {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-type DepartureWork = { stopped: StoppedAgentWork; pausedEmployeeIds: string[] };
+type DepartureWork = { stopped: StoppedAgentWork; pausedEmployeeIds: string[]; stoppedSchedules: StoppedSchedule[] };
 
 /**
  * Everything that ends a person's access to the workspace: sessions, spaces,
@@ -188,14 +200,16 @@ type DepartureWork = { stopped: StoppedAgentWork; pausedEmployeeIds: string[] };
  * authorized. The closed room actions, the document access loss and the work
  * agents were doing for them are pushed onto `closedActions`,
  * `documentLosses` and `stoppedWork`, for afterWorkspaceAccessEnded.
+ * `linksThatStay` are the links outside that outlive the membership: the
+ * caller asks stayingLinks before it changes anything.
  */
 async function endWorkspaceAccess(
-  tx: Tx, orgId: string, memberId: string, revokedAt: Date, closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
+  tx: Tx, orgId: string, memberId: string, revokedAt: Date, linksThatStay: readonly StayingLink[], closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
   stoppedWork: DepartureWork[] = [],
 ): Promise<string[]> {
   // Lock their agents before closing requests and then proposals. The
   // access settings route takes the same locks in this order.
-  const { pausedAccounts, pausedEmployeeIds } = await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt);
+  const { pausedAccounts, pausedEmployeeIds, stoppedSchedules } = await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt);
   const sessions = await tx.select({ id: webSessions.id })
     .from(webSessions)
     .where(and(eq(webSessions.org_id, orgId), eq(webSessions.user_id, memberId), sql`${webSessions.revoked_at} IS NULL`))
@@ -213,6 +227,8 @@ async function endWorkspaceAccess(
         WHERE ${spaces.org_id} = ${orgId}
       )
   `);
+  // Or an invitation back into a room would let them go out.
+  await cancelPendingScheduledMessages(tx, { orgId, userId: memberId });
   await tx.delete(teamMembers)
     .where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, memberId)));
   await tx.execute(sql`
@@ -272,7 +288,7 @@ async function endWorkspaceAccess(
           AND user_id = ${memberId}
       )
   `);
-  stoppedWork.push({ stopped: await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }), pausedEmployeeIds });
+  stoppedWork.push({ stopped: await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }), pausedEmployeeIds, stoppedSchedules });
   // DFX2: every room went with the workspace; their pending assistant
   // actions from rooms close with a reason, committed with the removal.
   for (const id of await closeLostRoomActionsInTx(tx, { orgId, requesterId: memberId })) closedActions.push(id);
@@ -281,8 +297,18 @@ async function endWorkspaceAccess(
   // one departure seam (lib/drives.ts), shared with deleting an agent: it
   // freezes their personal drive, unless a removal handed it on already.
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
-  documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId));
+  documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, linksThatStay));
   return sessions.map(session => session.id);
+}
+
+/**
+ * Someone invited back leads no project or team until they are named again: a
+ * lead sees everything in it. It keeps their name while they are away.
+ */
+async function endLeadsInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  const updated_at = new Date();
+  await tx.update(projects).set({ lead_id: null, updated_at }).where(and(eq(projects.org_id, orgId), eq(projects.lead_id, userId)));
+  await tx.update(teams).set({ lead_user_id: null, updated_at }).where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, userId)));
 }
 
 async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
@@ -322,13 +348,16 @@ async function afterWorkspaceAccessEnded(
   if (!(await afterCommitStep(() => emitWebSessionRevocations(sessionIds)))) {
     console.error('[members] revoking web sessions after a removal failed');
   }
+  // The downloads they made go from the disk now.
+  await kickMemberExports();
   // DFX2: receipts and attention items of the actions closed in the removal.
   if (!(await afterCommitStep(() => finishLostRoomCancellations(orgId, closedActions)))) {
     console.error('[members] finishing closed room actions after a removal failed');
   }
-  for (const { stopped, pausedEmployeeIds } of stoppedWork) {
+  for (const { stopped, pausedEmployeeIds, stoppedSchedules } of stoppedWork) {
     for (const id of pausedEmployeeIds) await refreshDeliveryLines(orgId, id);
     await finishStoppedAgentWork(stopped);
+    await tellSchedulesStopped(stoppedSchedules);
   }
   await refreshDeliveryLines(orgId, { userId: memberId });
   const huddlesEnded = await afterCommitStep(async () => {
@@ -346,18 +375,6 @@ type Reassigned = { replacement_user_id: string | null; primary_open_tasks: numb
 /** The membership was gone or already inactive under the removal's locks (a removal that raced another). */
 class MemberAlreadyRemovedError extends Error {}
 
-/** How many times a removal transaction runs when PostgreSQL picks it as a deadlock victim. */
-const REMOVAL_ATTEMPTS = 3;
-
-/** SQLSTATE 40P01 (deadlock_detected), on the error or a cause drizzle wraps it in. */
-function isDeadlock(error: unknown): boolean {
-  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; depth += 1) {
-    if ((current as { code?: unknown }).code === '40P01') return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
-}
-
 /**
  * Removes a member: the one locked path, the owner-only rule, then (under the
  * same locks) the reassignment of their open work and the end of every
@@ -369,7 +386,7 @@ function isDeadlock(error: unknown): boolean {
  * membership in opposite orders (each member's row first, the replacement's
  * second, after the room-access lock), and PostgreSQL rolls one back with
  * 40P01. That transaction runs again, from the room-access lock, up to
- * REMOVAL_ATTEMPTS times after a short jittered pause: by then the other
+ * DEADLOCK_ATTEMPTS times after a short jittered pause: by then the other
  * removal has committed, and the retry answers as it would have done had it
  * come second (its replacement is no longer active). Each attempt collects
  * afresh, so the steps after commit run once, for the attempt that committed.
@@ -393,6 +410,8 @@ async function revokeMemberWorkspaceAccess(
         if (!locked.account || !locked.membership?.is_active) throw new MemberAlreadyRemovedError();
         const refusal = await authorizeMembershipOperation(tx, { orgId, actor, locked, targetUserId: memberId });
         if (refusal) throw new MembershipGuardError(refusal);
+        // Before anything changes: the handover, the membership and the rooms all take rights away.
+        const linksThatStay = await stayingLinks(tx, orgId, memberId);
         if (replacementUserId) {
           reassigned = await reassignMemberOwnership(tx, orgId, memberId, replacementUserId, {
             actorId: actor.userId, handOver: handOverPersonalDrive, handovers,
@@ -400,11 +419,10 @@ async function revokeMemberWorkspaceAccess(
         }
         await recordMembershipChange(tx, { orgId, targetUserId: memberId, locked, change: { isActive: false } });
         await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, locked.membership.id));
-        return endWorkspaceAccess(tx, orgId, memberId, revokedAt, closedActions, documentLosses, stoppedWork);
+        return endWorkspaceAccess(tx, orgId, memberId, revokedAt, linksThatStay, closedActions, documentLosses, stoppedWork);
       });
     } catch (error) {
-      if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 40)));
+      await waitAfterDeadlock(error, attempt);
       continue;
     }
     // Committed: these run once, outside the retry, each step on its own.
@@ -483,6 +501,9 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
     .returning({ id: tasks.id });
+  await startTaskRules(tx, {
+    orgId, actorUserId: drive.actorId, changes: reassignedTasks.map((task) => ({ taskId: task.id, start: 'task.assigned' })),
+  });
 
   const reassignedProjects = await tx
     .update(projects)
@@ -585,6 +606,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     cannotHoldDriveRows,
     hiddenSpaceRows,
     visiblePrimaryTaskCountRows,
+    linksThatStay,
+    linksOn,
+    generalRoom,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -594,7 +618,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
       .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId), readableRoom))
-      .orderBy(spaces.name)
+      .orderBy(nameOrderSql(spaces.name), spaces.id)
       .limit(12),
     db.select({
       id: teams.id,
@@ -615,7 +639,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .from(userGroupMembers)
       .innerJoin(userGroups, eq(userGroups.id, userGroupMembers.group_id))
       .where(and(eq(userGroups.org_id, orgId), eq(userGroupMembers.user_id, memberId)))
-      .orderBy(userGroups.name)
+      .orderBy(nameOrderSql(userGroups.name), userGroups.id)
       .limit(12),
     db.select({
       id: tasks.id,
@@ -711,6 +735,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     db.select({ count: sql<number>`count(*)::int` })
       .from(tasks)
       .where(and(openPrimaryTask, visibleTaskSql(viewerId))),
+    stayingLinks(db, orgId, memberId),
+    fileLinksEnabled(db, orgId),
+    generalRoomOf(db, orgId, memberId),
   ]);
   const hiddenSpaces: Record<string, number> = {};
   for (const row of hiddenSpaceRows) hiddenSpaces[row.type] = Number(row.count ?? 0);
@@ -719,7 +746,12 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
   const hiddenPrimaryOpenTasks = Math.max(0, primaryOpenTaskCount - Number(visiblePrimaryTaskCountRows[0]?.count ?? 0));
 
   return {
+    // The links outside that keep working until their end date, those kept too that work again once their file
+    // or doc is out of the trash, or no longer blocked, and whether links are on for the workspace now.
+    links_outside: { kept: linksThatStay.filter((link) => link.ready).length, waiting: linksThatStay.filter((link) => link.ready === false).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
+    // For a change to guest, not for a removal: the room they leave with their role.
+    leaves_as_guest: generalRoom?.name ?? null,
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
       spaces: spaceRows,
@@ -795,6 +827,13 @@ async function listOrgInvites(orgId: string) {
   });
 }
 
+/** Whether an invitation still has this link: not revoked, not accepted, not given a newer one. */
+async function inviteLinkStands(token: string): Promise<boolean> {
+  const [invite] = await db.select({ id: invites.id }).from(invites)
+    .where(and(eq(invites.token, token), isNull(invites.accepted_at))).limit(1);
+  return Boolean(invite);
+}
+
 function mapCountRows(rows: Array<Record<string, unknown>>, key = 'user_id') {
   const out = new Map<string, number>();
   for (const row of rows) {
@@ -853,7 +892,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
       total: sql<number>`count(*) filter (where ${tasks.is_deleted} = false)::int`,
     })
       .from(tasks)
-      .where(and(eq(tasks.org_id, orgId), inArray(tasks.assignee_id, userIds), visibleTaskSql(viewerId)))
+      .where(and(eq(tasks.org_id, orgId), inArray(tasks.assignee_id, userIds), visibleTaskSql(viewerId, undefined, orgId)))
       .groupBy(tasks.assignee_id),
     db.select({
       user_id: projects.lead_id,
@@ -861,7 +900,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
     })
       .from(projects)
       // A guest counts only the projects connected to what they can see (lib/project-visibility.ts).
-      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds), visibleProjectSql(viewerId)))
+      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds), visibleListedProjectSql(viewerId, orgId)))
       .groupBy(projects.lead_id),
     db.select({
       user_id: wikiPages.user_id,
@@ -916,7 +955,7 @@ memberRoutes.get('/', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       status_emoji: users.status_emoji,
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
@@ -926,7 +965,7 @@ memberRoutes.get('/', async (c) => {
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
-      agent_creator: currentEmployeeOwnerSql(user.org_id),
+      agent_creator: employeeOwnerSql(user.org_id),
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
       agent_channel_status: agentChannelConnections.status,
       agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
@@ -978,9 +1017,12 @@ memberRoutes.get('/', async (c) => {
     // An owner the viewer cannot see may still be an active workspace member.
     const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
       m.agent_employee_id ? [{ id: m.agent_employee_id }] : [])) : null;
+    const personalOn = members.some((m) => isPersonalAgent(m.agent_heartbeat_overrides)) && await personalAgentsOnFor(user.org_id, db);
     const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
-      const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
+      // @claude never means somebody else's own agent.
+      const personalAgent = isPersonalAgent(agent_heartbeat_overrides);
+      const agentHandleAliases = personalAgent && agent_creator !== user.id ? [] : readAgentHandleAliases(agent_heartbeat_overrides);
       const isEmployeeAgent = Boolean(member.agent_slug);
       const lastSeenMs = agent_channel_last_seen_at ? new Date(agent_channel_last_seen_at).getTime() : 0;
       const agentChannelConnected = isEmployeeAgent
@@ -994,7 +1036,7 @@ memberRoutes.get('/', async (c) => {
       const ownerAlone = isEmployeeAgent && isOnlyForItsOwner(
         { runtime_kind: member.agent_runtime_kind, heartbeat_overrides: agent_heartbeat_overrides }, isPersonalProgram(agent_connected_as),
       );
-      const canInvoke = isEmployeeAgent && (!ownerAlone || agent_creator === user.id) && canUserInvokeAgent({
+      const canInvoke = isEmployeeAgent && (!personalAgent || personalOn) && (!ownerAlone || agent_creator === user.id) && canUserInvokeAgent({
         policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
       });
       const m = {
@@ -1041,7 +1083,7 @@ memberRoutes.get('/directory', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       title: users.title,
       profile_summary: users.profile_summary,
       expertise_tags: users.expertise_tags,
@@ -1131,9 +1173,12 @@ memberRoutes.get('/directory', async (c) => {
           assigned_tasks_total: taskStats.total,
           led_projects: stats.projects.get(row.member_id) ?? 0,
           wiki_pages: stats.wiki.get(row.member_id) ?? 0,
-          active_mcp_tokens: stats.mcp.get(row.member_id) ?? 0,
-          active_api_keys: stats.api.get(row.member_id) ?? 0,
-          active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
+          // Not for a guest: they rise when the person connects something, for whichever customer.
+          ...(viewer.guest && row.member_id !== user.id ? {} : {
+            active_mcp_tokens: stats.mcp.get(row.member_id) ?? 0,
+            active_api_keys: stats.api.get(row.member_id) ?? 0,
+            active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
+          }),
         },
         agent: row.agent_employee_id ? {
           id: row.agent_employee_id,
@@ -1203,6 +1248,30 @@ memberRoutes.get('/invites', async (c) => {
   }
 });
 
+// GET /api/members/invites/email-status - what became of the emails of the
+// pending invites, by invite id. Empty on a self-hosted Deft.
+memberRoutes.get('/invites/email-status', async (c) => {
+  try {
+    const user = c.get('user');
+    try {
+      await requireOrgAdminOrOwner(user.org_id, user.id);
+    } catch (err) {
+      return adminForbidden(c, err);
+    }
+
+    // Pending, as inviteStatus says it.
+    const pending = await db.select({ id: invites.id, token: invites.token }).from(invites).where(and(
+      eq(invites.org_id, user.org_id),
+      isNull(invites.accepted_at),
+      or(isNull(invites.expires_at), gte(invites.expires_at, new Date())),
+    ));
+    return c.json({ states: await inviteMailStates(pending) });
+  } catch (err) {
+    console.error('Failed to fetch invite email status:');
+    return c.json({ error: 'Failed to fetch invite email status', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // GET /api/members/general-guests - guests in the workspace's general room nobody decided on yet.
 memberRoutes.get('/general-guests', async (c) => {
   try {
@@ -1212,7 +1281,8 @@ memberRoutes.get('/general-guests', async (c) => {
     } catch (err) {
       return adminForbidden(c, err);
     }
-    return c.json(await generalGuestsFor(user.org_id, user.id));
+    const { guests, ...answer } = await generalGuestsFor(user.org_id, user.id);
+    return c.json({ ...answer, guests: guests.map((guest) => ({ ...guest, avatar_url: avatarFor(c, guest.id, guest.avatar_url) })) });
   } catch (err) {
     console.error('Failed to fetch guests in the general room:');
     return c.json({ error: 'Failed to fetch guests', code: 'INTERNAL_ERROR' }, 500);
@@ -1257,7 +1327,7 @@ memberRoutes.get('/:id/detail', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       title: users.title,
       profile_summary: users.profile_summary,
       expertise_tags: users.expertise_tags,
@@ -1416,9 +1486,12 @@ memberRoutes.get('/:id/detail', async (c) => {
           assigned_tasks_total: taskStats.total,
           led_projects: stats.projects.get(memberId) ?? 0,
           wiki_pages: stats.wiki.get(memberId) ?? 0,
-          active_mcp_tokens: stats.mcp.get(memberId) ?? 0,
-          active_api_keys: stats.api.get(memberId) ?? 0,
-          active_oauth_grants: stats.oauth.get(memberId) ?? 0,
+          // Not for a guest: they rise when the person connects something, for whichever customer.
+          ...(viewer.guest && memberId !== user.id ? {} : {
+            active_mcp_tokens: stats.mcp.get(memberId) ?? 0,
+            active_api_keys: stats.api.get(memberId) ?? 0,
+            active_oauth_grants: stats.oauth.get(memberId) ?? 0,
+          }),
         },
         agent: member.agent_employee_id ? {
           id: member.agent_employee_id,
@@ -1504,7 +1577,7 @@ memberRoutes.get('/:id', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       title: users.title,
       profile_summary: users.profile_summary,
       expertise_tags: users.expertise_tags,
@@ -1567,7 +1640,7 @@ memberRoutes.post('/invite', async (c) => {
 
     // The seat check and the membership write share one transaction (and, on
     // a hosted cell, one seat lock), so two invites cannot both take the last seat.
-    const added = await withSeatRetry(() => db.transaction(async (tx) => {
+    const added = await withSeatRetry(() => againAfterDeadlock(() => db.transaction(async (tx) => {
       // The one locked path (lib/membership-guard.ts): account, membership,
       // the owner-only rule (a person who is or was an owner or admin is the
       // owner's; an admin may grant admin to someone never privileged), then
@@ -1596,7 +1669,15 @@ memberRoutes.post('/invite', async (c) => {
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
       let notice = null;
-      if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+      if (locked?.account) {
+        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+        // Nothing they scheduled before goes out, and whoever comes back is
+        // named again. This also covers older departures.
+        await cancelPendingScheduledMessages(tx, { orgId: currentUser.org_id, userId: locked.account.id, wait: true });
+        await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
+        await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
+        await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
+      }
       if (locked?.account && locked.membership) {
         ({ generation, notice } = await recordMembershipChange(tx, {
           orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role },
@@ -1657,7 +1738,7 @@ memberRoutes.post('/invite', async (c) => {
         expires_at: expiresAtDate ?? undefined,
       });
       return { userId, inviteToken, expiresAtDate, notice };
-    }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
+    })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
@@ -1677,6 +1758,10 @@ memberRoutes.post('/invite', async (c) => {
     await finishMembershipNotice(added.notice);
     await joinDefaultSpaces(currentUser.org_id, added.userId);
 
+    // The invitation stands whatever comes of its email.
+    const mail = await sendInviteMail({
+      personId: added.userId, to: email, token: added.inviteToken, expiresAt: added.expiresAtDate, linkStands: () => inviteLinkStands(added.inviteToken),
+    });
     return c.json(
       {
         success: true,
@@ -1684,6 +1769,7 @@ memberRoutes.post('/invite', async (c) => {
         user_id: added.userId,
         invite_url: buildInviteUrl(added.inviteToken),
         expires_at: added.expiresAtDate?.toISOString() ?? null,
+        ...mail,
       },
       201,
     );
@@ -1747,7 +1833,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       const expiresAtDate = decoded?.exp ? new Date(decoded.exp * 1000) : null;
       await tx.update(invites).set({ token: inviteToken, invited_by: currentUser.id, expires_at: expiresAtDate ?? undefined, updated_at: new Date() })
         .where(eq(invites.id, inviteId));
-      return { inviteToken, expiresAtDate };
+      return { userId, email, inviteToken, expiresAtDate };
     });
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
@@ -1756,10 +1842,15 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       return c.json({ error: 'Invite payload is incomplete', code: 'INVITE_INVALID' }, 409);
     }
 
+    // The old link stopped working, so the new one is emailed too: to the invitation's own address.
+    const mail = await sendInviteMail({
+      personId: result.userId, to: result.email, token: result.inviteToken, expiresAt: result.expiresAtDate, linkStands: () => inviteLinkStands(result.inviteToken),
+    });
     return c.json({
       success: true,
       invite_url: buildInviteUrl(result.inviteToken),
       expires_at: result.expiresAtDate?.toISOString() ?? null,
+      ...mail,
     });
   } catch (err) {
     console.error('Failed to reissue invite:');
@@ -1780,7 +1871,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
     }
 
     const revokedAt = new Date();
-    const result = await db.transaction(async (tx) => {
+    const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // Find the person first, then lock account -> invite -> membership ->
       // sessions: the membership guard's order (account, membership, invites).
       const [found] = await tx.select().from(invites)
@@ -1816,17 +1907,18 @@ memberRoutes.delete('/invites/:id', async (c) => {
         const user = locked.account;
         const membership = locked.membership;
         if (user && membership?.is_active && !user.password_hash && membership.role !== 'owner') {
+          const linksThatStay = await stayingLinks(tx, currentUser.org_id, userId);
           await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: userId, locked, change: { isActive: false } });
           await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, membership.id));
           // Every access ends here, under the same locks: nothing runs later
           // that could reach a membership the owner restored in between.
-          revokedSessionIds.push(...await endWorkspaceAccess(tx, currentUser.org_id, userId, revokedAt, closedActions, documentLosses, stoppedWork));
+          revokedSessionIds.push(...await endWorkspaceAccess(tx, currentUser.org_id, userId, revokedAt, linksThatStay, closedActions, documentLosses, stoppedWork));
           deactivatedUserId = userId;
         }
       }
       await tx.delete(invites).where(eq(invites.id, inviteId));
       return { revokedSessionIds, deactivatedUserId, closedActions, documentLosses, stoppedWork };
-    });
+    }));
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
       if (result.failure === 'GUARD') return c.json({ error: result.error, code: 'FORBIDDEN' }, 403);
@@ -1922,7 +2014,8 @@ memberRoutes.patch('/:id', async (c) => {
     let closedOnRoleChange: string[] = [];
     let documentLoss: PendingAccessLoss | null = null;
     let stoppedWork: StoppedAgentWork | null = null;
-    const changed = await withSeatRetry(() => db.transaction(async (tx) => {
+    const changed = await withSeatRetry(() => againAfterDeadlock(() => db.transaction(async (tx) => {
+      closedOnRoleChange = [];
       documentLoss = null;
       stoppedWork = null;
       // DFX2: the person's room-access lock first (lib/room-access-lock.ts);
@@ -1976,9 +2069,13 @@ memberRoutes.patch('/:id', async (c) => {
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
       const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
-      const { pausedAccounts, pausedEmployeeIds } = becomingGuest
+      const { pausedAccounts, pausedEmployeeIds, stoppedSchedules } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
-        : { pausedAccounts: [], pausedEmployeeIds: [] };
+        : { pausedAccounts: [], pausedEmployeeIds: [], stoppedSchedules: [] };
+      // A guest joins no default room, so the general one goes with the role.
+      // What they had through it ends below with everything else.
+      const leftRoomId = becomingGuest ? (await generalRoomOf(tx, currentUser.org_id, memberId))?.id : undefined;
+      if (leftRoomId) await takeSeatInTx(tx, { orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId });
       // As on removal, lock agents before requests, then proposals. A guest
       // loses unjoined public rooms and open drives. An admin made a member
       // loses full access on open drives.
@@ -1990,8 +2087,12 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, notice };
-    }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
+      if (becomingGuest) {
+        await endMemberFileLinksInTx(tx, currentUser.org_id, memberId, 'maker_became_guest');
+        await endMemberExportsInTx(tx, currentUser.org_id, memberId, 'became_guest');
+      }
+      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, stoppedSchedules, leftRoomId, notice };
+    })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
       if (changed.failure === 'NOT_FOUND') return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
@@ -2009,13 +2110,22 @@ memberRoutes.patch('/:id', async (c) => {
       return seatRefused(c, changed.seatRefusal, callerRole);
     }
     await finishMembershipNotice(changed.notice);
+    // The downloads they made go from the disk now.
+    if (changed.role === 'guest') await kickMemberExports();
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
+    await tellSchedulesStopped(changed.stoppedSchedules);
+    const leftRoomId = changed.leftRoomId;
+    if (leftRoomId && !(await afterCommitStep(() => evictActiveHuddleParticipants({
+      orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId, reason: 'space_membership_revoked',
+    })))) console.error('[members] closing the general room after a role change failed');
     if (changed.role !== changed.previousRole) {
-      await evictActiveHuddleParticipants({
+      // One that fails holds up none of the notices below.
+      const huddlesEnded = await afterCommitStep(() => evictActiveHuddleParticipants({
         orgId: currentUser.org_id,
         userId: memberId,
         reason: 'org_role_changed',
-      });
+      }));
+      if (!huddlesEnded) console.error('[members] ending huddles after a role change failed');
     }
     await finishLostRoomCancellations(currentUser.org_id, closedOnRoleChange);
     const stopped = stoppedWork as StoppedAgentWork | null;

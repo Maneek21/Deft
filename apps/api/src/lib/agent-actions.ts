@@ -1,8 +1,10 @@
 import { mayRunApprovedAction } from './agent-personal-work.js';
+import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
 import { isKnowledgePageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { z } from 'zod';
 import { db, withDbAdvisoryLock } from './db.js';
 import {
@@ -26,6 +28,8 @@ import {
 } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
+import { labelNamedSql } from './guest-names.js';
+import { peopleViewer } from './people-visibility.js';
 import { getIO } from '../socket.js';
 import { logAuditEvent } from './audit.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
@@ -36,7 +40,7 @@ import {
 import { capabilityService } from './capability-service.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
-import { detectBlocksCycle } from './task-dependency.js';
+import { addTaskLink, detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { threadRootId } from './thread-root.js';
@@ -44,6 +48,7 @@ import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
 import { assertScheduleRoom } from './workspace-limits.js';
 import { resolveSpaceTarget } from './resolve-space-target.js';
+import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
 import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -66,11 +71,12 @@ import {
   NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
   promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
 } from './legacy-notes.js';
+import { guestCanOpenDocument } from './document-edit-landing.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
 import type { DirectDocumentEdit } from './document-suggestions.js';
 import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams, DocumentWriteStopped } from './agent-document-write-tools.js';
 import {
-  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, endRefusedComment, preparePendingComment, publishAgentComment,
   storePendingCommentInTx, type PendingAgentComment,
 } from './document-comments.js';
 import { executeWikiWriteAction, TERMINAL_REFUSAL_RESULT, wikiProposalTargetValues } from './wiki-proposal-target.js';
@@ -1695,6 +1701,12 @@ export async function executeAction(
     }, options?.approvedByUserId === undefined ? userId : options.approvedByUserId, options?.approvedByUserId === undefined)) {
       return { success: false, result: null, error: 'Only the owner of this personal agent can send it work.' };
     }
+    const personalRefusal = agentEmployeeId ? await personalActionRefusal(orgId, actionId) : null;
+    if (personalRefusal) {
+      // Final for a new document and a comment: having the right back later does not bring them back.
+      const ended = action === CREATE_DOCUMENT_ACTION || await endRefusedComment(orgId, actionId, action);
+      return { success: false, result: ended ? { ...TERMINAL_REFUSAL_RESULT } : null, error: personalRefusal };
+    }
     if (!options?.trustedHumanMcpPrincipal) {
       const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, agentEmployeeId ?? undefined);
       if (referenceError) return { success: false, result: null, error: referenceError };
@@ -2284,6 +2296,9 @@ export async function executeAction(
           }
           statusChanged = true;
           updatedTaskRow = updated;
+          await startTaskRules(tx, {
+            orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
+          });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
@@ -2407,13 +2422,14 @@ export async function executeAction(
           updates.assignee_id = resolved.value.id;
         }
 
+        const labelViewer = await peopleViewer(orgId, userId);
         for (const [namesField, idsField] of [['add_label_names', 'add_label_ids'], ['remove_label_names', 'remove_label_ids']] as const) {
           if (!Array.isArray(requested[namesField])) continue;
           const names = [...new Set(requested[namesField].filter((value: unknown): value is string => typeof value === 'string' && value.trim().length > 0))];
           const ids: string[] = [];
           for (const name of names) {
             const matches = await db.select({ id: labels.id, name: labels.name }).from(labels)
-              .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${name})`));
+              .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${name})`, labelNamedSql(labelViewer)));
             if (matches.length !== 1) return { success: false, result: null, error: `Label must match exactly once: ${name}` };
             ids.push(matches[0]!.id);
           }
@@ -2506,6 +2522,7 @@ export async function executeAction(
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
           }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
@@ -2646,7 +2663,10 @@ export async function executeAction(
       }
 
       case 'add_knowledge': {
-        if (isKnowledgePageTooLong(params.content || params.title)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
+        const [proposal] = await db.select({ source: agentActions.source }).from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1);
+        const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId, source: proposal?.source }, (params.content as string) || (params.title as string) || '');
+        if (isKnowledgePageTooLong(text)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
         const [space] = await db
           .select()
           .from(spaces)
@@ -2688,7 +2708,7 @@ export async function executeAction(
             type: wikiType,
             title,
             slug,
-            content: (params.content as string) || title,
+            content: text,
             confidence: 1.0,
           })
           .returning();
@@ -2928,6 +2948,7 @@ export async function executeAction(
       case 'add_label': {
         // Task 3.4 — attach a label to a task. Label is resolved by name in
         // this org; if it doesn't exist yet we create it with a default color.
+        // For a guest, one on none of their tasks counts as not there.
         const taskId = await resolveTaskIdentifier(params.task_identifier, orgId);
         if (!taskId) return { success: false, result: null, error: 'Task not found' };
 
@@ -2939,7 +2960,8 @@ export async function executeAction(
         let [label] = await db
           .select()
           .from(labels)
-          .where(and(eq(labels.org_id, orgId), ilike(labels.name, labelName)))
+          .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${labelName})`, labelNamedSql(await peopleViewer(orgId, userId))))
+          .orderBy(labels.created_at, labels.id)
           .limit(1);
 
         if (!label) {
@@ -2950,12 +2972,8 @@ export async function executeAction(
             .returning();
         }
 
-        // task_labels uses composite PK (task_id, label_id); swallow duplicate.
-        try {
-          await db.insert(taskLabels).values({ task_id: taskId, label_id: label!.id });
-        } catch (err: any) {
-          if (err?.code !== '23505') throw err;
-        }
+        // A label that is on the task already stays (primary key: task_id, label_id).
+        await db.insert(taskLabels).values({ task_id: taskId, label_id: label!.id }).onConflictDoNothing();
 
         await db.insert(taskActivity).values({
           org_id: orgId,
@@ -3041,52 +3059,43 @@ export async function executeAction(
           }
         }
 
-        try {
-          const [rel] = await db
-            .insert(taskRelationships)
-            .values({ source_task_id: srcId, target_task_id: tgtId, type: normalizedType })
-            .returning();
+        const rel = await addTaskLink({ source_task_id: srcId, target_task_id: tgtId, type: normalizedType });
+        if (!rel) return { success: false, result: null, error: 'Dependency already exists' };
 
-          await db
-            .update(agentActions)
-            .set({
-              result: { relationship_id: rel!.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
-              before_state: null,
-              after_state: { id: rel!.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
-              executed_at: new Date(),
-            })
-            .where(eq(agentActions.id, actionId));
+        await db
+          .update(agentActions)
+          .set({
+            result: { relationship_id: rel.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
+            before_state: null,
+            after_state: { id: rel.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
+            executed_at: new Date(),
+          })
+          .where(eq(agentActions.id, actionId));
 
-          const io = getIO();
-          if (io) {
-            io.to(`org:${orgId}`).emit('task:updated', {
-              id: srcId,
-              dependency_added: { target: tgtId, type: normalizedType },
-            });
-          }
-
-          await logAuditEvent({
-            orgId,
-            actorType: 'agent',
-            actorId: userId,
-            action: 'add_dependency',
-            entityType: 'task',
-            entityId: srcId,
-            beforeState: null,
-            afterState: { target: tgtId, type: normalizedType },
-            metadata: { action_id: actionId },
+        const io = getIO();
+        if (io) {
+          io.to(`org:${orgId}`).emit('task:updated', {
+            id: srcId,
+            dependency_added: { target: tgtId, type: normalizedType },
           });
-
-          return {
-            success: true,
-            result: { relationship_id: rel!.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
-          };
-        } catch (err: any) {
-          if (err?.code === '23505') {
-            return { success: false, result: null, error: 'Dependency already exists' };
-          }
-          throw err;
         }
+
+        await logAuditEvent({
+          orgId,
+          actorType: 'agent',
+          actorId: userId,
+          action: 'add_dependency',
+          entityType: 'task',
+          entityId: srcId,
+          beforeState: null,
+          afterState: { target: tgtId, type: normalizedType },
+          metadata: { action_id: actionId },
+        });
+
+        return {
+          success: true,
+          result: { relationship_id: rel.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
+        };
       }
 
       case 'remove_dependency': {
@@ -3928,6 +3937,9 @@ async function executeActionDirectLocked(
   // card for its requester and nothing is published (always-ask,
   // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
   if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
+  // An agent's comment that a guest would read waits for a person, as its edit
+  // there does (document-edit-landing.ts, rule 4a). publishAgentComment asks again.
+  if (pendingComment && await guestCanOpenDocument(orgId, pendingComment.documentId)) requiresFreshApproval = true;
   if (requiresFreshApproval) effectiveApprovalTier = mandatoryApprovalTier(action, effectiveApprovalTier, params, liveAnnotations);
 
   const actionValues = {
@@ -4003,7 +4015,7 @@ async function executeActionDirectLocked(
       return inserted;
     });
   } else {
-    const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId) }).returning();
+    const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId, db, options?.source === 'mcp_api' ? options.agentEmployeeId : null) }).returning();
     if (!inserted) throw new Error('Failed to create action log');
     actionRecord = inserted;
   }

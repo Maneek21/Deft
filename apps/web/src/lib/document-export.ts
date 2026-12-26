@@ -4,7 +4,7 @@ import { api } from './api';
 export type DocumentExportFormat = 'markdown' | 'docx';
 
 /** Extracts a download filename from Content-Disposition (RFC 5987 filename* or filename=), falling back to title + ext. */
-export function parseExportFilename(header: string | null, fallbackTitle: string, format: DocumentExportFormat): string {
+export function parseExportFilename(header: string | null, fallbackTitle: string, format: DocumentExportFormat | 'csv' | 'xlsx'): string {
   if (header) {
     const star = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
     if (star?.[1]) {
@@ -26,7 +26,23 @@ export function parseExportFilename(header: string | null, fallbackTitle: string
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 100) || 'Untitled';
-  return `${safeBase}${format === 'docx' ? '.docx' : '.md'}`;
+  return `${safeBase}${format === 'markdown' ? '.md' : `.${format}`}`;
+}
+
+/** Hands the browser a file to download. */
+export function saveBlob(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  }
 }
 
 /** Fetches an export with Bearer auth, triggers browser download via Blob URL, and returns ok or error message. */
@@ -44,18 +60,7 @@ export async function downloadDocumentExport(
     }
     const blob = await res.blob();
     const filename = parseExportFilename(res.headers.get('Content-Disposition'), title, format);
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = filename;
-      anchor.rel = 'noopener';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-    } finally {
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
-    }
+    saveBlob(blob, filename);
     return { ok: true };
   } catch {
     return { ok: false, message: 'Could not reach the server. Check your connection and try again.' };

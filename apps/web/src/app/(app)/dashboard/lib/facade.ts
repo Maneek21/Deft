@@ -68,6 +68,12 @@ export type TeamHealth = {
   created_at?: string | null;
 };
 
+/** Each person's tasks as they are now, most overdue first; the dates are the workspace's. */
+export type TeamWorkload = {
+  today: string; yesterday: string; week_end: string;
+  people: { user_id: string; name: string; active: number; overdue: number; due_this_week: number }[];
+};
+
 export type OneOnePrep = {
   id: string;
   report_id: string;
@@ -166,6 +172,7 @@ export type WidgetApiFacade = {
   getAgentEmployees: () => Promise<AgentEmployeeBrief[]>;
   getTeamHealth: () => Promise<TeamHealth | null>;
   getTeamHealthResult: () => Promise<FetchResult<TeamHealth | null>>;
+  getTeamWorkloadResult: () => Promise<FetchResult<TeamWorkload>>;
   getOneOnePreps: () => Promise<OneOnePrep[]>;
   getCalendar: (fromIso: string, toIso: string) => Promise<CalendarPayload | null>;
   getCalendarResult: (fromIso: string, toIso: string) => Promise<FetchResult<CalendarPayload>>;
@@ -251,6 +258,8 @@ export const widgetApi: WidgetApiFacade = {
     const r = await widgetApi.getTeamHealthResult();
     return r.ok ? r.data : null;
   },
+  getTeamWorkloadResult: () =>
+    fetchJson<TeamWorkload>(api.get('/api/manager/team-workload'), 'Couldn\u2019t load the team\u2019s tasks.'),
   getOneOnePreps: async () => {
     const d = await ok<any>(api.get('/api/manager/oneone-preps'));
     const preps = d?.preps ?? d;

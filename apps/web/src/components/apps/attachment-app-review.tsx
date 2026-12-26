@@ -7,7 +7,7 @@ import { useAuth } from '@/lib/auth-context';
 import { refreshApps } from '@/hooks/use-apps';
 import { appApiError, normalizeAppOwnerConnections, normalizeAppPrivateState, normalizeAppResourceContentReview, type AppInstallation,
   type AppPrivateStateDeclaration, type AppOwnerConnectionPolicy, type AppResourceContentDeclaration } from '@/lib/apps';
-import { canonicalCapabilityJson } from '@deft/shared';
+import { canonicalCapabilityJson } from '@deft/shared/capabilities';
 
 type Request = { schema_version:'deft.app_blob_review_request.v2';app_version_id:string;expected_package_digest:string;
   expected_requested_snapshot_digest:string;expected_lifecycle_epoch:number;expected_grant_epoch:number };

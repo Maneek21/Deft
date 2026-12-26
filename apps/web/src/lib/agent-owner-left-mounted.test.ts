@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appStyles } from '../../test/mounted/app-styles';
 
 // The real settings pages inside the real AuthProvider, mounted in Chromium:
 // an agent whose owner has left says so on the agents list and on its access
@@ -429,4 +430,30 @@ test('an invite can be revoked if its member is missing or has since left', asyn
   } finally {
     await browser.close();
   }
+});
+
+test('a member sees whose personal agent it is, without counts or a trust level the server did not send', async () => {
+  const page = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const browser = await launch();
+  try {
+    const long = 'W'.repeat(60);
+    const sent = {
+      id: 'mei', user_id: 'user-mei', name: 'Claude (Mei)', slug: 'claude-mei', role: 'custom', is_active: true, is_byoa: true, runtime_kind: 'claude_code', wake_mode: 'external_chat',
+      personal_agent: 'claude', heartbeat_enabled: false, avatar_url: null, viewer_can_use: false, program_status: { state: 'restricted', title: 'Private', detail: 'Only its owner can use it.' },
+      management: { owner_only: false, can_manage: false }, access_profile: { preset: 'private', owner_name: `Mei ${long}`, owner_user_id: 'mei-id' },
+    };
+    const answer = (row: object) => ({ path: at }: Call) => (at === '/api/agent-employees' ? [row] : at === '/api/personal-agents' ? { enabled: true } : undefined);
+    const { tab } = await mount(browser, page, 'member', {}, answer(sent));
+    await tab.setViewportSize({ width: 390, height: 844 });
+    await tab.addStyleTag({ content: await appStyles(['src/app/(app)/settings/agent-employees/page.tsx']) });
+    await tab.getByText('Claude (Mei)', { exact: true }).first().waitFor();
+    assert.equal(await tab.getByText(/actions today/).count(), 0);
+    assert.equal(await tab.getByText(/Conservative|Standard|Autonomous|undefined/).count(), 0);
+    const owner = tab.getByText(`Owner: Mei ${long}`);
+    assert.ok((await owner.boundingBox()).x + (await owner.boundingBox()).width <= 390, 'a long name wraps');
+    await tab.close();
+    const admin = await mount(browser, page, 'admin', {}, answer({ ...sent, trust_level: 'conservative', daily_action_count: 0, max_daily_actions: 50, management: { owner_only: false, can_manage: true } }));
+    await admin.tab.getByText('0 of 50 actions today').waitFor();
+    await admin.tab.getByText('Conservative').waitFor();
+  } finally { await browser.close(); }
 });

@@ -23,6 +23,7 @@ before(async () => {
         window.went = setRoom;
         // What each room was drawn with, also for one moment.
         (window.drawn ??= []).push(room + ': ' + held.pins.map((pin) => pin.content).join(', '));
+        (window.lists ??= []).push(held.pins);
         // A pin is written from the room it was pressed in, and its list is read again after the answer.
         return <button onClick={() => { window.written.then(held.reloadPins); }}>{held.pins.map((pin) => pin.content).join(', ')}</button>;
       }
@@ -121,4 +122,17 @@ test('who may no longer read the room sees none of its pinned messages; a failed
   server.refused = true;
   window.__deftDeliver('pins:updated', { space_id: 'a' });
   await until('', 'none');
+});
+
+test('an edit or a deletion of a message that is not pinned leaves the same list; one of a pinned message changes it', async (t) => {
+  const { window, until } = await open(t);
+  const last = () => window.lists.at(-1);
+  const list = last();
+  window.__deftDeliver('message:edited', { id: 'other', content: 'Not pinned' });
+  window.__deftDeliver('message:deleted', { id: 'other' });
+  await wait();
+  assert.equal(last(), list);
+  window.__deftDeliver('message:edited', { id: 'a1', content: 'New code' });
+  await until('New code, Van times', 'the edit');
+  assert.notEqual(last(), list);
 });

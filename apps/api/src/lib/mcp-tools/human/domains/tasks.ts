@@ -9,10 +9,12 @@ import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
-import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
+import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
+import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
+import { startTaskRules } from '../../../task-rules.js';
 import { createTaskBundle, type CreatedTaskSummary, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
 import { taskDispatchNotice } from '../../../agent-access-hint.js';
 import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
@@ -54,6 +56,17 @@ function validTaskStatus(value: unknown): value is TaskStatus {
   return isTaskStatus(value);
 }
 
+const LISTED_DESCRIPTION_CHARS = 240;
+const DESCRIPTION_CUT = '… [shortened here; task_get returns the whole description]';
+
+/** A description in a list of tasks: a long one is cut, and says so in the text too, so it is not taken for the whole. */
+export function listedDescription(description: string | null): { description: string | null; description_truncated?: true } {
+  if (description === null || description.length <= LISTED_DESCRIPTION_CHARS + DESCRIPTION_CUT.length) return { description };
+  // Never half of a character that takes two units.
+  const start = description.slice(0, LISTED_DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  return { description: start + DESCRIPTION_CUT, description_truncated: true };
+}
+
 export async function humanListMyTasks(args: { status?: string; include_completed?: boolean; filter?: { status?: string; project_id?: string }; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:tasks');
   if (scopeError) return scopeError;
@@ -79,7 +92,7 @@ export async function humanListMyTasks(args: { status?: string; include_complete
   const visible = await withoutHiddenParents(rows, ctx.org_id, ctx.user_id);
   return textResult(visible.map(task => ({
     ...task,
-    description: task.description == null ? null : taskDescriptionText(task.description),
+    ...listedDescription(task.description == null ? null : taskDescriptionText(task.description)),
   })));
 }
 
@@ -215,10 +228,10 @@ export async function humanProjectList(args: { query?: string; include_archived?
     FROM projects p
     LEFT JOIN users lead ON lead.id = p.lead_id
     LEFT JOIN tasks t ON t.project_id = p.id AND t.org_id = p.org_id
-      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
-      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
       AND (${args.include_archived ? sql`true` : sql`p.is_archived = false`})
       AND (${query ? sql`lower(p.name) LIKE ${`%${query}%`} OR lower(p.prefix) LIKE ${`%${query}%`}` : sql`true`})
     GROUP BY p.id, p.name, p.prefix, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
@@ -241,7 +254,7 @@ export async function humanResolveProject(args: { query?: string; limit?: number
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
       AND p.is_archived = false
-      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
     ORDER BY p.updated_at DESC
     LIMIT 200
   `);
@@ -300,7 +313,8 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
       AND s.is_archived = false
     ORDER BY s.name ASC
   `);
-  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [] });
+  const latest_update = await latestProjectUpdateText({ orgId: ctx.org_id, userId: ctx.user_id }, args.project_id);
+  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [], latest_update });
 }
 
 type HumanTaskCreateArgs = {
@@ -545,6 +559,13 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
         if (!updated) return { task: undefined, wrote: false };
+        await startTaskRules(tx, {
+          orgId: ctx.org_id, actorUserId: ctx.user_id,
+          changes: [
+            ...(statusChanged && committedNextStatus ? [{ taskId, start: 'task.status_changed' as const, status: committedNextStatus }] : []),
+            ...(assigneeChanged && updated.assignee_id ? [{ taskId, start: 'task.assigned' as const }] : []),
+          ],
+        });
         return { task: updated, wrote: true };
       });
       task = txResult.task;
@@ -694,6 +715,9 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) return { kind: 'not_found' };
+      await startTaskRules(tx, {
+        orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
+      });
       return { kind: 'updated', task: updated, previousStatus: locked.status };
     });
     if (txOutcome.kind === 'not_found') return errorResult('task_transition: task not found');
@@ -848,10 +872,10 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
     LEFT JOIN tasks t ON t.project_id = p.id
       AND t.org_id = p.org_id
       AND t.is_deleted = false
-      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
-      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${hasSpecificProject ? visibleProjectSql(ctx.user_id, projectAliasColumns('p')) : visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
       AND ${projectWhere}
     GROUP BY p.id, p.name, p.prefix, p.updated_at, t.status
     ORDER BY p.updated_at DESC
@@ -898,12 +922,11 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
     completion_rate: summary.total_tasks > 0 ? Number((summary.done_tasks / summary.total_tasks).toFixed(2)) : 0,
   }));
 
-  if (hasSpecificProject) {
-    if (!result[0]) return errorResult('project_progress: project not found');
-    return textResult(result[0]);
-  }
-
-  return textResult({ projects: result });
+  if (hasSpecificProject && !result[0]) return errorResult('project_progress: project not found');
+  const shown = hasSpecificProject ? result.slice(0, 1) : result;
+  const updates = await latestProjectUpdateTexts({ orgId: ctx.org_id, userId: ctx.user_id }, shown.map(({ project }) => project.id));
+  const withUpdates = shown.map((summary) => ({ ...summary, latest_update: updates.get(summary.project.id) ?? null }));
+  return textResult(hasSpecificProject ? withUpdates[0]! : { projects: withUpdates });
 }
 
 /** Someone's personal agent leads a project only by its owner's choice, as on POST and PATCH /api/projects. */
@@ -1041,7 +1064,7 @@ export const tasksTools: HumanToolDescriptor[] = [
     schema: () => ({
       name: 'list_my_tasks',
       title: 'List My Deft Tasks',
-      description: 'List tasks assigned to the connected human user. Human personal-MCP read: scoped to the token owner and requires read:tasks.',
+      description: 'List tasks assigned to the connected human user. A long description is shortened and marked description_truncated; task_get returns all of it. Human personal-MCP read: scoped to the token owner and requires read:tasks.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object',

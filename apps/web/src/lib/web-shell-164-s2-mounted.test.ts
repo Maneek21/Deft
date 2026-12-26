@@ -367,7 +367,7 @@ test('SPEED-003: bare /tasks names its default project in the address without a 
     assert.equal(await f.tab.evaluate(() => window.location.pathname + window.location.search), '/tasks?project=p1');
     const calls: Array<[string, string]> = await f.tab.evaluate(() => (window as any).__routerCalls);
     assert.deepEqual(calls, [], 'the initial default-project sync is a history update, not router.replace');
-    assert.equal(f.requests.filter((r) => r === 'GET /api/projects/p1/tasks').length >= 1, true);
+    assert.equal(f.requests.filter((r) => r.split('?')[0] === 'GET /api/projects/p1/tasks').length >= 1, true);
     assert.equal(f.requests.filter((r) => r === 'GET /api/auth/me').length, 1);
     assert.deepEqual(f.errors, []);
   } finally {
@@ -400,7 +400,7 @@ test('SPEED-003: an address that already names its project makes no history or r
     await f.tab.getByText('Beta task one').waitFor();
     assert.deepEqual(await f.tab.evaluate(() => (window as any).__routerCalls), []);
     assert.equal(await f.tab.evaluate(() => window.location.search), '?project=p2');
-    assert.equal(f.requests.includes('GET /api/projects/p1/tasks'), false);
+    assert.equal(f.requests.some((r) => r.split('?')[0] === 'GET /api/projects/p1/tasks'), false);
   } finally {
     await f.close();
   }

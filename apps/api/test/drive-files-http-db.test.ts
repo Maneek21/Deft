@@ -18,6 +18,8 @@
  * history keeps every version, the legacy route never serves a drive file,
  * a version's files row can't be one a message holds (the upgrade's
  * trigger), and switched off everything but /capabilities is a 404.
+ * A video or audio file is loaded for playing through the same download, so
+ * for the same people.
  * Drive Home (upgrade 0.3.0-preview.163): stars and the recent list show
  * only files the caller can view now, and a file deleted for good takes its
  * stars with it.
@@ -34,14 +36,16 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
-import { purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
+import { driveFileDisk } from '../src/lib/drive-file-store.js';
+import { discardUnrecordedFile, purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
+import { issueEmployeeToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
 import { exportWorkspace } from '../src/lib/workspace-export/export.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { abandonedByReader, driveFileRoutes, failureKind } from '../src/routes/drive-files.js';
-import { fileServingRoutes } from '../src/routes/upload.js';
+import { fileServingRoutes, uploadRoutes } from '../src/routes/upload.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -60,6 +64,7 @@ const app = new Hono();
 app.use('/api/*', authMiddleware);
 app.route('/api/drive-files', driveFileRoutes);
 app.route('/api/files', fileServingRoutes);
+app.route('/api/upload', uploadRoutes);
 
 before(async () => {
   if (!url) return;
@@ -388,6 +393,49 @@ test('an image downloads with its own type; PDF and HTML are attachments, HTML s
   assert.equal(exe.body.code, 'FILE_TYPE_REFUSED');
 });
 
+test('a disk that is full is said in the words of a chat upload', { skip: !url && SKIP }, async (t) => {
+  const driveId = await privateDrive();
+  t.mock.method(driveFileDisk, 'syncDirectory', async () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); });
+  const form = new FormData();
+  form.set('file', new File([TEXT], 'notes.txt', { type: 'text/plain' }));
+  const chat = await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form });
+  const drive = await upload(who.member, driveId, 'notes.txt');
+  assert.deepEqual([drive.status, drive.body.code], [413, 'WORKSPACE_STORAGE_FULL'], JSON.stringify(drive.body));
+  assert.deepEqual(drive.body, await chat.json());
+});
+
+test('stored bytes stay while a record names them', { skip: !url && SKIP }, async () => {
+  const driveId = await privateDrive();
+  const [gone, kept] = [await uploaded(who.member, driveId, 'gone.txt'), await uploaded(who.member, driveId, 'kept.txt')];
+  const keyOf = async (id: string) => (await fx!.client.query('SELECT f.storage_key FROM drive_files d JOIN files f ON f.id = d.current_file_id WHERE d.id = $1', [id])).rows[0].storage_key as string;
+  const key = await keyOf(kept.id);
+  // An upload that was recorded and still answered as failed.
+  await discardUnrecordedFile(fx!.orgId, key);
+  assert.ok(await localFileStore.stat(key));
+  // Two records of the same bytes: deleting one for good leaves them for the other.
+  await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = (SELECT current_file_id FROM drive_files WHERE id = $1)', [gone.id, key]);
+  await call(who.member, 'DELETE', `/${gone.id}`);
+  assert.equal((await call(who.full, 'DELETE', `/${gone.id}/permanent`)).status, 200);
+  assert.equal(await (await download(who.member, kept.id)).text(), TEXT.toString());
+  await call(who.member, 'DELETE', `/${kept.id}`);
+  assert.equal((await call(who.full, 'DELETE', `/${kept.id}/permanent`)).status, 200);
+  assert.equal(await localFileStore.stat(key), null, 'the last record takes them along');
+  // The same for a file that was sent for a chat and is taken away again.
+  const sentFile = async () => {
+    const form = new FormData();
+    form.set('file', new File([TEXT], 'draft.txt', { type: 'text/plain' }));
+    return (await (await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form })).json() as { id: string }).id;
+  };
+  const [one, two] = [await sentFile(), await sentFile()];
+  const shared = (await fx!.client.query('SELECT storage_key FROM files WHERE id = $1', [two])).rows[0].storage_key as string;
+  await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = $1', [one, shared]);
+  for (const [id, left] of [[one, true], [two, false]] as const) {
+    const res = await app.request(`/api/files/${id}`, { method: 'DELETE', headers: auth(who.member) });
+    assert.deepEqual(await res.json(), { success: true, storage_cleanup: 'complete' });
+    assert.equal(await localFileStore.stat(shared) !== null, left);
+  }
+});
+
 test('size and storage limits refuse before anything is stored', { skip: !url && SKIP }, async () => {
   const before = (await fx!.client.query('SELECT count(*)::int AS n FROM files WHERE org_id = $1', [fx!.orgId])).rows[0].n as number;
   const tooBig = await send(who.member, `?drive_id=${fx!.workspaceDriveId}`, 'big.bin', Buffer.alloc(0), 'application/octet-stream', 50 * 1024 * 1024 + 1);
@@ -491,6 +539,46 @@ test('guests: nothing through an open drive; a granted drive shows its files but
   await fx!.removeSpaceMember(fx!.spaces.team, who.guest);
   assert.equal((await call(who.guest, 'GET', `/${chatFile.id}`)).status, 404);
   assert.equal((await download(who.guest, chatFile.id)).status, 404);
+});
+
+test('a video is loaded for playing by exactly the people who can download it, and by no one who was removed, nor with an agent’s key', { skip: !url && SKIP }, async () => {
+  const VIDEO = Buffer.concat([Buffer.from([0, 0, 0, 0x14]), Buffer.from('ftypisom\0\0\0\0isom', 'latin1'), Buffer.alloc(64)]);
+  const driveId = await privateDrive('Recordings');
+  const file = await uploaded(who.member, driveId, 'demo.mp4', VIDEO, 'video/mp4');
+  assert.equal(file.preview, 'none');
+  assert.equal(file.download_only, false, 'the file page offers Play');
+  const load = (headers: Record<string, string>, purpose = '?purpose=preview') => app.request(`/api/drive-files/${file.id}/content${purpose}`, { headers });
+  const both = async (userId: string) => [(await load(auth(userId))).status, (await load(auth(userId), '')).status];
+
+  const loaded = await load(auth(who.viewer));
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(Buffer.from(await loaded.arrayBuffer()), VIDEO);
+  assert.equal(loaded.headers.get('content-type'), 'application/octet-stream', 'never sent as media');
+  assert.match(loaded.headers.get('content-disposition') ?? '', /^attachment;/);
+  assert.deepEqual(await purposes(file.id), ['preview']);
+
+  await fx!.addDriveMember(driveId, { user: who.owner }, 'view');
+  await fx!.addDriveMember(driveId, { user: who.guest }, 'view');
+  for (const userId of [who.owner, who.member, who.full, who.guest]) assert.deepEqual(await both(userId), [200, 200]);
+  for (const userId of [who.admin, who.member2, who.outsider]) assert.deepEqual(await both(userId), [404, 404]);
+
+  const leaver = await fx!.addPerson();
+  await fx!.addDriveMember(driveId, { user: leaver }, 'view');
+  tokens.set(leaver, (await createWebSession({ id: leaver, email: `${leaver}@drive-files.test`, org_id: fx!.orgId })).accessToken);
+  assert.deepEqual(await both(leaver), [200, 200]);
+  await fx!.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx!.orgId, leaver]);
+  for (const status of await both(leaver)) assert.ok(status === 401 || status === 403, `deactivated: ${status}`);
+  await fx!.client.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [fx!.orgId, leaver]);
+  for (const status of await both(leaver)) assert.ok(status === 401 || status === 403, `removed: ${status}`);
+
+  // A real, working key of an agent in this workspace: the route takes only a person's session.
+  const employeeId = randomUUID();
+  const agent = await fx!.addPerson({ kind: 'agent', agentEmployeeId: employeeId });
+  await fx!.addDriveMember(driveId, { user: agent }, 'view');
+  const key = await issueEmployeeToken(fx!.orgId, employeeId);
+  assert.equal((await resolveMcpPrincipal(key)).kind, 'agent', 'the key works where agents connect');
+  assert.equal((await load({ Authorization: `Bearer ${key}` })).status, 401);
+  assert.equal((await load({})).status, 401);
 });
 
 test('versions: every version is kept, listed newest first and downloadable by an editor', { skip: !url && SKIP }, async () => {

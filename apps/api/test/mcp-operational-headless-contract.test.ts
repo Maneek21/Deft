@@ -238,11 +238,13 @@ test('workspace capabilities omit ungranted App tools and OAuth never loads App 
     assert.ok(available.includes('workspace_capabilities'));
     assert.ok(available.every(name => !name.startsWith('email_')));
     assert.equal(select.mock.callCount(), 1);
-    assert.equal(execute.mock.callCount(), 1);
+    // One for whether the workspace has an App, one for the App grants.
+    assert.equal(execute.mock.callCount(), 2);
     const oauth = await humanWorkspaceCapabilities({}, { ...ctx, principal_kind: 'oauth' });
     assert.ok((JSON.parse(oauth.content[0]!.text).available_tools as string[]).every(name => !name.startsWith('email_')));
     assert.equal(select.mock.callCount(), 1);
-    assert.equal(execute.mock.callCount(), 1);
+    // Only whether the workspace has an App is asked again.
+    assert.equal(execute.mock.callCount(), 3);
   } finally { select.mock.restore(); execute.mock.restore(); }
 });
 

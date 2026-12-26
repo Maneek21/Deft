@@ -168,18 +168,35 @@ test('the row an event had before it was stored date by date becomes its first d
   assert.deepEqual([again.length, again[0]?.id], [3, recent]);
 });
 
-test('a series that left the calendar loses all its dates; a single event stays; a cut-off file removes nothing', async () => {
+test('what left the calendar goes: every date of a series, and a single event that has not begun; a cut-off file removes nothing', async () => {
   const sub = await subscribe();
   const single = event('single', `DTSTART:${stamp(at(3))}`);
-  const all = await sync(sub, weekly(), single);
+  const begun = event('begun', `DTSTART:${stamp(at(-3))}`);
+  const all = await sync(sub, weekly(), single, begun);
+  assert.ok(all.some((row) => row.title === 'single'));
   text = feed(single).replace(/END:VCALENDAR\s*$/, '');
   await syncOne(sub);
   assert.equal((await rows(sub)).length, all.length);
   text = '<html>Sign in</html>';
-  await syncOne(sub);
+  await assert.rejects(syncOne(sub), /web page/);
   assert.equal((await rows(sub)).length, all.length);
-  assert.deepEqual((await sync(sub, single)).map((row) => row.title), ['single']);
-  assert.deepEqual((await sync(sub)).map((row) => row.title), ['single']);
+  // Many feeds list only what is recent or to come, so one that has begun stays.
+  assert.deepEqual((await sync(sub, single)).map((row) => row.title), ['begun', 'single']);
+  // Still listed, with a start that cannot be read: it is not gone.
+  assert.deepEqual((await sync(sub, event('single', 'DTSTART:soon'))).map((row) => row.title), ['begun', 'single']);
+  const id = (await rows(sub)).find((row) => row.title === 'single')!.id;
+  await brief(id);
+  assert.deepEqual((await sync(sub)).map((row) => row.title), ['begun']);
+  assert.equal((await c.query('SELECT 1 FROM meeting_briefs WHERE org_id=$1', [org])).rowCount, 0);
+});
+
+test('a calendar removes only its own events', async () => {
+  const [sub, other] = [await subscribe(), await subscribe()];
+  const single = event('single', `DTSTART:${stamp(at(3))}`);
+  await sync(sub, single);
+  await sync(other, single);
+  await sync(sub);
+  assert.deepEqual([(await rows(sub)).length, (await rows(other)).length], [0, 1]);
 });
 
 test('an event with a very long id, a NUL or a cut emoji does not stop the others', async () => {

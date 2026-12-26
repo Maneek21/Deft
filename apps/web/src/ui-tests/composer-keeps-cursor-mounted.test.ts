@@ -46,23 +46,23 @@ async function answer(entry) {
 }
 function Room({ room }) {
   const [files, setFiles] = useState([]);
-  const [quote, setQuote] = useState(null);
   const [off, setOff] = useState(false);
-  window.quote = (content) => flushSync(() => setQuote(content && { userName: 'Person', content }));
-  window.remove = (id) => flushSync(() => setFiles((all) => all.filter((file) => file.id !== id)));
   window.attach = (id) => flushSync(() => setFiles((all) => [...all, { id, name: id + '.pdf', url: '/' + id, type: 'application/pdf', size: 10 }]));
   window.turnOff = (value) => flushSync(() => setOff(value));
-  const deliver = async (text, goesWith, extra) => {
-    const ids = files.map((file) => file.id).filter((id) => !goesWith || goesWith.files.includes(id));
-    await answer({ room, text: text.trim(), ...(ids.length ? { files: ids } : {}), ...(goesWith?.quote ? { quote: goesWith.quote.content } : {}), ...extra });
-    setQuote((shown) => (shown === goesWith?.quote ? null : shown));
-    setFiles((all) => all.filter((file) => !ids.includes(file.id)));
+  const deliver = async (text, extra, come) => {
+    const ids = files.map((file) => file.id);
+    // As the chat does: they leave the box at the press, and come back if the message is not sent.
+    setFiles([]);
+    try {
+      await come?.();
+      await answer({ room, text: text.trim(), ...(ids.length ? { files: ids } : {}), ...extra });
+    } catch (error) { setFiles((all) => [...files, ...all]); throw error; }
   };
   return <RichComposer draftKey={chatDraftKey(who, room.split('/')[0], room.split('/')[1])} placeholder={'Message ' + room} spaceId="a" disabled={off}
-    onSend={(html, text, goesWith) => { window.htmls.push(html); return deliver(text, goesWith); }} onScheduleSend={(at, html, text) => deliver(text, null, { scheduled: true })}
+    onSend={(html, text, turn) => deliver(text, {}, async () => { await turn.come(); window.htmls.push(html); })} onScheduleSend={(at, html, text) => deliver(text, { scheduled: true })}
     onSlashCommand={async (name, args) => { await answer({ room, command: name, args }); }}
     onEditLastMessage={() => window.commands.push('edit last')}
-    pendingFiles={files} quote={quote} onRemovePendingFile={() => {}} onFileSelect={() => {}} onPaste={() => {}} uploading={false} uploadProgress={0} />;
+    pendingFiles={files} onRemovePendingFile={() => {}} onFileSelect={() => {}} onPaste={() => {}} uploading={false} uploadProgress={0} />;
 }
 function Page() {
   const [room, setRoom] = useState('a');
@@ -282,16 +282,15 @@ test('a file goes with the message it was sent with, and not with the one that w
   assert.equal((await b.w('calls')).length, 3);
 });
 
-test('what is attached or quoted after Send is for the next message, not for one that waits', async (t) => {
+test('what is attached after Send is for the next message, not for one that waits', async (t) => {
   const b = await open(t);
-  const run = (name: string, value: unknown) => b.page.evaluate(([key, given]: any) => (window as any)[key](given), [name, value]);
+  const attach = (id: string) => b.page.evaluate((name: string) => (window as any).attach(name), id);
   const send = async (words: string) => { await b.page.keyboard.type(words); await b.page.keyboard.press('Enter'); };
   await b.set({ hold: true });
   await b.box.click();
   await send('one');
   await send('two');
-  await run('attach', 'late');
-  await run('quote', 'late words');
+  await attach('late');
   await b.settle();
   await b.calls(2);
   await b.settle();
@@ -299,76 +298,35 @@ test('what is attached or quoted after Send is for the next message, not for one
   await send('three');
   await b.calls(3);
   await b.settle();
-  assert.deepEqual((await b.w('sent'))[2], { room: 'a', text: 'three', files: ['late'], quote: 'late words' });
+  assert.deepEqual((await b.w('sent'))[2], { room: 'a', text: 'three', files: ['late'] });
 
-  // Each waiting message has its own, however much is shown by the time it leaves; a file removed meanwhile stays out.
+  // Each waiting message has its own.
   await b.set({ sent: [], calls: [] });
-  await run('attach', 'plan');
+  await attach('plan');
   await send('one');
-  await run('attach', 'photo');
-  await run('attach', 'wrong');
-  await run('quote', 'first words');
+  await attach('photo');
   await send('two');
-  await run('attach', 'notes');
-  await run('quote', 'other words');
-  await run('remove', 'wrong');
+  await attach('notes');
   await send('three');
   await send('four');
   for (const count of [2, 3, 4]) { await b.settle(); await b.calls(count); }
   await b.settle();
   assert.deepEqual(await b.w('sent'), [
-    { room: 'a', text: 'one', files: ['plan'] },
-    { room: 'a', text: 'two', files: ['photo'], quote: 'first words' },
-    { room: 'a', text: 'three', files: ['notes'], quote: 'other words' },
-    { room: 'a', text: 'four' },
+    { room: 'a', text: 'one', files: ['plan'] }, { room: 'a', text: 'two', files: ['photo'] },
+    { room: 'a', text: 'three', files: ['notes'] }, { room: 'a', text: 'four' },
   ]);
 });
 
-test('a refusal brings back what went with every message, each once, and it goes with the text when sent again', async (t) => {
-  const b = await open(t);
-  const attach = (id: string) => b.page.evaluate((name: string) => (window as any).attach(name), id);
-  await b.set({ hold: true });
-  await attach('plan');
-  await b.write('one');
-  await b.page.keyboard.press('Enter');
-  await attach('photo');
-  await b.page.evaluate(() => (window as any).quote('first words'));
-  await b.page.keyboard.type('two');
-  await b.page.keyboard.press('Enter');
-  await b.settle('No access');
-  assert.equal(await b.text(), 'one|two');
-  await b.page.keyboard.press('Enter');
-  await b.calls(2);
-  await b.settle();
-  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one\n\ntwo', files: ['plan', 'photo'], quote: 'first words' }]);
-});
-
-test('a command that waits leaves the attached file and the quote to the message after it', async (t) => {
+test('a command that waits leaves the attached file to the message after it', async (t) => {
   const b = await open(t);
   await b.set({ hold: true });
   await b.write('one');
   await b.page.keyboard.press('Enter');
-  await b.page.evaluate(() => { (window as any).attach('plan'); (window as any).quote('first words'); });
+  await b.page.evaluate(() => (window as any).attach('plan'));
   for (const words of ['/remind 5m tea', 'two']) { await b.page.keyboard.type(words); await b.page.keyboard.press('Enter'); }
   for (const count of [2, 3]) { await b.settle(); await b.calls(count); }
   await b.settle();
-  assert.deepEqual((await b.w('sent')).slice(1), [{ room: 'a', command: 'remind', args: '5m tea' }, { room: 'a', text: 'two', files: ['plan'], quote: 'first words' }]);
-});
-
-test('a waiting message goes with its own quote also after the room was left', async (t) => {
-  const b = await open(t);
-  await b.set({ hold: true });
-  await b.write('one');
-  await b.page.keyboard.press('Enter');
-  await b.page.evaluate(() => (window as any).quote('first words'));
-  await b.page.keyboard.type('two');
-  await b.page.keyboard.press('Enter');
-  await b.page.evaluate(() => (window as any).quote('other words'));
-  await b.show('b');
-  await b.settle();
-  await b.calls(2);
-  await b.settle();
-  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one' }, { room: 'a', text: 'two', quote: 'first words' }]);
+  assert.deepEqual((await b.w('sent')).slice(1), [{ room: 'a', command: 'remind', args: '5m tea' }, { room: 'a', text: 'two', files: ['plan'] }]);
 });
 
 test('switching the room while messages are on their way: both arrive in their room, and no text shows in the other', async (t) => {
@@ -412,19 +370,41 @@ test('a message refused after the room was left is kept in its own room, before 
   }
 });
 
-test('with a file still attached to the first message, a waiting one is kept as a draft when the room is left', async (t) => {
+test('left with a command waiting: what was sent before it goes, and the command and what followed it are back, in order', async (t) => {
   const b = await open(t);
   await b.set({ hold: true });
-  await b.page.evaluate(() => (window as any).attach('plan'));
-  await b.write('one');
-  await b.page.keyboard.press('Enter');
-  await b.page.keyboard.type('two');
-  await b.page.keyboard.press('Enter');
-  await b.show('b');
-  await b.settle();
+  for (const no of [undefined, 'No access']) {
+    await b.set({ calls: [] });
+    for (const [at, words] of ['one', 'two', '/remind 5m tea', 'three'].entries()) {
+      await b.write(words);
+      if (at === 3) await b.page.evaluate(() => (window as any).attach('plan'));
+      await b.page.keyboard.press('Enter');
+    }
+    await b.page.keyboard.type('half');
+    await b.show('b');
+    await b.settle();
+    await b.calls(2);
+    await b.settle(no);
+    assert.deepEqual((await b.w('calls')).map((entry: any) => entry.text), ['one', 'two']);
+    await b.show('a');
+    assert.equal(await b.text(), `${no ? 'two|' : ''}/remind 5m tea|three|half`);
+    await b.box.click();
+    await b.page.keyboard.press('Control+A');
+    await b.page.keyboard.press('Delete');
+  }
+});
+
+test('commands and messages of one box run in the order they were sent, and a refused command brings back what followed it', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  for (const words of ['/remind 5m tea', 'two', '/remind 9m cake', 'four']) { await b.write(words); await b.page.keyboard.press('Enter'); }
   assert.equal((await b.w('calls')).length, 1);
-  await b.show('a');
-  assert.equal(await b.text(), 'two');
+  for (const count of [2, 3]) { await b.settle(); await b.calls(count); }
+  assert.deepEqual((await b.w('calls')).map((entry: any) => entry.text ?? entry.args), ['5m tea', 'two', '9m cake']);
+  await b.settle('Failed to set reminder');
+  await b.page.getByRole('alert').filter({ hasText: 'Failed to set reminder' }).waitFor();
+  assert.equal(await b.text(), '/remind 9m cake|four');
+  assert.equal((await b.w('calls')).length, 3);
 });
 
 test('a waiting message is not sent once the person has signed out', async (t) => {
@@ -578,4 +558,63 @@ test('a box that is off stays off through a send, and a waiting message comes ba
   assert.equal(await b.box.getAttribute('contenteditable'), 'false');
   assert.equal(await b.text(), 'two');
   assert.equal((await b.w('calls')).length, 1);
+});
+
+test('a command in a box that was closed and opened again waits for the message still on its way, and comes back when its box closes', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  const send = async (words: string) => { await b.write(words); await b.page.keyboard.press('Enter'); };
+  await send('one');
+  await b.show('b');
+  await b.show('a');
+  await send('/remind 5m tea');
+  await b.page.waitForTimeout(100);
+  assert.equal((await b.w('calls')).length, 1, 'it waits');
+  await b.show('b');
+  await b.show('a');
+  assert.equal(await b.text(), '/remind 5m tea');
+  await b.page.keyboard.press('Control+End');
+  await b.box.press('Enter');
+  await b.settle();
+  await b.calls(2);
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one' }, { room: 'a', command: 'remind', args: '5m tea' }]);
+  assert.equal(await b.text(), '');
+});
+
+test('a command without an answer holds nothing once its box is closed; refused later, it alone comes back', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  const send = async (words: string) => { await b.write(words); await b.page.keyboard.press('Enter'); };
+  await send('/remind 5m tea');
+  await send('two');
+  assert.equal((await b.w('calls')).length, 1);
+  await b.show('b');
+  await b.calls(2);
+  await b.show('a');
+  await send('three');
+  await b.page.waitForTimeout(100);
+  assert.equal((await b.w('calls')).length, 2, 'the messages still go one after the other');
+  await b.page.evaluate(() => (window as any).held.splice(1, 1)[0]());
+  await b.calls(3);
+  await b.page.keyboard.type('half');
+  await b.settle('Failed to set reminder');
+  await b.page.getByRole('alert').filter({ hasText: 'Failed to set reminder' }).waitFor();
+  assert.equal(await b.text(), '/remind 5m tea|half');
+  await b.settle();
+  assert.deepEqual(await b.texts(), ['two', 'three']);
+});
+
+test('a command that ran in a closed box puts nothing in the box of the next session', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  await b.write('/remind 5m tea');
+  await b.page.keyboard.press('Enter');
+  await b.calls(1);
+  await b.show('b');
+  await b.page.evaluate(() => (window as any).signOut());
+  await b.settle('Failed to set reminder');
+  await b.show('a');
+  assert.equal(await b.text(), '');
+  assert.equal(await b.page.getByRole('alert').count(), 0);
 });

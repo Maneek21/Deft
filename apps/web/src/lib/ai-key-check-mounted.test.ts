@@ -96,6 +96,22 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
 }
 const went = (tab: any) => tab.evaluate(() => (window as any).__went ?? null);
 
+test('AI settings show the chat sorting model and explain a temporary substitution', async () => {
+  for (const fallback of [false, true]) {
+    const model = fallback ? 'main-model' : 'sorting-model';
+    await mounted('/settings/ai', {
+      get: () => ({ ...config(true), chat_sorting: { model, fallback } }),
+      put: () => { throw new Error('read only'); },
+    }, async (tab) => {
+      await tab.getByRole('tab', { name: 'Model routing' }).click();
+      const text = await tab.locator('body').innerText();
+      assert.ok(text.includes(`Chat messages are sorted by ${model}.`));
+      assert.equal(text.includes('The OpenAI key in use cannot use the usual sorting model. Deft will try it again within an hour.'), fallback);
+      assert.ok(!text.includes('Key refused'));
+    });
+  }
+});
+
 test('AI setup: a key the provider does not accept keeps the person on the page with the reason', async () => {
   await mounted('/setup-ai', { get: () => config(false), put: () => ({ status: 400, body: { error: REFUSED, code: 'AI_KEY_REFUSED' } }) }, async (tab) => {
     await tab.getByRole('button', { name: 'OpenAI', exact: true }).click();

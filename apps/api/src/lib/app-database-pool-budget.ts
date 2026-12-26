@@ -55,6 +55,15 @@ export const QUEUE_WAKE_LISTENER_CONNECTIONS = Object.freeze({
   minimum_server_connections: 21,
 } as const);
 
+/**
+ * The process that makes a download of a person's data (member-exports.ts):
+ * one connection of its own, one process at a time on the whole server, open
+ * only while it reads. With the pools and the listener it takes one of the two
+ * kept slots, as the schema-health check does; at least one operator slot
+ * remains.
+ */
+export const MEMBER_EXPORT_CONNECTIONS = Object.freeze({ pool: 'separate process', connections: 1 } as const);
+
 /** Whether a max_connections value (as SHOW returns it) leaves room for the listener. */
 export function queueWakeListenerFits(maxConnections: unknown): boolean {
   const text = typeof maxConnections === 'number' ? String(maxConnections)
@@ -66,6 +75,12 @@ export function queueWakeListenerFits(maxConnections: unknown): boolean {
 if (APP_DATABASE_POOL_MAX_CONNECTIONS + QUEUE_WAKE_LISTENER_CONNECTIONS.connections
   > QUEUE_WAKE_LISTENER_CONNECTIONS.minimum_server_connections - APP_DATABASE_POOL_BUDGET.reserved_connections) {
   throw new Error('The queue wake listener must leave the operator and recovery connections free');
+}
+
+if (APP_DATABASE_POOL_MAX_CONNECTIONS + MEMBER_EXPORT_CONNECTIONS.connections > APP_DATABASE_POOL_BUDGET.minimum_server_connections - 1
+  || APP_DATABASE_POOL_MAX_CONNECTIONS + QUEUE_WAKE_LISTENER_CONNECTIONS.connections + MEMBER_EXPORT_CONNECTIONS.connections
+    > QUEUE_WAKE_LISTENER_CONNECTIONS.minimum_server_connections - 1) {
+  throw new Error('The process that makes a download must leave an operator connection free');
 }
 
 if (APP_DATABASE_POOL_MAX_CONNECTIONS

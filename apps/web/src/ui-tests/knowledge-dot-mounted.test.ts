@@ -670,6 +670,80 @@ test('a phone: a notice from another chat reads nothing; a removed page\'s dot g
   } finally { await context.close(); }
 });
 
+test('a mouse: a message that arrives live, or is sent here, is not asked about; a notice and a catch-up ask, in the channel and its thread', async () => {
+  const { context, page, errors } = await openChat({ width: 1440, height: 900, touch: false, query: '&thread=root' });
+  try {
+    await page.getByText(TEXT.reply).last().waitFor();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__asked = [];
+      w.__later = [];
+      const before = w.__deftApiOverride;
+      w.__live = (id: string, content: string, parent_id?: string) => ({ id, content, space_id: 's1', user_id: 'u-asha', user_name: 'Asha Rao', user_avatar: null, is_deleted: false,
+        edited_at: null, reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], user_kind: 'human', created_at: new Date(Date.UTC(2026, 11, 15, 11, w.__at = (w.__at ?? 0) + 1)).toISOString(), parent_id });
+      w.__deftApiOverride = async (method: string, path: string, full: string) => {
+        if (path === '/api/spaces/s1/knowledge/sources') w.__asked.push(...full.split('?ids=')[1]!.split(','));
+        if (method === 'POST' && path === '/api/messages/s1') return { status: 201, body: w.__live('mine', 'Sent from here') };
+        const answer = await before(method, path, full);
+        if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [...answer.body.messages, ...w.__later] } };
+        return answer;
+      };
+    });
+    await page.waitForTimeout(300);
+    const asked = () => page.evaluate(() => (window as any).__asked.splice(0) as string[]);
+    await asked();
+
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__deftDeliver('message:new', w.__live('live', 'The gate is open'));
+      w.__deftDeliver('message:new', w.__live('liveReply', 'The driver has left', 'root'));
+    });
+    await page.getByText('The gate is open').waitFor();
+    await page.getByText('The driver has left').waitFor();
+    await page.locator('[contenteditable="true"]').first().click();
+    await page.keyboard.type('Sent from here');
+    await page.keyboard.press('Enter');
+    await page.locator('[data-message-id="mine"]').waitFor();
+    await page.waitForTimeout(300);
+    assert.deepEqual(await asked(), [], 'nothing is asked about a message that was only just written');
+
+    // Its page is saved: the notice has it asked about with the others.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pages.live = [w.__row('live', 'p-live')];
+      w.__pages.liveReply = [w.__row('liveReply', 'p-reply')];
+      w.__deftDeliver('knowledge:created', { id: 'p-live', space_id: 's1', source_message_id: 'live' });
+    });
+    await page.locator('[data-knowledge-dot][href*="page-p-live"]:visible').first().waitFor();
+    await page.locator('[data-knowledge-dot][href*="page-p-reply"]:visible').first().waitFor();
+    const all = await asked();
+    for (const id of ['live', 'liveReply', 'mine']) assert.ok(all.includes(id), id);
+
+    // The notice comes first, then the message.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__pages.early = [w.__row('early', 'p-early')];
+      w.__deftDeliver('knowledge:created', { id: 'p-early', space_id: 's1', source_message_id: 'early' });
+    });
+    await page.waitForTimeout(300);
+    assert.ok(!(await asked()).includes('early'), 'not shown yet');
+    await page.evaluate(() => { const w = window as any; w.__deftDeliver('message:new', w.__live('early', 'Keys are back')); });
+    await page.locator('[data-knowledge-dot][href*="page-p-early"]:visible').first().waitFor();
+    assert.deepEqual(await asked(), ['early']);
+
+    // Written while the connection was down: read from the server, so asked about.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__deftDeliver('disconnect');
+      w.__later = [w.__live('missed', 'Said while away')];
+      w.__pages.missed = [w.__row('missed', 'p-missed')];
+      w.__deftDeliver('connect');
+    });
+    await page.locator('[data-knowledge-dot][href*="page-p-missed"]:visible').first().waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('the Knowledge panel: a list read begun before a delete and answering after it does not bring the page back', async () => {
   const { context, page, errors } = await openChat({ width: 1280, touch: false });
   try {

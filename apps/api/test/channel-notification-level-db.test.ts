@@ -15,6 +15,7 @@ import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { broadcastMentionRecipients } from '../src/lib/chat-broadcast.js';
 import { notificationToAttentionDraft } from '../src/lib/attention.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -46,6 +47,7 @@ async function call(actor: Name, method: string, path: string, body?: unknown) {
 async function post(actor: Name, content: string, parentId?: string): Promise<string> {
   const response = await call(actor, 'POST', `/api/messages/${space}`, parentId ? { content, parent_id: parentId } : { content });
   assert.equal(response.status, 201, response.text);
+  await settleMessageAlerts(orgId);
   return response.json.id;
 }
 

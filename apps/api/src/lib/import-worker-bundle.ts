@@ -17,9 +17,19 @@ export const IMPORT_WORKER_MANIFEST_FORMAT = 'deft.import_worker_bundle.v2';
 /** The worker's own source; a manifest that does not list it is invalid. */
 export const IMPORT_WORKER_ENTRY_INPUT = 'apps/api/src/lib/document-import-worker.ts';
 
+/** What tells one worker's bundle from another's. */
+export type WorkerBundleSpec = { format: string; bundleFile: string; entryInput: string };
+export const IMPORT_WORKER_SPEC: WorkerBundleSpec = {
+  format: IMPORT_WORKER_MANIFEST_FORMAT, bundleFile: IMPORT_WORKER_BUNDLE_FILE, entryInput: IMPORT_WORKER_ENTRY_INPUT,
+};
+/** The worker for heavy sheet work (sheet-worker.ts), built and checked the same way into its own folder. */
+export const SHEET_WORKER_SPEC: WorkerBundleSpec = {
+  format: 'deft.sheet_worker_bundle.v1', bundleFile: 'sheet-worker.mjs', entryInput: 'apps/api/src/lib/sheet-worker.ts',
+};
+
 export type ImportWorkerManifest = {
-  format: typeof IMPORT_WORKER_MANIFEST_FORMAT;
-  bundle: typeof IMPORT_WORKER_BUNDLE_FILE;
+  format: string;
+  bundle: string;
   bundleSha256: string;
   /**
    * What decides the bundle, as canonical paths relative to the repository
@@ -37,11 +47,11 @@ export type ImportWorkerBundleCheck =
 
 export const sha256Hex = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
-function isManifest(value: unknown): value is ImportWorkerManifest {
+function isManifest(value: unknown, spec: WorkerBundleSpec): value is ImportWorkerManifest {
   if (!value || typeof value !== 'object') return false;
   const m = value as Record<string, unknown>;
-  return m.format === IMPORT_WORKER_MANIFEST_FORMAT
-    && m.bundle === IMPORT_WORKER_BUNDLE_FILE
+  return m.format === spec.format
+    && m.bundle === spec.bundleFile
     && typeof m.bundleSha256 === 'string'
     && !!m.inputs && typeof m.inputs === 'object' && !Array.isArray(m.inputs)
     && Object.values(m.inputs as Record<string, unknown>).every((h) => typeof h === 'string');
@@ -72,10 +82,10 @@ const asDirectoryUrl = (url: URL): URL => (url.href.endsWith('/') ? url : new UR
  * must resolve, through any symlink or junction, to a file inside the real
  * repository root; it is not read otherwise.
  */
-export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: URL): Promise<ImportWorkerBundleCheck> {
+export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: URL, spec: WorkerBundleSpec = IMPORT_WORKER_SPEC): Promise<ImportWorkerBundleCheck> {
   const dirUrl = asDirectoryUrl(bundleDirUrl);
   const manifestUrl = new URL(IMPORT_WORKER_MANIFEST_FILE, dirUrl);
-  const bundleUrl = new URL(IMPORT_WORKER_BUNDLE_FILE, dirUrl);
+  const bundleUrl = new URL(spec.bundleFile, dirUrl);
   let manifest: unknown;
   try {
     manifest = JSON.parse(await readFile(manifestUrl, 'utf8'));
@@ -85,11 +95,11 @@ export async function verifyImportWorkerBundle(bundleDirUrl: URL, repoRootUrl: U
       ? { ok: false, reason: 'missing', detail: 'no manifest' }
       : { ok: false, reason: 'invalid', detail: 'manifest unreadable' };
   }
-  if (!isManifest(manifest)) return { ok: false, reason: 'invalid', detail: 'manifest has the wrong shape' };
+  if (!isManifest(manifest, spec)) return { ok: false, reason: 'invalid', detail: 'manifest has the wrong shape' };
 
   const inputs = Object.entries(manifest.inputs);
   if (inputs.length === 0) return { ok: false, reason: 'invalid', detail: 'manifest lists no inputs' };
-  if (!Object.hasOwn(manifest.inputs, IMPORT_WORKER_ENTRY_INPUT)) {
+  if (!Object.hasOwn(manifest.inputs, spec.entryInput)) {
     return { ok: false, reason: 'invalid', detail: 'manifest does not list the worker entry' };
   }
   const notCanonical = inputs.find(([path]) => !isCanonicalInputPath(path));

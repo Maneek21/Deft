@@ -54,6 +54,8 @@ import {
   documentAccessRequestsKey, documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope,
 } from './document-keys';
 import { PrincipalPicker, type PrincipalCandidate } from './principal-picker';
+import { OutsideLinksSection, ShareDocumentOutsideDialog } from './document-outside-share';
+import type { DocumentLink } from '@/lib/document-outside-links';
 
 export type { ShareRole };
 type Share = {
@@ -127,7 +129,7 @@ function Tile({ size, children }: { size: number; children: ReactNode }) {
   );
 }
 
-export function DocumentShareDialog({ documentId, title, drive, orgName, scope, selfId, onClose }: {
+export function DocumentShareDialog({ documentId, title, drive, orgName, scope, selfId, canShareOutside = false, onClose }: {
   documentId: string;
   title: string;
   /** GET /api/documents/:id's drive: name and kind are null when the viewer can't see the drive. */
@@ -136,8 +138,12 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   /** The signed-in session's cache scope: every read here is cached under it. */
   scope: SessionScope;
   selfId: string | null;
+  /** The viewer is a member (not a guest) and this is a doc, not a sheet: links for people outside are offered. The API decides. */
+  canShareOutside?: boolean;
   onClose: () => void;
 }) {
+  /** The window that shows the copy before a link is made (`null`) or its copy updated. */
+  const [outside, setOutside] = useState<{ link: DocumentLink | null } | null>(null);
   const shares = useSWR<{ shares: Share[]; folder_links?: FolderLinkAccess[] }>(documentSharesKey(scope, documentId), fetchScopedJson);
   const folderLinks = shares.data?.folder_links ?? [];
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson);
@@ -278,6 +284,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
       </div>
     </div>
   );
+
+  if (outside) return <ShareDocumentOutsideDialog documentId={documentId} title={title} heading={shareDialogTitle(title)} scope={scope} link={outside.link} onClose={() => setOutside(null)} />;
 
   return (
     <AppDialog onClose={onClose} title={shareDialogTitle(title)} titleHint={title.trim() || 'Untitled'} width={520} footer={footer}>
@@ -452,6 +460,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
             </>
           )}
         </section>
+
+        {canShareOutside && <OutsideLinksSection documentId={documentId} scope={scope} onShare={(link) => setOutside({ link })} />}
       </div>
     </AppDialog>
   );

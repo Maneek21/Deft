@@ -8,7 +8,7 @@ import { currentSpaceMemberCondition, visibleWikiPageCondition, wikiCitationSinc
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { employeeProjectAccessAllows, loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
-import { retrieveContext } from './retrieve-context.js';
+import { retrieveContext, startContextEmbedding } from './retrieve-context.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
 import { wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { decorateEmailKnowledgeCitations } from './email-knowledge-citations.js';
@@ -157,13 +157,15 @@ export async function readNativeWiki(reader: NativeWikiReader, slug: string) {
 
 export async function searchNativeWiki(reader: NativeWikiReader, input: {
   query?: unknown; type?: unknown; scope?: unknown; limit?: unknown;
-}, timing?: { afterCandidates?: () => Promise<void>; afterEnrichment?: () => Promise<void> }) {
+}, timing?: { afterCandidates?: () => Promise<void>; afterEnrichment?: () => Promise<void> },
+  embeddingFor = startContextEmbedding) {
   if (typeof input.query !== 'string' || input.query.trim().length < 2) return [];
   const limit = typeof input.limit === 'number' && Number.isInteger(input.limit)
     ? Math.max(1, Math.min(input.limit, 10)) : 5;
   const hits = await retrieveContext({ query: input.query, org_id: reader.orgId,
     user_id: reader.subjectUserId, conversation_id: reader.conversationId,
-    ...(reader.agentEmployeeId ? { agent_employee_id: reader.agentEmployeeId } : {}), types: ['wiki', 'decisions'], limit });
+    ...(reader.agentEmployeeId ? { agent_employee_id: reader.agentEmployeeId } : {}), types: ['wiki', 'decisions'], limit,
+    embedding: embeddingFor({ query: input.query, org_id: reader.orgId, types: ['wiki', 'decisions'] }) });
   const ids = hits.map((hit) => hit.source_id);
   if (ids.length === 0) return [];
   // Search index results are candidate IDs only. The test seam pauses between

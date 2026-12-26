@@ -43,6 +43,7 @@ const privateNote = randomUUID();
 const ownerDrive = randomUUID();
 const noteCanary = `zqnote${run}`;
 const wikiCanary = `zqwiki${run}`;
+const calendarCanary = `zqcalendar${run}`;
 /** The fixed line Defty adds when it held something back. */
 const LEFT_OUT = 'Some items were left out because not everyone here can see them.';
 
@@ -119,12 +120,15 @@ before(async () => {
   await q(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content)
     VALUES (gen_random_uuid()::text, $1, 'user', $2, 'concept', $3, $4, $5)`,
   [org, owner, `Owner wiki zq${run}`, `owner-wiki-${run}`, `The owner's plan is ${wikiCanary}.`]);
+  await q(`INSERT INTO events (id, org_id, user_id, source, event_type, external_id, title, timestamp, metadata)
+    VALUES (gen_random_uuid()::text, $1, $2, 'native', 'calendar_event', $3, $3, now(), '{}'::jsonb)`, [org, owner, calendarCanary]);
   ready = true;
 });
 
 after(async () => {
   if (ready && client) {
     await q('DELETE FROM job_queue WHERE org_id = $1', [org]).catch(() => {});
+    await q('DELETE FROM events WHERE org_id = $1', [org]);
     await q('DELETE FROM agent_actions WHERE org_id = $1', [org]);
     await q('DELETE FROM messages WHERE org_id = $1', [org]);
     await q('DELETE FROM wiki_pages WHERE org_id = $1', [org]);
@@ -175,6 +179,8 @@ async function threadAs(viewer: string, rootId: string): Promise<{ status: numbe
 async function deftyReply(t: any, input: { spaceId: string; content: string; toolName: string; toolInput: Record<string, unknown>; parentId?: string;
   /** Calls made one per round, in order, before the model answers; defaults to the one call above. */
   toolCalls?: Array<{ name: string; input: Record<string, unknown> }>;
+  /** Only to prove that a call to a tool that was not offered is still refused. */
+  callsUnofferedTools?: boolean;
   /** Model rounds allowed; a sequence of n calls needs n + 1 for the model to answer. */
   maxIterations?: number }) {
   const sequence = input.toolCalls ?? [{ name: input.toolName, input: input.toolInput }];
@@ -187,7 +193,10 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
   const configured = { ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'test', OPENROUTER_API_KEY: '', OLLAMA_URL: '' };
   Object.assign(env, configured); Object.assign(process.env, configured);
   const bodies: string[] = [];
+  /** Every text the embedding provider was asked for, in order. */
+  const embedded: string[] = [];
   const fetchMock = t.mock.method(globalThis, 'fetch', async (address: unknown, init?: RequestInit) => {
+    if (String(address).includes('/embeddings')) embedded.push(JSON.parse(String(init?.body)).input);
     if (String(address).includes('/embeddings')) return Response.json({ data: [{ embedding: Array(1536).fill(0) }] });
     const body = typeof init?.body === 'string' ? init.body : '';
     bodies.push(body);
@@ -199,7 +208,7 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
     const offersTool = Boolean(next) && Array.isArray(parsed.tools) && parsed.tools.some((tool: any) => tool?.name === next!.name);
     const reply = (words: string) => Response.json({ status: 'completed',
       output: [{ type: 'message', content: [{ type: 'output_text', text: words }] }], usage: { input_tokens: 1, output_tokens: 1 } });
-    if (offersTool) {
+    if (offersTool || (next && input.callsUnofferedTools)) {
       return Response.json({ status: 'completed', output: [{ type: 'function_call', name: next!.name, call_id: `call-${randomUUID()}`,
         arguments: JSON.stringify(next!.input) }], usage: { input_tokens: 1, output_tokens: 1 } });
     }
@@ -222,36 +231,83 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
   }
   const replies = (await q(`SELECT id, content, parent_id FROM messages WHERE org_id = $1 AND space_id = $2 AND user_id = $3
       AND created_at >= (SELECT created_at FROM messages WHERE id = $4) ORDER BY created_at`, [org, input.spaceId, deftyUser, triggerId])).rows;
-  return { triggerId, bodies, replies };
+  return { triggerId, bodies, replies, embedded };
+}
+
+/** The one tool a shared conversation offers in place of the lookups refused there. */
+const ASK_TOOL = 'ask_in_direct_message';
+const offeredIn = (body: string): string[] => (JSON.parse(body).tools ?? []).map((offered: any) => String(offered.name));
+
+/** Defty posted only the fixed refusal: no sources, not the room's own messages either, and no private data. */
+async function assertFixedRefusal(result: Awaited<ReturnType<typeof deftyReply>>) {
+  assert.equal(result.replies.length, 1);
+  // The room-context check can independently hold something back and append
+  // #629's existing, fixed footer. Neither form names a record.
+  assert.ok([SHARED_CONVERSATION_REFUSAL, `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`].includes(result.replies[0].content),
+    `only the fixed refusal and optional existing footer are posted: ${result.replies[0].content}`);
+  const [stored] = (await q('SELECT metadata FROM messages WHERE id = $1', [result.replies[0].id])).rows;
+  assert.equal(stored.metadata?.citations, undefined, 'a refusal shows no sources: it read nothing');
+  for (const seen of [...result.bodies, JSON.stringify(stored.metadata)]) {
+    for (const secret of [restrictedTitle, secretMessage, noteCanary, calendarCanary]) assert.ok(!seen.includes(secret), `${secret} is not shown`);
+  }
 }
 
 const tool = (name: string, params: Record<string, unknown>, conversationId?: string) =>
   executeToolCall(name, params, org, owner, conversationId);
+
+/** Runs `work` with an embedding provider that answers with `vector`, or fails without one; returns every text it was asked for. */
+async function withEmbeddings<T>(t: any, vector: number[] | null, work: () => Promise<T>): Promise<{ value: T; embedded: string[] }> {
+  const savedKey = env.OPENAI_API_KEY;
+  const embedded: string[] = [];
+  Object.assign(env, { OPENAI_API_KEY: 'test' });
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (address: unknown, init?: RequestInit) => {
+    assert.ok(String(address).includes('/embeddings'));
+    embedded.push(JSON.parse(String(init?.body)).input);
+    return vector ? Response.json({ data: [{ embedding: vector }] }) : new Response('unavailable', { status: 503 });
+  });
+  try {
+    return { value: await work(), embedded };
+  } finally {
+    fetchMock.mock.restore();
+    Object.assign(env, { OPENAI_API_KEY: savedKey });
+  }
+}
 
 describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
   for (const [surface, spaceId, threaded] of [
     ['public room', publicRoom, false], ['thread', publicRoom, true],
     ['private room', privateRoom, false], ['group DM', groupDm, false],
   ] as const) {
-    for (const [toolName, content] of [
-      ['check_calendar', "@Defty what's on my calendar this week?"],
-      ['get_team_workload', '@Defty show me the team workload'],
-    ]) {
-      test(`FIX159 ${surface}: ${toolName} replies with the safe DM refusal`, async (t) => {
+    for (const [label, content] of [
+      ['calendar', "@Defty what's on my calendar this week?"],
+      ['team workload', '@Defty show me the team workload'],
+    ] as const) {
+      test(`FIX159 ${surface}: a ${label} question gets the safe DM refusal, with no sources`, async (t) => {
         if (!ready) { t.skip(unavailable); return; }
         const parentId = threaded ? randomUUID() : undefined;
         if (parentId) await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1,$2,$3,$4,$5)',
           [parentId, org, spaceId, owner, 'Question thread']);
-        const result = await deftyReply(t, { spaceId, content: content!, toolName: toolName!, toolInput: {}, parentId });
-        assert.equal(result.replies.length, 1);
-        // The room-context check can independently hold something back and
-        // append #629's existing, fixed footer. Neither form names a record.
-        assert.ok([
-          SHARED_CONVERSATION_REFUSAL,
-          `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`,
-        ].includes(result.replies[0].content), 'only the fixed refusal and optional existing footer are posted');
+        // One of the room's own messages is given to the model with the question.
+        await q('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES (gen_random_uuid()::text, $1, $2, $3, $4, $5)',
+          [org, spaceId, mia, `Earlier note zqchip${run}`, parentId ?? null]);
+        const result = await deftyReply(t, { spaceId, content, toolName: ASK_TOOL, toolInput: {}, parentId });
+        assert.ok(result.bodies.some((body) => body.includes('SHARED_CONVERSATION_READ_UNAVAILABLE')), 'the call was made and refused');
+        await assertFixedRefusal(result);
       });
     }
+  }
+  // A model may still name a lookup it was not offered: the gate refuses it.
+  for (const [toolName, content] of [
+    ['check_calendar', "@Defty what's on my calendar this week?"],
+    ['get_team_workload', '@Defty show me the team workload'],
+  ] as const) {
+    test(`FIX159 public room: ${toolName}, called although it is not offered, is still refused`, async (t) => {
+      if (!ready) { t.skip(unavailable); return; }
+      const result = await deftyReply(t, { spaceId: publicRoom, content, toolName, toolInput: {}, callsUnofferedTools: true });
+      assert.ok(!offeredIn(result.bodies[0]!).includes(toolName), 'it was not offered');
+      assert.ok(result.bodies.some((body) => body.includes('SHARED_CONVERSATION_READ_UNAVAILABLE')), 'the call was made and refused');
+      await assertFixedRefusal(result);
+    });
   }
   for (const toolName of ['check_calendar', 'get_team_workload']) {
     test(`FIX159 1:1 DM: ${toolName} still answers normally`, async (t) => {
@@ -259,10 +315,20 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       const result = await deftyReply(t, { spaceId: deftyDm, content: '@Defty show my calendar and team workload', toolName, toolInput: {} });
       assert.equal(result.replies.length, 1);
       assert.match(result.replies[0].content, /Here is what I found/);
+      if (toolName === 'check_calendar') assert.ok(result.replies[0].content.includes(calendarCanary), 'their own calendar is read');
+      assert.ok(!offeredIn(result.bodies[0]!).includes(ASK_TOOL), 'nothing is left out here, so there is nothing to ask elsewhere');
       assert.ok(!result.replies[0].content.includes(SHARED_CONVERSATION_REFUSAL));
       assert.ok(!result.replies[0].content.includes('I could not verify'));
     });
   }
+  test('direct message without an App: a request for a contact record is answered from the empty search', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const result = await deftyReply(t, { spaceId: deftyDm, content: '@Defty Find the contact record for Acme', toolName: 'module_record_search',
+      toolInput: { query: 'Acme' } });
+    assert.equal(result.replies.length, 1);
+    assert.match(result.replies[0].content, /Here is what I found/);
+    assert.ok(!result.replies[0].content.includes('I could not verify'), result.replies[0].content);
+  });
   test('FIX159 a real failed room lookup keeps the generic fallback', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const result = await deftyReply(t, { spaceId: privateRoom, content: '@Defty read my note', toolName: 'read_note', toolInput: {} });
@@ -530,11 +596,11 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
   // 169: a refused tool no longer ends the turn. Its refusal goes back to the
   // model as a tool error and the turn goes on with the reads every reader
   // may see; the fixed refusal is the reply only when nothing was read.
-  test('169 blockers: a refused workload lookup, then a task read: the room gets the answer, held to every reader', async (t) => {
+  test('169 blockers: a lookup not offered here, then a task read: the room gets the answer, held to every reader', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const { triggerId, bodies, replies } = await deftyReply(t, {
-      spaceId: publicRoom, content: `@Defty what is blocking Launch pilot ${run}, and who can unblock it?`, toolName: 'get_team_workload', toolInput: {},
-      toolCalls: [{ name: 'get_team_workload', input: {} }, { name: 'search_tasks', input: { project_name: `Launch pilot ${run}` } }], maxIterations: 3,
+      spaceId: publicRoom, content: `@Defty what is blocking Launch pilot ${run}, and who can unblock it?`, toolName: ASK_TOOL, toolInput: {},
+      toolCalls: [{ name: ASK_TOOL, input: {} }, { name: 'search_tasks', input: { project_name: `Launch pilot ${run}` } }], maxIterations: 3,
     });
     assert.equal(replies.length, 1, 'Defty replied once');
     assert.ok(!replies[0].content.includes(SHARED_CONVERSATION_REFUSAL), 'not the fixed refusal');
@@ -550,16 +616,17 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(refusedOutput, 'the refusal went back to the model as the tool result');
     assert.match(refusedOutput!, /Nothing was read/);
     assert.match(refusedOutput!, /search_tasks/, 'it names the tools that can be used here');
+    assert.ok(!replies[0].content.includes(ASK_TOOL), 'the refusal does not name the stand-in tool');
   });
 
-  test('169 CI summary: a refused activity lookup, then this room\'s messages: Defty answers', async (t) => {
+  test('169 CI summary: a lookup not offered here, then this room\'s messages: Defty answers', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const ciPost = `CI build zqci${run} passed on main`;
     await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)',
       [org, publicRoom, mia, ciPost]);
     const { replies } = await deftyReply(t, {
-      spaceId: publicRoom, content: '@Defty sum up what CI posted here today', toolName: 'get_user_activity', toolInput: {},
-      toolCalls: [{ name: 'get_user_activity', input: {} }, { name: 'search_messages', input: { query: `zqci${run}` } }], maxIterations: 3,
+      spaceId: publicRoom, content: '@Defty sum up what CI posted here today', toolName: ASK_TOOL, toolInput: {},
+      toolCalls: [{ name: ASK_TOOL, input: {} }, { name: 'search_messages', input: { query: `zqci${run}` } }], maxIterations: 3,
     });
     assert.equal(replies.length, 1);
     assert.ok(!replies[0].content.includes(SHARED_CONVERSATION_REFUSAL), 'not the fixed refusal');
@@ -571,14 +638,10 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     if (!ready) { t.skip(unavailable); return; }
     await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)',
       [org, publicRoom, mia, `Earlier note zqchip${run}`]);
-    const { replies } = await deftyReply(t, {
-      spaceId: publicRoom, content: '@Defty who can unblock the status page?', toolName: 'get_team_workload', toolInput: {},
-      toolCalls: [{ name: 'get_team_workload', input: {} }, { name: 'get_user_activity', input: {} }],
-    });
-    assert.equal(replies.length, 1);
-    assert.ok([SHARED_CONVERSATION_REFUSAL, `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`].includes(replies[0].content));
-    const [stored] = (await q('SELECT metadata FROM messages WHERE id = $1', [replies[0].id])).rows;
-    assert.equal(stored.metadata?.citations, undefined, 'a refusal shows no sources: it read nothing');
+    await assertFixedRefusal(await deftyReply(t, {
+      spaceId: publicRoom, content: '@Defty who can unblock the status page?', toolName: ASK_TOOL, toolInput: {},
+      toolCalls: [{ name: ASK_TOOL, input: {} }, { name: ASK_TOOL, input: {} }],
+    }));
   });
 
   test('project names and short codes need enough context to identify the project', async (t) => {
@@ -656,9 +719,69 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(!replies[0].content.includes("I can only use what everyone here can see."), replies[0].content);
   });
 
+  test('one lookup in a shared conversation asks for its query embedding once', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const near = Array.from({ length: 1536 }, (_, index) => (index === 0 ? 1 : 0));
+    const far = Array.from({ length: 1536 }, (_, index) => (index === 1 ? 1 : 0));
+    const word = `zqembed${run}`;
+    // A guest reads the public room, so company pages are looked up in the private one.
+    // Two company pages with the same words: only the vector puts the second first.
+    const pages = [[`far-${run}`, far, 'org', null], [`near-${run}`, near, 'org', null], [`own-${run}`, near, 'user', owner]] as const;
+    for (const [slug, vector, scope, userId] of pages) {
+      await q(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content, embedding)
+        VALUES (gen_random_uuid()::text, $1, $2, $3, 'concept', 'Embedding page', $4, $5, $6::vector)`,
+      [org, scope, userId, slug, `${word} ${scope}scope`, JSON.stringify(vector)]);
+    }
+    const slugs = (response: { result: any }) => response.result.pages.map((page: any) => page.slug);
+    try {
+      const search = { query: `zq${run}` };
+      const tasks = await withEmbeddings(t, near, () => tool('search_tasks', search, publicRoom));
+      assert.deepEqual(tasks.embedded, [search.query], 'search_tasks asks once');
+      assert.deepEqual((tasks.value.result as any[]).map((row) => row.id), [openTask]);
+      assert.equal(tasks.value.withheld, true, 'the restricted task is still said to be left out');
+
+      const wiki = await withEmbeddings(t, near, () => tool('wiki_search', { query: word }, privateRoom));
+      assert.deepEqual(wiki.embedded, [word], 'wiki_search asks once');
+      assert.deepEqual(slugs(wiki.value), [`near-${run}`, `far-${run}`], 'ranked by the vector, the own page held back');
+      assert.equal(wiki.value.withheld, true);
+
+      const failedTasks = await withEmbeddings(t, null, () => tool('search_tasks', search, publicRoom));
+      assert.deepEqual(failedTasks.embedded, [search.query], 'a failed request is not repeated for the comparison');
+      assert.deepEqual(failedTasks.value, tasks.value, 'both reads fall back to the word search');
+      const failedWiki = await withEmbeddings(t, null, () => tool('wiki_search', { query: word }, privateRoom));
+      assert.deepEqual(failedWiki.embedded, [word]);
+      assert.deepEqual(slugs(failedWiki.value).sort(), [`far-${run}`, `near-${run}`]);
+      assert.equal(failedWiki.value.withheld, true);
+
+      await q('DELETE FROM wiki_pages WHERE org_id = $1 AND slug = $2', [org, `own-${run}`]);
+      const all = await withEmbeddings(t, near, () => tool('wiki_search', { query: word }, privateRoom));
+      assert.deepEqual(slugs(all.value), [`near-${run}`, `far-${run}`]);
+      assert.equal(all.value.withheld, undefined, 'both reads rank by the same vector: nothing looks left out');
+
+      const none = await withEmbeddings(t, near, async () => {
+        await tool('search_tasks', { status: 'todo' }, publicRoom);
+        await tool('wiki_search', { query: '!!' }, publicRoom);
+      });
+      assert.deepEqual(none.embedded, [], 'a lookup that needs no embedding asks for none');
+    } finally {
+      await q('DELETE FROM wiki_pages WHERE org_id = $1 AND slug = ANY($2::text[])', [org, pages.map(([slug]) => slug)]);
+    }
+  });
+
+  test('another query in the same turn, or the same one again, asks for its own embedding', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const first = { query: `zq${run}` }, second = { query: `roadmap zq${run}` };
+    const { embedded, replies } = await deftyReply(t, {
+      spaceId: publicRoom, content: '@Defty what is open?', toolName: 'search_tasks', toolInput: {}, maxIterations: 4,
+      toolCalls: [{ name: 'search_tasks', input: first }, { name: 'wiki_search', input: second }, { name: 'search_tasks', input: first }],
+    });
+    assert.deepEqual(embedded.filter((asked) => asked.includes(run)), [first.query, second.query, first.query], 'nothing is kept between lookups');
+    assert.ok(replies[0].content.includes(openTitle) && replies[0].content.includes(LEFT_OUT));
+  });
+
   test('every other read tool is refused in a shared conversation with "ask me in a DM"', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
-    for (const name of ['get_team_workload', 'get_user_activity', 'recall', 'check_calendar', 'search_decisions', 'module_list', 'wiki_suggest_update']) {
+    for (const name of ['get_team_workload', 'get_user_activity', 'recall', 'check_calendar', 'search_decisions', 'module_list', 'wiki_suggest_update', ASK_TOOL]) {
       const refused = await tool(name, {}, publicRoom);
       assert.equal((refused.result as any)?.code, 'SHARED_CONVERSATION_READ_UNAVAILABLE', `${name} is refused in a shared room`);
       assert.equal(refused.sharedConversationRefused, true, 'only the audience gate marks a shared refusal');

@@ -98,7 +98,7 @@ export function resolveMentionHandleDestination(params: {
     .filter((name) => name.trim().toLowerCase() === handle)
     .map((name) => ({ kind: 'human' as const, label: name.trim() }));
 
-  const matchingEmployees = preferredAgentMatches(params.activeEmployees.filter((emp) =>
+  const matchingEmployees = preferredAgentMatches(handle, params.activeEmployees.filter((emp) =>
     aliasesForAgent(emp).includes(handle),
   ));
 

@@ -4,7 +4,8 @@ import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
-import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
+import { NativeMentionKindSchema } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { isSafeChatHref } from '@/lib/chat-links';
 import { isOwnPicture, pictureLink, pictureWords } from '@/lib/own-pictures';
@@ -56,7 +57,7 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean; broa
         }
         if (options.chat && child.type === 'text' && child.value) {
           const parts: MdNode[] = []; let offset = 0;
-          for (const match of child.value.matchAll(/<@[^|>]+\|([^>]+)>|@(here|all|channel)\b|\b([A-Z]{2,6}-\d+)\b/g)) {
+          for (const match of child.value.matchAll(/<@[^|>]+\|([^>]+)>|@(here|all|channel)\b|\b([A-Z][A-Z0-9]{1,5}-\d+)\b/g)) {
             if ((match[2] && !options.broadcasts) || (match[3] && !options.linkifyTasks)) continue;
             parts.push({ type: 'text', value: child.value.slice(offset, match.index) });
             const label = match[1] ? '@' + match[1] : match[2] ? '@' + match[2] : match[3]!;
@@ -139,8 +140,8 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null;
+export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref, resolvePicture = resolveHref }: {
+  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null; /** The same, for a link that stands for a picture only. */ resolvePicture?: (href: string) => string | null;
 }) {
   // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
   // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
@@ -162,6 +163,73 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
         rel={newTab ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
     } }), [chat, resolveHref]);
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref: resolvePicture }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
     components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
+}
+/** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */
+export function chatMarkdownTree(content: string): HtmlNode {
+  let read: HtmlNode = { type: 'root', children: [{ type: 'text', value: content }] };
+  // A plain function without hooks: the tree is taken after the sanitizer, and what it draws is not used.
+  try {
+    ReactMarkdown({ children: content, remarkPlugins: [remarkGfm, nativeReferences, [messageFormatting, { chat: true, linkifyTasks: true, broadcasts: false }]],
+      rehypePlugins: [[rehypeSanitize, defaultSchema], () => (tree: HtmlNode) => { read = tree; }] });
+  } catch { /* As in chat: shown as written. */ }
+  return read;
+}
+/**
+ * A Markdown text with its pictures, and the links around them, written in HTML, for a place that formats the rest in its
+ * own way (the standup on Home). Code stays as written, and so does a picture whose reference is not in the text.
+ */
+export function picturesInHtml(content: string): string {
+  if (!content.includes('![')) return content;
+  let tree: MdNode = { type: 'root' };
+  try {
+    ReactMarkdown({ children: content, remarkPlugins: [remarkGfm, () => (read: MdNode) => { tree = read; }] });
+  } catch { return content; }
+  type Node = MdNode & { alt?: string | null; identifier?: string };
+  const addresses = new Map<string, string>();
+  const edits: Array<{ start: number; end: number; html: string }> = [];
+  // Nothing in it is read as Markdown again.
+  const attribute = (value: string) => value.replace(/[&<>"'*_`~#\n]/g, (char) => `&#${char.charCodeAt(0)};`);
+  const image = (node: Node): string | null => {
+    const src = node.type === 'image' ? node.url : node.type === 'imageReference' ? addresses.get(node.identifier ?? '') : undefined;
+    return src === undefined ? null : `<img src="${attribute(src)}" alt="${attribute(node.alt ?? '')}">`;
+  };
+  const replace = (node: Node, html: string) => {
+    const start = node.position?.start.offset, end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) edits.push({ start, end, html });
+  };
+  const some = (node: Node, test: (node: Node) => boolean): boolean => test(node) || (node.children ?? []).some((child) => some(child, test));
+  const inside = (node: Node): string => image(node) ?? (node.value === undefined ? (node.children ?? []).map(inside).join('') : attribute(node.value));
+  const walk = (node: Node, visit: (node: Node) => boolean) => { if (visit(node)) node.children?.forEach((child) => walk(child, visit)); };
+  walk(tree, (node: Node) => {
+    if (node.type === 'definition' && node.identifier && !addresses.has(node.identifier)) addresses.set(node.identifier, node.url ?? '');
+    return true;
+  });
+  const used = new Set<string>(), linked = new Set<string>();
+  walk(tree, (node: Node) => {
+    const html = image(node);
+    if (html !== null) {
+      if (node.type === 'imageReference') used.add(node.identifier!);
+      replace(node, html);
+      return false;
+    }
+    const href = node.type === 'link' ? node.url : node.type === 'linkReference' ? addresses.get(node.identifier ?? '') : undefined;
+    if (href !== undefined && some(node, (child) => image(child) !== null)) {
+      if (node.type === 'linkReference') used.add(node.identifier!);
+      walk(node, (child: Node) => { if (child.type === 'imageReference') used.add(child.identifier!); return true; });
+      replace(node, `<a href="${attribute(href)}">${(node.children ?? []).map(inside).join('')}</a>`);
+      return false;
+    }
+    if (node.type === 'linkReference') linked.add(node.identifier!);
+    return true;
+  });
+  // The line that says where such a picture is has been read.
+  walk(tree, (node: Node) => { if (node.type === 'definition' && used.has(node.identifier!) && !linked.has(node.identifier!)) replace(node, ''); return true; });
+  let out = '', at = 0;
+  for (const edit of edits.sort((a, b) => a.start - b.start)) {
+    out += content.slice(at, edit.start) + edit.html;
+    at = edit.end;
+  }
+  return (out + content.slice(at)).trimEnd();
 }

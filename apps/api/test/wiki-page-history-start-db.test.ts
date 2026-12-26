@@ -52,7 +52,10 @@ async function call(user: string, method: string, path: string, body?: unknown) 
 }
 
 /** Day `n` of a page: version n was replaced on day n, and the page is at version 5 since day 4. */
-const day = (n: number) => new Date(Date.UTC(2026, 9, 1) + n * 86_400_000).toISOString().replace('Z', '');
+const day = (n: number, ms = 0) => new Date(Date.UTC(2026, 9, 1) + n * 86_400_000 + ms).toISOString().replace('Z', '');
+/** Day `n`, a millisecond later for each one made: the lists hold the newest hundred, and those of one time come in any order. */
+let made = 0;
+const next = (n: number) => day(n, ++made);
 
 type Page = { id: string; slug: string };
 type Log = { operation?: string; details: unknown; day: number };
@@ -385,6 +388,7 @@ test('after the upgrade a page has a history again', { skip }, async () => {
   assert.equal((await call(ben, 'PATCH', `/api/wiki/${page.slug}`, { content: 'Text 6.' })).status, 200);
   assert.deepEqual(await versions(cleo, page), [5]);
   const back = (await call(ben, 'GET', `/api/wiki/${page.slug}/history/5`)).body;
+  for (const version of ['nonsense', '0', '99999999999', '5abc', '5.5', '0x5', '+5']) assert.equal((await call(ben, 'GET', `/api/wiki/${page.slug}/history/${version}`)).status, 404, version);
   assert.equal(back.content, 'Text 5.');
   // Restored: a new version with the text of the old one.
   assert.equal((await call(ben, 'PATCH', `/api/wiki/${page.slug}`, { content: back.content })).status, 200);
@@ -407,10 +411,11 @@ test('the start of a page stays where it is when the page is edited', { skip }, 
 type Action = { by?: string; employee?: string | null; name?: string; params?: object; result?: object | null; before?: object | null; after?: object | null; day: number; status?: string; tier?: string; place?: string };
 async function act({ by = scout.user, employee = scout.employee, name = 'wiki_update', params = {}, result = null, before = null, after = null, day: at, status = 'approved', tier = 'full', place }: Action) {
   const id = randomUUID();
+  const time = next(at);
   const json = (value: unknown) => value === null ? null : JSON.stringify(value);
   await q(`INSERT INTO agent_actions(id,org_id,user_id,agent_employee_id,source,action,params,result,before_state,after_state,approval_tier,approval_status,created_at,executed_at,conversation_id,message_id)
     VALUES($1,$2,$3,$4,'mcp',$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15)`,
-  [id, orgId, by, employee, name, json(params), json(result), json(before), json(after), tier, status, day(at), status === 'approved' ? day(at) : null, place ?? null, place ? null : hall.message]);
+  [id, orgId, by, employee, name, json(params), json(result), json(before), json(after), tier, status, time, status === 'approved' ? time : null, place ?? null, place ? null : hall.message]);
   if (status === 'approved') await q(`INSERT INTO action_receipts(id,org_id,action_id,employee_id,proposer,decision,action_name,action_params_json,result_json,signature_hmac) VALUES($1,$2,$3,$4,'employee','approved',$5,$6::jsonb,$7::jsonb,'signed')`,
     [randomUUID(), orgId, id, employee, name, json(params), json(result)]);
   return id;
@@ -529,12 +534,13 @@ type Intent = { by?: string; action?: string; params?: object; day: number; stat
 async function propose({ by = ana, action: name = 'wiki_update', params = {}, day: at, status = 'approved', linked = true, approver }: Intent) {
   const id = randomUUID();
   const action = randomUUID();
+  const time = next(at);
   const proposed = JSON.stringify({ ...params, source_message_id: desk.message, source_space_id: desk.room, source_user_id: by });
   await q(`INSERT INTO agent_actions(id,org_id,user_id,message_id,source,action,params,approval_tier,approval_status,created_at) VALUES($1,$2,$3,$4,'defty_capture',$5,$6::jsonb,'quick',$7,$8)`,
-    [action, orgId, by, desk.message, name, JSON.stringify({ ...JSON.parse(proposed), work_intent_id: id }), status, day(at)]);
+    [action, orgId, by, desk.message, name, JSON.stringify({ ...JSON.parse(proposed), work_intent_id: id }), status, time]);
   await q(`INSERT INTO work_intents(id,org_id,space_id,source_message_id,source_user_id,kind,status,title,summary,proposed_action,proposed_params,dedupe_key,metadata,converted_action_id,created_at)
     VALUES($1,$2,$3,$4,$5,'note_candidate',$6,'Words of the title','Words of the summary',$7,$8::jsonb,$9,'{"target":"Words"}'::jsonb,$10,$11)`,
-  [id, orgId, desk.room, desk.message, by, status === 'pending' ? 'proposed' : 'converted', name, proposed, `intent:${id}`, linked ? action : null, day(at)]);
+  [id, orgId, desk.room, desk.message, by, status === 'pending' ? 'proposed' : 'converted', name, proposed, `intent:${id}`, linked ? action : null, time]);
   if (approver) await q("INSERT INTO agent_action_approvers(id,org_id,action_id,user_id,decision) VALUES($1,$2,$3,$4,'pending')", [randomUUID(), orgId, action, approver]);
   return id;
 }

@@ -3,6 +3,7 @@
  * real notifications route, attention projection and push delivery:
  *
  * - POST /api/notifications/:id/shown marks only the caller's own notification, and is safe to repeat.
+ * - POST /api/notifications/shown does so for up to 100 at once, and answers the same whatever the ids are.
  * - Just before a browser alert leaves, one whose notification was shown in the app is held ("shown_in_app"); the
  *   Inbox item stays, still unseen.
  * - One that was not shown is sent as before, including a later notification merged into the same Inbox item.
@@ -42,14 +43,19 @@ async function person(name: string) {
   return id;
 }
 
-async function shown(actor: string, id: string) {
+const shown = (actor: string, id: string) => post(actor, `/${id}/shown`);
+const shownTogether = (actor: string, ids: unknown) => post(actor, '/shown', { ids });
+
+async function post(actor: string, path: string, body?: unknown) {
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: actor, org_id: org, email: `${actor}@example.test`, sid: `shown-${actor}`, role: 'member' } as never);
     await next();
   });
   app.route('/api/notifications', routes);
-  return app.request(`/api/notifications/${id}/shown`, { method: 'POST' });
+  return app.request(`/api/notifications${path}`, {
+    method: 'POST', ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+  });
 }
 
 async function notice(user: string, patch: { id?: string; type?: string; title?: string; metadata?: Record<string, unknown> } = {}) {
@@ -132,6 +138,48 @@ test('only your own notification can be marked shown, and marking it again is ha
   assert.equal((await shown(lee, id)).status, 204, 'again');
   const second = (await q("SELECT metadata->>'shown_in_app_at' AS at FROM notifications WHERE id=$1", [id])).rows[0];
   assert.equal(second.at, first.at, 'the first time is kept');
+});
+
+const shownAt = async (id: string) => (await q("SELECT metadata->>'shown_in_app_at' AS at FROM notifications WHERE id=$1", [id])).rows[0].at as string | null;
+
+test('several are marked at once: only your own that you may see, the first time is kept, and the answer is always the same', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const [first, second, theirs] = [await notice(lee), await notice(lee), await notice(max)];
+  // It names a chat Lee is not in, so Lee may not see it.
+  const hidden = await notice(lee, { type: 'mention', metadata: { space_id: randomUUID() } });
+  assert.equal((await shown(lee, first)).status, 204);
+  assert.equal((await shown(lee, hidden)).status, 404);
+  const at = await shownAt(first);
+  const done = await shownTogether(lee, [second, first, theirs, hidden, second, randomUUID()]);
+  assert.equal(done.status, 204);
+  assert.equal(await done.text(), '');
+  assert(await shownAt(second), 'marked');
+  assert.equal(await shownAt(first), at, 'the first time is kept');
+  assert.equal(await shownAt(theirs), null, 'someone else\'s is left alone');
+  assert.equal(await shownAt(hidden), null, 'and so is one Lee may not see');
+  assert((await q("SELECT metadata->>'task_id' AS task FROM notifications WHERE id=$1", [second])).rows[0].task, 'the rest of its metadata is kept');
+  const none = await shownTogether(lee, [theirs, hidden, randomUUID()]);
+  assert.deepEqual([none.status, await none.text()], [204, '']);
+});
+
+test('several take 1 to 100 ids', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await notice(lee);
+  for (const ids of [undefined, null, id, [], [''], [7], ['x'.repeat(129)], Array.from({ length: 101 }, () => randomUUID())]) {
+    const refused = await shownTogether(lee, ids);
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: 'Invalid input', code: 'VALIDATION_ERROR' });
+  }
+  assert.equal(await shownAt(id), null);
+  assert.equal((await shownTogether(lee, [id, ...Array.from({ length: 99 }, () => randomUUID())])).status, 204);
+  assert(await shownAt(id));
+});
+
+test('requests that name the same notifications in different orders all finish', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const ids = await Promise.all(Array.from({ length: 40 }, () => notice(lee)));
+  const answers = await Promise.all(Array.from({ length: 12 }, (_, i) => shownTogether(lee, i % 2 ? ids : [...ids].reverse())));
+  assert.deepEqual([...new Set(answers.map((answer) => answer.status))], [204]);
 });
 
 test('a browser alert for a notification already shown in the app is held; the Inbox item stays unseen', async (t) => {

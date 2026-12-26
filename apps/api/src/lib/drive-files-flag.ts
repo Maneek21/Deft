@@ -8,8 +8,8 @@
 // has them; set 'false' to switch them off.
 // Off: every /api/drive-files route except GET /capabilities answers 404, the
 // drive branch of lib/attachment-access.ts lets nobody read a drive file's
-// bytes, the drive page shows no files and no Upload, and the trash purge
-// doesn't run. Rows and bytes already stored are left as they are.
+// bytes, the drive page shows no files and no Upload, search lists no files,
+// and the trash purge doesn't run. Rows and bytes already stored are left as they are.
 
 /** True when files in drives are switched on for this process. */
 export function driveFilesEnabled(): boolean {

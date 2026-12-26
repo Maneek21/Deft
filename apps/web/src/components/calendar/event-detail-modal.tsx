@@ -4,8 +4,7 @@ import { useState, useContext, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { CalEvent, eventDayKey, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
-import { formatCalendarDateLong, formatEventTime, formatFullDateLong } from '@/lib/time';
+import { CalEvent, eventDaysLabel, eventTimeRange, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
 import { AutomationText } from '@/components/automation-text';
 import { api } from '@/lib/api';
 import { AuthContext } from '@/lib/auth-context';
@@ -17,6 +16,8 @@ import {
   meetingPrepText, RESPONSE_LABEL,
 } from '@/lib/meeting-notes';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
+import { repeatOf, repeatSummary } from '@/lib/event-repeat';
+import { ChoiceList } from '@/components/controls/choice-list';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Callout } from '@/components/controls/callout';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -26,9 +27,14 @@ import ConfirmDialog from '@/components/confirm-dialog';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import {
   X, MapPin, ExternalLink, Users, Video, FileText, FilePlus,
-  Clock, Edit2, Trash2,
+  Clock, Edit2, Repeat, Trash2,
 } from 'lucide-react';
 import { CreateEventModal } from './create-event-modal';
+import { EventReply } from './event-reply';
+import { MeetingLinkButton } from './meeting-link-button';
+import { eventAnswer, type EventAnswer } from '@/lib/event-reply';
+import { meetingButton, webAddress } from '@/lib/meeting-link';
+import { EventReminder } from './event-reminder';
 
 type ResponseStatus = keyof typeof RESPONSE_LABEL;
 const responseOf = (status: unknown): ResponseStatus =>
@@ -45,8 +51,36 @@ const RESPONSE_TONE: Record<ResponseStatus, 'done' | 'blocked' | 'review' | 'neu
 /** A member as GET /api/members gives it: the people the viewer may see, with the emails a guest may not see masked (null). */
 type VisibleMember = { id: string; name: string | null; email?: string | null; avatar_url?: string | null; kind?: string | null };
 
+/** Deleting from a repeating event: one date, or all of them. */
+function DeleteDatesDialog({ title, dateLabel, onDelete, onCancel }: {
+  title: string; dateLabel: string; onDelete: (onlyThisDate: boolean) => void; onCancel: () => void;
+}) {
+  const [choice, setChoice] = useState<'one' | 'all'>('one');
+  return (
+    <AppDialog
+      onClose={onCancel}
+      title="Delete this repeating event?"
+      description={title}
+      danger
+      width={380}
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onCancel} className="deft-btn deft-btn-secondary">Cancel</button>
+          <button type="button" onClick={() => onDelete(choice === 'one')} className="deft-btn deft-btn-danger">Delete</button>
+        </div>
+      }
+    >
+      <ChoiceList name="delete-dates" ariaLabel="What to delete" value={choice} onChange={setChoice}
+        options={[
+          { value: 'one', label: 'Only this date', description: dateLabel },
+          { value: 'all', label: 'All dates', description: 'The whole event, past dates too' },
+        ]} />
+    </AppDialog>
+  );
+}
+
 export function EventDetailModal({
-  event, briefText, briefGenerator, onClose, onDeleted, onUpdated,
+  event, briefText, briefGenerator, onClose, onDeleted, onUpdated, onAnswered,
 }: {
   event: CalEvent;
   briefText?: string;
@@ -54,6 +88,8 @@ export function EventDetailModal({
   onClose: () => void;
   onDeleted?: () => void;
   onUpdated?: () => void;
+  /** The viewer answered: the event stays open. */
+  onAnswered?: () => void;
 }) {
   const [showEdit, setShowEdit] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -82,16 +118,23 @@ export function EventDetailModal({
   const tint = getEventTint(event.source);
   const sourceLabel = getEventSourceLabel(event);
   const meta = event.metadata || {};
-  const startTime = formatEventTime(meta.start || event.timestamp);
-  const endTime = meta.end ? formatEventTime(meta.end) : null;
   const allDay = isAllDayEvent(event);
-  const dateLabel = allDay ? formatCalendarDateLong(eventDayKey(event)) : formatFullDateLong(new Date(meta.start || event.timestamp));
+  const meeting = meetingButton(event);
+  const locationLink = webAddress(meta.location);
+  const repeat = repeatOf(event);
+  const dateLabel = eventDaysLabel(event);
   const attendees: Array<{ email?: string; displayName?: string; responseStatus?: string }> = Array.isArray(meta.attendees) ? meta.attendees : [];
+
+  // The viewer's own entry, by the address they sign in with, and the answer they gave here a moment ago.
+  const auth = useContext(AuthContext);
+  const ownEmail = attendeeEmailKey(auth?.user?.email ?? '');
+  const isOwn = (a: { email?: string }) => Boolean(ownEmail && a.email && attendeeEmailKey(a.email) === ownEmail);
+  const [answered, setAnswered] = useState<EventAnswer | null>(null);
+  const ownAnswer = answered ?? eventAnswer(attendees.find(isOwn)?.responseStatus);
 
   // U15 (rule C4): attendees are named only from the viewer's own GET
   // /api/members, which lists the people the viewer may see and masks the
   // emails a guest may not see; a member without an email can't match.
-  const auth = useContext(AuthContext);
   const scope = auth?.sessionCacheScope ?? null;
   const members = useSWR<VisibleMember[]>(attendees.length > 0 ? membersKey(scope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const memberByEmail = useMemo(() => {
@@ -105,12 +148,13 @@ export function EventDetailModal({
   }, [members.data]);
   const nameByEmail = useMemo(() => new Map<string, string>([...memberByEmail].map(([email, member]): [string, string] => [email, member.name])), [memberByEmail]);
 
-  const handleDelete = async () => {
+  const handleDelete = async (onlyThisDate: boolean) => {
     setConfirmingDelete(false);
     setDeleting(true);
     setDeleteFailed(false);
     try {
-      const res = await api.delete(`/api/events/${event.id}`);
+      const which = !event.event_date ? '' : onlyThisDate ? `?date=${event.event_date}` : '?all_dates=true';
+      const res = await api.delete(`/api/events/${event.id}${which}`);
       if (res.ok) onDeleted?.();
       else setDeleteFailed(true);
     } catch {
@@ -123,7 +167,7 @@ export function EventDetailModal({
     if (creatingNotes) return;
     setCreatingNotes(true);
     setNotesError(null);
-    const outcome = await createMeetingNotes(api, event.id, notesDrive?.id ?? null);
+    const outcome = await createMeetingNotes(api, event.id, notesDrive?.id ?? null, event.event_date);
     if (outcome.ok) {
       router.push(meetingNotesHref(outcome.id));
       return;
@@ -198,27 +242,46 @@ export function EventDetailModal({
                 {dateLabel}
               </p>
               <p className="deft-num text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
-                {allDay ? 'All day' : `${startTime}${endTime ? ` – ${endTime}` : ''}`}
+                {allDay ? 'All day' : eventTimeRange(event)}
               </p>
             </div>
           </div>
+
+          {event.viewer_can_reply && (
+            <section aria-label="Your answer">
+              <p className="mb-1.5 text-[12px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>{repeat ? 'Are you going? One answer counts for all dates.' : 'Are you going?'}</p>
+              <EventReply eventId={event.id} title={event.title} answer={ownAnswer} onAnswered={(answer) => { setAnswered(answer); onAnswered?.(); }} />
+            </section>
+          )}
+
+          {/* How it repeats */}
+          {repeat && (
+            <div className="flex items-center gap-2.5">
+              <Repeat size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{repeatSummary(repeat)}</p>
+            </div>
+          )}
+
+          {/* The viewer's own reminder */}
+          {event.event_type === 'calendar_event' && <EventReminder event={event} scope={scope} />}
 
           {/* Location */}
           {meta.location && (
             <div className="flex items-center gap-2.5">
               <MapPin size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
-              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{meta.location}</p>
+              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>
+                {locationLink
+                  ? <a href={locationLink.href} target="_blank" rel="noopener noreferrer" className="[overflow-wrap:anywhere] hover:underline" style={{ color: 'var(--primary)' }}>{meta.location}</a>
+                  : meta.location}
+              </p>
             </div>
           )}
 
-          {/* Google Meet */}
-          {meta.hangoutLink && (
-            <div className="flex items-center gap-2.5">
-              <Video size={14} aria-hidden="true" style={{ color: 'var(--primary)' }} />
-              <a href={meta.hangoutLink} target="_blank" rel="noopener noreferrer"
-                className="deft-control inline-flex items-center text-[13px] hover:underline" style={{ color: 'var(--primary)' }}>
-                Join Google Meet
-              </a>
+          {/* Meeting link: one button that says where it goes */}
+          {meeting && (
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <Video size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+              <MeetingLinkButton meeting={meeting} />
             </div>
           )}
 
@@ -234,7 +297,7 @@ export function EventDetailModal({
               <ul className="ml-6 space-y-1.5" aria-label="Attendees">
                 {attendees.map((a, i) => {
                   const member = a.email?.trim() ? memberByEmail.get(attendeeEmailKey(a.email)) : undefined;
-                  const response = responseOf(a.responseStatus);
+                  const response = responseOf(event.viewer_can_reply && isOwn(a) ? ownAnswer : a.responseStatus);
                   return (
                     <li key={`${a.email ?? ''}-${i}`} data-testid="event-attendee" className="flex min-w-0 items-center gap-2">
                       {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={20} />}
@@ -333,13 +396,17 @@ export function EventDetailModal({
         </div>
       </AppDialog>
 
-      {confirmingDelete && (
+      {confirmingDelete && event.event_date && (
+        <DeleteDatesDialog title={event.title} dateLabel={dateLabel}
+          onDelete={(onlyThisDate) => { void handleDelete(onlyThisDate); }} onCancel={() => setConfirmingDelete(false)} />
+      )}
+      {confirmingDelete && !event.event_date && (
         <ConfirmDialog
           title="Delete this event?"
           message={event.title}
           confirmLabel="Delete"
           danger
-          onConfirm={() => { void handleDelete(); }}
+          onConfirm={() => { void handleDelete(false); }}
           onCancel={() => setConfirmingDelete(false)}
         />
       )}

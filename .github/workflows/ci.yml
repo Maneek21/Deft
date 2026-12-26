@@ -248,8 +248,14 @@ jobs:
         name: Verify the CI and Security path classifiers stay in step
         run: node --test scripts/ci-path-classifiers.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the Shared UI parts together run every test once
+        run: node --test scripts/ui-test-parts.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
         name: Verify container process supervision
         run: node --test scripts/docker-entrypoint.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the image's compiled API sources are used and never stale
+        run: node --test scripts/api-compile-cache.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
         name: Verify public URL and page policy injection
         run: pnpm test:public-env
@@ -319,6 +325,7 @@ jobs:
           src/lib/controls-mounted.test.ts
           src/lib/command-palette-more-messages-mounted.test.ts
           src/lib/command-palette-hostile-mounted.test.ts
+          src/lib/command-palette-files-filters-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/dashboard-attention-chips-mounted.test.ts
           src/lib/task-rules-read-only-mounted.test.ts
@@ -334,6 +341,7 @@ jobs:
           src/lib/welcome-first-message-mounted.test.ts
           src/components/native-mention-markdown-fallback-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
+          src/lib/event-reply-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
           src/lib/agent-owner-left-mounted.test.ts
@@ -359,10 +367,16 @@ jobs:
         name: Type check Web
         run: pnpm --filter @deft/web typecheck
 
+  # Two parts side by side. Type Check reads this job's one result, which is
+  # success only when every part succeeded.
   typecheck-ui:
-    name: Shared UI
+    name: Shared UI (part ${{ matrix.part }}/2)
     runs-on: ubuntu-24.04
     needs: [release-scope, check-app-boundary, changes]
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - name: No code changed
         if: needs.changes.outputs.docs_only == 'true'
@@ -385,7 +399,7 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - if: needs.changes.outputs.docs_only != 'true'
         name: Test the shared look
-        run: pnpm --filter @deft/web exec tsx --test "src/ui-tests/**/*.test.{ts,tsx}"
+        run: node scripts/run-ui-tests.mjs ${{ matrix.part }}/2
 
   typecheck-web:
     name: Web lint and interactions
@@ -463,6 +477,9 @@ jobs:
           src/lib/sha256.test.ts
           src/lib/time.test.ts
           src/lib/calendar-event-form.test.ts
+          src/lib/event-reply.test.ts
+          src/lib/meeting-link.test.ts
+          src/lib/event-repeat.test.ts
           src/lib/app-connection-reconnect.test.ts
           src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
@@ -498,6 +515,7 @@ jobs:
           src/lib/sheet-clipboard.test.ts
           src/lib/sheet-sort-fence.test.ts
           src/components/sheets/sheet-grid.test.tsx
+          src/components/sheets/sheet-excel.test.tsx
           src/components/drive/drive-sidebar.test.tsx
           src/components/drive/drive-table.test.tsx
           src/components/drive/drives-without-manager.test.tsx
@@ -553,6 +571,8 @@ jobs:
           src/lib/document-links.test.ts
           src/components/jump-to-latest-pill.test.tsx
           src/lib/palette-documents.test.ts
+          src/lib/palette-files.test.ts
+          src/lib/search-filters.test.ts
           src/lib/note-command.test.ts
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
@@ -1058,9 +1078,16 @@ jobs:
       - name: Build App Kit
         run: pnpm --filter @deft/app-kit build
       - name: Build production Web
+        # With the addresses the production image is built with (Dockerfile).
+        env:
+          NEXT_PUBLIC_APP_URL: __DEFT_APP_URL__
+          NEXT_PUBLIC_API_URL: __DEFT_API_URL__
+          NEXT_PUBLIC_WS_URL: __DEFT_WS_URL__
         run: |
           pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
           pnpm --filter @deft/web exec next build --webpack
+      - name: Verify the policy of the page for people outside in the built Web
+        run: node --test scripts/outside-page-built.test.mjs
 
   versioned-upgrade:
     name: Versioned Upgrade
@@ -1201,6 +1228,27 @@ jobs:
                   AND pg_get_indexdef(i.indexrelid) = 'CREATE INDEX agent_action_pending_org_created_idx ON public.agent_actions USING btree (org_id, created_at) WHERE (approval_status = ''pending''::approval_status)'
               ) THEN
                 RAISE EXCEPTION 'pending agent actions index missing or different after upgrade';
+              END IF;
+              -- Same definitions as apps/api/test/read-indexes-db.test.ts (fresh install).
+              IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i
+                  JOIN pg_class c ON c.oid = i.indexrelid
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = 'public' AND i.indisvalid AND i.indisready
+                    AND c.relname IN ('agent_action_org_created_idx', 'message_top_level_org_space_created_idx', 'native_create_request_app_event_idx', 'notification_unread_org_user_created_idx', 'space_member_user_idx'))
+                IS DISTINCT FROM 'CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC) | CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL) | CREATE INDEX native_create_request_app_event_idx ON public.native_create_requests USING btree (org_id, resource_id) WHERE (operation = ''app-native:calendar.events.create.v1''::text) | CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false) | CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)'
+              THEN
+                RAISE EXCEPTION 'read indexes missing or different after upgrade';
+              END IF;
+              -- Same definitions as apps/api/test/storage-use-db.test.ts (fresh install).
+              IF (SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY ordinal_position)
+                  FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'workspace_storage_warnings')
+                IS DISTINCT FROM 'org_id:text:NO,is_above:boolean:NO,created_at:timestamp without time zone:NO,updated_at:timestamp without time zone:NO'
+                OR (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.workspace_storage_warnings'::regclass AND contype IN ('p', 'f'))
+                IS DISTINCT FROM 'workspace_storage_warnings_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id) ON DELETE CASCADE | workspace_storage_warnings_pkey: PRIMARY KEY (org_id)'
+              THEN
+                RAISE EXCEPTION 'storage warnings table missing or different after upgrade';
               END IF;
               -- Same definitions as apps/api/test/ics-feed-workspace-db.test.ts (fresh install).
               IF (SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY ordinal_position)
@@ -1381,7 +1429,7 @@ jobs:
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
         # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions,
         # project_drive_links, project_document_links, task_document_links, drive_file_favorites, channel_hooks,
-        # user_appearance, doc_folder_links), and the same enum labels, functions,
+        # user_appearance, doc_folder_links, user_mail, user_mail_links, workspace_storage_warnings, agent_schedules, task_imports, drive_file_links, drive_file_link_settings, space_sections, space_section_channels, task_sign_offs, project_updates, task_time_entries, document_outside_links, document_outside_link_images, event_reminders, member_exports, member_export_settings, workflow_rule_settings, workflow_web_sends, workspace_web_search), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -1392,7 +1440,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions project_drive_links project_document_links task_document_links drive_file_favorites channel_hooks user_appearance doc_folder_links deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions project_drive_links project_document_links task_document_links drive_file_favorites channel_hooks user_appearance doc_folder_links user_mail user_mail_links workspace_storage_warnings agent_schedules task_imports drive_file_links drive_file_link_settings space_sections space_section_channels task_sign_offs project_updates task_time_entries document_outside_links document_outside_link_images event_reminders member_exports member_export_settings workflow_rule_settings workflow_web_sends workspace_web_search deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"
@@ -1554,6 +1602,8 @@ jobs:
             test -d /app/packages/mcp/node_modules
             test -f /app/packages/app-kit/dist/index.js
             test -f /app/packages/app-kit/dist/cli.js
+            # Only a later build reads what `next build` keeps here.
+            test -z "$(ls -A /app/apps/web/.next/cache)"
           '
       - name: Start production-image test stack
         env:
@@ -1636,7 +1686,7 @@ jobs:
         run: |
           set -euo pipefail
           docker top deft-browser-app -eo pid,uid,args | tee processes.txt
-          grep -q 'src/server.ts' processes.txt
+          grep -q 'dist/server/server.mjs' processes.txt
           grep -q 'next' processes.txt
           awk 'NR > 1 && $2 != 1000 { print "not running as node: " $0; failed = 1 } END { exit failed }' processes.txt
           expected_release="$(node -p "require('./package.json').version")"
@@ -1648,6 +1698,22 @@ jobs:
             test "$(cat apps/api/uploads/clips/newer-upload)" = new
             test -w apps/web/.next/cache
             pnpm --version
+          '
+      - name: Verify the API also starts from the sources the image holds compiled
+        # Without the built file. There is no database, so the API stops by itself.
+        # tsx's folder: links are files from the image, plain files are ones
+        # this start had to compile. A few plain files may come from packages.
+        # Every file the image holds must have its link.
+        run: |
+          docker run --rm -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+            -e NEXT_PUBLIC_WS_URL=http://localhost:3001 deft:ci sh -c '
+            rm -r /app/apps/api/dist/server
+            (timeout 120 sh scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1
+            kept="$(find /app/apps/api/dist/compile-cache -type f | wc -l)"
+            linked="$(find /tmp/tsx-1000 -type l | wc -l)"
+            compiled="$(find /tmp/tsx-1000 -type f | wc -l)"
+            echo "held by the image: $kept, linked: $linked, compiled at start: $compiled"
+            test "$kept" -gt 0 && test "$linked" -eq "$kept" && test "$compiled" -lt 20
           '
       - name: Import a document inside the image through the prebuilt worker entry
         # Fails unless the API server chose the prebuilt entry at start (its
@@ -1675,7 +1741,9 @@ jobs:
       - name: Measure document import worker cost in the image (prints numbers only)
         # Splits the CPU of one import into thread start, loader hooks, module
         # graph load and the import itself. Prints medians and ranges; it never
-        # fails on a number, because timing varies with the runner.
+        # fails on a number, because timing varies with the runner. So it runs
+        # after a merge, not on each pull request.
+        if: github.event_name != 'pull_request'
         run: |
           docker exec -u node deft-browser-app sh -c \
             'cd /app/apps/api && node --import tsx src/scripts/measure-import-worker-cost.ts --runs 10'

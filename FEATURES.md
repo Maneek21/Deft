@@ -28,6 +28,8 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 - Scheduled messages, message history, and quiet chat-to-knowledge capture
 - A failed history, thread or approval read shows an error with Retry; after a reconnect a channel catches up through at most 500 messages before offering a "Load earlier messages" control, and an open thread rereads and merges its replies
 - Huddles, and voice messages of up to five minutes, subject to browser and deployment support
+- One person at a time can share their screen in a huddle, picture only, from a browser on a computer
+- Sections of your own for the channels in the sidebar; only you see them
 - Defty and agent employees participate in the same chat surfaces as people
 
 ### Tasks
@@ -39,6 +41,10 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 - Inline Table editing, sorting, column controls, and persistent per-user view preferences
 - Drag and resize scheduling in Timeline, calendar placement, and board drag-and-drop
 - Subtasks, dependencies, task relationships, comments, reactions, and activity diffs
+- Hours written down on tasks, with totals for each project, person and task, and a CSV download
+- One person can be asked to sign off a task or a file on it. If the text or the file changes later, the task says so and the answer no longer counts
+- Project updates: on track, at risk or off track, with a note; the newest one stands beside the project
+- Task rules that start when a task is made, assigned or moved, by a person or an agent, for all projects or one. A rule can comment, assign, label, notify, or send a signed message to a web address
 - Bulk selection and bulk status, priority, assignment, date, estimate, label, and delete operations
 - Task creation from chat and agent-drafted task plans with approval
 - Project archive and soft delete with recovery support
@@ -46,8 +52,13 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 ### Drive and documents
 
 - Personal and shared drives with folders, documents, spreadsheets and uploaded files
+- MP4, MOV, WebM, MP3, M4A, WAV and OGG files play on their own page, in the browser's own player, when the browser can play them
+- Import a zip of Word, Markdown and HTML files as documents in the same folders, and open and save spreadsheets as Excel files
 - Notes are now documents. Old note links open a matching document when available or lead to Drive.
 - A chat can link to one drive or one folder. A folder link gives members the selected document role in that folder and its subfolders, plus read access to files there. File changes require drive permissions.
+- People who can edit a drive, guests excepted, can make a link to one version of a file. Anyone with the link can download it without an account until it ends (after 1, 7, 30 or 90 days) or is turned off. The links of a person who leaves keep working until their end date. Owners and admins see every link, and can turn links off for the workspace, in Settings → Links outside.
+- A document can show a Figma file, prototype or board, a YouTube video or a Loom video: type `/embed`, or paste its address on an empty line and choose **Show as embed**. Nothing is loaded from the other site until you press **Load**. Exports, history and printed pages have a plain link.
+- People who may share a doc, guests excepted, can make a link to a read-only copy of it for people without an account. They see the page and what was left out before the link exists, and can update the copy later. Nothing that points into the workspace is in the copy. These links also keep working until their end date when their maker leaves.
 - A dot on a document or chat message can open the Knowledge page it contributed to.
 
 ### Knowledge
@@ -62,7 +73,9 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 
 ### Calendar
 
-- Native workspace events
+- Native workspace events, also repeating every day, week or month
+- Each person's own reminder on an event
+- Answer an invitation with yes, maybe or no, and open an event's meeting link or channel with one button
 - Read-only ICS subscriptions and polling sync
 - Month, week, and day views
 - Workspace calendar context available to Defty and scoped MCP clients
@@ -72,6 +85,7 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 
 - Personal work summary, overdue and in-progress work, calendar context, and workspace attention
 - Customizable widgets. New and reset layouts start with Needs you and Today.
+- For owners and admins, the Team card shows what is overdue, due this week and active for each person, among the tasks the viewer may open
 - Notifications groups requests and approvals under Needs you, news under Updates and cleared items under Activity
 - Approval cards in Notifications and chat show the requester and destination when available
 - Real-time notification delivery plus durable notification state
@@ -84,6 +98,8 @@ Choose Light, Dark or Match system and one of eleven accent colours, or your own
 - Teams with leads, members, linked spaces, projects, wiki pages, and agents
 - User groups for reusable group mentions
 - Permission-aware private space membership and org-scoped data access
+- A list of the browsers you are signed in on, each of which you can sign out
+- A download of what you wrote and what you can open, which owners and admins can switch off
 - Team dashboard summaries, agent activity, and a daily team pulse for owners and admins, worked out from tasks and message activity they can already see
 
 ## Defty
@@ -160,7 +176,8 @@ Client availability and connector UI vary by vendor and account tier. Deft canno
 - An employee's wiki page update applies only while the fields it writes are unchanged since it was proposed, and a page creation only at the slug fixed when proposed
 - A plan created for an agent employee binds to an active employee of the workspace; connected tools are available to members, admins and owners, not to guests
 - Execution receipts, recent agent actions, and audit history. An approval whose request ended after it was claimed is settled. Task-update approval cards list the patched fields, including cleared values, and undo applies only while the task still has the value the action set. You can undo a task Defty created, a status or assignee it changed, or a message it posted, for five minutes. An agent's direct edit to a document has its own undo
-- Token scopes, revocation, daily action limits, and circuit breakers. Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost
+- Token scopes, revocation, daily action limits, and circuit breakers. Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost
+- Settings → Usage shows owners and admins how many actions each agent took today, in the last 7 days and in the last 30 days, and how many answers and tokens Defty used in chat.
 - Space membership checks on REST and WebSocket access
 - Org ownership checks on task, wiki, workflow, message, and agent operations
 
@@ -175,6 +192,8 @@ Deft supports provider-neutral AI configuration:
 - Local Ollama-style endpoints
 
 Provider keys are optional. Core workspace functionality remains available without AI. Configured models can receive prompts and workspace context; embedding/transcription providers can receive text/audio. Personal MCP clients use their own provider settings. See [AI data flow](docs/self-hosting.md#ai-data-flow).
+
+Defty can search the web once an owner or admin adds a Tavily key. It is off by default. See [web search for Defty](docs/self-hosting.md#web-search-for-defty).
 
 ## Self-hosting and operations
 

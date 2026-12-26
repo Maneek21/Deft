@@ -134,6 +134,7 @@ import {
   parseSheetEditOps,
   rowCellsHash,
   SheetEditRefused,
+  shownValue,
   type SheetEditOp,
   type SheetSuggestionEntryV1,
   type SheetSuggestionPayloadV1,
@@ -407,7 +408,7 @@ export async function proposeSheetEdit(tx: Tx, i: {
 
   const sheet = await readCurrentSheet(i.orgId, i.documentId, tx);
   if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId);
+  const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId, sheet.timeZone);
   if (applied.changedKeys.length === 0) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit changes nothing');
 
   const [created] = await tx.insert(documentSuggestions).values({
@@ -1334,7 +1335,7 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
         const ck = cellKey(entry.rowId, entry.colId);
         const liveExists = Boolean(liveSnap && liveSnap.rows.includes(entry.rowId) && liveSnap.cols.includes(entry.colId));
         const liveRaw = liveExists ? (liveSnap!.cells[ck] ?? null) : null;
-        const liveDisp = liveExists ? (liveComp?.values[ck]?.d ?? '') : '';
+        const liveDisp = liveExists ? (liveComp ? shownValue(liveComp, ck) : '') : '';
         const conflict = entry.baseHash !== cellHash(liveRaw);
         // G2 guest redaction: guests NEVER receive historical base_json values/displays or settled after values.
         const beforeText = guest

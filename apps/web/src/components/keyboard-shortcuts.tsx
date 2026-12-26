@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { X } from 'lucide-react';
-import { isMacPlatform } from '@/lib/editor/document-shortcuts';
+import { isMacPlatform } from '@/lib/editor/platform-keys';
 import { AppDialog } from './overlay-primitives';
 
 export type ShortcutGroup = {

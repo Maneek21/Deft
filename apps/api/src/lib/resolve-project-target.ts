@@ -129,8 +129,10 @@ export async function noProjectForTask(orgId: string, requesterId: string): Prom
 }
 
 /** The refusal when `userId` may not add a task to a project they can see (canAddTasksToProjectSql), else null. */
-export async function taskAddRefusal(orgId: string, userId: string, projectId: string): Promise<{ error: string; code: 'FORBIDDEN' } | null> {
-  const [allowed] = await db.select({ id: projects.id }).from(projects)
+export async function taskAddRefusal(
+  orgId: string, userId: string, projectId: string, executor: Pick<typeof db, 'select'> = db,
+): Promise<{ error: string; code: 'FORBIDDEN' } | null> {
+  const [allowed] = await executor.select({ id: projects.id }).from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId), canAddTasksToProjectSql(userId)))
     .limit(1);
   return allowed ? null : {

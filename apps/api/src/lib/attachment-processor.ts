@@ -49,17 +49,54 @@ function startsWith(bytes: Uint8Array, signature: readonly number[]): boolean {
   return signature.every((byte, index) => bytes[index] === byte);
 }
 
+/** Control characters that text does not hold; a file with too many of them is not text. */
+function countControls(value: string): number {
+  let controls = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if ((code < 9 || (code > 13 && code < 32)) && code !== 0xfeff) controls += 1;
+  }
+  return controls;
+}
+
+function tooManyControls(controls: number, length: number): boolean {
+  return controls > Math.max(2, Math.floor(length * 0.01));
+}
+
+/**
+ * Whether a file read piece by piece is text as a whole, by the rule
+ * decodeText applies to a file held whole. Stops looking at the first bytes
+ * that are not UTF-8.
+ */
+export function createTextCheck(): { add(bytes: Uint8Array): void; isText(): boolean } {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let valid = true;
+  let length = 0;
+  let controls = 0;
+  const take = (bytes?: Uint8Array) => {
+    if (!valid) return;
+    try {
+      const value = bytes ? decoder.decode(bytes, { stream: true }) : decoder.decode();
+      length += value.length;
+      controls += countControls(value);
+    } catch {
+      valid = false;
+    }
+  };
+  return {
+    add: take,
+    isText() {
+      take();
+      return valid && !tooManyControls(controls, length);
+    },
+  };
+}
+
 /** UTF-8 text, or null. `partial`: the bytes are a file's first part, so a character cut at the end is not an error. */
 function decodeText(bytes: Uint8Array, partial = false): string | null {
   try {
     const value = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: partial });
-    let controls = 0;
-    for (let index = 0; index < value.length; index += 1) {
-      const code = value.charCodeAt(index);
-      if ((code < 9 || (code > 13 && code < 32)) && code !== 0xfeff) controls += 1;
-    }
-    if (controls > Math.max(2, Math.floor(value.length * 0.01))) return null;
-    return value;
+    return tooManyControls(countControls(value), value.length) ? null : value;
   } catch {
     return null;
   }
@@ -79,7 +116,7 @@ function textMimeType(extension: string, declaredMimeType: string): string {
   return 'text/plain';
 }
 
-function detect(bytes: Uint8Array, extension: string, declaredMimeType: string, partial = false): Detection {
+function detect(bytes: Uint8Array, extension: string, declaredMimeType: string, partial = false, wholeIsText?: boolean): Detection {
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
     return { mimeType: 'image/png', kind: 'image', text: null, strong: true };
   }
@@ -130,7 +167,8 @@ function detect(bytes: Uint8Array, extension: string, declaredMimeType: string, 
     return { mimeType: 'application/zip', kind: 'archive', text: null, strong: true };
   }
 
-  const text = decodeText(bytes, partial);
+  const text = !partial || wholeIsText === undefined ? decodeText(bytes, partial)
+    : wholeIsText ? new TextDecoder().decode(bytes, { stream: true }) : null;
   if (text !== null) {
     return {
       mimeType: textMimeType(extension, declaredMimeType),
@@ -195,7 +233,8 @@ export const ATTACHMENT_HEAD_BYTES = MAX_EXTRACTED_TEXT_BYTES + 4;
  * least that many), `totalBytes` its size and `contentSha256` the hash of
  * all of it. Signatures, active content and declared types are read from the
  * head; a text derivative is made only for a whole file within
- * MAX_EXTRACTED_TEXT_BYTES, as before. A longer file is judged text by its
+ * MAX_EXTRACTED_TEXT_BYTES, as before. A longer file is judged text by
+ * `wholeIsText` (createTextCheck over all of it) when given, else by its
  * head, and a long JSON file isn't parsed.
  */
 export function processAttachmentHead(params: {
@@ -204,6 +243,7 @@ export function processAttachmentHead(params: {
   head: Uint8Array;
   totalBytes: number;
   contentSha256: string;
+  wholeIsText?: boolean;
 }): AttachmentProcessingResult {
   const declaredMimeType = (params.declaredMimeType ?? '').toLowerCase().split(';', 1)[0]!.trim();
   const extension = extname(params.filename).toLowerCase();
@@ -239,7 +279,7 @@ export function processAttachmentHead(params: {
     return blockedResult('application/x-ole-storage', 'binary', contentSha256, 'legacy_compound_document');
   }
 
-  const detection = detect(bytes, extension, declaredMimeType, !whole);
+  const detection = detect(bytes, extension, declaredMimeType, !whole, params.wholeIsText);
   const textPrefix = detection.text?.trimStart().slice(0, 1024).toLowerCase() ?? '';
   if (
     ACTIVE_MIME_TYPES.has(declaredMimeType)

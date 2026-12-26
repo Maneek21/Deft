@@ -999,12 +999,12 @@ export const toolSchemas: ToolSchema[] = [
   {
     name: 'team_workload',
     description:
-      'Get the team-wide workload snapshot over the last N days — tasks open, in-progress, overdue, and closed by assignee. Default window is 7 days.',
+      'Get each person\'s tasks: open, overdue, due this week (today and the next 7 days, in the workspace\'s time zone), and finished in the last N days. Only tasks you can see count, and a task with a co-assignee counts for both.',
     inputSchema: {
       type: 'object',
       properties: {
         ...CALLER_SLUG_PROP,
-        days: { type: 'integer', minimum: 1, maximum: 90, description: 'Window in days (default 7).' },
+        days: { type: 'integer', minimum: 1, maximum: 90, description: 'Count tasks finished in this many days (default 7).' },
       },
       required: ['caller_employee_slug'],
     },

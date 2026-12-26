@@ -1,7 +1,7 @@
 'use client';
 import { useRef, useState, type TextareaHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
-import { nativeMentionToken } from '@deft/shared';
+import { nativeMentionToken } from '@deft/shared/native-mentions';
 import { NativeMentionPopup, type NativeMentionPopupRef } from './editor/native-mention-popup';
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 
@@ -27,7 +27,7 @@ export function NativeMentionTextarea(props: TextareaHTMLAttributes<HTMLTextArea
     }}
     onBlur={e => { props.onBlur?.(e); close(); }}
     onKeyDown={e => {
-      if (menu && !e.nativeEvent.isComposing) {
+      if (menu && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
         if (e.key === 'Escape') { e.preventDefault(); close(); return; }
         if (popup.current?.onKeyDown(e.nativeEvent)) return;
       }

@@ -16,8 +16,9 @@
  *   event:task-overdue         — fan-out from the overdue sweep
  *   event:task-stalled-48h     — fan-out from the stalled sweep
  *
- * Cron-flavored trigger_kinds fire on the 60s `trigger-dispatch` poll and
- * the handler gates on "is this the right hour-of-day?" so we don't need
+ * Cron-flavored trigger_kinds fire on the `trigger-dispatch` sweep, queued
+ * when a kind's hour has come (cronTriggerDue, workers/index.ts), and the
+ * handler gates on "is this the right hour-of-day?" so we don't need
  * a separate cron per kind. Webhook/event kinds are enqueued with a
  * payload and the handler dispatches immediately.
  */
@@ -45,7 +46,7 @@ type DispatchJobData =
   | undefined;
 
 /**
- * Cron kinds fire on every 60s poll; we only want them at the correct
+ * Every sweep looks at all cron kinds; we only want them at the correct
  * hour-of-day. Keep the map tiny — Phase 8.7 v1 has two cron kinds.
  */
 const CRON_HOUR_UTC: Record<string, number> = {
@@ -55,15 +56,20 @@ const CRON_HOUR_UTC: Record<string, number> = {
 /**
  * Dedup cron firings inside the same hour — store a memo keyed by
  * `${triggerKind}:${YYYY-MM-DDTHH}` in memory. Workers restart wipes
- * the memo, but the `CRON_HOUR_UTC` gate combined with the 60s poll
+ * the memo, but the `CRON_HOUR_UTC` gate
  * means we only need in-process dedup for one hour; a restart during
  * that hour worst-case fires the trigger twice, which is fine.
  */
 const recentCronFirings = new Set<string>();
-function hourKey(kind: string): string {
-  const now = new Date();
+function hourKey(kind: string, now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${kind}:${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}T${pad(now.getUTCHours())}`;
+}
+
+/** Whether a cron kind's hour has come and it has not fired in this hour yet. */
+export function cronTriggerDue(now = new Date()): boolean {
+  return Object.entries(CRON_HOUR_UTC).some(([kind, hour]) =>
+    hour === now.getUTCHours() && !recentCronFirings.has(hourKey(kind, now)));
 }
 
 export async function handleTriggerDispatch(job: JobData): Promise<void> {

@@ -24,7 +24,6 @@ const SORT_RANK: Record<string, number> = {
   'Needs attention': 0,
   Stopped: 0,
   'Daily limit reached': 0,
-  'Over budget': 0,
   'Signed out': 0,
   'Not installed': 0,
   Waiting: 1,
@@ -49,7 +48,7 @@ export function agentEmployeeFleetBucket(
   now = Date.now(),
 ): AgentEmployeeFleetBucket {
   const lifecycle = agentEmployeeLifecycle(employee, now);
-  if (['stopped', 'daily_limit', 'over_budget', 'signed_out', 'not_installed', 'backlogged'].includes(employee.program_status?.state ?? '')) return 'attention';
+  if (['stopped', 'daily_limit', 'signed_out', 'not_installed', 'backlogged'].includes(employee.program_status?.state ?? '')) return 'attention';
   if (employee.program_status?.state === 'restricted' || lifecycle.label === 'Post messages only') return 'active';
   if (lifecycle.label === 'Needs attention' || lifecycle.label === 'Approval waiting') return 'attention';
   if (lifecycle.label === 'Working' || lifecycle.label === 'Online' || lifecycle.label === 'Idle') return 'active';

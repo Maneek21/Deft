@@ -222,13 +222,14 @@ test('delta 1: a refused lookup, then an edit that went in: the model\'s words a
 });
 
 test('delta 2: during the grounding retry the usable list leaves out remember and create_plan', async () => {
-  // The retry turns away any tool it was not offered with its own read-only
-  // error, so the refused read here must be one the model is offered.
+  // A read outside the shared set is not offered here; calling one anyway,
+  // also during the retry, is still answered with the shared refusal.
+  const refusedTool = 'get_team_workload';
   await ask(BLOCKERS, [{ text: ANSWER_BLOCKERS }]);
-  const refusedTool = ['get_team_workload', 'search_members', 'get_user_activity', 'search_decisions', 'find_expert', 'recall', 'search_knowledge']
-    .find((name) => offered.includes(name));
-  assert.ok(refusedTool, 'a read outside the shared set is offered');
-  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: [refusedTool!] }, { text: 'Rui can unblock it.' }],
+  assert.ok(offered.includes('search_tasks'));
+  assert.ok(!offered.includes(refusedTool), 'a read outside the shared set is not offered');
+  assert.ok(offered.includes('ask_in_direct_message'), 'the retry still offers the tool that stands for them');
+  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: [refusedTool] }, { text: 'Rui can unblock it.' }],
     { tasksFail: true });
   const refusals = requests.flatMap((_request, index) => toolResults(index))
     .filter((block) => String(block.content).includes('SHARED_CONVERSATION_READ_UNAVAILABLE'));
@@ -236,4 +237,37 @@ test('delta 2: during the grounding retry the usable list leaves out remember an
   const message = JSON.parse(refusals.at(-1)!.content).error as string;
   assert.match(message, /\bsearch_tasks\b/);
   assert.doesNotMatch(message, /\bremember\b|\bcreate_plan\b/);
+});
+
+test('ask_in_direct_message alone: the fixed refusal; before or after a read: the answer', async () => {
+  const asked = { tools: ['ask_in_direct_message'] };
+  const alone = await ask(BLOCKERS, [asked, { text: 'Rui is probably the expert here.' }]);
+  assert.equal(alone.text, SHARED_CONVERSATION_REFUSAL);
+  assert.equal(alone.sharedConversationRefused, true);
+  assert.deepEqual(alone.citations, []);
+  assert.deepEqual(ran, []);
+  for (const steps of [[asked, { tools: ['search_tasks'] }], [{ tools: ['search_tasks'] }, asked], [{ tools: ['ask_in_direct_message', 'search_tasks'] }]]) {
+    const result = await ask(BLOCKERS, [...steps, { text: ANSWER_BLOCKERS }]);
+    assert.equal(result.text, ANSWER_BLOCKERS);
+    assert.deepEqual(ran, ['search_tasks']);
+    assert.ok(result.citations.length > 0);
+  }
+});
+
+test('ask_in_direct_message works in the grounding retry', async () => {
+  const result = await ask('Find the contact record for Acme',
+    [{ text: 'Acme is a customer.' }, { tools: ['ask_in_direct_message'] }, { text: 'Acme is a customer.' }]);
+  assert.equal(requests.length, 3);
+  assert.equal(JSON.parse(toolResults(2)[0]!.content).code, 'SHARED_CONVERSATION_READ_UNAVAILABLE');
+  assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
+});
+
+test('ask_in_direct_message is not named to people: not in the refusal, the usable tools or the reply\'s tools', async () => {
+  const result = await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { tools: ['ask_in_direct_message', 'search_messages'] }], { maxIterations: 2 });
+  await ask(BLOCKERS, [{ tools: ['ask_in_direct_message', 'find_expert'] }, { text: 'Done.' }]);
+  for (const refused of toolResults(1)) {
+    assert.match(refused.content, /Tools you can use here/);
+    assert.doesNotMatch(refused.content, /ask_in_direct_message/);
+  }
+  assert.deepEqual(result.assistantBlocks?.map((block: any) => block.name), ['search_messages']);
 });

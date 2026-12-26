@@ -70,13 +70,13 @@ export type CreateMeetingNotesOutcome = { ok: true; id: string } | { ok: false; 
 
 const FALLBACK = 'Could not create the meeting notes';
 
-/** Creates the event's meeting notes in `driveId`, or in the caller's My drive when none is given. */
+/** Creates the event's meeting notes in `driveId`, or in the caller's My drive when none is given. `date`: which date of a repeating event they are for. */
 export async function createMeetingNotes(
-  client: Pick<typeof ApiClient, 'post'>, eventId: string, driveId?: string | null,
+  client: Pick<typeof ApiClient, 'post'>, eventId: string, driveId?: string | null, date?: string,
 ): Promise<CreateMeetingNotesOutcome> {
   const path = `/api/calendar/events/${encodeURIComponent(eventId)}/document`;
   const created = await driveWrite<{ document?: { id?: string } }>(
-    () => (driveId ? client.post(path, { drive_id: driveId }) : client.post(path)),
+    () => (driveId || date ? client.post(path, { ...(driveId ? { drive_id: driveId } : {}), ...(date ? { date } : {}) }) : client.post(path)),
     FALLBACK,
   );
   if (!created.ok) {

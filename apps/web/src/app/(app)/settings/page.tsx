@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { PersonAvatar } from '@/components/person-avatar';
+import { ConfirmEmailLine } from '@/components/confirm-email';
 import Link from 'next/link';
 import { useTheme } from '@/components/theme-provider';
 import { useAuth } from '@/lib/auth-context';
@@ -9,6 +10,7 @@ import { getSettingsNavGroups } from '@/lib/settings-navigation';
 import {
   Bot,
   Boxes,
+  Building2,
   CalendarDays,
   ChevronRight,
   Moon,
@@ -22,6 +24,7 @@ import {
 
 const overviewLinks = [
   { href: '/settings/profile', icon: UserRound },
+  { href: '/settings/workspace', icon: Building2 },
   { href: '/settings/members', icon: Users },
   { href: '/settings/teams', icon: Users },
   { href: '/settings/apps', icon: Boxes },
@@ -70,6 +73,8 @@ export default function SettingsPage() {
             That page is not available.
           </p>
         )}
+
+        <ConfirmEmailLine />
 
         <div className="relative mb-6">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-tertiary)' }} />

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, isNull } from 'drizzle-orm';
-import bcrypt from 'bcryptjs';
+import { keyHashing } from '../lib/password-hashing.js';
 import { db } from '../lib/db.js';
 import { agentEmployees, apiKeys } from '@deft/db/schema';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
@@ -132,7 +132,7 @@ apiKeyRoutes.post('/', async (c) => {
   // Generate raw key: deft_ + random UUID (no dashes) for compactness
   const rawKey = `deft_${crypto.randomUUID().replace(/-/g, '')}`;
   const keyPrefix = rawKey.slice(0, 12);
-  const keyHash = await bcrypt.hash(rawKey, 10);
+  const keyHash = await keyHashing.hash(rawKey, 10);
 
   // A key bound to an agent acts as that agent: issuing one manages the
   // agent (lib/agent-management.ts), and the agent must be in this org.

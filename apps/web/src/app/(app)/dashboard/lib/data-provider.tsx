@@ -14,7 +14,7 @@ import { useAuth } from '@/lib/auth-context';
 import { widgetApi } from './facade';
 import type {
   DashboardCore, Insights, AgentActivity, AgentEmployeeBrief,
-  TeamHealth, OneOnePrep, Standup,
+  TeamHealth, TeamWorkload, OneOnePrep, Standup,
 } from './facade';
 import { resolvePrepReportName } from './dashboard-helpers';
 import { inOrder } from './in-order';
@@ -37,6 +37,8 @@ type DashboardState = {
   teamHealth: TeamHealth | null;
   teamLoading: boolean;
   teamError: string | null;
+  teamWorkload: TeamWorkload | null;
+  teamWorkloadError: string | null;
   oneonePreps: OneOnePrep[];
   setStandup: (s: Standup) => void;
   requestStandup: () => void;
@@ -82,6 +84,8 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
   const [teamHealth, setTeamHealth] = useState<TeamHealth | null>(null);
   const [teamLoading, setTeamLoading] = useState(false);
   const [teamError, setTeamError] = useState<string | null>(null);
+  const [teamWorkload, setTeamWorkload] = useState<TeamWorkload | null>(null);
+  const [teamWorkloadError, setTeamWorkloadError] = useState<string | null>(null);
   const [rawOneonePreps, setRawOneonePreps] = useState<OneOnePrep[]>([]);
 
   const standupHandlerRef = useRef<(() => void) | null>(null);
@@ -152,6 +156,12 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
       }
       setTeamLoading(false);
     });
+    setTeamWorkloadError(null);
+    widgetApi.getTeamWorkloadResult().then((res) => {
+      if (!alive) return;
+      if (res.ok) setTeamWorkload(res.data);
+      else setTeamWorkloadError(res.error);
+    });
     widgetApi.getOneOnePreps().then((p) => {
       if (alive) setRawOneonePreps(p);
     });
@@ -217,6 +227,8 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     teamHealth,
     teamLoading,
     teamError,
+    teamWorkload,
+    teamWorkloadError,
     oneonePreps,
     setStandup,
     requestStandup,
@@ -227,7 +239,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     loading, core, coreError, loadCore,
     insights, insightsLoading, insightsError,
     agentActivity, agentLoading, agentError, agentBehind, agentEmployees,
-    teamHealth, teamLoading, teamError, oneonePreps,
+    teamHealth, teamLoading, teamError, teamWorkload, teamWorkloadError, oneonePreps,
     setStandup, requestStandup, setStandupHandler, refreshAgentActivity, widgetContext,
   ]);
 

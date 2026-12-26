@@ -76,6 +76,8 @@ export function getSocket(token: string): Socket {
 
   const createdSocket = io(WS_URL, {
     auth: { token },
+    // Live messages carry the short photo address, as the lists do (lib/avatar-photos.ts).
+    query: { avatars: 'address' },
     transports: ['websocket', 'polling'],
     // For as long as the page is open: giving up left every open channel
     // silent after a longer outage, until a reload.

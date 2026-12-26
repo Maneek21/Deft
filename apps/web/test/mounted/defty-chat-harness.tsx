@@ -46,11 +46,16 @@ function Harness() {
 
 if (typeof window !== 'undefined') {
   localStorage.setItem('deft-access-token', 'mounted-test-token');
+  let root: ReturnType<typeof createRoot>;
   if ((window as { __deftOnDocument?: boolean }).__deftOnDocument) {
     // As Next does: React owns the whole document and listens on it.
     const css = Array.from(document.querySelectorAll('style'), (style) => style.textContent).join('\n');
-    createRoot(document).render(<html lang="en"><head><style dangerouslySetInnerHTML={{ __html: css }} /></head><body><div id="root"><Harness /></div></body></html>);
+    root = createRoot(document);
+    root.render(<html lang="en"><head><style dangerouslySetInnerHTML={{ __html: css }} /></head><body><div id="root"><Harness /></div></body></html>);
   } else {
-    createRoot(document.getElementById('root')!).render(<Harness />);
+    root = createRoot(document.getElementById('root')!);
+    root.render(<Harness />);
   }
+  // As going to another page of the app does.
+  (window as { __deftLeaveChat?: () => void }).__deftLeaveChat = () => root.unmount();
 }

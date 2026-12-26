@@ -202,6 +202,55 @@ test('W2-a5a-1: task:updated reaches the org room with identifiers and changed f
   }
 });
 
+test('a change of any other field a list shows reaches the org room once, with the field names and no values', async () => {
+  const taskId = await createRestrictedTask();
+  const harness = await socketHarness({ other: principal(OTHER, `w2a5a-fields-${stamp}`) });
+  try {
+    const other = await harness.open('other');
+    const told = () => other.events.filter((e) => e.event === 'task:updated' && e.data?.id === taskId);
+    const changes: Array<[Record<string, unknown>, string[]]> = [
+      [{ title: SECRET_COMMENT }, ['title']],
+      [{ priority: 'p0', due_date: '2026-12-31' }, ['due_date', 'priority']],
+      [{ sort_order: 1500 }, ['sort_order']],
+      [{ status: 'in_progress', title: 'Both' }, ['status', 'title']],
+    ];
+    for (const [index, [change, fields]] of changes.entries()) {
+      const patched = await callTasks(OWNER, 'PATCH', `/api/tasks/${taskId}`, change);
+      assert.equal(patched.status, 200, patched.text);
+      await waitFor(() => told().length === index + 1, `${Object.keys(change).join(', ')} delivered`);
+      const { data } = told()[index]!;
+      assertIdentifierOnly('task:updated', data);
+      assert.deepEqual([...data.changed_fields].sort(), fields);
+    }
+    assert.equal((await callTasks(OWNER, 'PATCH', `/api/tasks/${taskId}`, { title: 'Both' })).status, 400);
+    assert.equal(told().length, changes.length, 'the same title again is no change');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('metadata is named as changed only when it was sent, not when a new assignee marks it', async () => {
+  const taskId = await createRestrictedTask();
+  const harness = await socketHarness({ other: principal(OTHER, `w2a5a-metadata-${stamp}`) });
+  try {
+    const other = await harness.open('other');
+    const told = () => other.events.filter((e) => e.event === 'task:updated' && e.data?.id === taskId);
+    const changes: Array<[Record<string, unknown>, string[]]> = [
+      [{ assignee_id: OWNER }, ['assignee_id']],
+      [{ metadata: { note: 'kept' } }, ['metadata']],
+      [{ assignee_id: null, metadata: { note: 'both' } }, ['assignee_id', 'metadata']],
+    ];
+    for (const [index, [change, fields]] of changes.entries()) {
+      const patched = await callTasks(OWNER, 'PATCH', `/api/tasks/${taskId}`, change);
+      assert.equal(patched.status, 200, patched.text);
+      await waitFor(() => told().length === index + 1, `${fields.join(', ')} delivered`);
+      assert.deepEqual([...told()[index]!.data.changed_fields].sort(), fields);
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
 test('a changed description is told to whoever has the task open, with identifiers only and no list event', async () => {
   const taskId = await createRestrictedTask();
   const harness = await socketHarness({ other: principal(OTHER, `w2a5a-description-${stamp}`) });
@@ -230,6 +279,16 @@ test('W2-a5a-1: task:bulk_updated carries task ids and changed field names, not 
     const event = other.events.find((e) => e.event === 'task:bulk_updated')!;
     assertIdentifierOnly('task:bulk_updated', event.data);
     assert.deepEqual([...event.data.changed_fields].sort(), ['estimation', 'priority']);
+    assert.equal(event.data.project_id, PROJECT, 'tasks of one project name it, so the lists of the others do not read');
+    const [elsewhere, away] = [randomUUID(), randomUUID()];
+    await withClient(async (c) => {
+      await c.query("INSERT INTO projects(id, org_id, name, prefix) VALUES ($1,$2,'Elsewhere','ELS')", [elsewhere, ORG]);
+      await c.query("INSERT INTO tasks(id, org_id, project_id, number, title, created_by, status) VALUES ($1,$2,$3,1,'Away',$4,'todo')", [away, ORG, elsewhere, OWNER]);
+    });
+    assert.equal((await callTasks(OWNER, 'PATCH', '/api/tasks/bulk', { task_ids: [taskId, away], updates: { priority: 'p1' } })).status, 200);
+    const both = () => other.events.find((e) => e.event === 'task:bulk_updated' && e.data?.task_ids?.includes(away));
+    await waitFor(() => Boolean(both()), 'the change in two projects delivered');
+    assert.equal('project_id' in both()!.data, false, 'tasks of two projects name none');
   } finally {
     await harness.close();
   }

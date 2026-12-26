@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ModelRouteSchema, type ModelRoute } from '@deft/shared';
+import { ModelRouteSchema, type ModelRoute } from '@deft/shared/ai-config';
 import { api } from '@/lib/api';
 import { loadAiConfig } from '@/lib/ai-config-load';
 import { useAuth } from '@/lib/auth-context';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
+import { WebSearchSetting } from '@/components/web-search-setting';
 import { Database, Eye, EyeOff, KeyRound, Loader2, Mic, RotateCcw, Save, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
 
 type Provider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
@@ -27,6 +28,7 @@ type TranscriptionConfig = {
 };
 
 type AIConfig = {
+  chat_sorting?: { model: string; fallback: boolean } | null;
   api_keys: Record<Provider, { configured: boolean; mask: string | null }>;
   ai_models: Partial<Record<Task, ModelRoute>>;
   ollama_url: string | null;
@@ -84,7 +86,7 @@ export default function AISettingsPage() {
   const [cfg, setCfg] = useState<AIConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
-  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice'>('providers');
+  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice' | 'web'>('providers');
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
@@ -160,7 +162,7 @@ export default function AISettingsPage() {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-6 border-b pb-6" style={{ borderColor: 'var(--border)' }}>
           <h1
@@ -239,6 +241,7 @@ export default function AISettingsPage() {
             { id: 'models', label: 'Model routing' },
             { id: 'search', label: 'Search' },
             { id: 'voice', label: 'Voice' },
+            { id: 'web', label: 'Web search' },
           ]}
           value={section}
           onChange={setSection}
@@ -305,6 +308,11 @@ export default function AISettingsPage() {
               : "Transcribes voice clips posted in chat. The default 'local' provider calls a self-hosted Whisper container — no audio leaves your infrastructure."}
           </p>
           <TranscriptionSection cfg={cfg} onSaved={refresh} />
+        </section>
+
+        <section hidden={section !== 'web'}>
+          <h3 className="deft-section-title mb-3 text-[var(--on-surface)]">Web search</h3>
+          {section === 'web' && <WebSearchSetting />}
         </section>
       </div>
     </div>
@@ -608,6 +616,12 @@ function ModelRouteCard({
           <p className="text-[11px] mt-1 font-mono break-words" style={{ color: current ? 'var(--foreground-secondary)' : 'var(--muted)' }}>
             {current ? `${PROVIDER_LABELS[current.provider]} · ${current.model}${current.reasoning_effort ? ` · ${current.reasoning_effort} reasoning` : ''}${current.baseUrl ? ` · ${current.baseUrl}` : ''}` : task === 'reason' && cfg.reason_provider ? `Default · ${PROVIDER_LABELS[cfg.reason_provider.provider as Provider] ?? cfg.reason_provider.provider} · ${cfg.reason_provider.model}${cfg.reason_provider.ready ? '' : ' · unavailable'}` : 'Default — uses the first configured provider'}
           </p>
+          {task === 'classify' && cfg.chat_sorting && (
+            <p className="text-xs mt-1 leading-snug break-words" style={{ color: cfg.chat_sorting.fallback ? 'var(--status-review-fg)' : 'var(--muted)' }}>
+              Chat messages are sorted by {cfg.chat_sorting.model}.
+              {cfg.chat_sorting.fallback && ' The OpenAI key in use cannot use the usual sorting model. Deft will try it again within an hour.'}
+            </p>
+          )}
           {task === 'reason' && cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason ? (
             <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--status-review-fg)' }}>
               {onPageReasonText(cfg.reason_provider.reason)}

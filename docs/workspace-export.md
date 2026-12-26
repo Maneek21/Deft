@@ -11,9 +11,10 @@ configuration backups described in [self-hosting](self-hosting.md#backups).
 
 ## Running it
 
-Only the server operator can run an export; nobody inside the app can. There
-is no button or API route for it: the command needs direct access to the
-database and the uploads folder.
+Only the server operator can run this command: it needs direct access to the
+database and the uploads folder. A person can download what they themselves can
+see, without the files, in the app: see
+[Download your data](#download-your-data).
 
 The command needs a database connection, the uploads folder, the workspace
 (its id or slug), one scope, and where to write.
@@ -133,7 +134,7 @@ document's Markdown copy, an image of a Deft file is written as
 | `note_shares.jsonl` | share | `note_id`, `shared_with_user_id`, `permission`, `created_at` |
 | `wiki_pages.jsonl` | page | `id`, `scope`, `space_id`, `type`, `title`, `slug`, `summary`, `content`, `tags`, `user_id`, `created_via`, `version`, `created_at`, `updated_at` |
 | `wiki_links.jsonl` | link | `source_page_id`, `target_page_id`, `context`, `created_at` |
-| `events.jsonl` | event | `id`, `source`, `event_type`, `title`, `body`, `url`, `actor`, `timestamp`, `user_id`, `start`, `end`, `all_day`, `location`, `status`, `attendees` (`email`, `name`), `recurrence` (`start`, `end`, `rrule`, `recurrence_id`, `exdates`), `created_at`, `updated_at` |
+| `events.jsonl` | event | `id`, `source`, `event_type`, `title`, `body`, `url`, `actor`, `timestamp`, `user_id`, `start`, `end`, `all_day`, `location`, `status`, `attendees` (`email`, `name`), `recurrence` (`start`, `end`, `rrule`, `recurrence_id`, `exdates`), `repeat` (`frequency`, `timezone`, `until`, `count`, `skipped`: how an event made in Deft repeats; the event itself is its first date), `created_at`, `updated_at` |
 | `drives.jsonl` | drive | `id`, `name`, `icon`, `kind` (`open`, `private`, `personal`), `owner_user_id` (a personal drive's owner), `default_role` (an open drive's), `agent_suggest_only`, `knowledge_default`, `frozen_at`, `created_by`, `created_at`, `updated_at` |
 | `drive_members.jsonl` | drive member | `drive_id`, `principal_type` (`user` or `space`), `principal_id`, `role` (`full`, `edit`, `comment`, `view`), `is_link`, `added_by`, `created_at` |
 | `doc_folders.jsonl` | folder in a drive | `id`, `drive_id`, `parent_folder_id`, `name`, `position`, `created_by`, `created_at`, `updated_at` |
@@ -182,14 +183,23 @@ after switching them off.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
   note it was moved from, once the document is deleted.
+- Hours people wrote down on tasks. An owner or admin can download them from the
+  **Hours** page.
+- Sign-offs of tasks: the requests, the answers and their comments.
 - Notifications, agent actions and approvals, agent run history, AI memory,
   generated briefings and standups.
 - Every credential and secret Deft stores: passwords, sessions, tokens, API
   keys, invite and recovery links, two-step secrets, integration settings and
   connected accounts. Text that people typed into messages, notes or other
   content is exported as written, even if it contains a password.
-- Personal preferences and version history, except the saved versions of
-  documents.
+- Updates on how a project is doing.
+- Answers to events (going, maybe, declined) and their meeting links.
+- Links for people outside the workspace.
+- Schedules of agents, task rules and the web addresses they send to, and
+  records Deft keeps for its own work, such as those of imports of tasks, email
+  it sent and downloads of a person's data.
+- Personal preferences, such as sections of channels, and version history,
+  except the saved versions of documents.
 - A document's live-editing state. Its content is in `documents.jsonl` and
   `documents/`.
 - Links from module records to other Deft items, such as tasks.
@@ -240,3 +250,47 @@ An attachment is left out, with its reason in `omissions.jsonl` and
 
 `--whole-workspace` includes everything regardless of who could see it. The
 manifest and README record which scope was used.
+
+## Download your data
+
+Owners, admins and members can download their own view of the workspace in
+**Settings → Download your data**. It is the archive described above with the
+`--member` scope, as a zip. An owner also gets only what they can see. Guests,
+agents and API keys cannot use it.
+
+- **Files are left out.** Attachments and files in drives are listed in
+  `files.jsonl` without their bytes. The text of private assistant
+  conversations is encrypted and is left out too.
+- **Making it.** Deft makes one file at a time for the whole server, in the
+  order people asked. The page shows whether it is waiting, being made, ready or
+  failed, and a notification says when it is ready. A person can ask once in 24
+  hours. After a failure they can try again, up to three times in 24 hours. If
+  the server restarts meanwhile, the download has failed and nothing is kept.
+- **Keeping it.** Only that person can download the file, for 48 hours. Deft
+  deletes it then, and at once when they delete it, leave the workspace or
+  become a guest, or when downloads are switched off. It holds what they could
+  see when it was made; a later change to their access does not change it.
+- **Downloading it.** The browser saves the file itself. The page asks for a pass
+  (`POST /api/member-exports/:id/pass`), which works once within a minute, and
+  sends it in a form to `POST /api/member-exports/download`. A person has one
+  download at a time in a workspace. The web app's Content-Security-Policy
+  allows forms and frames for its own address and the API's.
+- **Room.** All kept files together take at most 1 GB, or a tenth of the space
+  Deft may use when that is less. When the limit is reached, the oldest file its
+  owner has downloaded is deleted; if there is none, a new one cannot be made
+  now. **Settings → Storage** shows them as "Downloads of your data".
+- **The switch.** Owners and admins can switch downloads off in
+  **Settings → Workspace**. They are on by default. Switching them off deletes
+  every file that was made.
+- **Records.** The audit log has an entry when a download is asked for, ready,
+  downloaded and deleted, and when the switch is changed.
+- **On the server.** The files are in `.member-exports` in the uploads folder,
+  outside what any address or search in Deft can reach. A copy of the uploads
+  folder includes the ones that exist at that moment. A separate process of low
+  priority makes each file. It used at most 235 MB of memory with 100,000
+  messages and 5,000 documents, and took 25 seconds. It always leaves 256 MB
+  of the disk free; with less than that to spare, it takes at most a tenth of
+  what is free. It stops at 2 GB of content, 65,000 files or 30 minutes. It uses
+  one database connection of its own while it reads, and gets only the database
+  address and a few named settings. If it dies, the server's log has one line
+  with the exit code or signal. For a larger workspace, use the command.

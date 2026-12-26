@@ -1,18 +1,10 @@
 'use client';
 
-import { useEffect, useMemo } from 'react';
-import useSWR, { mutate as mutateSWR } from 'swr';
+import { useMemo } from 'react';
+import useSWR from 'swr';
 import useSWRInfinite from 'swr/infinite';
-import { api } from '@/lib/api';
-import { getSocket } from '@/lib/socket';
 import { useAuth } from '@/lib/auth-context';
-import {
-  getActiveSessionCacheScope,
-  isActiveSessionCacheKey,
-  sessionSWRKey,
-  sessionSWRPath,
-} from '@/lib/session-cache';
-import { moduleSessionRequestPath } from '@/lib/module-session-cache';
+import { sessionSWRKey } from '@/lib/session-cache';
 import {
   normalizeAppConnectors,
   normalizeAppGrantManagement,
@@ -21,18 +13,10 @@ import {
   type AppGrantManagement,
 } from '@/lib/apps';
 import { APPS_ENABLED } from '@/lib/feature-flags';
-import { getInstalledExperienceNavigation, type AppNavigationResponseItem } from '@/lib/app-navigation';
+import { fetchAppsJson as fetchJson, isAppCacheKey, refreshApps, useAppNavigation, useAppRealtime } from '@/hooks/use-app-navigation';
 import { normalizeAppAutomationManagement } from '@/lib/app-automations';
 
-async function fetchJson(path: string): Promise<unknown> {
-  path = sessionSWRPath(path);
-  const response = await api.get(path);
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: unknown };
-    throw new Error(typeof body.error === 'string' ? body.error : 'Unable to load Apps.');
-  }
-  return response.json();
-}
+export { isAppCacheKey, refreshApps, useAppNavigation, useAppRealtime };
 
 export function useApps(enabled = true) {
   const { sessionCacheScope } = useAuth();
@@ -48,19 +32,6 @@ export function useApps(enabled = true) {
     }
   }, [swr.data]);
   return { ...swr, apps: normalized.apps, error: swr.error ?? normalized.error };
-}
-
-export function useAppNavigation(enabled = true) {
-  const { sessionCacheScope } = useAuth();
-  const installed = useApps(enabled);
-  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, APPS_ENABLED && enabled ? '/api/apps/navigation' : null), fetchJson);
-  const navigation = useMemo(() => {
-    const value = swr.data as { navigation?: unknown } | undefined;
-    const modules = Array.isArray(value?.navigation) ? value.navigation as AppNavigationResponseItem[] : [];
-    return [...modules, ...getInstalledExperienceNavigation(installed.apps)];
-  }, [swr.data, installed.apps]);
-  return { ...swr, navigation, error: swr.error ?? installed.error,
-    isLoading: swr.isLoading || installed.isLoading };
 }
 
 export function useAppGrantManagement(installationId: string, enabled = true) {
@@ -148,32 +119,4 @@ export function useAppAutomations(installationId: string, enabled = true) {
     loadMore: () => swr.setSize(swr.size + 1),
     isLoadingMore: swr.isValidating && Boolean(swr.data) && (swr.data?.length ?? 0) < swr.size,
   };
-}
-
-export function isAppCacheKey(key: unknown): boolean {
-  if (!isActiveSessionCacheKey(key) || typeof key !== 'string') return false;
-  const path = moduleSessionRequestPath(key);
-  return path.startsWith('/api/apps')
-    || path.startsWith('/api/app-runs')
-    || path.startsWith('app-actions:')
-    || path.startsWith('module-app-run-outcomes:');
-}
-
-export async function refreshApps(): Promise<void> {
-  await mutateSWR((key) => isAppCacheKey(key));
-}
-
-export function useAppRealtime() {
-  const { sessionCacheScope } = useAuth();
-  useEffect(() => {
-    if (!APPS_ENABLED || !sessionCacheScope || getActiveSessionCacheScope() !== sessionCacheScope) return;
-    const token = window.localStorage.getItem('deft-access-token');
-    if (!token) return;
-    const socket = getSocket(token);
-    const refresh = () => {
-      if (getActiveSessionCacheScope() === sessionCacheScope) void refreshApps();
-    };
-    socket.on('app:changed', refresh);
-    return () => { socket.off('app:changed', refresh); };
-  }, [sessionCacheScope]);
 }

@@ -365,7 +365,8 @@ test('the list shows just the answer for this viewer, even beside a recent heart
     ['not_installed', 'Not installed', 'Claude Code is not installed', 'Install Claude Code.'],
     ['posting_only', 'Post messages only', 'Casey only posts messages.', 'It does not answer questions.'],
     ['daily_limit', 'Daily limit reached', 'Casey reached its daily limit', 'It starts again tomorrow.'],
-    ['over_budget', 'Over budget', 'Casey is over budget', 'It has spent its daily budget.'],
+    // A state this page has no words for, from an older server: its text is not shown.
+    ['over_budget', 'Status unavailable', 'Casey is over budget', 'Open the Developer page for details.'],
     ['restricted', 'Private', 'Casey is connected', 'It answers only Dana.'],
     ['restricted', 'Private', 'Casey is connected', 'It answers Dana and 1 other person.'],
     ['backlogged', 'Waiting', '1 question is waiting for Casey', 'It answers one question at a time.'],

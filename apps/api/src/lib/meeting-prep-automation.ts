@@ -32,6 +32,7 @@ import { readablePrepSources } from './meeting-prep-access.js';
 import { documentRoleFor } from './document-access.js';
 import { emitVisibleNotification } from './notification-delivery.js';
 import { emitToUser } from '../socket.js';
+import { eventOn, type SeriesDay } from './event-repeat.js';
 
 type MeetingEvidence = {
   source_id: string;
@@ -158,13 +159,15 @@ async function gatherMeetingEvidence(meeting: {
       });
     }
 
-    // Only read messages from spaces the brief recipient can access, and only
-    // messages authored by attendees in the same org.
+    // Only read messages from channels the brief recipient is in, and only
+    // messages authored by attendees in the same org. Direct and group
+    // messages, and conversations with an agent, stay out.
     const recipientSpaces = await db.select({ space_id: spaceMembers.space_id })
       .from(spaceMembers)
       .innerJoin(spaces, and(
         eq(spaceMembers.space_id, spaces.id),
         eq(spaces.org_id, meeting.org_id),
+        inArray(spaces.type, ['public', 'private']),
       ))
       .where(eq(spaceMembers.user_id, meeting.user_id));
     const allowedSpaceIds = recipientSpaces.map((row) => row.space_id);
@@ -272,8 +275,9 @@ async function synthesizeMeetingPrep(
   }
 }
 
-export async function generateMeetingPrep(eventId: string) {
-  const [meeting] = await db.select({
+/** The brief of a meeting, once per start. `day`: which date of a repeating event it is. */
+export async function generateMeetingPrep(eventId: string, day?: SeriesDay) {
+  const [row] = await db.select({
     id: events.id,
     org_id: events.org_id,
     user_id: events.user_id,
@@ -284,6 +288,7 @@ export async function generateMeetingPrep(eventId: string) {
   }).from(events)
     .innerJoin(orgs, eq(events.org_id, orgs.id))
     .where(eq(events.id, eventId)).limit(1);
+  const meeting = row && (day ? eventOn(row, day) : { ...row, event_date: undefined });
   if (!meeting?.user_id) throw new Error('Meeting or recipient not found');
   const recipientId = meeting.user_id;
 
@@ -414,6 +419,7 @@ export async function generateMeetingPrep(eventId: string) {
     if (notification && await readable()) await emitVisibleNotification(notification);
     if (await readable()) emitToUser(meeting.org_id, meeting.user_id, 'meeting-brief:new', {
       event_id: meeting.id,
+      ...(day ? { event_date: day.date } : {}),
       event_title: meeting.title,
       brief_text: briefText,
       generator,

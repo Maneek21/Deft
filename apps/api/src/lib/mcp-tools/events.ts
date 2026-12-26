@@ -21,7 +21,8 @@ import type { SQL } from 'drizzle-orm';
 import { db } from '../db.js';
 import { events } from '@deft/db/schema';
 import { eventDistanceSql, liveEmployeeCalendarEventCondition } from '../calendar-event-visibility.js';
-import { eventsStartingInSql, readCalendarTime, type CalendarTime } from '../calendar-local-time.js';
+import { notRepeatingSql, repeatingEventsAroundNow } from '../event-repeat.js';
+import { eventsStartingInSql, readCalendarTime, seriesRange, type CalendarTime } from '../calendar-local-time.js';
 import { getOrgTimezone } from '../task-dates.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
@@ -79,8 +80,12 @@ export async function eventsQuery(
     if (sinceDate instanceof Error) return errorResult(sinceDate.message);
     const untilDate = parseIsoDate(args.until, 'until', zone);
     if (untilDate instanceof Error) return errorResult(untilDate.message);
-    if (sinceDate || untilDate) conditions.push(eventsStartingInSql(sinceDate, untilDate));
 
+    // The dates of repeating events, by the same conditions but the time.
+    const repeating = (await repeatingEventsAroundNow(db, and(...conditions), limit, seriesRange(sinceDate, untilDate, zone)))
+      .map(({ id, source, event_type, external_id, title, body, url, actor, timestamp, user_id, connected_account_id, event_date }) =>
+        ({ id, source, event_type, external_id, title, body, url, actor, timestamp, user_id, connected_account_id, event_date }));
+    if (sinceDate || untilDate) conditions.push(eventsStartingInSql(sinceDate, untilDate, zone));
     const rows = await db
       .select({
         id: events.id,
@@ -96,11 +101,14 @@ export async function eventsQuery(
         connected_account_id: events.connected_account_id,
       })
       .from(events)
-      .where(and(...conditions))
+      .where(and(...conditions, notRepeatingSql))
       .orderBy(eventDistanceSql, desc(events.timestamp))
       .limit(limit);
 
-    return textResult(rows.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()));
+    const now = Date.now();
+    const distance = (row: { timestamp: Date }) => Math.abs(row.timestamp.getTime() - now);
+    const nearest = repeating.length === 0 ? rows : [...rows, ...repeating].sort((a, b) => distance(a) - distance(b)).slice(0, limit);
+    return textResult(nearest.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return errorResult(`events_query failed: ${msg}`);

@@ -36,6 +36,7 @@ import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../src/lib/reply-notification-text.js';
 import { storeLinkPreviews } from '../src/routes/messages.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const url = safeTestDatabaseUrl();
 const orgId = randomUUID();
@@ -84,6 +85,7 @@ async function places(actor: string): Promise<Record<string, string>> {
 async function post(actor: string, space: string, content: string, parentId?: string): Promise<string> {
   const response = await call(actor, 'POST', `/api/messages/${space}`, parentId ? { content, parent_id: parentId } : { content });
   assert.equal(response.status, 201, response.text);
+  await settleMessageAlerts(orgId);
   return response.json.id as string;
 }
 
@@ -303,8 +305,7 @@ test('editing a message refreshes the notices made for it, and only those', asyn
   };
   const count = async () => Number((await client!.query('SELECT count(*) FROM notifications WHERE org_id=$1', [orgId])).rows[0].count);
 
-  const room = await post(ids.bob, S.room, '<p>Lunch at noon</p>');
-  const other = await post(ids.bob, S.room, '<p>Untouched words</p>');
+  const earlier = await post(ids.bob, S.room, '<p>Lunch at noon</p>');
   const root = await post(ids.alice, S.room, '<p>Where is lunch?</p>');
   const reply = await post(ids.bob, S.room, '<p>At the cafe</p>', root);
   const mention = await post(ids.bob, S.room, `<@${ids.alice}|alice> bring the old plan`);
@@ -323,14 +324,18 @@ test('editing a message refreshes the notices made for it, and only those', asyn
   assert.equal(await aliceSees(quick), 'Dinner at eight');
   const told = await count();
 
-  await edit(room, '<p>Lunch at &lt;one&gt;</p>');
-  assert.equal(await aliceSees(room), 'Lunch at <one>');
+  // The room's one entry shows its newest message: an edit of an earlier one leaves it alone.
+  await edit(earlier, '<p>Lunch at one</p>');
+  assert.equal(await aliceSees(earlier), undefined);
+  assert.equal(await aliceSees(quick), 'Dinner at eight');
+  await edit(quick, '<p>Dinner at &lt;nine&gt;</p>');
+  assert.equal(await aliceSees(quick), 'Dinner at <nine>');
   await edit(reply, '<p>At the bakery</p>');
   assert.equal(await aliceSees(reply), 'At the bakery');
   // As the edit box saves an ordinary mention.
   await edit(mention, `<p>&lt;@${ids.alice}|alice&gt; bring the new plan</p>`);
   assert.equal(await aliceSees(mention), '@alice bring the new plan');
-  assert.equal(await aliceSees(other), 'Untouched words');
+  assert.equal(await aliceSees(quick), 'Dinner at <nine>');
 
   // Untagged by an edit: Alice keeps what she was sent, and never gets the new words.
   await edit(mention, '<p>CANARY-UNTAGGED for someone else</p>');
@@ -349,9 +354,9 @@ test('editing a message refreshes the notices made for it, and only those', asyn
   // Someone who has left the room gets none of the new words.
   await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [S.room, ids.alice]);
   try {
-    await edit(room, '<p>CANARY-LEFT</p>');
-    const kept = await client!.query(`SELECT body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, room]);
-    assert.equal(htmlToText(kept.rows[0]?.body ?? ''), 'Lunch at <one>');
+    await edit(quick, '<p>CANARY-LEFT</p>');
+    const kept = await client!.query(`SELECT body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, quick]);
+    assert.equal(htmlToText(kept.rows[0]?.body ?? ''), 'Dinner at <nine>');
   } finally {
     await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.room, ids.alice]);
   }
@@ -597,17 +602,28 @@ test('legacy notification fan-out uses one current-authority read for all recipi
   const io = setupSocket(createServer());
   const emitted: string[] = [];
   const stub = mock.method(io, 'to', () => ({ emit: (_event: string, row: unknown) => { emitted.push(JSON.stringify(row)); } }) as any);
-  const select = db.select.bind(db);
-  const reads = mock.method(db, 'select', select);
+  // The check reads what the notices name and then the notices, on one snapshot: two statements, however many recipients.
+  const statements: string[] = [];
+  const transaction = db.transaction.bind(db), select = db.select.bind(db);
+  const outside = mock.method(db, 'select', select);
+  const reads = mock.method(db, 'transaction', ((run: any, config: any) => transaction(async (tx) => {
+    for (const name of ['select', 'selectDistinct'] as const) {
+      const read = (tx[name] as any).bind(tx);
+      (tx as any)[name] = (...args: any[]) => { statements.push(name); return read(...args); };
+    }
+    return run(tx);
+  }, config)) as typeof db.transaction);
   try {
     const emitBatch = (notificationDelivery as any).emitVisibleNotifications;
     assert.equal(typeof emitBatch, 'function', 'fanout needs a shared batched visibility check');
     assert.equal(await emitBatch(notices), 1);
     assert.equal(reads.mock.callCount(), 1, 'authorization round trips must not grow with recipient count');
+    assert.deepEqual(statements, ['selectDistinct', 'select'], 'authorization round trips must not grow with recipient count');
+    assert.equal(outside.mock.callCount(), 0, 'nothing is read outside the snapshot');
     assert.ok(emitted[0]?.includes(ids.alice));
     assert.ok(!emitted.join('\n').includes(ids.carol), 'a batch must authorize each recipient separately');
   } finally {
-    reads.mock.restore(); stub.mock.restore();
+    reads.mock.restore(); outside.mock.restore(); stub.mock.restore();
     await new Promise<void>(resolve => io.close(() => resolve()));
   }
 });

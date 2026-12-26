@@ -72,9 +72,11 @@ export function publishInboxCount(
 /** Attention events that come together (seen, then resolved) make one re-read of the count. */
 const EVENT_DELAY_MS = 400;
 let pending: ReturnType<typeof setTimeout> | null = null;
+/** Whether the count is still to be read for the last join: an event's read since then answers it too. */
+let countDue = false;
 function refreshSoon() {
   if (pending) return;
-  pending = setTimeout(() => { pending = null; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
+  pending = setTimeout(() => { pending = null; countDue = false; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
 }
 
 /**
@@ -100,13 +102,28 @@ const DOWN_FALLBACK_MS = 15_000;
 
 const setLive = (live: boolean) => { void globalMutate(SOCKET_LIVE_KEY, live, { revalidate: false }); };
 
-let pendingQueue: ReturnType<typeof setTimeout> | null = null;
+/** After a restart every tab rejoins at about the same time: the badge's and the approvals' reads are spread over this long. */
+const REJOIN_SPREAD_MS = 3_000;
+let joinRead: ReturnType<typeof setTimeout> | null = null;
 /** The server has joined this connection's rooms: read both once for what was sent before that. */
-function joined() {
+function joined(socket: Socket, again: boolean) {
   setLive(true);
-  refreshSoon();
-  if (pendingQueue) return;
-  pendingQueue = setTimeout(() => { pendingQueue = null; void globalMutate(PENDING_KEY); }, EVENT_DELAY_MS);
+  countDue = true;
+  if (joinRead) clearTimeout(joinRead);
+  joinRead = setTimeout(() => {
+    joinRead = null;
+    // Signed out, or in another workspace, since then: that connection's reads are no longer wanted.
+    if (socket !== current) return;
+    if (countDue && !pending) void globalMutate(INBOX_COUNT_KEY);
+    void globalMutate(PENDING_KEY);
+  }, EVENT_DELAY_MS + (again ? Math.random() * REJOIN_SPREAD_MS : 0));
+}
+
+/** The connection is gone, signing out included: the next join reads both. */
+function dropped() {
+  setLive(false);
+  if (joinRead) clearTimeout(joinRead);
+  joinRead = null;
 }
 
 /** Each socket's listeners, registered once however many consumers are mounted. */
@@ -118,8 +135,9 @@ let current: Socket | null = null;
 function watch(socket: Socket): () => void {
   let entry = watched.get(socket);
   if (!entry) {
-    const onJoined = () => { if (socket === current) joined(); };
-    const onDropped = () => { if (socket === current) setLive(false); };
+    let again = false;
+    const onJoined = () => { if (socket === current) joined(socket, again); };
+    const onDropped = () => { again = true; if (socket === current) dropped(); };
     const readFor = (event: string) => (payload?: unknown) => { if (canChangeNeedsYou(event, payload)) refreshSoon(); };
     const listeners: Array<[string, (payload?: unknown) => void]> = [
       ['presence:init', onJoined],
@@ -147,7 +165,7 @@ function watch(socket: Socket): () => void {
     held.stop();
     watched.delete(socket);
     // With no one listening, nothing would notice the connection dropping.
-    if (current === socket) { current = null; setLive(false); }
+    if (current === socket) { current = null; dropped(); }
   };
 }
 

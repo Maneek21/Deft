@@ -40,8 +40,8 @@ test('a mention chip before the cursor adds no text', () => {
   assert.equal(textAtEnd(paragraph('hi ', 'CHIP', ' @RC')), 'hi  @RC');
 });
 
-test('a picked task is inserted as its readable identifier', () => {
-  assert.deepEqual(taskSelectionContent({ project_prefix: 'RC', number: 1001 }), [{ type: 'text', text: 'RC-1001 ' }]);
+test('a picked task is inserted as its readable identifier, with the # that makes it a link', () => {
+  assert.deepEqual(taskSelectionContent({ project_prefix: 'RC', number: 1001 }), [{ type: 'text', text: '#RC-1001 ' }]);
   // Inserted as text, so markup-like prefixes stay literal.
-  assert.deepEqual(taskSelectionContent({ project_prefix: '<B>', number: 1 }), [{ type: 'text', text: '<B>-1 ' }]);
+  assert.deepEqual(taskSelectionContent({ project_prefix: '<B>', number: 1 }), [{ type: 'text', text: '#<B>-1 ' }]);
 });
