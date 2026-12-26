@@ -8,10 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { files, messages, scheduledMessages, spaces } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { memberRoutes } from '../src/routes/members.js';
-import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -27,7 +26,7 @@ before(async () => {
 });
 after(async () => {
   if (ws) {
-    for (const table of ['scheduled_messages', 'ics_subscriptions', 'invites']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
+    for (const table of ['scheduled_messages', 'invites']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
     await ws.drop();
   }
   await closeDb();

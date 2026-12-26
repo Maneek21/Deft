@@ -63,7 +63,7 @@ import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
-  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, endNamedDocumentAccessInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
 import { endMemberFileLinksInTx, fileLinksEnabled, stayingLinks, type StayingLink } from '../lib/drive-file-links.js';
@@ -298,6 +298,16 @@ async function endWorkspaceAccess(
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, linksThatStay));
   return sessions.map(session => session.id);
+}
+
+/**
+ * Someone invited back leads no project or team until they are named again: a
+ * lead sees everything in it. It keeps their name while they are away.
+ */
+async function endLeadsInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  const updated_at = new Date();
+  await tx.update(projects).set({ lead_id: null, updated_at }).where(and(eq(projects.org_id, orgId), eq(projects.lead_id, userId)));
+  await tx.update(teams).set({ lead_user_id: null, updated_at }).where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, userId)));
 }
 
 async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
@@ -1658,7 +1668,12 @@ memberRoutes.post('/invite', async (c) => {
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
       let notice = null;
-      if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+      if (locked?.account) {
+        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+        // Whoever comes back is named again. This also covers older departures.
+        await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
+        await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
+      }
       if (locked?.account && locked.membership) {
         ({ generation, notice } = await recordMembershipChange(tx, {
           orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role },
