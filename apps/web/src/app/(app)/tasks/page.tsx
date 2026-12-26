@@ -533,15 +533,28 @@ export default function TasksPage() {
   const ownChanges = useRef(new Map<string, OwnChanges>());
   /** Tasks whose answer was left aside for a change of this person that is still on its way. */
   const asideRef = useRef(new Set<string>());
-  /** Changes are numbered as they go out. By task: the latest one whose answer gave its place, so an older answer does not. */
-  const changesSent = useRef(0);
-  const placeFrom = useRef(new Map<string, number>());
+  /**
+   * Moves of this person that are under way. `places`: by task, the place the server gave last, and the number of the
+   * move it came with. The board shows the cards where they were put until the last of these moves ends.
+   */
+  const moves = useRef({ open: 0, sent: 0, overlapped: false, places: new Map<string, { place: number; from: number }>() });
+  const placeKnown = useCallback((id: string, place: number, from: number) => {
+    const { places } = moves.current;
+    if ((places.get(id)?.from ?? 0) <= from) places.set(id, { place, from });
+  }, []);
+  const readAllRef = useRef(() => {});
   const readAgainRef = useRef<(ids: string[]) => void>(() => {});
   const readAgain = useCallback((ids: string[]) => {
     for (const id of ids) if (marks.isChanging(id)) asideRef.current.add(id);
     const now = ids.filter((id) => !marks.isChanging(id));
     if (now.length > 0) readAgainRef.current(now);
   }, [marks]);
+  /** The rows of a read that began at `began` were shown, except those this person changed since. */
+  const rowsShown = useCallback((began: number, rows: readonly Task[]) => {
+    const again = marks.again(began, rows);
+    for (const row of rows) if (moves.current.places.has(row.id) && !again.includes(row.id)) placeKnown(row.id, row.sort_order, moves.current.sent);
+    readAgain(again);
+  }, [marks, placeKnown, readAgain]);
   /** What changed since the last read was told to nobody here: there was no connection. */
   const lostRef = useRef(false);
   // An address without a project waits for the list of projects. When that cannot be read, the remembered board is read.
@@ -562,7 +575,7 @@ export default function TasksPage() {
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
       changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
-      readAgain(marks.again(began, rows));
+      rowsShown(began, rows);
     };
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
@@ -613,7 +626,7 @@ export default function TasksPage() {
     if (!current()) return null;
     show(data, true);
     return true;
-  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
+  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, rowsShown]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
@@ -659,7 +672,7 @@ export default function TasksPage() {
           const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
           return next === now.tasks ? null : { tasks: next };
         });
-        readAgain(marks.again(began, rows));
+        rowsShown(began, rows);
         return true;
       } catch {
         return !current();
@@ -670,7 +683,7 @@ export default function TasksPage() {
     const reading = before.then(read);
     changedReadRef.current = { board, last: reading };
     return reading;
-  }, [board, isMyTasksView, personQuery, paged, changeList, marks, readAgain]);
+  }, [board, isMyTasksView, personQuery, paged, changeList, marks, rowsShown]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
@@ -704,6 +717,7 @@ export default function TasksPage() {
         return loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
       },
     }, paged ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
+    readAllRef.current = changes.everything;
     readAgainRef.current = (ids) => { if (paged) changes.everything(); else changes.changed(ids); };
     const stopForgotten = onBoardsForgotten(() => changes.everything());
     const scope = () => ({
@@ -758,6 +772,7 @@ export default function TasksPage() {
 
     return () => {
       changes.cancel();
+      readAllRef.current = () => {};
       readAgainRef.current = () => {};
       stopForgotten();
       socket.off('disconnect', onLost);
@@ -1063,20 +1078,8 @@ export default function TasksPage() {
     return Array.from(map.values());
   }, [filteredTasks, projects, withAssignee]);
 
-  /**
-   * Gives tasks of the list other places; with `shown`, only those that still have the place it says. `answered`: the
-   * answer to the change of that number says so. A card that this person is moving stays on the screen where it was put
-   * until its own answer, and one whose place a later change has given keeps it.
-   */
-  const givePlaces = (all: readonly PlacedTask[], { shown, answered }: { shown?: readonly PlacedTask[]; answered?: number } = {}) => {
-    const places = answered === undefined ? all : all.filter((task) => (placeFrom.current.get(task.id) ?? 0) <= answered);
-    if (places.length === 0) return;
-    const moving = new Set(answered !== undefined ? [...ownChanges.current].filter(([, own]) => own.adds.some((add) => add.sort_order !== undefined)).map(([id]) => id) : []);
-    const to = new Map(places.map((task) => [task.id, task.sort_order]));
-    const from = shown && new Map(shown.map((task) => [task.id, task.sort_order]));
-    const give = (row: Task): Task => (to.has(row.id) && (!from || from.get(row.id) === row.sort_order) ? { ...row, sort_order: to.get(row.id)! } : row);
-    setTasks((prev) => prev.map((row) => (moving.has(row.id) ? row : give(row))));
-    for (const own of ownChanges.current.values()) own.row = give(own.row);
+  const givePlaces = (places: ReadonlyMap<string, number>) => {
+    if (places.size > 0) setTasks((prev) => prev.map((row) => (places.has(row.id) ? { ...row, sort_order: places.get(row.id)! } : row)));
   };
 
   const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
@@ -1092,7 +1095,6 @@ export default function TasksPage() {
       : tasks.filter((task) => task.id !== taskId && task.project_id === previousTask.project_id && task.status === (patch.status ?? previousTask.status)).sort(byPlace);
     const after = column.findIndex((task) => task.id === afterId);
     const placed = after < 0 ? null : placeTask(column, after + 1);
-    const placesBefore = column.filter((task) => placed?.moved.some((row) => row.id === task.id)).map(({ id, sort_order }) => ({ id, sort_order }));
     const add: Partial<Task> = {
       ...fields,
       ...(placed ? { sort_order: placed.place } : {}),
@@ -1110,16 +1112,25 @@ export default function TasksPage() {
     own.adds.push(add);
     const arrived = marks.changing(taskId);
     const show = () => {
-      const row: Task = Object.assign({}, own.row, ...own.adds);
-      setTasks((prev) => prev.map((task) => (task.id === taskId ? row : task)));
-      setSelectedTask((open) => (open?.id === taskId ? row : open));
+      const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
+      setTasks((prev) => prev.map((task) => (task.id === taskId ? { ...row, sort_order: put ?? task.sort_order } : task)));
+      setSelectedTask((open) => (open?.id === taskId ? { ...row, sort_order: put ?? open.sort_order } : open));
     };
+    // The table shows no places, and reads its page after every change.
+    const move = !paged && (patch.status !== undefined || add.sort_order !== undefined);
+    if (move) {
+      const now = moves.current;
+      now.open += 1;
+      if (now.open > 1) now.overlapped = true;
+      const shifted = new Set([taskId, ...(placed?.moved ?? []).map((task) => task.id)]);
+      for (const task of tasks) if (shifted.has(task.id) && !now.places.has(task.id)) placeKnown(task.id, task.sort_order, 0);
+    }
     show();
-    if (placed) givePlaces(placed.moved);
+    if (placed) givePlaces(new Map(placed.moved.map((task) => [task.id, task.sort_order])));
     const session = api.getAccessToken();
     const change = async (before: Promise<unknown>) => {
       await before;
-      const sent = ++changesSent.current;
+      const sent = move ? ++moves.current.sent : 0;
       const res = isSameWebSession(session, api.getAccessToken())
         ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
         : null;
@@ -1127,7 +1138,6 @@ export default function TasksPage() {
       if (updated) {
         const { moved: _moved, ...row } = updated;
         own.row = { ...own.row, ...add, ...listRow(row) };
-        placeFrom.current.set(taskId, sent);
       }
       own.adds.splice(own.adds.indexOf(add), 1);
       return { res, updated, sent };
@@ -1136,19 +1146,22 @@ export default function TasksPage() {
     own.last = answer;
     const { res, updated, sent } = await answer;
     show();
-    if (placed) {
-      const moved: PlacedTask[] = updated?.moved ?? [];
-      givePlaces(placesBefore, { shown: placed.moved, answered: sent });
-      givePlaces(moved, { answered: sent });
-      for (const { id } of moved) {
-        placeFrom.current.set(id, Math.max(sent, placeFrom.current.get(id) ?? 0));
-        marks.changed(id);
-      }
+    const overlapped = move && moves.current.overlapped;
+    if (move && updated) {
+      const moved: PlacedTask[] = updated.moved ?? [];
+      for (const { id } of moved) marks.changed(id);
+      for (const { id, sort_order } of [{ id: taskId, sort_order: own.row.sort_order }, ...moved]) placeKnown(id, sort_order, sent);
     }
     arrived();
     if (own.adds.length === 0) {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
+    }
+    if (move && (moves.current.open -= 1) === 0) {
+      givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
+      moves.current = { ...moves.current, overlapped: false, places: new Map() };
+      // Each answer knows only its own move: the order after all of them is the server's to say.
+      if (overlapped) readAllRef.current();
     }
     if (updated) {
       showAgentDispatchNotice(updated);
@@ -1166,7 +1179,7 @@ export default function TasksPage() {
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
-    if (code === 'TASK_STALE') await (afterId === undefined ? loadTask(taskId) : loadTasks());
+    if (code === 'TASK_STALE' && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
 
