@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { jobQueue, messages, projectSpaces, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { deftyConversationAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { deftyConversationAudiences, taskVisibleToAudienceSql } from './defty-audience.js';
 import { queueWakeReturning } from './queue-wake-sql.js';
 import { QUEUE_NAMES } from './queues.js';
 
@@ -65,14 +65,14 @@ export async function enqueueTaskStatusEffects(
 /**
  * The rooms of `spaceIds` where everybody who can read the room can open the task, both as `executor` reads them now.
  * Agents count as in a room Defty answers in (defty-audience.ts). A room nobody is known to read is not one of them.
+ * Two queries, however many rooms: a caller may hold the task's row.
  */
 export async function roomsWhereAllSeeTask(
   executor: Pick<typeof db, 'execute'>, orgId: string, taskId: string, spaceIds: readonly string[],
 ): Promise<Set<string>> {
   if (spaceIds.length === 0) return new Set();
-  const audiences: DeftyAudience[] = [];
   // Nobody asks here, so every reader counts, also whoever made the change.
-  for (const id of spaceIds) audiences.push(await deftyConversationAudience(orgId, id, '', executor));
+  const audiences = await deftyConversationAudiences(orgId, spaceIds, '', executor);
   const { rows } = await executor.execute(sql`SELECT ${sql.join(audiences.map((audience, at) => sql`CASE WHEN ${taskVisibleToAudienceSql(audience)}
       THEN ${audience.conversationId}::text END AS ${sql.identifier(`room_${at}`)}`), sql`, `)}
     FROM ${tasks} WHERE ${tasks.id} = ${taskId} AND ${tasks.org_id} = ${orgId} AND ${tasks.is_deleted} = false`);
