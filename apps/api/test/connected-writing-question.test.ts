@@ -85,14 +85,16 @@ for (const kind of KINDS) {
     assert.equal(elsewhere.asked.length, 0, 'the text goes nowhere else');
 
     for (const [status, outcome] of [[200, { outcome: 'NOT_WRITTEN', tokens: undefined }], [500, { outcome: 'PROVIDER_REFUSED', status: 500 }]] as const) {
+      let sent = 0;
       const endless = await start(t, kind, (_req, res) => {
         res.writeHead(status, { 'content-type': 'application/json' });
-        const more = () => { while (!res.destroyed && res.write('x'.repeat(65_536))); };
+        const more = () => { do sent += 65_536; while (!res.destroyed && res.write('x'.repeat(65_536))); };
         res.on('drain', more);
         more();
       });
       assert.deepEqual(await endless.ask(), outcome);
       assert.equal(endless.asked.length, 1);
+      assert.ok(sent < 50_000_000, `stopped after ${sent} bytes`);
     }
   });
 
@@ -205,10 +207,10 @@ test("the SDK's address, token and headers from the environment are not used", a
 
 // ─── Ollama's window ───
 
-/** Reads like Ollama: every byte is a token, its template goes around each message, and what does not fit is cut off at the beginning without a word. */
+/** Reads like Ollama at its worst: every byte is a token, its template stands after each message, and what does not fit is cut off at the beginning without a word. */
 function cuttingOllama(model: { template?: string; system?: string; messages?: Array<{ content: string }> }): Answer {
   return (_req, _res, { body }) => {
-    const all = [...(model.messages ?? []), ...body.messages].map((message: { content: string }) => (model.template ?? '') + message.content).join('') + (model.system ?? '') + ' '.repeat(400);
+    const all = [...(model.messages ?? []), ...body.messages].map((message: { content: string }) => message.content + (model.template ?? '')).join('') + (model.system ?? '') + ' '.repeat(400);
     const read = Buffer.from(all).subarray(-Math.max(1, body.options.num_ctx - body.options.num_predict)).toString('utf8');
     return madeUpAnswer('ollama', read.includes('FIRSTWORD') ? 'read' : 'cut');
   };
