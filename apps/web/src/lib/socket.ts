@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
-import { hasStoredSessionChanged, hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
+import { hasStoredSessionChanged, hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError, readStoredRefreshToken } from './api';
+import { endBrowserPush } from './browser-push';
 import { reportPausedRefusal } from './paused-notice';
 import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
 
@@ -154,6 +155,8 @@ export function getSocket(token: string): Socket {
       // now: this connection ends, and theirs is opened when this window changes over (auth-context.tsx).
       console.warn('[socket] no renewed token for this session; stopping reconnect attempts');
       createdSocket.disconnect();
+      // This sign-in was ended on another device: the notifications here end now, not when Deft is opened next.
+      if (!fresh && !hasStoredSessionChanged(token)) void endBrowserPush(readStoredRefreshToken(), { next: token });
       return;
     }
     console.warn('[socket] Connection error:', msg);

@@ -236,12 +236,12 @@ export async function rotateWebSession(token: string) {
 export async function revokeWebSession(token: string, endpointHash?: string) {
   const payload = claims(token, 'web-refresh');
   await db.transaction(async (tx) => {
+    // The account, the sign-ins, then the subscriptions: the order of everything that ends them together (lib/sign-ins.ts).
+    if (endpointHash) await tx.select({ id: users.id }).from(users).where(eq(users.id, payload.id)).for('no key update');
+    await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
     if (endpointHash) {
-      // The account first, as everything else that ends sign-ins and subscriptions together (lib/sign-ins.ts).
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, payload.id)).for('no key update');
       await tx.delete(webPushSubscriptions).where(and(eq(webPushSubscriptions.endpoint_hash, endpointHash), eq(webPushSubscriptions.user_id, payload.id)));
     }
-    await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
   });
   webSessionEvents.emit('revoked', payload.sid);
 }
@@ -280,9 +280,10 @@ export async function changeWebPassword(userId: string, passwordHash: string, au
       throw new WebCredentialsChangedError('Credentials changed');
     }
     await tx.update(users).set({ password_hash: passwordHash, password_version: user.password_version + 1 }).where(eq(users.id, userId));
+    const ended = await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
     // Every browser of the person is signed out by this, in every workspace: their notifications end too.
     await tx.delete(webPushSubscriptions).where(eq(webPushSubscriptions.user_id, userId));
-    return tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
+    return ended;
   });
   emitWebSessionRevocations(sessions.map(session => session.id));
 }

@@ -127,12 +127,12 @@ export function beginSignIn(nextAccessToken: string): void {
   try { sessionStorage.setItem(JUST_SIGNED_IN, '1'); } catch { /* storage is refused: nobody is told */ }
 }
 
-/** `before`: the subscription that was there when this began, undefined when that was not known. */
+/** `before`: the subscription that was known when this began. Another tab may have made one since. */
 async function endHere(refreshToken: string | null, next: string | null, before?: Held | null): Promise<void> {
   const registration = await navigator.serviceWorker.getRegistration('/deft-sw.js');
   const push = await pushOf(registration);
   // With the next person signed in, another one than before may be theirs.
-  if (push && !hasOther(next) && (next === null || before === undefined || before?.hash === push.hash)) {
+  if (push && !hasOther(next) && (next === null || !before || before.hash === push.hash)) {
     if (refreshToken && push.hash !== before?.hash) void revokeWebSessionBestEffort(refreshToken, fetch, REQUEST_MS, push.hash);
     held = null;
     await push.subscription.unsubscribe().catch(() => {});
@@ -197,7 +197,9 @@ export async function takePushOffNotice(): Promise<boolean> {
   // What the person before left goes first.
   await checking;
   await work;
-  if (await thisBrowserPush() !== null || sessionHolder() !== person) return false;
+  const push = await thisBrowserPush();
+  if (push && !await isSomebodyElses(push).catch(() => true) && sessionHolder() === person) sessionStorage.removeItem(JUST_SIGNED_IN);
+  if (push !== null || sessionHolder() !== person) return false;
   const response = await api.fetch('/api/push/status', { requestTimeoutMs: 10_000 }).catch(() => null);
   if (!response?.ok || (await response.json().catch(() => null))?.configured !== true) return false;
   if (sessionHolder() !== person || !signedIn()) return false;

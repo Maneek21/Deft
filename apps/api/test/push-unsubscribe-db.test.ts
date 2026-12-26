@@ -126,6 +126,37 @@ test('a log out without a hash, or with one that is none, ends the session alone
   assert.deepEqual(await left('member'), [mine]);
 });
 
+test('a sign-in that was ended on another device still ends the subscription of its own browser', { skip }, async () => {
+  const [here, other] = [await pushFor('admin'), await pushFor('admin')];
+  const { refreshToken } = await signIn('admin');
+  await sessions.revokeWebSession(refreshToken);
+  await logOut(refreshToken, here);
+  assert.deepEqual(await left('admin'), [other]);
+});
+
+test('what ends sign-ins and subscriptions takes the sign-ins first, so none waits for another in a circle', { skip }, async () => {
+  const [user] = await db.select().from(users).where(eq(users.id, w.id.owner));
+  for (const [how, run] of [
+    ['a log out', (refreshToken: string, hash: string) => logOut(refreshToken, hash)],
+    ['a new password', () => sessions.changeWebPassword(w.id.owner, user!.password_hash!, { expectedPasswordHash: user!.password_hash! })],
+  ] as const) {
+    const hash = await pushFor('owner');
+    const { accessToken, refreshToken } = await signIn('owner');
+    const { sid } = jwt.decode(accessToken) as { sid: string };
+    let done!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      await tx.select({ id: webSessions.id }).from(webSessions).where(eq(webSessions.id, sid)).for('update');
+      done = Promise.resolve(run(refreshToken, hash));
+      done.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const free = await tx.select({ id: webPushSubscriptions.id }).from(webPushSubscriptions).where(eq(webPushSubscriptions.endpoint_hash, hash)).for('update', { skipLocked: true });
+      assert.equal(free.length, 1, `${how} waits for the sign-in and holds no subscription`);
+    });
+    await done;
+    assert.deepEqual(await left('owner'), [], how);
+  }
+});
+
 test('only the person’s own refresh token ends a subscription', { skip }, async () => {
   const mine = await pushFor('member');
   const { accessToken } = await signIn('member');

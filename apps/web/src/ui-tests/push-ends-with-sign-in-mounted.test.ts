@@ -385,6 +385,18 @@ async function benAfterAna(t: test.TestContext, answer?: Options['answer']) {
 }
 const enable = (page: any) => page.getByRole('button', { name: 'Enable' }).click();
 
+test('a tab that has not heard yet of a subscription made in another one ends it too when somebody else signs in', async (t) => {
+  const f = await open(t, { rows: {} });
+  await f.signedIn('ana');
+  await f.ended();
+  f.state.rows.set(hashOf(NEW), 'ana');
+  await f.page.evaluate((endpoint: string) => { localStorage.setItem('test-push', endpoint); return (window as any).__auth.login('ben', 'x'); }, NEW);
+  await f.signedIn('ben');
+  await f.ended();
+  await settle(f.page);
+  assert.equal(f.state.rows.size, 0, 'on the server too');
+});
+
 test('the next person turns notifications on at the first try, with a subscription of their own', async (t) => {
   const f = await benAfterAna(t);
   await enable(f.page);
@@ -659,6 +671,19 @@ for (const [why, options] of Object.entries({
     assert.equal(await f.page.getByText(OFF).count(), 0);
   });
 }
+test('nobody hears it who had notifications here at the sign-in and turned them off since', async (t) => {
+  const f = await open(t);
+  await f.signedIn('ana');
+  await f.page.evaluate(() => (window as any).__auth.login('ana', 'x'));
+  await f.signedIn('ana');
+  await settle(f.page);
+  f.state.rows.clear();
+  await f.page.evaluate(() => localStorage.removeItem('test-push'));
+  await f.page.reload();
+  await f.signedIn('ana');
+  await settle(f.page);
+  assert.equal(await f.page.getByText(OFF).count(), 0);
+});
 test('a sign-in that was there when the page opened says nothing', async (t) => {
   const f = await open(t, { rows: {} });
   await f.ended();
