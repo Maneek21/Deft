@@ -2007,7 +2007,8 @@ test('a document asks before it closes while the server has not confirmed a chan
     assert.equal(await asks(), true, 'offline with a change: it asks');
 
     down = false;
-    await notice.waitFor({ state: 'detached' });
+    // The pause between two tries doubles, up to 30 seconds.
+    await notice.waitFor({ state: 'detached', timeout: 40_000 });
     await settles(false, 'confirmed after the reconnect: it does not ask');
     assert.ok(JSON.stringify(yDocToJson(doc)).includes('Typed offline.'), 'the server has the change');
     assert.deepEqual(errors, []);
