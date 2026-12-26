@@ -977,7 +977,7 @@ function wakeAttribution() {
       if (retry) reasons.push('retry');
       reasons.sort();
       const now = performance.now();
-      const from = retry ? now : wakesFrom.get(queue) ?? now;
+      const from = wakesFrom.get(queue) ?? now;
       wakesFrom.set(queue, now);
       return { label: reasons.length > 0 ? reasons.join('+') : 'unattributed', reasons, followUp: entry?.followUp ?? false, wakesFrom: from };
     },
@@ -1029,15 +1029,16 @@ const CLOCK_GRAIN_MS = 5;
 const NOTICE_BEHIND_MS = 5;
 
 /**
- * Had this job's own wake come by the time the claim that took it came back?
+ * Had this job's own wake come by the time the claim that took it came back,
+ * or right behind it (NOTICE_BEHIND_MS)?
  * Then the wake was there, and a fallback in the same moment only happened to
  * be first: while slow writers hold the pool's connections its claim waits
  * for one, then takes the jobs they have just committed, and their notices
  * arrive meanwhile.
  * Its own wake is a poll the waker asked for once the job could run, for one
- * of the job's own notices or at its queue's next check, since the run before
- * this one began: an earlier one had a run of its own, so if a fallback had to
- * follow, that wake came to nothing.
+ * of the job's own notices or, for a job written with a later run time, at its
+ * queue's next check, since the run before this one began: an earlier one had
+ * a run of its own, so if a fallback had to follow, that wake came to nothing.
  * A run time just before a fallback gets no check of its own
  * (QueueWaker.advance): with its notice heard, a fallback, or a claim, no
  * later than that check could have been is on time. Anything else, a notice
@@ -1047,7 +1048,8 @@ function hadOwnWake(job: PickedJob, claim: Pick<ClaimRecord, 'wakesFrom' | 'sent
   const readyAt = job.readyMs - clockOffsetMs;
   const until = claim.returnedAt + NOTICE_BEHIND_MS;
   const asked = evidence.asked.filter((poll) => poll.queue === job.queue && poll.at >= Math.max(claim.wakesFrom, readyAt - CLOCK_GRAIN_MS) && poll.at <= until);
-  if (asked.some((poll) => poll.reason === 'deadline' || (poll.payload !== undefined && job.notices.includes(poll.payload)))) return true;
+  const later = job.notices.some((notice) => !notice.endsWith('!'));
+  if (asked.some((poll) => (poll.reason === 'deadline' && later) || (poll.payload !== undefined && job.notices.includes(poll.payload)))) return true;
   return [claim.sentAt, ...asked.filter((poll) => poll.reason === 'fallback').map((poll) => poll.at)].some((at) => at <= readyAt + OWN_CHECK_WITHIN_MS + CLOCK_GRAIN_MS)
     && evidence.heard.some((notice) => notice.at <= until && !notice.payload.endsWith('!') && job.notices.includes(notice.payload));
 }
@@ -1059,11 +1061,12 @@ function measuredClockOffset(from: number): number {
 
 /**
  * How many of these notices, one per written job, came to nothing: a due one
- * (`!`) must have made the waker ask for a poll, a later one must have been heard.
+ * (`!`) must have made the waker ask for a poll of its queue, a later one must
+ * have been heard.
  */
 function noticesWithoutWake(payloads: string[], evidence: WakeEvidence): number {
   const left = new Map<string, number>();
-  const arrived = [...evidence.asked.flatMap((poll) => (poll.payload?.endsWith('!') ? [poll.payload] : [])),
+  const arrived = [...evidence.asked.flatMap((poll) => (poll.payload?.startsWith(`${poll.queue}:`) && poll.payload.endsWith('!') ? [poll.payload] : [])),
     ...evidence.heard.flatMap((notice) => (notice.payload.endsWith('!') ? [] : [notice.payload]))];
   for (const payload of arrived) left.set(payload, (left.get(payload) ?? 0) + 1);
   return payloads.filter((payload) => {
@@ -1076,23 +1079,34 @@ function noticesWithoutWake(payloads: string[], evidence: WakeEvidence): number 
 /**
  * Plain writes on a connection of their own beside a measurement, five a
  * second: how steady the machine itself is, whatever either side does with
- * the shared pool. `stop` returns their p95 in real ms.
+ * the shared pool. Each is timed inside the database, its commit included, so
+ * a worker that blocks its own process does not pass for a slow machine.
+ * `stop` returns their p95 in real ms.
  */
 function plainWrites() {
   const queue = q('plain-writes');
-  const took: number[] = [];
+  const took = 'speed_wake.plain_writes_ms';
+  const write = `DO $$
+    DECLARE started timestamptz := clock_timestamp();
+    BEGIN
+      INSERT INTO job_queue (id, queue, name, data, status, max_attempts, run_at)
+      VALUES (gen_random_uuid(), '${queue}', 'plain-write', '{}', 'pending', 3, now());
+      COMMIT;
+      PERFORM set_config('${took}', concat_ws(',', NULLIF(current_setting('${took}', true), ''),
+        extract(epoch FROM clock_timestamp() - started) * 1000), false);
+    END $$`;
   const writes = backgroundWork();
-  const timer = setInterval(() => writes.run(async () => {
-    const started = performance.now();
-    await observer.query(OLD.enqueue, [randomUUID(), null, queue, 'plain-write', '{}', 3, 0, null]);
-    took.push(performance.now() - started);
-  }), 200);
+  writes.run(() => observer.query('SELECT set_config($1, $2, false)', [took, '']));
+  const timer = setInterval(() => writes.run(() => observer.query(write)), 200);
   return {
     async stop(): Promise<number> {
       clearInterval(timer);
       await writes.drain();
-      await observer.query('DELETE FROM job_queue WHERE queue = $1', [queue]);
-      return timingStats(took, 1).p95Ms;
+      const { rows: [{ ms }] } = await observer.query('SELECT current_setting($1) AS ms', [took]);
+      const { rowCount } = await observer.query('DELETE FROM job_queue WHERE queue = $1', [queue]);
+      const each = String(ms).split(',').map(Number);
+      assert.equal(each.length, rowCount, 'every plain write timed');
+      return timingStats(each, 1).p95Ms;
     },
   };
 }
@@ -1100,6 +1114,8 @@ function plainWrites() {
 /** Plain writes with a p95 above this, in real ms: the machine itself was stalling. */
 const UNEVEN_WRITE_P95_MS = 20;
 const MAX_MEASUREMENTS = 3;
+/** One tick of the old loop in these measurements, in real ms (1 s, clock x10): a p95 later by more is slower on any machine. */
+const OLD_TICK_MS = 100;
 
 /** A time comparison that did not hold, by `overMs` in real ms: with the old loop on the same machine, or with production's own number. */
 type Missed = { what: string; with: 'old loop' | 'production'; overMs: number; seen: string };
@@ -1111,8 +1127,9 @@ type Missed = { what: string; with: 'old loop' | 'production'; overMs: number; s
  * once. Only when those plain writes were slow too is it measured again, at
  * most three times, until each has held once or the machine was even. On one
  * that stalled in all three, production's numbers say nothing, and the old
- * loop must have been met in one of them to within the plain writes' own p95:
- * two p95s closer than that differ by which side the stalls happened to hit.
+ * loop must have been met in one of them to within the plain writes' own p95,
+ * one tick at most: two p95s closer than that differ by which side the stalls
+ * happened to hit.
  */
 async function judgeMeasured<R>(measure: (round: number) => Promise<R>,
   judge: (result: R) => Promise<{ missed: Missed[]; plainWriteP95Ms: number }>): Promise<void> {
@@ -1129,7 +1146,7 @@ async function judgeMeasured<R>(measure: (round: number) => Promise<R>,
       return;
     }
     open = still(missed, open);
-    far = still(missed.filter((one) => one.with === 'old loop' && one.overMs > plainWriteP95Ms), far);
+    far = still(missed.filter((one) => one.with === 'old loop' && one.overMs > Math.min(plainWriteP95Ms, OLD_TICK_MS)), far);
     if (open.length === 0) return;
     if (round < MAX_MEASUREMENTS) {
       console.log(`[speed-queue-wake] uneven machine (plain writes p95 ${plainWriteP95Ms} ms), measuring again: ${open.map((one) => one.seen).join('; ')}`);
@@ -1501,6 +1518,7 @@ test('own wake: a pickup is held against its own job\'s wake; a notice lost, lat
   assert.equal(had(due, { asked: [poll(300 + NOTICE_BEHIND_MS, 'notify', own)] }), true, 'right behind the claim that saw the row');
   assert.equal(had(due, { asked: [poll(301 + NOTICE_BEHIND_MS, 'notify', own)] }), false, 'late');
   assert.equal(had(due, { asked: [poll(150, 'notify', `${queue}:1001!`)] }), false, 'another job\'s notice');
+  assert.equal(had(due, { asked: [poll(150, 'deadline')] }), false, 'another job\'s check');
   const later: PickedJob = { queue, notices: [`${queue}:1050`], readyMs: 1_050 };
   const heard = [{ payload: `${queue}:1050`, at: 10 }];
   assert.equal(had(later, { asked: [poll(160, 'deadline')] }), true, 'the queue\'s own check after its run time');
@@ -1525,8 +1543,6 @@ test('own wake: a run counts the wakes asked for since the run before it, not th
   causes.request('q', 'fallback', true);
   const second = causes.take('q', false);
   assert.ok(second.wakesFrom >= started && second.wakesFrom < performance.now() - 1, 'not for the next, which counts from the first run\'s start');
-  const retried = causes.take('q', true);
-  assert.ok(retried.wakesFrom >= second.wakesFrom + 1, 'a retry counts from its own start');
 });
 
 test('measuring again: only on a stalling machine, at most three times; the old loop must be met in one of them', async () => {
@@ -1551,6 +1567,8 @@ test('measuring again: only on a stalling machine, at most three times; the old 
   const close = miss('agent', 'old loop', UNEVEN_WRITE_P95_MS + 1);
   assert.equal(await judged(stalled(agent), stalled(close), stalled(agent)), 'passed after 3', 'as close as this machine can tell, once');
   assert.equal(await judged(stalled(close), stalled(close), even(close)), 'failed on agent (old loop) after 3', 'an even machine can tell');
+  const slower = { missed: [miss('agent', 'old loop', OLD_TICK_MS + 1)], plainWriteP95Ms: 3 * OLD_TICK_MS };
+  assert.equal(await judged(slower, slower, slower), 'failed on agent (old loop) after 3', 'later by more than a tick is slower on any machine');
 });
 
 /** The base renewJobLease statement: $1 id, $2 lock token, $3 lease ms. */
