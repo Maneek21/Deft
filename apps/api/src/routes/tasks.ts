@@ -2285,7 +2285,8 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     const found = await getVisibleTaskWithProject(taskId, user.org_id, user.id);
-    if (!found) {
+    // A deleted task can still be read, not changed.
+    if (!found || found.task.is_deleted) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
     const { task: existingTask, project } = found;
@@ -2318,13 +2319,51 @@ taskRoutes.patch('/:id', async (c) => {
       if (Number.isNaN(expectedUpdatedAt.getTime())) {
         return c.json({ error: 'Invalid expected_updated_at', code: 'VALIDATION_ERROR' }, 400);
       }
-      if (expectedUpdatedAt.getTime() !== existingTask.updated_at.getTime()) {
-        return c.json({
-          error: 'Task changed after it was loaded',
-          code: 'TASK_STALE',
-          current_task: await withoutHiddenParent(existingTask, user.org_id, user.id),
-        }, 409);
-      }
+    }
+
+    // Task 4.11 — shallow-merge custom field updates into existing metadata
+    // so the UI can PATCH a single field without clobbering the others.
+    // Pass null explicitly to clear all custom fields while preserving the
+    // server-owned assignment revision token.
+    const metadataPatch = parsed.data.metadata;
+    const computeMergedMetadata = (current: unknown, nextRevisionId: string | null) => {
+      const base = metadataPatch !== undefined
+        ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
+        : (current && typeof current === 'object' && !Array.isArray(current)
+            ? { ...(current as Record<string, unknown>) }
+            : null);
+      return nextRevisionId
+        ? withTaskAssignmentRevision(base, nextRevisionId)
+        : base;
+    };
+    // Seeing a task is not deciding who else does: changing its audience
+    // (taskAudienceChanged) needs its creator, its project's lead, or an owner
+    // or admin. Checked here, and again against the row as locked for the
+    // write (below), so an edit made while someone else changes the audience
+    // can neither undo that change nor make one of its own unchecked.
+    // Inside the write's transaction, `executor` is that transaction, so the
+    // lookups use the connection that already holds the row lock, and the role
+    // is read again: it can have been taken away while the change waited.
+    const mayChangeAudience = async (executor: Pick<typeof db, 'select'> = db) => {
+      const [lead] = await executor.select({ lead_id: projects.lead_id }).from(projects)
+        .where(eq(projects.id, existingTask.project_id)).limit(1);
+      const [member] = await executor.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
+        .limit(1);
+      return canChangeTaskAudience(user, existingTask, lead?.lead_id, member?.role ?? null);
+    };
+    /** What this change would do to who sees the task is not this person's to decide. Asked before anything is compared. */
+    const audienceRefusedFor = async (current: unknown, executor?: Pick<typeof db, 'select'>) => metadataPatch !== undefined
+      && taskAudienceChanged(current, computeMergedMetadata(current, null)) && !await mayChangeAudience(executor);
+    const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
+    if (await audienceRefusedFor(existingTask.metadata)) return audienceRefusal();
+
+    if (expectedUpdatedAt && expectedUpdatedAt.getTime() !== existingTask.updated_at.getTime()) {
+      return c.json({
+        error: 'Task changed after it was loaded',
+        code: 'TASK_STALE',
+        current_task: await withoutHiddenParent(existingTask, user.org_id, user.id),
+      }, 409);
     }
 
     // Not dates at all, whatever the task holds.
@@ -2468,48 +2507,7 @@ taskRoutes.patch('/:id', async (c) => {
       updateData.recurrence = parsed.data.recurrence;
     }
 
-    // Task 4.11 — shallow-merge custom field updates into existing metadata
-    // so the UI can PATCH a single field without clobbering the others.
-    // Pass null explicitly to clear all custom fields while preserving the
-    // server-owned assignment revision token.
-    const metadataPatch = parsed.data.metadata;
-    const assigneeRequestedChange = 'assignee_id' in updateData;
-    const computeMergedMetadata = (current: unknown, nextRevisionId: string | null) => {
-      const base = metadataPatch !== undefined
-        ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
-        : (current && typeof current === 'object' && !Array.isArray(current)
-            ? { ...(current as Record<string, unknown>) }
-            : null);
-      return nextRevisionId
-        ? withTaskAssignmentRevision(base, nextRevisionId)
-        : base;
-    };
-    // Seeing a task is not deciding who else does: changing its audience
-    // (taskAudienceChanged) needs its creator, its project's lead, or an owner
-    // or admin. Checked here, and again against the row as locked for the
-    // write (below), so an edit made while someone else changes the audience
-    // can neither undo that change nor make one of its own unchecked.
-    let audienceAllowed: boolean | undefined;
-    // Inside the write's transaction, `executor` is that transaction, so the
-    // lookups use the connection that already holds the row lock.
-    const mayChangeAudience = async (executor: Pick<typeof db, 'select'> = db) => {
-      if (audienceAllowed === undefined) {
-        const [lead] = await executor.select({ lead_id: projects.lead_id }).from(projects)
-          .where(eq(projects.id, existingTask.project_id)).limit(1);
-        const [member] = await executor.select({ role: orgMembers.role }).from(orgMembers)
-          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
-          .limit(1);
-        audienceAllowed = canChangeTaskAudience(user, existingTask, lead?.lead_id, member?.role ?? null);
-      }
-      return audienceAllowed;
-    };
-    const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
-    if (metadataPatch !== undefined) {
-      updateData.metadata = computeMergedMetadata(existingTask.metadata, null);
-      if (taskAudienceChanged(existingTask.metadata, updateData.metadata) && !await mayChangeAudience()) {
-        return audienceRefusal();
-      }
-    }
+    if (metadataPatch !== undefined) updateData.metadata = computeMergedMetadata(existingTask.metadata, null);
 
     // Task 0.6 — project_id moves are rejected earlier in the handler with
     // 400 PROJECT_CHANGE_UNSUPPORTED. If a same-project project_id slipped
@@ -2537,6 +2535,7 @@ taskRoutes.patch('/:id', async (c) => {
     let movedOnSeen: PlacedTask[] = [];
     let nextTask: SpawnNextRecurringTaskResult | undefined;
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
+    const assigneeRequestedChange = 'assignee_id' in updateData;
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
     let committedAssignmentRevisionId: string | null = null;
@@ -2597,6 +2596,10 @@ taskRoutes.patch('/:id', async (c) => {
         taskDeleted = true;
         return null;
       }
+      if (await audienceRefusedFor(lockedTask.metadata, tx)) {
+        audienceRefused = true;
+        return null;
+      }
       if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
         return null;
       }
@@ -2652,13 +2655,8 @@ taskRoutes.patch('/:id', async (c) => {
         }
       }
       if (metadataPatch !== undefined || revisionForUpdate !== null) {
-        // The merge and the audience check again, on the metadata as it is now.
-        const merged = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
-        if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
-          audienceRefused = true;
-          return null;
-        }
-        updateData.metadata = merged;
+        // Merged again, on the metadata as it is now.
+        updateData.metadata = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
       }
       if (placed) {
         updateData.sort_order = placed.place;

@@ -5,7 +5,7 @@ import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import type { OrgRole } from './task-permissions.js';
 import { visibleTaskSql } from './task-visibility.js';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Tx = Pick<Parameters<Parameters<typeof db.transaction>[0]>[0], 'select'>;
 
 /** What a write asks again about a task that it holds. */
 export type OpenTask = { created_by: string; assignee_id: string | null; project_deleted: boolean; role: OrgRole };
