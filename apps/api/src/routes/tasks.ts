@@ -2735,6 +2735,7 @@ taskRoutes.patch('/:id', async (c) => {
         if (hold) heldEffectsJobId = jobId;
         statusLines = await writeTaskStatusLines(tx, {
           org_id: user.org_id,
+          task_id: taskId,
           project_id: updated.project_id,
           task_key: `${project?.prefix ?? ''}-${updated.number}`,
           actor_user_id: user.id,
