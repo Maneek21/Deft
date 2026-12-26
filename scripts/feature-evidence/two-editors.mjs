@@ -6,7 +6,10 @@ const LINES = {
   doors: 'The doors open at ten.',
   band: 'The brass band plays at three.',
 };
+/** What stands behind the place where Leo starts a new line. */
+const BEHIND = ' at ten.';
 const ADDED = {
+  doors: 'for members',
   lamps: ' And six chairs from the studio.',
   band: ' They need a small stage and four sockets, and somebody who meets them at the back door.',
 };
@@ -96,6 +99,22 @@ export async function run({ open, photo, video, step, check, until, sleep }, kep
     await sleep(1_500);
     await check(kept ? 'Every letter is there, in order, for both' : 'Letters are missing for both', () => both(screens, 'The long sentence', (lines) => has(lines, `${LINES.band}${ADDED.band}`) === kept));
     connection.delay = 0;
+
+    await step(leo, 'Leo starts a new line inside a sentence and adds words, while Priya’s connection stalls');
+    connection.stall();
+    await toEndOf(leo, LINES.doors);
+    for (let i = 0; i < BEHIND.length; i += 1) await leo.keyboard.press('ArrowLeft');
+    await leo.keyboard.press('Shift+Enter');
+    await leo.keyboard.type(ADDED.doors, { delay: 60 });
+    await check('Priya does not see it yet', async () => has(await read(leo), `${ADDED.doors}${BEHIND}`) && !has(await read(priya), ADDED.doors));
+    await step(priya, 'Priya makes the same line a heading');
+    await toEndOf(priya, LINES.doors);
+    await tool(priya, 'Heading');
+    await check('It is a heading for Priya', () => until(async () => (await read(priya)).includes(`heading: ${LINES.doors}`), 'The heading'));
+    await step(priya, kept ? 'The connection is back. The heading has Leo’s words, and every word once' : 'The connection is back. Leo’s words are gone');
+    connection.go();
+    const doors = kept ? LINES.doors.replace(BEHIND, ` ${ADDED.doors}${BEHIND}`) : LINES.doors;
+    await check(kept ? 'Both see the heading with every word once' : 'Both see the heading without the words', () => both(screens, 'The second heading', (lines) => lines.includes(`heading: ${doors}`)));
 
     await step(leo, 'Both load the doc again. This is what is saved');
     await sleep(1_500);

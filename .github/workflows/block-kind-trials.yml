@@ -12,15 +12,25 @@ concurrency:
 
 jobs:
   trials:
-    name: Trials, ${{ matrix.group }}
+    name: Trials, ${{ matrix.group }} ${{ matrix.first }}
     if: github.head_ref == 'claude/fix-block-kind-merge-evidence' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { group: log, count: 1 }
+          - { group: two, count: 3000, first: 400001 }
+          - { group: three, count: 3000, first: 400001 }
+          - { group: formatted, count: 3000, first: 400001 }
+          - { group: undo, count: 3000, first: 400001 }
+          - { group: everyone, count: 3000, first: 400001 }
+          - { group: restart, count: 3000, first: 400001 }
+          - { group: inline, count: 3000, first: 400001 }
+          - { group: inline, count: 3000, first: 410001 }
+          - { group: failing, count: 2800, first: 400001 }
+          - { group: quiet, count: 5000, first: 400001 }
+          - { group: cases, count: 1, first: 1 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,6 +47,4 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - name: Trials
         working-directory: apps/web
-        env:
-          SEEDS: everyone:301818 undo:200464 everyone:301123 restart:300465
-        run: node --import tsx ../../scripts/feature-evidence/block-kind-trials.mjs ${{ matrix.group }} ${{ matrix.count }} 300001
+        run: node --import tsx ../../scripts/feature-evidence/block-kind-trials.mjs ${{ matrix.group }} ${{ matrix.count }} ${{ matrix.first }}
