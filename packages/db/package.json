@@ -12,6 +12,7 @@
     "./drive-file-links": "./src/drive-file-link-schema.ts",
     "./web-search": "./src/web-search-schema.ts",
     "./address-apps": "./src/address-app-schema.ts",
+    "./connected-writing": "./src/connected-writing-schema.ts",
     "./channel-hooks": "./src/channel-hook-schema.ts",
     "./ics-publish-tokens": "./src/ics-publish-token-schema.ts",
     "./seat-statements": "./src/seat-statement-schema.ts",

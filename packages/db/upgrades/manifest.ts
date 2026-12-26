@@ -366,6 +366,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.22',file:'0.3.0-preview.172.22-calendar-app-events.sql',description:'Index the events apps made, so the calendar finds those on screen without reading every request of the workspace'},
     {version:'0.3.0-preview.172.23',file:'0.3.0-preview.172.23-agent-action-lookup-indexes.sql',description:'Index agent actions by the message and the delivery that asked for them, by agent and time, and captures by their details'},
     {version:'0.3.0-preview.174',file:'0.3.0-preview.174-address-apps.sql',description:'Remember which apps at their own address a workspace added, one row for each app, and the address of each'},
+    {version:'0.3.0-preview.174.1',file:'0.3.0-preview.174.1-connected-writing.sql',description:'Remember whether connected apps may ask Defty to write in a workspace, and each question they asked, without its words'},
   ] satisfies UpgradeMigration[],
 } as const;
 

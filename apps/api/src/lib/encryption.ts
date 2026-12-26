@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, scryptSync } from 'node:crypto';
 import { env } from './env.js';
 
 const ALGORITHM = 'aes-256-gcm';
@@ -23,6 +23,11 @@ function getKey(): Buffer {
   const key = scryptSync(secret, KEY_SALT, KEY_LENGTH);
   cachedKey = { secret, key };
   return key;
+}
+
+/** A key for one purpose alone, made out of ENCRYPTION_KEY: it neither encrypts anything nor gives that key away. */
+export function derivedKey(purpose: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', getKey(), '', purpose, KEY_LENGTH));
 }
 
 function invalidPayload(): Error {

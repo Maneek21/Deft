@@ -394,6 +394,7 @@ test('every table added since 0.3.0-preview.171 is read by the export or named i
     event_reminders: /, and reminders/, space_sections: /sections of channels/, space_section_channels: /sections of channels/, task_sign_offs: /sign-offs of tasks/, project_updates: /updates on how a project/,
     task_time_entries: /Hours written down/, member_exports: /downloads of a person's data/, member_export_settings: /downloads of a person's data/,
     workflow_rule_settings: /task rules/, workflow_web_sends: /task rules/, workspace_web_search: /Integration settings.*every credential/, address_apps: /Integration settings/,
+    workspace_connected_writing: /Integration settings/, connected_writing_questions: /questions connected apps asked/,
   };
   const folder = new URL('../../../packages/db/upgrades/', import.meta.url);
   const added = (await Promise.all((await readdir(folder)).filter((file) => /^0\.3\.0-preview\.17[2-9]/.test(file)).map((file) => readFile(new URL(file, folder), 'utf8'))))

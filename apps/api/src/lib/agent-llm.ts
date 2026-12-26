@@ -32,6 +32,8 @@ export type AgentMessageResult = {
   usage: { input_tokens: number; output_tokens: number; cache_read?: number; cache_write?: number };
   /** The model the request was sent to, after any retired-id remap (see modelForCall). */
   model: string;
+  /** With `writing` only: the tokens as the provider said them, null where it did not. */
+  tokens?: { in: number | null; out: number | null };
 };
 
 /** One provider adapter's reply; createAgentMessage adds the model it called. */
@@ -54,6 +56,16 @@ export type CreateAgentMessageParams = {
   abortSignal?: AbortSignal;
   /** Trusted private-turn opt-in; ordinary callers retain existing transport. */
   privateResponseBytes?: number;
+  /**
+   * Set only by connected writing (lib/connected-writing-question.ts), which
+   * takes nothing for finished that the provider did not call finished:
+   * `maxTokens` is exact for every provider, `stop_reason` is `end_turn` only
+   * when the provider said so, an answer that is not complete or is empty comes
+   * back with its end and its `tokens`, and a failure is an AiProviderError
+   * with its status and none of the provider's words. Needs
+   * `privateResponseBytes`. `contextTokens` is the window Ollama is given.
+   */
+  writing?: { contextTokens?: number };
 };
 
 /** A caller signal (for example a client disconnect) adds to the provider
@@ -63,7 +75,38 @@ function providerDeadlineSignal(p: CreateAgentMessageParams, timeoutMs: number):
   return p.abortSignal ? AbortSignal.any([p.abortSignal, deadline]) : deadline;
 }
 
-async function agentFetch(p: CreateAgentMessageParams, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+type FetchParams = Pick<CreateAgentMessageParams, 'resolved' | 'privateResponseBytes' | 'writing'>;
+
+/** With `writing`: what came back is a whole JSON object, or the failure says by its status how far it came (0: no answer began). */
+async function writingFetch(p: FetchParams, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const failed = (status: number, why: string) => new AiProviderError(p.resolved.provider, status, why);
+  let status = 0;
+  try {
+    const response = await fetch(input, { ...init, redirect: 'error' });
+    status = response.status;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw failed(status, 'Model request refused');
+    }
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for await (const chunk of response.body ?? []) {
+      bytes += chunk.byteLength;
+      if (bytes > p.privateResponseBytes!) throw failed(status, 'Model response exceeds its bound');
+      chunks.push(chunk);
+    }
+    const body = Buffer.concat(chunks);
+    const value: unknown = JSON.parse(body.toString('utf8'));
+    if (!value || typeof value !== 'object') throw failed(status, 'Model response is no object');
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+  } catch (error) {
+    // The text of any other error can hold words of the answer.
+    throw error instanceof AiProviderError ? error : failed(status, status ? 'Model response not complete' : 'Model provider not reached');
+  }
+}
+
+async function agentFetch(p: FetchParams, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (p.writing && p.privateResponseBytes) return writingFetch(p, input, init);
   const response = await fetch(input, p.privateResponseBytes === undefined ? init : { ...init, redirect: 'error' });
   if (p.privateResponseBytes === undefined) return response;
   const limit = p.privateResponseBytes;
@@ -134,6 +177,14 @@ function callProviderAgent(p: CreateAgentMessageParams): Promise<ProviderAgentRe
   }
 }
 
+/** A number of tokens as a provider said it, or null. */
+function tokensSaid(...counts: unknown[]): number | null {
+  const [first, ...more] = counts;
+  if (typeof first !== 'number') return null;
+  const sum = more.reduce<number>((total, count) => total + (typeof count === 'number' ? count : 0), first);
+  return Number.isInteger(sum) && sum >= 0 && sum <= 2_147_483_647 ? sum : null;
+}
+
 export function isOpenAIReasoningModel(model: string): boolean {
   return /^(gpt-[56](?:[.-]|$)|o1|o3|o4)/i.test(model);
 }
@@ -169,6 +220,7 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
     ...(p.privateResponseBytes === undefined ? anthropicClientAddress(p.resolved.baseUrl) : { baseURL: p.resolved.baseUrl }),
     ...(p.privateResponseBytes === undefined ? {} : { authToken: null }),
     ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
+    ...(p.writing ? { openTelemetry: false } : {}),
   });
 
   // Three cache breakpoints (the API allows four): end of the tools list, end
@@ -199,6 +251,7 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
       // Its thinking blocks come back in `content`; callers send them back
       // unchanged on the next turn of a tool loop.
       ...anthropicCallFields(p.resolved.model),
+      ...(p.writing && p.resolved.reasoningEffort ? { output_config: { effort: p.resolved.reasoningEffort as 'low' } } : {}),
       max_tokens: p.maxTokens,
       system: cachedSystem,
       messages: p.tools.length > 0 ? withCachedEnd(p.messages) : p.messages,
@@ -206,7 +259,11 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
     },
     // The SDK's own timeout covers neither the wait before its retry nor the answer's body.
     { signal: providerDeadlineSignal(p, 120_000) },
-  );
+  ).catch((error: unknown) => {
+    // The SDK wraps what `fetch` threw into an error of its own.
+    const cause = p.writing && error instanceof Error ? error.cause : undefined;
+    throw cause instanceof AiProviderError ? cause : error;
+  });
 
   return {
     content: response.content,
@@ -217,6 +274,10 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
       cache_read: (response.usage as any)?.cache_read_input_tokens ?? 0,
       cache_write: (response.usage as any)?.cache_creation_input_tokens ?? 0,
     },
+    ...(p.writing ? { tokens: {
+      in: tokensSaid(response.usage?.input_tokens, response.usage?.cache_read_input_tokens, response.usage?.cache_creation_input_tokens),
+      out: tokensSaid(response.usage?.output_tokens),
+    } } : {}),
   };
 }
 
@@ -242,7 +303,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
     messages: toOpenAIMessages(p.system, p.messages),
   };
   if (isReasoning) {
-    body.max_completion_tokens = Math.max(p.maxTokens, 16384);
+    body.max_completion_tokens = p.writing ? p.maxTokens : Math.max(p.maxTokens, 16384);
     if (p.resolved.reasoningEffort) body.reasoning_effort = p.resolved.reasoningEffort;
   } else {
     body.max_tokens = p.maxTokens;
@@ -271,11 +332,12 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   const choice = data.choices?.[0];
   return {
     content: fromOpenAIMessage(choice?.message),
-    stop_reason: mapFinishReason(choice?.finish_reason),
+    stop_reason: p.writing && !choice?.finish_reason ? null : mapFinishReason(choice?.finish_reason),
     usage: {
       input_tokens: data.usage?.prompt_tokens ?? 0,
       output_tokens: data.usage?.completion_tokens ?? 0,
     },
+    ...(p.writing ? { tokens: { in: tokensSaid(data.usage?.prompt_tokens), out: tokensSaid(data.usage?.completion_tokens) } } : {}),
   };
 }
 
@@ -291,7 +353,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
     input: toResponsesInput(p.messages),
     // Reasoning tokens count against this budget — keep headroom above the
     // caller's output target so tool-calling turns aren't starved.
-    max_output_tokens: p.useExactOutputLimit ? p.maxTokens : Math.max(p.maxTokens, 16384),
+    max_output_tokens: p.useExactOutputLimit || p.writing ? p.maxTokens : Math.max(p.maxTokens, 16384),
     store: false,
   };
   if (p.resolved.reasoningEffort) body.reasoning = { effort: p.resolved.reasoningEffort };
@@ -321,21 +383,23 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
   const data = await res.json();
   // HTTP success does not mean generation completed. Never turn truncated
   // function arguments (or a failed/empty response) into executable tool calls.
-  if (data.status !== 'completed') {
+  if (data.status !== 'completed' && !p.writing) {
     throw new Error('AI provider response incomplete; retry the request.');
   }
   const content = fromResponsesOutput(data);
-  if (!content.some((block) => block.type === 'tool_use' || (block.type === 'text' && block.text.trim()))) {
+  if (!p.writing && !content.some((block) => block.type === 'tool_use' || (block.type === 'text' && block.text.trim()))) {
     throw new Error('AI provider returned an empty response; retry the request.');
   }
   const hasToolCall = (data.output ?? []).some((o: any) => o.type === 'function_call');
   return {
     content,
-    stop_reason: hasToolCall ? 'tool_use' : 'end_turn',
+    stop_reason: hasToolCall ? 'tool_use' : data.status === 'completed' ? 'end_turn'
+      : data.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : null,
     usage: {
       input_tokens: data.usage?.input_tokens ?? 0,
       output_tokens: data.usage?.output_tokens ?? 0,
     },
+    ...(p.writing ? { tokens: { in: tokensSaid(data.usage?.input_tokens), out: tokensSaid(data.usage?.output_tokens) } } : {}),
   };
 }
 
@@ -348,6 +412,8 @@ async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAge
     model: p.resolved.model,
     messages: toOllamaMessages(p.system, p.messages),
     stream: false,
+    // Without these two, Ollama cuts what does not fit into its window and says nothing.
+    ...(p.writing ? { truncate: false, shift: false, options: { num_predict: p.maxTokens, num_ctx: p.writing.contextTokens } } : {}),
   };
   if (p.tools.length > 0) {
     body.tools = toOpenAITools(p.tools);
@@ -368,12 +434,27 @@ async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   const data = await res.json();
   return {
     content: fromOllamaMessage(data.message),
-    stop_reason: (data.message?.tool_calls?.length ?? 0) > 0 ? 'tool_use' : 'end_turn',
+    stop_reason: (data.message?.tool_calls?.length ?? 0) > 0 ? 'tool_use' : !p.writing || (data.done === true && data.done_reason === 'stop') ? 'end_turn'
+      : data.done_reason === 'length' ? 'max_tokens' : null,
     usage: {
       input_tokens: data.prompt_eval_count ?? 0,
       output_tokens: data.eval_count ?? 0,
     },
+    ...(p.writing ? { tokens: { in: tokensSaid(data.prompt_eval_count), out: tokensSaid(data.eval_count) } } : {}),
   };
+}
+
+/** What Ollama says about the model it is to use, with `writing` and the rules of the call itself. */
+export async function showOllamaModel(p: FetchParams & { abortSignal?: AbortSignal }): Promise<Record<string, unknown>> {
+  assertNotPaused('the language model provider');
+  const baseURL = requireAiProviderAddress('ollama', p.resolved.baseUrl)!.replace(/\/+$/u, '');
+  const res = await agentFetch(p, `${baseURL}/api/show`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: p.resolved.model }),
+    signal: p.abortSignal,
+  });
+  return await res.json();
 }
 
 // ─── Request translation ───

@@ -709,6 +709,9 @@ search off at once, and the key can be deleted.
 - An answer can make at most 3 searches and a workspace 100 a day, in its own time zone. A search has
   10 seconds. If it does not work, Defty answers without it.
 
+An app that somebody connected can ask Defty to write from a text it sends along, once an owner or
+admin turns that on. See [Writing for connected apps](writing-for-connected-apps.md).
+
 ## Environment Variables
 
 | Variable | Required | Purpose | Default |
