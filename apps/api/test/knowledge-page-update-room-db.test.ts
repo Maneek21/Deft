@@ -287,7 +287,7 @@ test('a source the agent names itself can close a page, never keep it open', { s
     ['a message of the page\'s room, asked by nobody', { source_message_id: cited }, null, fx.spaces.team],
   ] as Array<[string, Record<string, string>, string | null, string]>) {
     const target = await page(fx.spaces.team);
-    const args = { page_id: target.id, patch: { content: `New text ${randomUUID()}.` }, ...source };
+    const args = { page_id: target.id, patch: { content: `New text ${randomUUID()}.` }, ...source, ...(source.source_message_id ? { source_user_id: fx.people.member } : {}) };
     assert.equal((await guestReaders(await waiting('wiki_update', args, room)))?.reads, place === fx.spaces.team, `${name}: the card`);
     worked(await executeWikiUpdate(args as any, asked(room), { skipReceipt: true }));
     assert.equal((await lastEntry(target.id)).source_space_id, place, name);
