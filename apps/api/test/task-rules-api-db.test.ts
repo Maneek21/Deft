@@ -117,6 +117,8 @@ test('a rule says which of its steps lost their person or label, as the worker w
   const whole = await api('POST', '/api/workflows', steps({ kind: 'assign_to', user_id: w.P.member }, { kind: 'add_label', label_id: label }, { kind: 'add_comment', template: 'Hello' }));
   assert.equal(whole.status, 201, whole.text);
   assert.deepEqual(whole.body.gone_steps, []);
+  const mixed = await api('POST', '/api/workflows', steps({ kind: 'notify', user_id: label }));
+  assert.deepEqual(mixed.body.gone_steps, ['notify'], 'a label is not a person');
   const gone = await api('POST', '/api/workflows', steps({ kind: 'notify', user_id: w.P.left }, { kind: 'assign_to', user_id: w.P.member }));
   assert.equal(gone.status, 201, gone.text);
   await w.q('DELETE FROM labels WHERE id = $1', [label]);

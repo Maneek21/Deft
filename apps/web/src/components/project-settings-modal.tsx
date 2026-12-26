@@ -35,7 +35,7 @@ function changedText(now: Partial<Seen>): string {
   return ['Someone else changed this project meanwhile. Your changes are not saved yet.',
     ...(now.name !== undefined ? [`The name is now: ${now.name}`] : []),
     ...(now.description !== undefined ? [now.description ? `The description is now: ${now.description}` : 'The description is empty now.'] : []),
-    ...(now.color !== undefined ? [`The color is now: ${PRESET_COLORS.find((color) => color.value.toLowerCase() === now.color?.toLowerCase())?.name ?? now.color ?? 'none'}`] : []),
+    ...(now.color !== undefined ? [`The color is now: ${PRESET_COLORS.find((color) => color.value.toLowerCase() === now.color?.toLowerCase())?.name ?? (now.color || 'none')}`] : []),
     'Save again to put yours in its place.'].join('\n');
 }
 const NO_CONNECTION = 'Could not reach the server. Check your connection and try again.';

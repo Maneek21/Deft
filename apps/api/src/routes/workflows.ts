@@ -159,12 +159,12 @@ async function withGoneSteps<T extends Pick<StoredRule, 'action_type' | 'action_
   const all = rules.flatMap(stepsOf);
   const ids = (label: boolean) => [...new Set(all.filter((step) => (step.kind === 'add_label') === label).map((step) => step.id))];
   const [people, tags] = [ids(false), ids(true)];
-  const there = new Set([
-    ...(people.length ? await executor.select({ id: orgMembers.user_id }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, people))) : []),
-    ...(tags.length ? await executor.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, orgId), inArray(labels.id, tags))) : []),
-  ].map((row) => row.id));
-  return rules.map((rule) => ({ ...rule, gone_steps: [...new Set(stepsOf(rule).filter((step) => !there.has(step.id)).map((step) => step.kind))] }));
+  const idsOf = (rows: Array<{ id: string }>) => new Set(rows.map((row) => row.id));
+  const members = idsOf(people.length ? await executor.select({ id: orgMembers.user_id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, people))) : []);
+  const tagged = idsOf(tags.length ? await executor.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, orgId), inArray(labels.id, tags))) : []);
+  const gone = ({ kind, id }: { kind: string; id: string }) => !(kind === 'add_label' ? tagged : members).has(id);
+  return rules.map((rule) => ({ ...rule, gone_steps: [...new Set(stepsOf(rule).filter(gone).map((step) => step.kind))] }));
 }
 
 async function ruleById(orgId: string, id: string, executor: Pick<typeof db, 'select'>) {

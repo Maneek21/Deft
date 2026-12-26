@@ -450,9 +450,10 @@ projectRoutes.patch('/:id', async (c) => {
       ))
       .returning();
     let updated: typeof projects.$inferSelect | undefined;
-    for (let attempt = 0; attempt < 3 && !updated; attempt += 1) {
+    for (let attempt = 0; !updated; attempt += 1) {
       const changed = changedMeanwhile(held, expected, updates);
       if (changed) return fieldChanged(changed);
+      if (attempt === 3) break;
       [updated] = await write();
       if (updated || compared.length === 0) break;
       const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
