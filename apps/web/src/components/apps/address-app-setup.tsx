@@ -5,7 +5,7 @@
 // browser find out whether something answers. Deft's server never asks the address itself.
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Check, Copy, Loader2 } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import { readAppAddress, type AddressApp } from '@deft/shared/address-apps';
 import { AppHolder, useAppWords } from '@/components/address-app-holder';
 import { BROWSER_REFUSES, nothingAnswers, twoSites, whyApart } from '@/components/address-app-shell';
@@ -157,7 +157,7 @@ export function AddressAppSetup({ app, deft, workspace, current, onSaved, onClos
           <button type="button" className="deft-btn deft-btn-secondary" onClick={onClose}>Cancel</button>
           {!deft.local && (
             <button type="submit" form={`${id}-form`} aria-disabled={checking !== null} aria-busy={checking !== null} className={`deft-btn ${answer ? 'deft-btn-secondary' : 'deft-btn-primary'}`}>
-              {checking && <Loader2 size={14} className="animate-spin" aria-hidden />} {checking ? 'Checking…' : answer ? 'Check again' : 'Check'}
+              {checking ? 'Checking…' : answer ? 'Check again' : 'Check'}
             </button>
           )}
           {(deft.local || answer) && <button type="button" onClick={() => { void save(); }} aria-disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary">{saving ? 'Saving…' : saveLabel}</button>}
