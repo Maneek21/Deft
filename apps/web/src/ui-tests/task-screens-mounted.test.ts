@@ -5366,6 +5366,28 @@ test('after moves that overlapped the board shows the order of the server, read 
   }
 });
 
+test('a change saved in the open task during a move leaves its card where the move put it', async (t) => {
+  const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, tasks });
+  await panelOf(page).getByRole('group', { name: 'Priority', exact: true }).waitFor();
+  await hold(page, 'PATCH /api/tasks/t3');
+  await dropOn(page, 't3', 't2');
+  const dropped = ['t1', 't3', 't2', 't4'];
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), dropped);
+  const move = await page.evaluate(() => (window as any).__deftLastPatch);
+  await pick(page, 'Priority', 'P0 — Urgent');
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').priority === 'p0');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), dropped, 'saved during the move');
+  // The server does the move only now.
+  await page.evaluate((patch: unknown) => { (window as any).__deftLastPatch = patch; }, move);
+  await letGo(page);
+  await page.waitForTimeout(400);
+  assert.deepEqual(await titlesIn(page, 'todo'), dropped, 'the move is answered');
+  assert.deepEqual(errors, []);
+});
+
 test('a read that began before a move and answers during it moves no card, and the order of the server follows', async (t) => {
   for (const whole of [false, true]) for (const during of [1, 2]) await t.test(`${whole ? 'the whole list' : 'some tasks'}, answered during move ${during}`, async (at) => {
     const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));

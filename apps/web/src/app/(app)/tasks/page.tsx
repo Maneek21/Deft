@@ -1236,7 +1236,9 @@ export default function TasksPage() {
     const own = ownChanges.current.get(id);
     const adds: Partial<Task> = Object.assign({}, ...(own?.adds ?? []));
     if (own) own.row = { ...own.row, ...listRow(parts(own.row)) };
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...listRow(parts(t)), ...adds } : t)));
+    // While cards are being moved, each stays where it was put.
+    const moving = moves.current.places.has(id);
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...listRow(parts(t)), ...(moving ? { sort_order: t.sort_order } : {}), ...adds } : t)));
     // As it is now: the answer may come after another task was opened, or this one closed.
     setSelectedTask((open) => (open?.id === id ? { ...open, ...parts(open), ...adds } : open));
   };
