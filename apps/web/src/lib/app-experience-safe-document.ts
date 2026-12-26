@@ -1,5 +1,6 @@
 import createDOMPurify from 'dompurify';
 import { experienceDocumentPresentation } from './app-experience-document-presentation';
+import { deftApp } from './deft-app-bridge';
 
 export type ExperienceDocumentContent = Readonly<{
   format: 'plain' | 'html'; content: string; truncated?: boolean;
@@ -251,7 +252,7 @@ function buildPrintMarkup(value: ExperienceDocumentContent, body: string, title:
   if (typeof title !== 'string' || title.length > 200 || title.includes('\0') || !Array.isArray(metadata) || metadata.length > 16 || metadata.some(row => !row || typeof row.label !== 'string' || typeof row.value !== 'string' || row.label.length > 200 || row.value.length > 2000 || row.label.includes('\0') || row.value.includes('\0'))) throw Error('APP_DOCUMENT_INVALID');
   const rows = metadata.map(row => `<p><strong>${escapeExperienceDocumentText(row.label)}:</strong> ${escapeExperienceDocumentText(row.value)}</p>`).join('');
   return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; ' + (loadedImages ? 'img-src blob:; ' : '') + 'base-uri \'none\'; form-action \'none\'">'
-    + `<title>${escapeExperienceDocumentText(title)}</title><style>body{font:14px/1.6 system-ui,sans-serif;color:#111;margin:32px;overflow-wrap:anywhere}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;padding:6px}pre{white-space:pre-wrap}p{margin:0 0 12px}.plain{white-space:pre-wrap}</style></head><body>`
+    + `<title>${escapeExperienceDocumentText(title)}</title><style>body,:host{font:14px/1.6 system-ui,sans-serif;color:#111;margin:32px;overflow-wrap:anywhere}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;padding:6px}pre{white-space:pre-wrap}p{margin:0 0 12px}.plain{white-space:pre-wrap}</style></head><body>`
     + `<h1>${escapeExperienceDocumentText(title)}</h1>${rows}<div${value.format === 'plain' ? ' class="plain"' : ''}>${body}</div>`
     + (value.truncated ? '<p>Only part of this document is shown.</p>' : '') + '</body></html>';
 }
@@ -264,7 +265,31 @@ export function printExperiencePresentation(value: ExperienceDocumentContent, ti
   printMarkup(buildExperiencePresentationPrintDocument(value, title, metadata, images, imageUrls));
 }
 
+// The phone apps print the page they show, and a frame there has no print(). So the item joins the page, unseen, and
+// while it is there the page's print has nothing else in it. The markup is the same sanitized text as for the frame.
+async function printInApp(markup: string): Promise<void> {
+  document.querySelector('[data-print-item]')?.remove();
+  const item = new DOMParser().parseFromString(markup, 'text/html');
+  const host = document.createElement('div');
+  host.setAttribute('data-print-item', '');
+  host.setAttribute('aria-hidden', 'true');
+  const rules = document.createElement('style');
+  rules.textContent = '[data-print-item]{display:none}@media print{body>:not([data-print-item]){display:none!important}[data-print-item]{display:block!important}}';
+  host.append(rules);
+  const inside = host.attachShadow({ mode: 'open' });
+  inside.append(...item.head.querySelectorAll('style'), ...item.body.childNodes);
+  document.body.append(host);
+  const pictures = [...inside.querySelectorAll('img')].filter(image => !image.complete).map(image => new Promise(done => {
+    image.addEventListener('load', done, { once: true }); image.addEventListener('error', done, { once: true });
+  }));
+  if (pictures.length) await Promise.race([Promise.all(pictures), new Promise(done => window.setTimeout(done, 3000))]);
+  if (!host.isConnected) return; // Another item was printed meanwhile.
+  window.addEventListener('afterprint', () => host.remove(), { once: true });
+  window.print();
+}
+
 function printMarkup(markup: string): void {
+  if (deftApp()) { void printInApp(markup); return; }
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
   frame.setAttribute('aria-hidden', 'true');

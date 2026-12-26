@@ -7,10 +7,12 @@ type PushSubscriptionSecrets = {
   auth: string;
 };
 
+export const pushEndpointHash = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
+
 export function protectPushSubscription(subscription: PushSubscriptionSecrets) {
   return {
     endpoint: encrypt(subscription.endpoint),
-    endpoint_hash: createHash('sha256').update(subscription.endpoint).digest('hex'),
+    endpoint_hash: pushEndpointHash(subscription.endpoint),
     p256dh: encrypt(subscription.p256dh),
     auth: encrypt(subscription.auth),
   };

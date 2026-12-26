@@ -38,7 +38,7 @@ export default function Link({ href, children, prefetch, onClick, ...rest }) {
   '@/lib/api': `export const api = {
   get: (p) => fetch(p),
   delete: (p) => fetch(p, { method: 'DELETE' }),
-  post: (p, body) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
+  post: (p, body, options) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: options?.signal }),
 };`,
   '@/lib/socket': 'export const getSocket = () => ({ on() {}, off() {} });',
   '@/lib/auth-context': "export const useAuth = () => ({ sessionCacheScope: 'scope-1', user: { id: 'me', org_id: 'org' }, org: null });",
@@ -367,6 +367,155 @@ test('Mark seen that fails says so; the seen nobody pressed tries again with the
   assert.equal(sent(), 2, 'and once is enough when it worked');
   assert.equal(await page.getByRole('alert').count(), 0);
   assert.deepEqual(server.errors, []);
+});
+
+test('what arrives while the page is behind another app is not seen until the page is on the screen again', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1) });
+  await row(page, 'n1').waitFor();
+  const show = (state: string) => page.evaluate((now: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  // Read again just before the person leaves, and answered after that.
+  let answer!: () => void;
+  const left = new Promise<void>((done) => { answer = done; });
+  await page.route('**/api/attention?*', async (route: any) => { await left; await route.fallback(); });
+  const asked = page.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/attention');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await asked;
+  await show('hidden');
+  server.rows = listOf(2, { state: 'open_unseen' });
+  answer();
+  await row(page, 'n2').waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(server.posted.includes('mark-all-seen'), false, 'nobody saw it: its phone alert must still be sent');
+  await show('visible');
+  await page.waitForTimeout(150);
+  assert.equal(server.posted.filter((one) => one === 'mark-all-seen').length, 1);
+});
+
+test('what the page marks by itself is given up when it leaves the screen, and marked when it is back; a press is not given up', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
+  const show = (state: string) => page.evaluate((now: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(150);
+  // From here on an answer takes until it is let go, as when the session has to be renewed first.
+  let answer!: () => void;
+  const held = new Promise<void>((done) => { answer = done; });
+  const ended: string[] = [];
+  page.on('requestfailed', (r: any) => { if (r.url().endsWith('/mark-all-seen')) ended.push('given up'); });
+  page.on('requestfinished', (r: any) => { if (r.url().endsWith('/mark-all-seen')) ended.push('sent'); });
+  await page.route('**/mark-all-seen', async (route: any) => { await held; await route.fallback().catch(() => undefined); });
+  const asks = () => page.waitForRequest((r: any) => r.url().endsWith('/mark-all-seen'));
+  await show('hidden');
+  let asked = asks();
+  await show('visible');
+  await asked;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended, ['given up']);
+  asked = asks();
+  await show('visible');
+  await asked;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended, ['given up', 'given up']);
+
+  asked = asks();
+  await show('visible');
+  await asked;
+  // Nothing in the list is left for the page to mark by itself.
+  server.rows = listOf(1);
+  server.unseen = 1;
+  await readAgain(page);
+  asked = asks();
+  await button(page, 'Mark seen').click();
+  await asked;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  answer();
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended.slice(2), ['given up', 'sent'], 'somebody pressed the last one');
+});
+
+test('what the page marks by itself is also given up when the person goes to the other list or to another page; a press is not', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(150);
+  let answer!: () => void;
+  const held = new Promise<void>((done) => { answer = done; });
+  const ended: string[] = [];
+  const isMark = (r: any) => r.url().endsWith('/mark-all-seen');
+  page.on('requestfailed', (r: any) => { if (isMark(r)) ended.push(`given up ${r.postDataJSON().lane}`); });
+  page.on('requestfinished', (r: any) => { if (isMark(r)) ended.push(`sent ${r.postDataJSON().lane}`); });
+  await page.route('**/mark-all-seen', async (route: any) => { await held; await route.fallback().catch(() => undefined); });
+  const go = (href: string) => page.evaluate((to: string) => { history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); }, href);
+  for (const [to, wanted] of [['/inbox?lane=updates', []], ['/inbox', ['given up updates']], ['/reminders', ['given up updates', 'given up needs_you']]] as const) {
+    const asked = to === '/reminders' ? null : page.waitForRequest(isMark);
+    await go(to);
+    await asked;
+    await page.waitForTimeout(150);
+    assert.deepEqual(ended, wanted, to);
+  }
+
+  server.unseen = 1;
+  let asked = page.waitForRequest(isMark);
+  await go('/inbox');
+  await asked;
+  await button(page, 'Mark seen').waitFor();
+  asked = page.waitForRequest(isMark);
+  await button(page, 'Mark seen').click();
+  await asked;
+  await go('/reminders');
+  await page.waitForTimeout(150);
+  answer();
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended.slice(2), ['given up needs_you', 'sent needs_you'], 'somebody pressed the last one');
+});
+
+test('a page that marked its list as seen once marks what arrived out of sight when it is on the screen again, once', async (t) => {
+  let refuse = false;
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), fails: (p) => refuse && p.endsWith('/mark-all-seen') });
+  const sent = () => server.posted.filter((one) => one === 'mark-all-seen').length;
+  const show = (state: string) => page.evaluate((now: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  let held: Promise<void> | null = null;
+  await page.route('**/api/attention?*', async (route: any) => { await held; await route.fallback(); });
+  // Read again just before the person leaves, and answered after that.
+  const leaveAndGet = async (rows: Row[], last: string) => {
+    let answer!: () => void;
+    held = new Promise<void>((done) => { answer = done; });
+    const asked = page.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/attention');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await asked;
+    await show('hidden');
+    server.rows = rows;
+    held = null;
+    answer();
+    await row(page, last).waitFor();
+    await page.waitForTimeout(150);
+  };
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(sent(), 1);
+  await leaveAndGet([...listOf(1), ...listOf(2, { state: 'open_unseen' }).slice(1)], 'n2');
+  assert.equal(sent(), 1, 'nobody saw it');
+  await show('visible');
+  await page.waitForTimeout(150);
+  assert.equal(sent(), 2);
+  await readAgain(page);
+  assert.equal(sent(), 2, 'once is enough');
+
+  await leaveAndGet(listOf(3, { state: 'open_unseen' }), 'n3');
+  refuse = true;
+  await show('visible');
+  await page.waitForTimeout(400);
+  assert.equal(sent(), 3, 'a refused one is not sent again and again');
 });
 
 for (const at of ['/inbox', '/bell']) {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="change_address" android:shortcutShortLabel="@string/change_address">
+        <intent
+            android:action="ing.deft.app.CHANGE_ADDRESS"
+            android:targetClass="ing.deft.app.MainActivity"
+            android:targetPackage="ing.deft.app" />
+    </shortcut>
+</shortcuts>

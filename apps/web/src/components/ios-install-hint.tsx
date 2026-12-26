@@ -7,6 +7,7 @@ import {
   rememberIosInstallHintDismissed,
   shouldShowIosInstallHint,
 } from '@/lib/ios-install-hint';
+import { deftApp } from '@/lib/deft-app';
 
 function safeLocalStorage(): Storage | null {
   try {
@@ -22,6 +23,8 @@ export function IosInstallHint() {
 
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL !== 'true') return;
+    // Inside the phone app there is nothing to install.
+    if (deftApp()) return;
     const nav = navigator as Navigator & { standalone?: boolean };
     setVisible(shouldShowIosInstallHint({
       userAgent: nav.userAgent,

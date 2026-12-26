@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { DEFT_APP_MARK_SCRIPT } from '@/lib/deft-app-bridge';
+import { appStyles } from '../../test/mounted/app-styles';
 
 // Sign-in before hydration, in a browser. The real Providers and the real
 // sign-in page are rendered on the server (react-dom/server), served as HTML,
@@ -80,13 +82,16 @@ async function bundle(contents: string, server: boolean): Promise<string> {
 let browser: any;
 let html = '';
 let client = '';
+let css = '';
 
 before(async () => {
   const serverCode = await bundle(TREE, true);
   const mod: { exports: any } = { exports: {} };
   new Function('require', 'module', 'exports', serverCode)(require, mod, mod.exports);
   const markup = renderToString(mod.exports.tree());
-  html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><script src="/_next/static/chunks/app.js" async></script></head><body><div id="root">${markup}</div></body></html>`;
+  css = await appStyles(['src/app/login/page.tsx', 'src/components/auth-screen.tsx']);
+  // The mark script and the styles stand where the root layout has them (checked below).
+  html = `<!DOCTYPE html><html lang="en"><head><script>${DEFT_APP_MARK_SCRIPT}</script><style>${css}</style><meta charset="utf-8"><script src="/_next/static/chunks/app.js" async></script></head><body><div id="root">${markup}</div></body></html>`;
   client = await bundle(`${TREE}\nimport { hydrateRoot } from 'react-dom/client';\nhydrateRoot(document.getElementById('root'), tree());`, false);
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
@@ -99,13 +104,15 @@ type Seen = { method: string; url: string; headers: Record<string, string>; body
  * Opens /login with the client chunk held back until `release` is called.
  * `rejectFirstLogin` answers the first sign-in with 401, the next with a session.
  */
-async function open(rejectFirstLogin = false) {
+async function open(rejectFirstLogin = false, bridge?: { version: number }) {
   let release!: () => void;
   const held = new Promise<void>((done) => { release = done; });
   const seen: Seen[] = [];
   const consoleText: string[] = [];
   let logins = 0;
   const tab = await browser.newPage();
+  // What the phone app does: `window.deftApp` is there before the page's first line.
+  if (bridge) await tab.addInitScript(`window.deftApp = { version: ${bridge.version}, platform: 'ios', call: async () => ({}) };`);
   tab.setDefaultTimeout(6000);
   tab.on('console', (message: any) => consoleText.push(message.text()));
   tab.on('pageerror', (error: any) => consoleText.push(String(error?.stack ?? error)));
@@ -334,4 +341,29 @@ test('the smoke scripts wait for hydration, and a failed sign-in is reported wit
     await rm(shot, { force: true });
     await f.tab.close();
   }
+});
+
+for (const [where, bridge, shown] of [['the phone app', { version: 1 }, false], ['a browser', undefined, true], ['a bridge of another version', { version: 2 }, true]] as const) {
+  test(`${where}: the way to sign up is ${shown ? 'there' : 'never there, also before React runs'}`, async () => {
+    const f = await open(false, bridge);
+    try {
+      await f.tab.locator('#login-email').waitFor();
+      const link = f.tab.getByRole('link', { name: 'Sign up' });
+      const sentence = f.tab.getByText("Don't have an account?");
+      const visible = async () => [await link.isVisible(), await sentence.isVisible()];
+      assert.deepEqual(await visible(), [shown, shown], 'the page as the server sent it');
+      await hydrate(f);
+      assert.deepEqual(await visible(), [shown, shown], 'after React took over');
+      assert.equal(await sentence.count(), shown ? 1 : 0);
+      assert.equal(await f.tab.getByRole('link', { name: 'License & source' }).isVisible(), true);
+      assert.equal(await f.tab.getByRole('link', { name: 'Forgot?' }).isVisible(), true);
+    } finally {
+      await f.tab.close();
+    }
+  });
+}
+
+test('the root layout marks the phone app in the head, before the page', async () => {
+  const layout = await readFile(path.join(web, 'src/app/layout.tsx'), 'utf8');
+  assert.match(layout.slice(layout.indexOf('<head>'), layout.indexOf('</head>')), /<script dangerouslySetInnerHTML=\{\{ __html: DEFT_APP_MARK_SCRIPT \}\} \/>/);
 });

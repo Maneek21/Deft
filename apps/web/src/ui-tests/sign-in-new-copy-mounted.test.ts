@@ -46,7 +46,7 @@ createRoot(document.getElementById('root')).render(<Providers><LoginPage /></Pro
 after(async () => { await browser?.close(); });
 
 type Answer = { status?: number; body: string } | 'none' | Promise<{ body: string }>;
-async function open(t: TestContext, answer: Answer, init?: () => void) {
+async function open(t: TestContext, answer: Answer, init?: string | (() => void)) {
   const tab = await browser.newPage();
   t.after(() => tab.close());
   tab.setDefaultTimeout(6000);
@@ -77,6 +77,18 @@ test('a copy with no account starts with making the workspace', async (t) => {
   const link = tab.getByRole('link', { name: 'Create workspace' });
   assert.equal(await link.getAttribute('href'), '/signup');
   assert.equal(await link.evaluate((el: Element) => el === document.activeElement), true, 'the keyboard is on the one thing to do');
+  assert.deepEqual(errors, []);
+});
+
+test('the phone app keeps sign-in: nobody makes an account there', async (t) => {
+  // Text, not a function: what compiles this file wraps functions in a helper the page does not have.
+  const app = "window.deftApp = { version: 1, platform: 'ios', call: async () => ({}) };";
+  const { tab, asked, errors } = await open(t, { body: '{"hasWorkspace":false,"open_signup":true}' }, app);
+  await signIn(tab).waitFor();
+  await tab.waitForTimeout(150);
+  assert.equal(asked(), 1);
+  assert.equal(await create(tab).count(), 0);
+  assert.equal(await tab.getByRole('link', { name: /Sign up|Create workspace/ }).count(), 0);
   assert.deepEqual(errors, []);
 });
 

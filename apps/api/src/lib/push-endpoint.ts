@@ -5,7 +5,8 @@
 // is pinned to the checked addresses through an https.Agent whose lookup
 // permits fallback only within that set. The Host header and TLS server name
 // keep the original hostname. In hosted mode the endpoint must also belong to one of
-// the known browser push services below.
+// the known browser push services below, or to the push relay of the phone apps
+// that this server's PUSH_RELAY_HOST names, there only on its push path (mobile/CONTRACT.md).
 import { Agent } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
 import { isHostedMode } from './hosted-mode.js';
@@ -35,6 +36,33 @@ export function isKnownPushService(hostname: string): boolean {
     || KNOWN_PUSH_SERVICES.suffixes.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
 }
 
+const PUSH_RELAY_HOST = 'PUSH_RELAY_HOST';
+const HOST_NAME = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/u;
+
+/** The phone apps' push relay this server trusts, from PUSH_RELAY_HOST, or null when none is set. Read at call time. */
+export function pushRelayHost(source: NodeJS.ProcessEnv = process.env): string | null {
+  const host = source[PUSH_RELAY_HOST]?.trim().toLowerCase();
+  return host && HOST_NAME.test(host) ? host : null;
+}
+
+/** Startup check, called from env.ts: a value that names no host would leave phones without alerts and nobody told. */
+export function validatePushRelayEnvironment(source: NodeJS.ProcessEnv = process.env): void {
+  if (source[PUSH_RELAY_HOST]?.trim() && !pushRelayHost(source)) {
+    throw new Error(`${PUSH_RELAY_HOST} must be a host name only, such as push.example.com: no https://, port or path.`);
+  }
+}
+
+/** The relay's own `/v1/push/{sealed}`, with nothing after it. */
+const hasRelayPath = (url: URL) => /^\/v1\/push\/[\w.-]+$/u.test(url.pathname) && url.href === url.origin + url.pathname;
+
+function isPushRelay(url: URL): boolean {
+  const relay = pushRelayHost();
+  return relay !== null && url.hostname.toLowerCase().replace(/\.$/u, '') === relay && hasRelayPath(url);
+}
+
+/** Whether a saved endpoint is a Deft phone app's. By its path: a self-hosted server need not name the relay. */
+export const isPhoneEndpoint = (endpoint: string) => hasRelayPath(new URL(endpoint));
+
 /** Shape checks that need no network: returns the parsed URL or throws. */
 export function checkPushEndpointShape(endpoint: string): URL {
   let url: URL;
@@ -45,7 +73,7 @@ export function checkPushEndpointShape(endpoint: string): URL {
   }
   if (url.protocol !== 'https:' || url.username || url.password) throw new PushEndpointRefusedError();
   if (url.port && url.port !== '443') throw new PushEndpointRefusedError();
-  if (isHostedMode() && !isKnownPushService(url.hostname)) {
+  if (isHostedMode() && !isKnownPushService(url.hostname) && !isPushRelay(url)) {
     throw new PushEndpointRefusedError('Only browser push services are allowed');
   }
   return url;

@@ -1,0 +1,6 @@
+Deft.xcodeproj/
+Generated/
+Config/Local.xcconfig
+build/
+*.xcresult
+xcuserdata/

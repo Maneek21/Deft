@@ -8,6 +8,7 @@ import { LoadFailed } from '@/components/load-failed';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { thisBrowserPush } from '@/lib/browser-push';
+import { appPushAccount, deftApp, thisAppPush } from '@/lib/deft-app';
 import { bringIntoView, read, send } from '@/lib/settings-request';
 import { formatDateTime } from '@/lib/time';
 
@@ -36,7 +37,7 @@ const pushStays = (workspace: string | null) => (workspace
 
 /** Settings -> Profile -> Security: where the person is signed in, and signing out there. */
 export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => void }) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const [signIns, setSignIns] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
@@ -102,7 +103,8 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
   const askEverywhereElse = async () => {
     if (preparing) return;
     setPreparing(true);
-    const push = await thisBrowserPush();
+    const app = deftApp();
+    const push = await (app ? thisAppPush(app, appPushAccount(user, org)) : thisBrowserPush());
     setPreparing(false);
     setAsking({ push });
   };
