@@ -193,6 +193,13 @@ test('every other key goes on working', async () => {
   const { raw: agentMade } = await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: byAgent.id, createdBy: shared.userId, bcryptRounds: 4 });
   const noList = await olderKey(unlisted);
   const own = await issuePersonalMcpToken({ orgId: ws.orgId, userId: guest, createdBy: guest, scopes: ['read:workspace', 'read:tasks'], name: 'Gus' });
+  // An agent that has left, and a person who left and came back.
+  const formerAgent = await ws.agent('Former agent', maya), back = await ws.agent('Back', maya), ben = await ws.person('Ben', 'admin');
+  const { raw: formerMade } = await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: byAgent.id, createdBy: formerAgent.userId, bcryptRounds: 4 });
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${formerAgent.userId}`);
+  const bens = await keysBy(ben, back);
+  await gone.removed!(ben);
+  await db.execute(sql`UPDATE org_members SET is_active = true, role = 'member' WHERE org_id = ${ws.orgId} AND user_id = ${ben}`);
   await gone.removed!(lena);
   await gone['made a guest']!(guest);
   // Another workspace, where Lena is still an admin.
@@ -201,16 +208,59 @@ test('every other key goes on working', async () => {
     const boss = await elsewhere.person('Boss', 'owner'), far = await elsewhere.agent('Far', boss);
     await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${elsewhere.orgId}, ${lena}, 'admin', true)`);
     const { raw: there } = await issueScopedEmployeeMcpToken({ orgId: elsewhere.orgId, employeeId: far.id, createdBy: lena, bcryptRounds: 4 });
-    const others = async () => [await use(current), await use(members), await use(noMaker), await use(agentMade), await use(noList), await use(own.raw), await use(there)];
+    const others = async () => [await use(current), await use(members), await use(noMaker), await use(agentMade), await use(noList), await use(own.raw), await use(there), await use(formerMade)];
     const before = await others();
-    assert.deepEqual(before, [200, 200, 200, 200, 200, 200, 200]);
+    assert.deepEqual(before, [200, 200, 200, 200, 200, 200, 200, 200]);
     await start({ orgIds: [ws.orgId, elsewhere.orgId] });
     assert.deepEqual(await others(), before);
-    assert.deepEqual([await working(mine), await working(mayas)], [ALL, [true, true, true]]);
+    assert.deepEqual([await working(mine), await working(mayas), await working(bens)], [ALL, ALL, ALL]);
     assert.deepEqual([await working(hers), await use(replaced)], [NONE, 401]);
   } finally {
     await elsewhere.drop();
   }
+});
+
+test('each kind of key is found by itself', async () => {
+  const guest = await ws.person('Gia', 'admin');
+  const agents = await Promise.all(['token', 'list', 'channel', 'webhook', 'older in the list', 'older with a token'].map((name) => ws.agent(`Only ${name}`, maya)));
+  const [token, list, channel, webhook, older, olderToken] = agents as [Agent, Agent, Agent, Agent, Agent, Agent];
+  await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: token.id, createdBy: guest, bcryptRounds: 4 });
+  await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = NULL WHERE id = ${token.id}`);
+  await db.execute(sql`INSERT INTO api_keys (id, org_id, agent_employee_id, name, key_hash, key_prefix, permissions, created_by)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${list.id}, 'Key', 'none', 'deft_test', ARRAY['read:tasks'], ${guest})`);
+  await as(guest, 'POST', `/api/agent-employees/${channel.id}/regenerate-channel-token`, {});
+  await as(guest, 'POST', '/api/agent-webhooks', { agent_employee_id: webhook.id });
+  await olderKey(older, guest);
+  await db.execute(sql`UPDATE api_keys SET is_active = false WHERE agent_employee_id = ${older.id}`);
+  await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: olderToken.id, createdBy: guest, bcryptRounds: 4 });
+  await db.execute(sql`UPDATE mcp_tokens SET revoked_at = now() WHERE agent_employee_id = ${olderToken.id}`);
+  await gone['made a guest']!(guest);
+  assert.equal(await start(), agents.length);
+  assert.deepEqual((await entries()).at(-1)!.metadata.agent_employee_ids, agents.map((agent) => agent.id).sort());
+  assert.equal(await start(), 0);
+});
+
+test('a key replaced while the start waits is not reported', async () => {
+  const lena = await ws.person('Lena', 'admin');
+  const agent = await ws.agent('Swap', maya);
+  await olderKey(agent, lena);
+  await gone.removed!(lena);
+  const before = (await entries()).length;
+  let waiting: Promise<number> | undefined;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE`);
+    waiting = start();
+    for (let n = 0; ; n += 1) {
+      const { count } = await one<{ count: number }>(sql`SELECT count(*)::int AS count FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%agent_employees%'`);
+      if (count > 0) break;
+      assert.ok(n < 100, 'the start waits for the agent');
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    await tx.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${await bcrypt.hash('another key', 4)} WHERE id = ${agent.id}`);
+  });
+  assert.equal(await waiting, 0);
+  assert.equal((await entries()).length, before);
 });
 
 test('two servers starting at once end the keys once', async () => {
@@ -231,15 +281,19 @@ test('it ends all of them or none, and the server does not listen meanwhile', as
   const keys = await keysBy(lena, agent);
   await gone.removed!(lena);
   const before = await state();
-  const warn = console.warn, lines: string[] = [];
-  console.warn = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
+  const { warn, error } = console, lines: string[] = [];
+  console.warn = console.error = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
   let listened = false;
-  const blocked = () => start({ tries: 2, lockWaitMs: 200 }).then(() => { listened = true; });
+  const blocked = (options = {}) => start({ tries: 2, lockWaitMs: 200, ...options }).then(() => { listened = true; });
+  const refused = { message: 'The check of agent keys could not finish' };
   try {
     // Somebody else holds the agent.
     await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE`);
-      await assert.rejects(blocked(), /could not finish \(55P03\)\. Refusing to listen/);
+      await assert.rejects(blocked(), refused);
+      // Longer than it may take in all.
+      await assert.rejects(blocked({ tries: 1, lockWaitMs: 1500, limitMs: 300 }), refused);
+      await new Promise((done) => setTimeout(done, 1500));
     });
     assert.equal(await state(), before);
     // The last of the four kinds can't be written.
@@ -247,16 +301,19 @@ test('it ends all of them or none, and the server does not listen meanwhile', as
     await db.execute(sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`));
     try {
       await db.execute(sql.raw(`CREATE TRIGGER ${name} BEFORE UPDATE ON agent_webhooks FOR EACH ROW WHEN (OLD.agent_employee_id = '${agent.id}') EXECUTE FUNCTION ${name}()`));
-      await assert.rejects(blocked(), /could not finish \(P0001\)\. Refusing to listen/);
+      await assert.rejects(blocked(), refused);
     } finally {
       await db.execute(sql.raw(`DROP FUNCTION ${name}() CASCADE`));
     }
     assert.equal(await state(), before);
   } finally {
-    console.warn = warn;
+    Object.assign(console, { warn, error });
   }
   assert.equal(listened, false);
-  assert.deepEqual(new Set(lines), new Set(['[startup] The check of agent keys failed (attempt 1); trying again']));
+  assert.deepEqual(new Set(lines), new Set([
+    '[startup] The check of agent keys failed (attempt 1); trying again',
+    '[startup] The check of agent keys could not finish, so the server does not listen. See that the database answers and nothing holds a long lock, then start again.',
+  ]));
   assert.equal(await start(), 1);
   assert.deepEqual(await working(keys), NONE);
 });
