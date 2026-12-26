@@ -78,6 +78,7 @@ export default function InboxPage() {
     error,
     isLoading,
     reads,
+    isReading,
     refresh,
     markSeen,
     acknowledge,
@@ -129,13 +130,16 @@ export default function InboxPage() {
     if (!items.some((item) => item.state === 'open_unseen')) {
       // The list was read and nothing in it is new: what comes from now on stays new until it is pressed, or the page is opened again.
       if (reads > (openedAt.current?.reads ?? reads)) autoSeen.current = { lane, failedAt: null };
-      return;
+      if (isReading || autoSeen.current?.lane === lane) return;
+      // Back within two seconds the list is there and not read again. A read of an older one starts in the next frame.
+      let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { autoSeen.current = { lane, failedAt: null }; }); });
+      return () => cancelAnimationFrame(frame);
     }
     const sent: { lane: AttentionLane; failedAt: number | null } = { lane, failedAt: null };
     autoSeen.current = sent;
     // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
     markAllSeen(lane).catch(() => { sent.failedAt = readsNow.current; });
-  }, [error, isLoading, items, lane, markAllSeen, reads]);
+  }, [error, isLoading, isReading, items, lane, markAllSeen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());
