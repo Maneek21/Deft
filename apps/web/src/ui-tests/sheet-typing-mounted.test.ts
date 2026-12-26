@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const HARNESS = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { cellKey, createEmptySnapshot, SHEET_YDOC_KEYS, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { SheetEditor } from './src/components/sheets/sheet-editor';
@@ -52,6 +52,14 @@ window.__setColumn = (c, meta) => ydoc.transact(() => {
 const comments = [[1, 1], [4, 1]].map(([r, c], i) => ({
   id: 'c' + i, resolved_at: null, anchor: { kind: 'sheet_range', startRowId: snap.rows[r], endRowId: snap.rows[r], startColId: snap.cols[c], endColId: snap.cols[c], rowIds: [snap.rows[r]], colIds: [snap.cols[c]] },
 }));
+// Something else on the page that is never done updating.
+function Restless() {
+  const [count, setCount] = useState(0);
+  const [on, setOn] = useState(false);
+  window.__restless = setOn;
+  useEffect(() => { if (on) setCount(count + 1); }, [on, count]);
+  return null;
+}
 function App() {
   const [canEdit, setCanEdit] = useState(!window.__viewer);
   window.__setCanEdit = setCanEdit;
@@ -59,6 +67,7 @@ function App() {
     <main data-ready style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
       <SheetEditor documentId="d1" ydoc={ydoc} provider={{}} canEdit={canEdit} names={new Map()} comments={window.__comments ? comments : []} />
       <input aria-label="After" />
+      <Restless />
     </main>
   );
 }
@@ -1154,4 +1163,50 @@ test('the focus ring of a cell lies inside it, where the cells around it do not 
   await keyboard.press('F2');
   assert.equal(await editor.evaluate((el: HTMLElement) => getComputedStyle(el).outlineStyle), 'none', 'the open cell has its own ring');
   assert.deepEqual(errors, []);
+});
+
+/** Real edits by the browser. Between them React draws the last one, and nothing it left for later gets its turn. */
+const typeAtOnce = (page: any, text: string) => page.evaluate(async (letters: string) => {
+  for (const letter of letters) {
+    document.execCommand('insertText', false, letter);
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  }
+}, text);
+
+test('a long text typed without a pause arrives whole, in the cell, its input and the formula bar', async (t) => {
+  const { page, cell, editor, bar, at, errors, keyboard } = await open(t);
+  const text = 'abcdefghij'.repeat(15);
+  await cell('A1').click();
+  await keyboard.type('=');
+  await typeAtOnce(page, text);
+  assert.equal(await editor.inputValue(), `=${text}`);
+  await keyboard.press('Escape');
+  await typeAtOnce(page, text);
+  assert.equal(await cell('A1').innerText(), text);
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), text);
+  await page.getByLabel('Formula bar').click();
+  await typeAtOnce(page, text);
+  assert.equal(await bar(), text);
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 0), text);
+  assert.deepEqual(errors, []);
+});
+
+test('typed text arrives whole while something else on the page keeps updating', async (t) => {
+  const { page, cell, editor, bar, errors, keyboard } = await open(t);
+  const text = 'abcdefghij'.repeat(15);
+  await cell('A1').click();
+  await keyboard.type('=');
+  await page.evaluate(() => (window as any).__restless(true));
+  await typeAtOnce(page, text);
+  await page.evaluate(() => (window as any).__restless(false));
+  assert.equal(await editor.inputValue(), `=${text}`);
+  await keyboard.press('Escape');
+  await page.getByLabel('Formula bar').click();
+  await page.evaluate(() => (window as any).__restless(true));
+  await typeAtOnce(page, text);
+  await page.evaluate(() => (window as any).__restless(false));
+  assert.equal(await bar(), text);
+  assert.ok(errors.some((error) => error.includes('Maximum update depth')), 'the refusal is reported');
 });

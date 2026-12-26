@@ -92,6 +92,19 @@ const withIndex = (index: number | undefined) => (range: Range) => {
   return index === undefined || drawn.includes(index) ? drawn : [...drawn, index].sort((a, b) => a - b);
 };
 
+/**
+ * Takes what was typed. React refuses an update, once, while something else on the page keeps updating, and would then
+ * take the letter out of the field again. The refusal is still reported.
+ */
+function takeTyped(take: () => void): void {
+  try {
+    take();
+  } catch (error) {
+    take();
+    reportError(error);
+  }
+}
+
 type FormulaPickDrag = {
   startRowId: string;
   startColId: string;
@@ -923,7 +936,7 @@ export function SheetGrid({
         // A digit is left to the browser: the date field that opens has the focus by the time it is written.
         const digit = activeColMeta?.type === 'date' && /^\d$/.test(e.key) ? e.key : null;
         if (digit === null) e.preventDefault();
-        if (canWriteSelection()) beginEdit(digit === null ? e.key : '', 'inline', digit);
+        if (canWriteSelection()) takeTyped(() => beginEdit(digit === null ? e.key : '', 'inline', digit));
       }
     },
     [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection, commitEdit, cancelEdit, goOnInInput, typing, typedInCellRef],
@@ -1229,7 +1242,8 @@ export function SheetGrid({
               }}
               onFocus={() => { editSourceRef.current = 'inline'; }}
               onChange={(e) => {
-                setDraft(e.target.value);
+                const { value } = e.target;
+                takeTyped(() => setDraft(value));
                 showEditor(e.currentTarget);
               }}
               onKeyDown={(e) => {
@@ -1418,7 +1432,7 @@ export function SheetGrid({
         editing={editingHere}
         canEdit={canEdit && activeRowId !== null && activeColId !== null}
         inputRef={formulaBarInputRef}
-        onChange={setDraft}
+        onChange={(text) => takeTyped(() => setDraft(text))}
         onFocusEdit={() => beginEdit(undefined, 'bar')}
         onCommit={commitEdit}
         onCancel={cancelEdit}

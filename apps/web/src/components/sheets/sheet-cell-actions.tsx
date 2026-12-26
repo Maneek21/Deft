@@ -2,7 +2,7 @@
 
 // Everything you can do to the selected cell, as buttons: on a touch or narrow
 // screen there is no right click, no keyboard shortcut and no Shift key.
-import { useCallback, useEffect, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import {
   ClipboardPaste,
   Columns3,
@@ -87,9 +87,16 @@ export function SheetCellActions({
   onRowMenu: (button: HTMLButtonElement) => void;
 }) {
   const [more, setMore] = useState(false);
+  const moreRef = useRef(false);
   const measure = useCallback(() => {
     const bar = barRef.current;
-    if (bar) setMore(bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1);
+    if (!bar) return;
+    const next = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
+    // Only a new answer is an update: one after every render would wait behind each key typed in the sheet, and React
+    // counts those as an endless loop once fifty keys come without a pause.
+    if (next === moreRef.current) return;
+    moreRef.current = next;
+    setMore(next);
   }, [barRef]);
   // Every render: the buttons themselves change with the cell. The observer catches a screen that turns or narrows.
   useEffect(measure);
