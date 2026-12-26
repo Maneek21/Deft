@@ -1,5 +1,7 @@
 # CRM final acceptance ledger
 
+> **Old checklist from September 2026.** Contacts has shipped since.
+
 Status: **closure review in progress** (September 17, 2026). This ledger is a
 historical evidence checkpoint for the current review; it is not a release,
 deployment, final score, or live-success declaration. Its partial and covered

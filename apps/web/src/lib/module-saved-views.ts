@@ -266,6 +266,32 @@ export function buildModuleSavedViewConfig(input: {
   return { ...common, type: 'table' };
 }
 
+/** What the server refuses to sort by: a value that is a list, or a link to something else. */
+const refusesSort = (field: ModuleField): boolean => field.type === 'tags' || field.type === 'multi_select'
+  || field.type === 'relation' || field.type === 'resource_ref' || (field.type === 'member' && field.multiple);
+
+/** The two orders of a field, in words that fit what it holds; null for one the list is not sorted by. */
+export function moduleSortLabels(field: ModuleField): Record<'asc' | 'desc', string> | null {
+  if (refusesSort(field) || field.type === 'long_text') return null;
+  switch (field.type) {
+    case 'date':
+    case 'datetime': return { asc: 'oldest first', desc: 'newest first' };
+    case 'number': return { asc: 'lowest first', desc: 'highest first' };
+    case 'boolean': return { asc: 'no first', desc: 'yes first' };
+    // People are kept by an id, not by name: the same person's records come together.
+    case 'member': return { asc: 'by person', desc: 'by person, reversed' };
+    default: return { asc: 'A–Z', desc: 'Z–A' };
+  }
+}
+
+/** An order that the server would refuse, or by a field the app no longer has, is left out: the list still opens. */
+export function usableModuleSort(collection: ModuleCollection | null, sort: ModuleQuerySort | undefined): ModuleQuerySort | undefined {
+  // Before the app is read nothing is known about its fields.
+  if (!collection || !sort || sort.field === 'created_at' || sort.field === 'updated_at') return sort;
+  const field = collection.fields.find((candidate) => candidate.key === sort.field);
+  return field && !refusesSort(field) ? sort : undefined;
+}
+
 export function moduleSavedViewSortToRecordSort(
   sort: ModuleQuerySort | undefined,
 ): ModuleRecordSort | null {

@@ -10,6 +10,7 @@ import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardE
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
@@ -528,7 +529,13 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     let messageAttachments: MessageAttachment[] = [];
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { value: message, replayed } = await nativeCreate({
+    // A change of the sender's place in the workspace at the same moment can end the transaction as a deadlock: it runs
+    // again, if they may still post here.
+    const { value: message, replayed } = await againAfterDeadlock(async (attempt) => {
+      if (attempt > 1 && !(await requireSpaceMembership(spaceId, user.id, user.org_id))) {
+        throw new NativeCreateError('Not a member of this space', 'FORBIDDEN', 403);
+      }
+      return nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `message:${spaceId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(messages).where(and(eq(messages.id, id), eq(messages.org_id, user.org_id), eq(messages.space_id, spaceId), eq(messages.user_id, user.id), eq(messages.is_deleted, false))).limit(1))[0],
@@ -600,7 +607,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         const claimedById = new Map(claimedFiles.map((file) => [file.id, file]));
         messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
         return insertedMessage;
-    } });
+    } }); });
     // Read again with files: their pictures' sizes come with them.
     if (replayed || messageAttachments.length > 0) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
 

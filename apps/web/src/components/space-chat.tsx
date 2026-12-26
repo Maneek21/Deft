@@ -123,7 +123,7 @@ import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-ou
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
-import { savedLinkPreviews, type LinkPreview } from '@/lib/saved-link-previews';
+import { shownLinkPreviews, type LinkPreview } from '@/lib/saved-link-previews';
 import { MESSAGE_TEXT } from './message-text';
 import { EditBox } from './message-edit-box';
 import { useMessageEdit } from '@/hooks/use-message-edit';
@@ -820,6 +820,8 @@ export function SpaceChat({
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
+  // The times of "Remind me" are closed again when the menu opens the next time.
+  useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
   useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {
@@ -995,8 +997,8 @@ export function SpaceChat({
   }, [listEnd]);
 
   // Where "New messages" stands on this visit: after what had been read when the room opened (a time or a message), or
-  // at the message the person marked unread.
-  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; from?: string } | null>(null);
+  // at the message the person marked unread. What comes after `until`, the newest message there was then, is not counted.
+  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; until?: number; from?: string } | null>(null);
   const unreadVisit = useRef<string | null>(null);
 
   // Mark space as read when it becomes active. The first answer of a visit says how far it was read before.
@@ -1045,15 +1047,24 @@ export function SpaceChat({
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
+  // Fixed once: when the first messages and the answer of the read request are both there.
+  useEffect(() => {
+    if (historyStatus !== 'ready' || !unread || unread.from || unread.until !== undefined) return;
+    const until = Date.parse(newestShown(messages)?.createdAt ?? '') || 0;
+    setUnread((now) => (now === unread ? { ...now, until } : now));
+  }, [historyStatus, unread, messages]);
   const unreadFrom = useMemo(() => {
     if (!unread || unread.from) return unread?.from ?? null;
-    const { after, afterId } = unread;
-    const at = after === undefined
+    const { after, afterId, until } = unread;
+    if (until === undefined) return null;
+    const first = after === undefined
       ? drawnMessages.findIndex((_, index) => index > 0 && !!afterId && drawnMessages[index - 1]!.id === afterId)
       : drawnMessages.findIndex((message) => Date.parse(message.created_at) > after);
     // At the top of what is shown, more unread messages may come before it.
-    if (at < 0 || (at === 0 && hasEarlierHistory)) return null;
-    return drawnMessages[at]!.user_id === user?.id ? null : drawnMessages[at]!.id;
+    if (first < 0 || (first === 0 && hasEarlierHistory)) return null;
+    // Their own words are not new to the person, except the message they marked unread: it was read to the millisecond before.
+    const from = drawnMessages.slice(first).find((message) => message.user_id !== user?.id || Date.parse(message.created_at) - 1 === after);
+    return from && Date.parse(from.created_at) <= until ? from.id : null;
   }, [unread, drawnMessages, hasEarlierHistory, user?.id]);
   // The server's next_cursor for the page before the oldest page read, kept
   // apart from the shown list (whose millisecond timestamps can tie).
@@ -1141,7 +1152,8 @@ export function SpaceChat({
     }
     await goToMessage(pin.message_id, 'That message is further back. Select it again to keep looking.');
   };
-  const goToMessage = async (messageId: string, further: string) => {
+  /** `toTop`: when it is further back than was read, the list goes to its top, where more can be loaded. */
+  const goToMessage = async (messageId: string, further: string, toTop = false) => {
     if (goingTo.current === messageId) return;
     goingTo.current = messageId;
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
@@ -1167,6 +1179,10 @@ export function SpaceChat({
         const cursor = earlierCursorRef.current;
         if (!cursor || page === GO_TO_MAX_PAGES) {
           sayFailed(cursor ? further : "Couldn't find that message. Try again.");
+          if (cursor && toTop) {
+            listEnd.pressed();
+            if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+          }
           return;
         }
         page += 1;
@@ -1253,7 +1269,7 @@ export function SpaceChat({
       if (goToMessageId) {
         // Once the messages are drawn. Until it is found the room stands at its end.
         setTimeout(() => {
-          if (!cancelled && visit.isCurrent()) void goToMessageRef.current(goToMessageId, 'That message is further back. Select “Load earlier messages” to keep looking.');
+          if (!cancelled && visit.isCurrent()) void goToMessageRef.current(goToMessageId, 'That message is further back. Select “Load earlier messages” to keep looking.', true);
         }, 50);
       } else {
         setTimeout(() => {
@@ -2847,7 +2863,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews ?? savedLinkPreviews(meta, msg.content), meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(shownLinkPreviews(previews, meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments
@@ -3019,7 +3035,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews ?? savedLinkPreviews(meta, msg.content), meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(shownLinkPreviews(previews, meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments

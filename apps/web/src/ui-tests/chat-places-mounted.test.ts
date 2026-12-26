@@ -52,14 +52,17 @@ const CHAT = `(() => {
     if (method === 'GET' && rooms[space] && bare === '/api/messages/' + space) {
       const before = new URLSearchParams(full.split('?')[1] || '').get('cursor');
       const upTo = before ? rooms[space].findIndex((one) => one.id === before) : rooms[space].length;
-      const page = rooms[space].slice(Math.max(0, upTo - 50), upTo);
-      return { body: { messages: page, next_cursor: page.length === 50 ? page[0].id : null } };
+      const size = w.__pageSize || 50;
+      const page = rooms[space].slice(Math.max(0, upTo - size), upTo);
+      return { body: { messages: page, next_cursor: page.length === size ? page[0].id : null } };
     }
     if (method === 'GET' && bare.endsWith('/thread')) return { body: { parent: rooms['space-a'].find((one) => one.id === space), replies: [] } };
     if (method === 'POST' && w.__answers && w.__answers[bare]) return w.__answers[bare];
     if (method === 'POST' && bare.endsWith('/read')) {
       const before = readAt[space];
-      readAt[space] = rooms[space].at(-1).created_at;
+      const through = (w.__deftLastPost || {}).through;
+      const upTo = rooms[space].find((one) => one.id === through);
+      readAt[space] = upTo ? [before, upTo.created_at].sort()[1] : rooms[space].at(-1).created_at;
       return { body: { success: true, read_before: before } };
     }
     if (method === 'POST' && bare.endsWith('/mark-unread')) {
@@ -79,8 +82,8 @@ const CHAT = `(() => {
   };
 })()`;
 
-type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC' }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50 }: Options = {}) {
   const session = await browser.newContext({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -101,9 +104,9 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
   await page.goto(`${ORIGIN}${at}`);
   await page.evaluate((data: any) => {
     const w = window as any;
-    Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
+    Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __pageSize: data.pageSize, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine });
+  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine, pageSize });
   await page.evaluate(CHAT);
   await page.addScriptTag({ content: js });
   // A link of the app goes through its router (the frame's stand-in for next/link only calls onClick).
@@ -215,6 +218,18 @@ test('a link to a message that is not there says so', async (t) => {
   assert.ok(await row(page, 'b0').isVisible(), 'the room is shown');
 });
 
+test('a link to a message more than twenty pages back leads to where the search goes on', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-a&message=a2', pageSize: 6 });
+  await page.getByText('That message is further back. Select “Load earlier messages” to keep looking.').waitFor();
+  await page.waitForTimeout(300);
+  const { top: from, bottom } = await list(page);
+  const more = page.getByRole('button', { name: 'Load earlier messages' });
+  const at = (await more.boundingBox())!;
+  assert.ok(at.y >= from && at.y + at.height <= bottom, `the button is at ${at.y}, the list from ${from} to ${bottom}`);
+  await more.click();
+  await row(page, 'a28').waitFor({ state: 'attached' });
+});
+
 test('a linked message stays in view while pictures above it load, until the person scrolls', async (t) => {
   const page = await open(t, { at: '/chat?space=space-a&message=a140', pictures: [112, 118, 124, 131, 133, 138] });
   await words(page, 'a140').waitFor();
@@ -260,6 +275,59 @@ test('"New messages" stands where this visit begins, and follows "Mark unread"',
   assert.deepEqual(await line(page), ['a158']);
 });
 
+const visit = async (page: any, name: string, shows: string) => {
+  await room(page, name).click();
+  await row(page, shows).waitFor();
+  await page.waitForTimeout(400);
+};
+test('"New messages" stays where the visit began when more messages come', async (t) => {
+  const page = await open(t);
+  await arrive(page, 'new1', 170);
+  await row(page, 'new1').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), [], 'everything was read when the room was opened');
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'new2', 171);
+  await visit(page, 'general', 'new2');
+  assert.deepEqual(await line(page), ['new2']);
+  await arrive(page, 'new3', 172);
+  await row(page, 'new3').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), ['new2']);
+});
+
+test('the first unread message is found when earlier ones are loaded, also after a new one came', async (t) => {
+  const page = await open(t);
+  await visit(page, 'design', 'b0');
+  await page.evaluate(() => { const w = window as any; w.__readAt['space-a'] = w.__rooms['space-a'][90].created_at; });
+  await visit(page, 'general', 'a159');
+  assert.deepEqual(await line(page), [], 'it is further back');
+  await arrive(page, 'new1', 170);
+  await page.getByRole('button', { name: 'Load earlier messages' }).click();
+  await row(page, 'a91').waitFor({ state: 'attached' });
+  await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), ['a91']);
+});
+
+test('the person’s own message does not hide "New messages", and has it when they marked it unread', async (t) => {
+  const page = await open(t, { mine: true });
+  const own = { user_id: 'u-priya', user_name: 'Priya Shah' };
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'mine1', 170, own);
+  await visit(page, 'general', 'mine1');
+  assert.deepEqual(await line(page), [], 'their own words are not new to them');
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'mine2', 171, own);
+  await arrive(page, 'new1', 172);
+  await visit(page, 'general', 'new1');
+  assert.deepEqual(await line(page), ['new1']);
+  await menu(page, 'a159', 'Mark unread');
+  await page.getByText('Marked unread').waitFor();
+  await visit(page, 'design', 'b0');
+  await visit(page, 'general', 'new1');
+  assert.deepEqual(await line(page), ['a159']);
+});
+
 test('the box to edit the newest message is all on the screen', async (t) => {
   const page = await open(t, { mine: true });
   await menu(page, 'a159', 'Edit');
@@ -286,6 +354,16 @@ test('Back and Forward move the mark in the menu to the room they open', async (
   await page.goForward();
   await row(page, 'a159').waitFor();
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
+});
+
+test('a press on the room that is open leaves the mark free to follow a link', async (t) => {
+  const page = await open(t);
+  await room(page, 'general').click();
+  await page.waitForTimeout(200);
+  await page.evaluate("window.__deftRouter.push('/chat?space=space-b')");
+  await row(page, 'b0').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await marked(page), ['/chat?space=space-b']);
 });
 
 for (const phone of [false, true]) test(`${phone ? 'on a phone' : 'on a desktop'} Back from a thread returns to its room, where the person was reading`, async (t) => {
@@ -354,6 +432,23 @@ test('the card saved with a link is there when the room is opened, for links the
   assert.equal(await page.locator('a[href="https://yard.example/plan?a=1&b=2"]').count(), 2, 'the link and its card');
   assert.equal(await page.getByText('A link that was taken out').count(), 0);
   assert.equal(await page.getByText('No link').count(), 0);
+});
+
+test('the card of a link goes when the link is edited out, also when the card came live', async (t) => {
+  const page = await open(t);
+  const url = 'https://yard.example/gate';
+  await arrive(page, 'linked', 170, { content: `<p>See <a href="${url}">the gate</a></p>` });
+  await arrive(page, 'next', 171, { content: `<p>And <a href="${url}">the gate again</a></p>` });
+  await page.evaluate((url: string) => {
+    for (const id of ['linked', 'next']) (window as any).__deftDeliver('message:link_previews', { message_id: id, previews: [{ url, title: `The gate of ${id}`, description: null, image: null, favicon: null, siteName: null }] });
+  }, url);
+  for (const id of ['linked', 'next']) {
+    const card = page.getByText(`The gate of ${id}`);
+    await card.waitFor();
+    await page.evaluate((id: string) => (window as any).__deftDeliver('message:edited', { id, space_id: 'space-a', content: '<p>See you there</p>', edited_at: '2026-10-02T08:00:00.000Z' }), id);
+    await row(page, id).getByText('See you there').waitFor();
+    assert.equal(await card.count(), 0);
+  }
 });
 
 test('a message emptied in its edit box is not saved: it can be deleted instead', async (t) => {
@@ -425,6 +520,25 @@ test('sending later: times are the person’s own, a past one is refused beside 
   await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
 });
 
+test('an hour that a clock change skips is refused beside the field', async (t) => {
+  const zone = 'America/New_York';
+  const page = await open(t, { zone });
+  await page.locator('.deft-composer-editor, [contenteditable="true"]').first().click();
+  await page.keyboard.type('Doors open at nine');
+  await page.getByRole('button', { name: 'Schedule send' }).click();
+  const popup = page.getByRole('dialog', { name: 'Schedule send' });
+  // The next day whose clocks go from 1:59 to 3:00.
+  let hour = Math.ceil(Date.now() / 3_600_000) + 24;
+  while (!(CLOCK(new Date(hour * 3_600_000), zone).endsWith('T01:00') && CLOCK(new Date((hour + 1) * 3_600_000), zone).endsWith('T03:00'))) hour += 1;
+  await popup.getByLabel('Custom time').fill(CLOCK(new Date(hour * 3_600_000), zone).replace('T01:00', 'T02:30'));
+  await popup.getByRole('button', { name: 'Send', exact: true }).click();
+  await popup.getByRole('alert').filter({ hasText: 'There is no such time on that day. Choose another one.' }).waitFor();
+  assert.equal(await page.evaluate(() => (window as any).__asked.includes('POST /api/scheduled-messages')), false);
+  await popup.getByLabel('Custom time').fill(CLOCK(new Date((hour + 1) * 3_600_000), zone));
+  await popup.getByRole('button', { name: 'Send', exact: true }).click();
+  await page.getByText(/^Your message will be sent /).waitFor();
+});
+
 for (const first of ['the word that it is lost', 'the answer']) test(`leaving a room asks first, says how to come back, and opens another room; ${first} comes first`, async (t) => {
   const page = await open(t, { at: '/chat?space=space-b' });
   await page.evaluate((lossFirst: boolean) => { (window as any).__lossFirst = lossFirst; }, first !== 'the answer');
@@ -446,4 +560,34 @@ for (const first of ['the word that it is lost', 'the answer']) test(`leaving a 
   assert.equal(await page.evaluate(() => (window as any).__asked.includes('GET /api/spaces/space-b')), false, 'the room is not asked for again');
   assert.equal(await room(page, 'design').count(), 0);
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
+});
+
+test('the last person in a room is told that nobody can add them again, also when agents are left; without the list nothing is asked', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-b' });
+  const people = (kinds: string[]) => page.evaluate((kinds: string[]) => {
+    (window as any).__deftTestData.people = [{ id: 'u-priya', name: 'Priya Shah', kind: 'human', avatar_url: null }, ...kinds.map((kind, n) => ({ id: `other-${n}`, name: `Other ${n}`, kind, avatar_url: null }))];
+  }, kinds);
+  const asks = async (words: string) => {
+    await page.getByTitle('View members').click();
+    await page.getByRole('button', { name: 'Leave space' }).click();
+    const question = page.getByRole('dialog', { name: 'Leave #design?' });
+    await question.getByText(words).waitFor();
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('dialog', { name: 'Members' }).getByRole('button', { name: 'Close' }).click();
+  };
+  const alone = 'You are the only one in it, so nobody could add you again.';
+  await people([]);
+  await asks(alone);
+  await people(['agent', 'system']);
+  await asks(alone);
+  await people(['agent', 'human']);
+  await asks('You can’t come back on your own: someone who is in it has to add you again.');
+  await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (bare === '/api/spaces/space-b/members' ? { status: 500, body: {} } : answer(method, bare, full));
+  });
+  await page.getByTitle('View members').click();
+  await page.getByText('Could not load the members.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Leave space' }).count(), 0);
 });

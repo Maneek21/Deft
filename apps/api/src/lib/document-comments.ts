@@ -47,7 +47,7 @@
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
 import { THREAD_TURN_LIMIT } from './thread-turns.js';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -68,6 +68,7 @@ import { readCurrentSheetAxes } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
+import { guestCanOpenDocument } from './document-edit-landing.js';
 import { liveBlockIds } from './agent-document-write-tools.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
@@ -790,6 +791,9 @@ export async function endRefusedComment(orgId: string, actionId: string, action:
   return true;
 }
 
+/** Of an agent's comment that nobody approved, on a document a guest was given at that moment. A new request waits for a person. */
+export const GUEST_READS_COMMENT_COPY = 'A guest can open this document now, so a person must approve the comment first. Send it again with a new idempotency_key.';
+
 /** publishAgentComment's answer while commentWaitsForSpreadsheets: not final, so the approval reopens and nothing is cleared. */
 const SPREADSHEETS_OFF_COMMENT = { success: false as const, result: { retryable: true as const }, error: 'Document not found' };
 
@@ -801,7 +805,8 @@ const SPREADSHEETS_OFF_COMMENT = { success: false as const, result: { retryable:
  * transaction. Then tells the people it reaches. A refusal (the thread or
  * the document gone, or the author without comment access) is final (owner
  * review (e)): the result says `terminal_refusal`, so the approval settles as
- * failed instead of reopening, and the hidden comment's text is cleared.
+ * failed instead of reopening, and the hidden comment's text is cleared. So is
+ * one for a comment nobody approved that a guest would read.
  * Spreadsheets being switched off is not such a refusal: it is asked first,
  * before any write, and leaves the comment as it was (commentWaitsForSpreadsheets).
  */
@@ -831,6 +836,12 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
       if (!live) throw notFound();
+      // Nobody approved it, and since it was let through a guest was given the document.
+      const [{ approvedBy } = { approvedBy: null }] = await tx.select({ approvedBy: agentActions.approved_by_user_id }).from(agentActions)
+        .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId))).limit(1);
+      if (!approvedBy && await guestCanOpenDocument(i.orgId, thread.document_id, tx)) {
+        throw new CommentRefusal(403, 'APPROVAL_NEEDED', GUEST_READS_COMMENT_COPY);
+      }
       const [shown] = await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
         .where(and(
           eq(documentComments.id, commentId),
@@ -854,7 +865,14 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
     return { success: true, result: { document_id: published.document_id, comment_id: commentId, url: `/d/${published.document_id}` } };
   } catch (error) {
     if (!(error instanceof CommentRefusal)) throw error;
-    await db.transaction((tx) => clearPendingCommentInTx(tx, i.orgId, i.actionId));
+    await db.transaction(async (tx) => {
+      await clearPendingCommentInTx(tx, i.orgId, i.actionId);
+      // An approval writes its own outcome. One that ran by itself has nobody else to write it, and a retry reads it here.
+      await tx.update(agentActions).set({ error: error.message }).where(and(
+        eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId), eq(agentActions.approval_status, 'approved'),
+        isNull(agentActions.approved_by_user_id), isNull(agentActions.executed_at),
+      ));
+    });
     return { success: false, result: { terminal_refusal: true }, error: error.message };
   }
 }
