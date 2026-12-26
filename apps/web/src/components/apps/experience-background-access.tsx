@@ -1,7 +1,8 @@
 'use client';
 import {AppRequestNotice} from './app-request-notice';
 import {useRef,useState} from 'react';
-import {api,isSameWebSession} from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import {appApiError} from '@/lib/apps';
 import type {AppConnectionTarget} from '@/lib/app-connection-session-flow';
 
@@ -26,7 +27,7 @@ export async function reestablishBackgroundAccess(installationId: string, target
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ target_key: targetKey }), signal: AbortSignal.timeout(35000),
   });
-  if (!isSameWebSession(anchor, api.getAccessToken())) throw new Error('Your session changed. Reload and try again.');
+  if (!isSignedInStill(anchor)) throw new Error('Your session changed. Reload and try again.');
   if (!response.ok) throw new Error(await appApiError(response, 'Background access could not be re-established. Check the account permission and try again.'));
   return backgroundAccessSummary(parse(await response.json()));
 }

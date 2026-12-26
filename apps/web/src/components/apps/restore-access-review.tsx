@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 
 /** Host-rendered Restore access review. The App never receives tokens or grants
  * from this surface: the Host calls the restore context -> review -> activate
@@ -97,7 +98,7 @@ export function RestoreAccessReview({ installationId, targetKey, onClose }: {
     const controller = new AbortController();
     const anchor = api.getAccessToken();
     if (!anchor || document.hidden) return;
-    const current = () => mounted.current && !controller.signal.aborted && !document.hidden && isSameWebSession(anchor, api.getAccessToken());
+    const current = () => mounted.current && !controller.signal.aborted && !document.hidden && isSignedInStill(anchor);
     void (async () => {
       try {
         const loaded = await loadRestoreReview((path, init) => api.fetch(path, init), installationId, targetKey, controller.signal);
@@ -140,7 +141,7 @@ export function RestoreAccessReview({ installationId, targetKey, onClose }: {
           installation_id: review.installation_id, target_key: review.target_key, grant_ids: grantIds }),
       });
       if (!response.ok) throw Error('The restored access could not be saved. Review again before retrying.');
-      if (!mounted.current || !isSameWebSession(anchor, api.getAccessToken())) return;
+      if (!mounted.current || !isSignedInStill(anchor)) return;
       setNotice('Access restored for the selected items.');
       onClose();
     } catch (error) {

@@ -5987,6 +5987,45 @@ const LEAVINGS: Record<string, (page: any) => Promise<void>> = {
   'on leaving the page': (page) => page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); }),
 };
 
+for (const [what, act] of Object.entries<(page: any) => Promise<number>>({
+  'a title': async (page) => {
+    await page.getByLabel('Title for FEST-4').fill('Mine');
+    await storeToken(page, 'u-jonas');
+    await page.getByLabel('Title for FEST-4').press('Enter');
+    await messages(page).getByText('“Mine” was not saved').waitFor();
+    return 0;
+  },
+  'Use mine': async (page) => {
+    await colleague(page, { title: 'Theirs' });
+    await page.getByLabel('Title for FEST-4').fill('Mine');
+    await page.getByLabel('Title for FEST-4').press('Enter');
+    await pressUseMine(page).waitFor();
+    await storeToken(page, 'u-jonas');
+    await pressUseMine(page).click();
+    await messages(page).getByText('“Mine” was not saved. Check your connection').waitFor();
+    return 1;
+  },
+  'a change of several tasks': async (page) => {
+    await page.getByLabel('Title for FEST-4').press('Escape');
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Select Saddle stitch and trim' }).locator('xpath=..').click();
+    await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'Priority' }).click();
+    await page.getByRole('menuitem').first().click();
+    await storeToken(page, 'u-jonas');
+    await page.getByRole('button', { name: 'Apply change' }).click();
+    await page.getByRole('button', { name: 'Apply change' }).waitFor({ state: 'detached' });
+    return 0;
+  },
+})) test(`${what} in the table is not sent for somebody who signed in in another tab meanwhile`, async (t) => {
+  const { page } = await orderedServer(t, { at: '/tasks?project=p1&view=table' }, false);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  const before = await act(page);
+  await drawn(page);
+  assert.equal((await patches(page) ?? []).length + await sent(page, 'PATCH', '/api/tasks/bulk'), before);
+  assert.notEqual((await kept(page)).title, 'Mine');
+});
+
 test('a title that waits is sent only for the person who typed it', async (t) => {
   for (const [when, leave] of Object.entries(LEAVINGS)) for (const [person, count] of [['u-mira', 0], ['u-priya', 1]] as const) {
     const { page, errors } = await orderedServer(t);
