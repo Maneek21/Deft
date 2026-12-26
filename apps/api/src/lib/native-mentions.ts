@@ -560,12 +560,12 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
     FROM native_mention_deliveries nd, native_reference_states nr
     WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
       AND n.body IS DISTINCT FROM ${body}`);
-  // A person's notice only: an agent's delivery has no notification, and its attention item keeps no text.
+  // A person's item only: an agent's keeps no text. Its notice may be gone (old-records-retention.ts).
   await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
     FROM native_mention_deliveries nd, native_reference_states nr
     WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
       AND ${stillTagged}
-      AND EXISTS (SELECT 1 FROM notifications n WHERE n.id = nd.id AND n.org_id = nd.org_id)
+      AND EXISTS (SELECT 1 FROM users reader WHERE reader.id = ai.user_id AND reader.kind <> 'agent')
       AND ai.body IS DISTINCT FROM ${body}`);
 }
 
@@ -945,6 +945,9 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId),
     )).for('update');
     if (!pending || pending.status === 'suppressed') return null;
+    // Told before, and the notice was deleted since as an old one (old-records-retention.ts): not told again.
+    if (pending.status === 'delivered' && (await tx.select({ id: notifications.id }).from(notifications)
+      .where(and(eq(notifications.id, deliveryId), eq(notifications.org_id, orgId)))).length === 0) return null;
     const [state] = await tx.select().from(nativeReferenceStates).where(and(
       eq(nativeReferenceStates.id, pending.source_state_id), eq(nativeReferenceStates.org_id, orgId),
     ));

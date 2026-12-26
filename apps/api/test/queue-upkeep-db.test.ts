@@ -441,13 +441,14 @@ test('each daily job is queued for its next day at the moment its day turns', as
   const at = (day: number, hour: number, ms = 0) => Date.UTC(2033, 2, day, hour) + ms;
   t.mock.timers.enable({ apis: ['Date'], now: at(9, 12) });
   const daily = async () => (await rows<{ key: string }>(sql`SELECT COALESCE(cron_key, dedupe_key) AS key FROM job_queue
-    WHERE cron_key LIKE 'agent-daily-reset:%' OR dedupe_key LIKE 'document-%' ORDER BY 1`)).map((row) => row.key);
+    WHERE cron_key LIKE 'agent-daily-reset:%' OR dedupe_key LIKE 'document-%' OR dedupe_key LIKE 'old-records-retention:%' ORDER BY 1`)).map((row) => row.key);
   await _runUpkeepForTest();
-  let keys = ['agent-daily-reset:2033-03-10', 'document-history-retention:2033-03-10', 'document-suggestion-expiry:2033-03-10'];
+  let keys = ['agent-daily-reset:2033-03-10', 'document-history-retention:2033-03-10', 'document-suggestion-expiry:2033-03-10', 'old-records-retention:2033-03-10'];
   assert.deepEqual(await daily(), keys);
   const statements = countStatements(t);
   for (const [hour, next] of [
     [0, 'agent-daily-reset:2033-03-11'], [3, 'document-suggestion-expiry:2033-03-11'], [4, 'document-history-retention:2033-03-11'],
+    [5, 'old-records-retention:2033-03-11'],
   ] as const) {
     t.mock.timers.setTime(at(10, hour, -1));
     statements();

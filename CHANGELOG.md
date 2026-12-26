@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Read notices and technical logs are deleted after 12 months, by themselves. Unread notices, messages, tasks, documents, files, Knowledge pages, approvals and the audit log stay.
+
 ## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
 
 A small update for people who run Deft on their own server. If you open Deft by a plain `http` address, install it: sending messages and creating tasks did not work there.
