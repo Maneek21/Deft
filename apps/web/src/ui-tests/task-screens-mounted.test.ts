@@ -976,6 +976,19 @@ test('several tasks given to an agent that hears of none of them: the notice say
   await page.getByText('2 tasks were assigned. Scout was not told about this task.', { exact: true }).waitFor();
 });
 
+test('a change of several tasks says how many the server changed', async (t) => {
+  for (const [updated, says] of [[1, '1 task moved to Done'], [2, '2 tasks moved to Done'], [0, '0 tasks moved to Done']] as const) {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=table', answers: { 'PATCH /api/tasks/bulk': { success: true, requested: 2, updated, updated_ids: ['t4', 't3'].slice(0, updated) } } });
+    await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    for (const title of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${title}` }).locator('xpath=..').click();
+    await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'Status' }).click();
+    await page.getByRole('menuitem', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Apply change' }).click();
+    await messages(page).getByText(says, { exact: true }).waitFor();
+  }
+});
+
 test('task comments show plain instructions literally and retain editor formatting', async (t) => {
   const plain = 'Check Array<string> when 3 < 5. 键盘优先 🌿\nRead Map<number> &amp; <sample> aloud.';
   const author = { user_id: 'u-priya', user_name: 'Priya Shah', user_avatar: null, user_kind: 'human', created_at: '2026-12-01T09:00:00.000Z' };
