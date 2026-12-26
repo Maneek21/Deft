@@ -343,8 +343,9 @@ function ChatSidebarContent({
             const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
+            // A group nobody else is named in goes by its title.
             const label = isGroup
-              ? others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', ')
+              ? (others.every((m) => m.name === space.name) ? space.name : others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', '))
               : (primary?.name ?? 'Unknown');
 
             return (

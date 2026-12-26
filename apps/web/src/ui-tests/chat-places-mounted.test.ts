@@ -737,10 +737,12 @@ test('a paused agent has one row in the sidebar for its chat, and a second chat 
 test('the sidebar keeps the name of whoever was removed from a direct chat, and names a group after who is in it', async (t) => {
   const direct = (id: string, more: Record<string, unknown>) => ({ ...SPACES[1], id, type: 'dm', name: 'Priya Shah, Lena Gone', member_ids: ['u-priya'], ...more });
   const spaces = [SPACES[0], direct('space-one', { past_members: [{ id: 'space-one:0', name: 'Lena Gone' }] }),
-    direct('space-three', { type: 'group_dm', name: 'Priya Shah, Lena Gone, Person 01', member_ids: ['u-priya', 'u-1'] })] as unknown as typeof SPACES;
+    direct('space-three', { type: 'group_dm', name: 'Priya Shah, Lena Gone, Person 01', member_ids: ['u-priya', 'u-1'] }),
+    direct('space-titled', { type: 'group_dm', name: 'Garden plans', past_members: [{ id: 'space-titled:0', name: 'Garden plans' }] })] as unknown as typeof SPACES;
   const page = await open(t, { spaces });
   const chat = (id: string) => page.locator(`a[href="/chat?space=${id}"]`);
   await chat('space-one').getByText('Lena Gone', { exact: true }).waitFor();
   await chat('space-three').getByText('Person', { exact: true }).waitFor();
+  await chat('space-titled').getByText('Garden plans', { exact: true }).waitFor();
   assert.deepEqual([await chat('space-three').getByText('Lena').count(), await page.getByText('Unknown', { exact: true }).count()], [0, 0]);
 });

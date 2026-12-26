@@ -22,14 +22,14 @@ export function directChatPersonToldSql(reader: Reader): SQL<boolean> {
  * The names a direct chat is stored under, without one of the reader's own
  * (`own`). Only they still tell who was in it once somebody is removed from the
  * workspace, as their row in the chat goes too. The whole stored name where
- * `own` is not in it; null where it names nobody else.
+ * `own` is not in it, also a group's title; null where it names nobody else.
  */
 export function namedOthersSql(own: SQLWrapper): SQL<string | null> {
   const names = sql`(', ' || ${spaces.name} || ', ')`;
   const name = sql`(', ' || ${own} || ', ')`;
   return sql<string | null>`CASE WHEN strpos(${names}, ${name}) > 0
     THEN NULLIF(btrim(overlay(${names} PLACING ', ' FROM strpos(${names}, ${name}) FOR length(${name})), ', '), '')
-    WHEN strpos(${spaces.name}, ', ') > 0 THEN ${spaces.name} END`;
+    WHEN strpos(${spaces.name}, ', ') > 0 OR ${spaces.type} = 'group_dm' THEN ${spaces.name} END`;
 }
 
 /**

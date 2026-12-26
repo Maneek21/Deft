@@ -609,7 +609,7 @@ test('a guest gets an agent without where else it works and for whom, and no tem
   }
 });
 
-test('whether an agent has a key is not for a guest; a deleted agent is answered like an unknown id', async () => {
+test('whether an agent has a key is not for a guest; a deleted agent is answered to a guest like an unknown id', async () => {
   const row = async (viewer: string) => (await get(viewer, '/api/agent-employees?expand=stats')).body.find((one: any) => one.id === agentEmployee);
   const [forGuest, forMember] = [await row(guest), await row(sharer)];
   assert.equal(forMember.has_key, false);
@@ -621,7 +621,8 @@ test('whether an agent has a key is not for a guest; a deleted agent is answered
   assert.equal((await get(guest, `/api/agent-employees/${agentEmployee}`)).status, 200);
   await c.query('UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = $1', [agentEmployee]);
   try {
-    for (const viewer of [guest, sharer, owner]) assert.deepEqual(await get(viewer, `/api/agent-employees/${agentEmployee}`), unknown);
+    assert.deepEqual(await get(guest, `/api/agent-employees/${agentEmployee}`), unknown);
+    for (const viewer of [sharer, owner]) assert.equal((await get(viewer, `/api/agent-employees/${agentEmployee}`)).body.is_deleted, true, 'its pages say that it was removed');
   } finally {
     await c.query('UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = $1', [agentEmployee]);
   }
