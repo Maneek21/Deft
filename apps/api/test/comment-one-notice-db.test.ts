@@ -11,7 +11,7 @@ import { eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
 import webpush from 'web-push';
-import { attentionDeliveries, attentionItems, notifications, orgMembers, spaceMembers, tasks, taskWatchers, users, webPushSubscriptions } from '@deft/db/schema';
+import { attentionDeliveries, attentionItems, notifications, orgMembers, projects, spaceMembers, tasks, taskWatchers, users, webPushSubscriptions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { deliverNativeMention, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
@@ -126,6 +126,26 @@ test('a picked name that does not reach them leaves the plain one', { skip }, as
   assert.deepEqual(has.inbox.map(([title, lane, link]: string[]) => [title, lane, link]), [['Jordan mentioned you in a comment on DEFT-43', 'needs_you', '/tasks?task=DEFT-43']]);
   assert.equal(await alerts(), 1);
 });
+
+for (const [how, plain, title] of [['picked from the list', '', 'Jordan commented on DEFT-43'], ['picked from the list and typed as plain text', ', @Sam', 'Jordan mentioned you in a comment on DEFT-43']] as const) {
+  test(`named by somebody who only watches a restricted task, ${how}: one notice`, { skip }, async () => {
+    process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+    await db.update(tasks).set({ assignee_id: f.samId, created_by: f.samId }).where(eq(tasks.id, f.restrictedId));
+    await db.update(projects).set({ lead_id: f.samId }).where(eq(projects.id, f.projectId));
+    await db.insert(taskWatchers).values({ task_id: f.restrictedId, user_id: f.ownerId });
+    try {
+      await comment(f.ownerId, `${tag(f.samId)} please check${plain}`, f.restrictedId);
+      const has = await sam();
+      assert.deepEqual(has.told, [title]);
+      assert.deepEqual(has.inbox.map(([named, lane]: string[]) => [named, lane]), [[title, plain ? 'needs_you' : 'updates']]);
+      assert.equal(await alerts(), 1);
+    } finally {
+      await db.delete(taskWatchers).where(eq(taskWatchers.user_id, f.ownerId));
+      await db.update(projects).set({ lead_id: f.ownerId }).where(eq(projects.id, f.projectId));
+      await db.update(tasks).set({ assignee_id: null, created_by: f.ownerId }).where(eq(tasks.id, f.restrictedId));
+    }
+  });
+}
 
 test('not named, or somebody else is: the notice of the comment', { skip }, async () => {
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';

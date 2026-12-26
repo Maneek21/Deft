@@ -41,12 +41,13 @@ export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENAB
 /** The people named by a native mention: the durable native publication owns their notice. */
 export const nativeMentionRecipients = (content: string): string[] => (nativeMentionsEnabled() ? extractNativeMentions(content)
   .filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id) : []);
-/** Whether `personId` is named in `content` by an author who may tell them, and may open `source` (as publication asks). */
+/** Whether `personId` is named in `content` by an author who may tell them, and both may open `source` (as publication asks). */
 export async function nativeMentionReaches(
   author: { orgId: string; userId: string }, source: NativeMentionSource, content: string, personId: string,
 ): Promise<boolean> {
   return nativeMentionRecipients(content).includes(personId)
     && canSeePerson(await visiblePersonIds(await peopleViewer(author.orgId, author.userId)), personId)
+    && await loadNativeSource(author, source) !== null
     && await loadNativeSource({ orgId: author.orgId, userId: personId }, source) !== null;
 }
 
