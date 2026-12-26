@@ -47,10 +47,10 @@ const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`\s*[,;]?\s+(?:and|but|so)\s+
 /** A sentence that says something was drafted or handed in. */
 const CLAIMS_PROPOSAL = /\b(?:I(?:['’]ve|\s+have)?|(?:it|this|that|task|message|action|change|request|proposal)\s+(?:is|was|has\s+been))\s+(?:now\s+|just\s+|also\s+)?(?:drafted|queued|prepared|proposed|submitted|created|set\s+up)\b/i;
 
-/** Defty's own words where nobody can approve, without any of an approval or a draft, and what the person can do. */
+/** Defty's own words where nobody can approve, without any of an approval or a draft and without a question for more details, and what the person can do. */
 export function nobodyApprovesCopy(text: string): string {
   const said = normalizeApprovalSurfaceCopy(text.replaceAll(APPROVAL_BY_NOBODY_COPY, ''), true).replace(APPROVAL_BY_OTHERS_COPY, '')
-    .split(/(?<=[.!?])(?=\s)|(?=\n)/u).filter((sentence) => !CLAIMS_PROPOSAL.test(sentence)).join('').trim();
+    .split(/(?<=[.!?])(?=\s)|(?=\n)/u).filter((sentence) => !CLAIMS_PROPOSAL.test(sentence) && !sentence.trimEnd().endsWith('?')).join('').trim();
   return [said, APPROVAL_BY_NOBODY_COPY].filter(Boolean).join('\n\n');
 }
 

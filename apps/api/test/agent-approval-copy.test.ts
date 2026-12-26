@@ -118,7 +118,7 @@ test('where nobody can approve, the reply names no draft, card or approval, and 
   const facts = 'The harbour room was created in May. Lina drafted its rules.';
   for (const said of [
     'I drafted a message for #harbour.', "I've queued it for an owner or admin.", 'The message has been drafted. An owner or admin has to approve it first.',
-    'Use the approval card below this message to approve or dismiss it.', APPROVAL_BY_NOBODY_COPY,
+    'Use the approval card below this message to approve or dismiss it.', 'Which project should it go in?', APPROVAL_BY_NOBODY_COPY,
   ]) assert.equal(nobodyApprovesCopy(`${facts} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, said);
   assert.equal(nobodyApprovesCopy(''), APPROVAL_BY_NOBODY_COPY);
 });

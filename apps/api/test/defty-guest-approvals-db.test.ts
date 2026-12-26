@@ -126,7 +126,7 @@ test('there Defty asks for no details of what it can’t do, and says it once', 
   for (const says of [APPROVAL_BY_NOBODY_COPY, 'Which channel should it go to? The approval card is ready.']) {
     const reply = await ask(guest, spaceId, 'Post a message about the samples', says, false);
     assert.equal(reply.content.split(APPROVAL_BY_NOBODY_COPY).length, 2, reply.content);
-    assert.doesNotMatch(reply.content, /card|one detail|owner or admin/);
+    assert.doesNotMatch(reply.content, /card|one detail|owner or admin|\?/);
     assert.equal(reply.metadata.defty_pending, undefined);
   }
   assert.deepEqual(await actionsIn(spaceId), []);
@@ -144,6 +144,8 @@ test('a guest in a private room without an owner or admin hears the same; with o
     const reply = await ask(guest, spaceId, REQUEST, 'I drafted the message.');
     assert.ok(reply.content.includes(APPROVAL_BY_OTHERS_COPY), reply.content);
     assert.ok(!reply.content.includes(APPROVAL_BY_NOBODY_COPY));
+    assert.match(instructions, /The person asking is a guest\. An owner or admin of the workspace decides on what you propose for them, except a change to a document: /);
+    assert.match(instructions, /A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it\./);
     assert.deepEqual((await actionsIn(spaceId)).map((row) => row.approval_status), ['pending']);
     assert.deepEqual([await listedFor(reviewer, spaceId), await listedFor(other, spaceId), await listedFor(guest, spaceId)], [1, 0, 0]);
   }

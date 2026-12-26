@@ -2474,7 +2474,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const proposesForGuest = (pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION)
       || Boolean(targetClarificationMessage || writeIntentClarificationMessage)) && await isGuestMember(orgId, userId);
     // Where none of them reads the conversation nobody could ever decide: no proposal is kept, and no question asked for one.
-    const nobodyDecidesHere = proposesForGuest && !await ownerOrAdminReviewsFrom(orgId, spaceId);
+    // That there is no project for a task says as much, and what to do about it.
+    const onlyNoProject = pendingActions.length === 0 && [writeIntentClarificationMessage, targetClarificationMessage].some(isNoProjectAnswer);
+    const nobodyDecidesHere = proposesForGuest && !onlyNoProject && !await ownerOrAdminReviewsFrom(orgId, spaceId);
     const undecidable = new Set<any>();
     if (proposesForGuest) {
       for (const action of pendingActions) {
