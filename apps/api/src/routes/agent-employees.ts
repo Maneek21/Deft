@@ -3445,6 +3445,8 @@ async function loadAgentOnboardingPreflight(
   orgId: string,
   employee: typeof agentEmployees.$inferSelect,
   requirements: OnboardingPreflightRequirements,
+  /** Whether it has a key, when the caller asked that already. */
+  hasKey?: boolean,
 ) {
   const [[connection], [channelToken]] = await Promise.all([
     db.select().from(agentChannelConnections)
@@ -3478,7 +3480,7 @@ async function loadAgentOnboardingPreflight(
     employee: {
       active: employee.is_active && !employee.is_deleted,
       unhealthy: employee.unhealthy,
-      has_mcp_token: await employeeHasKey(orgId, employee.id),
+      has_mcp_token: hasKey ?? await employeeHasKey(orgId, employee.id),
       has_channel_token: Boolean(channelToken),
       trust_level: employee.trust_level,
       max_daily_actions: employee.max_daily_actions,
@@ -3666,13 +3668,14 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
           challenge: latestChallenge,
         })
       : null;
+    const hasKey = await employeeHasKey(user.org_id, employee.id);
     const onboardingPreflight = runtimeKindOf(employee) === 'hermes'
       ? await loadAgentOnboardingPreflight(user.org_id, employee, {
           modules: [],
           hermes_toolsets: [],
           min_action_headroom: 10,
           require_skills_api: true,
-        })
+        }, hasKey)
       : null;
 
     const ownerLeft = (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id);
@@ -3752,7 +3755,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         activity,
       },
       mcp_endpoint_url: mcpEndpointUrl(),
-      mcp_token_masked: await employeeHasKey(user.org_id, employee.id) ? '********' : null,
+      mcp_token_masked: hasKey ? '********' : null,
       mcp_token: null,
       // What its live MCP tokens let it do with workspace documents (VID-Q5; lib/agent-document-access.ts).
       document_access: await readDocumentAccess(db, user.org_id, employee.id),
