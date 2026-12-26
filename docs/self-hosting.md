@@ -1448,7 +1448,9 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 **Going back to 171.** Turn **Personal agents** off and pause the ones that are
 connected, and let waiting work finish. Then start 171.6 on the upgraded
 database, without its `db:upgrade`. Keys and webhooks that ended stay
-ended.
+ended. A task rule made for one project works in every
+project on 171.6, so turn those rules off first. Events that repeat show
+only on their first date until you are on 172 again.
 
 ### Moving from 170 to 171
 
