@@ -77,3 +77,16 @@ test('messages a removed person had scheduled are cancelled and stay unsent when
   for (const { id } of scheduled.slice(0, 2)) assert.equal(await sendScheduledMessage(id), false);
   assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
 });
+
+test('a calendar feed is read only while its person is in the workspace', options, async () => {
+  const person = await ws.person('Max');
+  for (const userId of [person, owner]) {
+    await db.insert(icsSubscriptions).values({ org_id: ws.orgId, user_id: userId, ics_url: `https://calendar.test.invalid/${userId}.ics` });
+  }
+  const due = async () => (await ws.run(sql`SELECT user_id FROM ics_subscriptions WHERE org_id = ${ws.orgId} AND ${calendarFeedDueSql()}`)).rows.map((row) => row.user_id).sort();
+  assert.deepEqual(await due(), [person, owner].sort());
+  await remove(person);
+  assert.deepEqual(await due(), [owner]);
+  await inviteBack(person);
+  assert.deepEqual(await due(), [person, owner].sort());
+});
