@@ -34,6 +34,7 @@ import { hermesBundleAvailability, type HermesBundleAvailability } from '../lib/
 import {
   EMPLOYEE_MCP_APP_SCOPES,
   EMPLOYEE_MCP_RESOURCE_SCOPES,
+  employeeHasKey,
   issueScopedEmployeeMcpToken,
   recordOlderKeysEndedInTx,
   type EmployeeMcpAppScope,
@@ -505,6 +506,16 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       );
     }
 
+    const audience = sessionTurnContentVisibleSql({
+      orgId: user.org_id,
+      employeeId: id,
+      readerId: user.id,
+      defty: isCanonicalDeftyEmployee(existing),
+      role: user.role,
+    });
+    // What the agent does, and when, is mostly for others than a guest: they get the turns they may read.
+    if (viewer.guest) conds.push(eq(agentSessionTurns.org_id, user.org_id), audience);
+
     const turns = await db
       .select({
         id: agentSessionTurns.id,
@@ -527,7 +538,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .orderBy(desc(agentSessionTurns.created_at))
       .limit(limit);
 
-    // Any org member sees that a turn happened. Its content (input messages,
+    // Any member of the workspace but a guest sees that a turn happened. Its content (input messages,
     // tool calls, reply, error): for a Defty turn, the requester (the author
     // of the triggering message: the one link to the request that the server
     // itself records) while they can still read the space the request was
@@ -538,13 +549,6 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
     // they cannot read (W2-FIX-005, lib/agent-activity.ts).
     let contentIds = new Set<string>();
     if (turns.length > 0) {
-      const audience = sessionTurnContentVisibleSql({
-        orgId: user.org_id,
-        employeeId: id,
-        readerId: user.id,
-        defty: isCanonicalDeftyEmployee(existing),
-        role: user.role,
-      });
       contentIds = new Set((await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
         inArray(agentSessionTurns.id, turns.map((turn) => turn.id)),
         eq(agentSessionTurns.org_id, user.org_id),
@@ -3286,7 +3290,7 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
     // Verify employee belongs to org and is visible to viewer
     const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
-      .select()
+      .select({ ownerId: currentEmployeeOwnerSql(user.org_id) })
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, id),
@@ -3298,6 +3302,8 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
     if (!existing) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
+    // What the agent does, and when, is mostly for others than this guest (agentForGuest).
+    if (viewer.guest && existing.ownerId !== user.id) return c.json([]);
 
     const limit = Math.min(Math.max(Number.parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 100);
     return c.json(await loadAgentActivity({ orgId: user.org_id, employeeId: id, viewer: user, limit }));
@@ -3467,7 +3473,7 @@ async function loadAgentOnboardingPreflight(
     employee: {
       active: employee.is_active && !employee.is_deleted,
       unhealthy: employee.unhealthy,
-      has_mcp_token: Boolean(employee.mcp_token_hash),
+      has_mcp_token: await employeeHasKey(orgId, employee.id),
       has_channel_token: Boolean(channelToken),
       trust_level: employee.trust_level,
       max_daily_actions: employee.max_daily_actions,
@@ -3741,7 +3747,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         activity,
       },
       mcp_endpoint_url: mcpEndpointUrl(),
-      mcp_token_masked: employee.mcp_token_hash ? '********' : null,
+      mcp_token_masked: await employeeHasKey(user.org_id, employee.id) ? '********' : null,
       mcp_token: null,
       // What its live MCP tokens let it do with workspace documents (VID-Q5; lib/agent-document-access.ts).
       document_access: await readDocumentAccess(db, user.org_id, employee.id),

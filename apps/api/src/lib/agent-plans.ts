@@ -35,6 +35,7 @@ import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
+import { isTerminalRefusalResult } from './wiki-proposal-target.js';
 import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, storableRef, type OmittedText } from './document-audience.js';
 import { noProjectForNewTask } from './mcp-tools/employee-project-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
@@ -794,8 +795,9 @@ async function executeReviewedPlanDependency(params: {
 
 /**
  * What the earlier runs of this step came to, with or without an approval of its own, when it needs none now: a step
- * that was done is not done again. Null when there was none, when it was approved and has not begun, or when it failed
- * and may be tried again. App records keep their own idempotency key (executeActionDirect).
+ * that was done is not done again, and one that ended in a final refusal keeps that answer. Null when there was none,
+ * when it was approved and has not begun, or when it failed and may be tried again. App records keep their own
+ * idempotency key (executeActionDirect).
  */
 async function earlierRun(orgId: string, userId: string, planId: string, step: PlanStep): Promise<PlanWriteResult | null> {
   if (isModuleWriteAction(step.tool) || isModuleTaskLinkWriteAction(step.tool) || isModuleRecordBulkCreateAction(step.tool)) return null;
@@ -809,7 +811,10 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
   // and until it ends the row can hold the text it waited with as its error.
   const outcomeUnknown = runs.some((run) => run.error === APPROVAL_INTERRUPTED_ERROR || isInterruptedApproval(run)
     || (!run.executed_at && !run.error && run.runtime_request_key === null));
-  if (!outcomeUnknown) return null;
+  if (!outcomeUnknown) {
+    const refused = runs.find((run) => run.executed_at && run.error && isTerminalRefusalResult(run.result));
+    return refused ? { actionId: refused.id, success: false, result: refused.result, error: refused.error! } : null;
+  }
   throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
 }
 

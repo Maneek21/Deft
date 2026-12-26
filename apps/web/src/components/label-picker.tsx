@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { api } from '@/lib/api';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { Plus, X } from 'lucide-react';
@@ -116,7 +117,7 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && canCreate) createAndApply(); }}
+            onKeyDown={e => { if (e.key === 'Enter' && canCreate && !isComposingKey(e)) createAndApply(); }}
             aria-label="Search or create label"
             placeholder="Search or create label..."
             className="deft-input min-h-8 px-2 text-[13px]"

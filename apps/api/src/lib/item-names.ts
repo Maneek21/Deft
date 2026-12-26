@@ -3,7 +3,7 @@ import { documents } from '@deft/db/documents';
 import { projects, tasks } from '@deft/db/schema';
 import { db } from './db.js';
 import { visibleDocumentCondition } from './document-access-sql.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { canAddTasksToProjectSql } from './project-visibility.js';
 import { visibleTaskSql } from './task-visibility.js';
 
 const unique = (ids: ReadonlyArray<string | null | undefined>) => [...new Set(ids.filter((id): id is string => Boolean(id)))];
@@ -27,11 +27,11 @@ export async function readableDocumentTitles(reader: { id: string; org_id: strin
   return new Map(rows.map((row) => [row.id, row.title.trim() || 'Untitled']));
 }
 
-/** Which of these projects the reader can see now. */
-export async function visibleProjectIds(reader: { id: string; org_id: string }, projectIds: ReadonlyArray<string | null | undefined>): Promise<Set<string>> {
+/** Which of these projects the reader may add tasks to now: for a guest, one they lead or that is linked to a room of theirs. */
+export async function projectIdsOpenToNewTasks(reader: { id: string; org_id: string }, projectIds: ReadonlyArray<string | null | undefined>): Promise<Set<string>> {
   const ids = unique(projectIds);
   if (ids.length === 0) return new Set();
   const rows = await db.select({ id: projects.id }).from(projects)
-    .where(and(eq(projects.org_id, reader.org_id), inArray(projects.id, ids), eq(projects.is_deleted, false), visibleProjectSql(reader.id)));
+    .where(and(eq(projects.org_id, reader.org_id), inArray(projects.id, ids), eq(projects.is_deleted, false), canAddTasksToProjectSql(reader.id)));
   return new Set(rows.map((row) => row.id));
 }

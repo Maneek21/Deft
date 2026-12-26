@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { noticeConcernsChat } from '@/lib/knowledge-dot';
@@ -301,7 +302,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
       <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" aria-label="Title"
         className="deft-input mb-2 font-medium"
         autoFocus
-        onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSave(); } }}
+        onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) { e.preventDefault(); handleSave(); } }}
       />
       {type === 'resource' && (
         <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL" aria-label="URL"

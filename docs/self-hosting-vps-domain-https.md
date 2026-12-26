@@ -293,7 +293,8 @@ export DEFT_IMAGE=ghcr.io/maneek21/deft:<target-version>
 pnpm selfhost:upgrade --prod --release
 ```
 
-The command prepares the image before downtime, stops app writes, takes a
-Postgres backup, applies the checksumed schema upgrade, recreates Deft, and runs
-doctor plus smoke. Add `--compose-file compose.demo.yml` or another site overlay
-when required. Use `--dry-run` to inspect the sequence first.
+The command stops Deft, takes a complete backup, builds or pulls the image, applies
+the checksumed schema upgrade, recreates Deft, and runs doctor plus smoke. Deft is
+down until then: a source build takes several minutes. Add
+`--compose-file compose.demo.yml` or another site overlay when required. Use
+`--dry-run` to inspect the sequence first.
