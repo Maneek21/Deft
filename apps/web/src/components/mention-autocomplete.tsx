@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
 import { AgentMentionHelp } from './agent-mention-help';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { askForAccess } from '@/lib/agent-access';
 import {
   broadcastMentionOptions, exactMentionFirst, findUnboundAiHandle, fitsMentionQuery, isWholeBroadcast, isWrittenOut, matchingMentionGroups, normalizedMemberAliases,
@@ -254,7 +255,7 @@ export function MentionAutocomplete({
     let active = true;
     const session = api.getAccessToken();
     sessionRef.current = session;
-    const current = () => active && isSameWebSession(session, api.getAccessToken());
+    const current = () => active && isSignedInStill(session);
     async function load() {
       try {
         const res = await api.get('/api/members');
@@ -307,7 +308,7 @@ export function MentionAutocomplete({
   });
   const unboundAiHandle = members ? suggestedHandle : null;
   const select = useCallback((selection: MentionSelection) => {
-    if (isSameWebSession(sessionRef.current, api.getAccessToken())) onSelect(selection);
+    if (isSignedInStill(sessionRef.current)) onSelect(selection);
     else onClose();
   }, [onSelect, onClose]);
 

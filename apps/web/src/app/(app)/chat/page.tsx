@@ -10,7 +10,8 @@ import { PublicSpacePreview } from '@/components/public-space-preview';
 import { chatViewFor } from '@/lib/public-spaces';
 import { leavingRoom, NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
 import { threadParamId } from '@/components/message-link-navigation';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
 import { useChatContext } from '@/lib/chat-context';
 import { useAnnounceScreen } from '@/lib/motion';
@@ -80,7 +81,7 @@ export default function ChatPage() {
   useEffect(() => {
     if (!urlMessageId || urlSpaceId) return;
     const controller = new AbortController(), token = api.getAccessToken(), search = currentSearch.current;
-    const current = () => !controller.signal.aborted && currentSearch.current === search && isSameWebSession(token, api.getAccessToken());
+    const current = () => !controller.signal.aborted && currentSearch.current === search && isSignedInStill(token);
     setMessageLinkUnavailable(false);
     void api.fetch(`/api/messages/${encodeURIComponent(urlMessageId)}/thread`, { signal: controller.signal, cache: 'no-store' }).then(async response => {
       if (!response.ok) throw Error('Message unavailable');
