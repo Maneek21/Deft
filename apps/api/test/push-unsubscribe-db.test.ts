@@ -25,6 +25,7 @@ before(async () => {
   app = new Hono();
   app.use('*', authMiddleware);
   app.route('/api/push', pushRoutes);
+  app.route('/api/members', (await import('../src/routes/members.js')).memberRoutes);
   await db.insert(orgMembers).values({ org_id: w.otherOrgId, user_id: w.id.member, role: 'member' });
 });
 const clear = async () => {
@@ -133,7 +134,21 @@ test('only the person’s own refresh token ends a subscription', { skip }, asyn
   assert.deepEqual(await left('member'), [mine]);
 });
 
-// Turning notifications on in another workspace.
+// The list of a person's own, and turning notifications on in another workspace.
+test('the list of a person’s own has only active ones, of workspaces they are active in', { skip }, async () => {
+  const [here, there, off] = [await pushFor('member'), await pushFor('member', w.otherOrgId), await pushFor('member')];
+  await db.update(webPushSubscriptions).set({ is_active: false }).where(eq(webPushSubscriptions.endpoint_hash, off));
+  const { accessToken } = await signIn('member');
+  assert.deepEqual((await status(accessToken)).own_endpoint_hashes.sort(), [here, there].sort());
+  const membership = and(eq(orgMembers.org_id, w.otherOrgId), eq(orgMembers.user_id, w.id.member));
+  await db.update(orgMembers).set({ is_active: false }).where(membership);
+  try {
+    assert.deepEqual((await status(accessToken)).own_endpoint_hashes, [here]);
+  } finally {
+    await db.update(orgMembers).set({ is_active: true }).where(membership);
+  }
+});
+
 const subscribe = async (token: string, endpoint: string) => {
   const { env } = await import('../src/lib/env.js');
   const saved = { VAPID_PUBLIC_KEY: env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY: env.VAPID_PRIVATE_KEY, VAPID_SUBJECT: env.VAPID_SUBJECT };
@@ -157,6 +172,21 @@ test('notifications that are on for another workspace: the person is told so, an
   assert.deepEqual(mine, { status: 409, body: { error: 'Notifications in this browser are on for another workspace of yours.', code: 'SUBSCRIPTION_CONFLICT' } });
   const theirs = await subscribe((await signIn('admin')).accessToken, endpoint);
   assert.deepEqual(theirs, { status: 409, body: { error: 'This browser subscription belongs to another account', code: 'SUBSCRIPTION_CONFLICT' } });
+});
+
+test('somebody removed from a workspace loses its notifications, keeps those of the other one, and can turn them on there in the same browser', { skip }, async () => {
+  const endpoint = anEndpoint();
+  assert.equal((await subscribe((await signIn('member')).accessToken, endpoint)).status, 201);
+  const [there, theirs] = [await pushFor('member', w.otherOrgId), await pushFor('admin')];
+  const { accessToken } = await signIn('owner');
+  const removed = await app.request(`/api/members/${w.id.member}`, { method: 'DELETE', headers: { authorization: `Bearer ${accessToken}` } });
+  assert.equal(removed.status, 200, await removed.text());
+  try {
+    assert.deepEqual([await left('member'), await left('admin')], [[there], [theirs]]);
+    assert.equal((await subscribe((await signIn('member', w.otherOrgId)).accessToken, endpoint)).status, 201);
+  } finally {
+    await db.update(orgMembers).set({ is_active: true }).where(and(eq(orgMembers.org_id, w.orgId), eq(orgMembers.user_id, w.id.member)));
+  }
 });
 
 // A new password ends every sign-in of the person, so every browser's notifications too.

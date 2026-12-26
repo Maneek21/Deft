@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { appIntegrationNotificationPolicies, webPushSubscriptions } from '@deft/db/schema';
+import { appIntegrationNotificationPolicies, orgMembers, webPushSubscriptions } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import { env } from '../lib/env.js';
+import { activeOrgMembershipWhere } from '../lib/org-membership.js';
 import { protectPushSubscription } from '../lib/push-subscription.js';
 import { sendPushTest, webPushConfigured } from '../lib/web-push.js';
 import { PushEndpointRefusedError, PUSH_ENDPOINT_REFUSED, resolvePushEndpoint } from '../lib/push-endpoint.js';
@@ -43,9 +44,10 @@ pushRoutes.get('/status', async (c) => {
       eq(appIntegrationNotificationPolicies.owner_user_id, user.id),
       eq(appIntegrationNotificationPolicies.enabled, true),
     )).limit(1);
-  // Of every workspace: a browser with a subscription that is not here holds the one of somebody else.
+  // Of every workspace the person is active in: a browser with a subscription that is not here holds one that has to go.
   const own = await db.select({ endpoint_hash: webPushSubscriptions.endpoint_hash }).from(webPushSubscriptions)
-    .where(eq(webPushSubscriptions.user_id, user.id));
+    .innerJoin(orgMembers, activeOrgMembershipWhere(webPushSubscriptions.org_id, webPushSubscriptions.user_id))
+    .where(and(eq(webPushSubscriptions.user_id, user.id), eq(webPushSubscriptions.is_active, true)));
   return c.json({
     configured: webPushConfigured(),
     public_key: webPushConfigured() ? env.VAPID_PUBLIC_KEY : null,
