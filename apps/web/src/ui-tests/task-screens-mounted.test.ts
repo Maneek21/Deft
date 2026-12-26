@@ -260,6 +260,43 @@ test('a long column draws its first cards, the open task, and the rest as its en
   assert.deepEqual(errors, []);
 });
 
+test('in a long column the card of a closed task keeps the keyboard, and a card dropped there stays in sight', async (t) => {
+  const tasks = [{ ...TASKS[0], sort_order: 1_000_000 }, ...Array.from({ length: 180 }, (_, n) => ({ ...task(n + 11, `Finished ${n + 11}`, 'done'), sort_order: n * 1000 }))];
+  const { page, errors } = await open(t, { tasks, keeps: true, at: '/tasks?project=p1&view=board&task=FEST-150' });
+  const done = column(page, 'done');
+  await done.locator('[data-task-card="t150"]').waitFor();
+  await panelOf(page).getByRole('button', { name: 'Close task' }).press('Enter');
+  await page.waitForFunction(() => document.activeElement?.closest('[data-task-card]')?.getAttribute('data-task-card') === 't150');
+  // A folded column takes a card at the place it has, which is behind all others there.
+  await done.getByRole('button', { name: 'Fold Done' }).click();
+  await dragFirstCard(page);
+  const to = await box(done);
+  await page.mouse.move(to.x + to.width / 2, to.y + 200, { steps: 12 });
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-column="done"][data-folded]')?.style.boxShadow);
+  await page.mouse.up();
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'done');
+  // The drag library swallows every click for 50 ms after a drop, also the one the keyboard makes.
+  await page.waitForTimeout(150);
+  await done.press('Enter');
+  await done.getByRole('button', { name: 'Fold Done' }).waitFor();
+  const drawn = await done.locator('[data-task-card]').evaluateAll((all: Element[]) => all.map((card) => card.getAttribute('data-task-card')));
+  assert.deepEqual(drawn.slice(-2), ['t150', 't4']);
+  assert.ok(drawn.length < 181, `${drawn.length} are drawn`);
+  assert.deepEqual(errors, []);
+});
+
+test('My Tasks, where the page scrolls and not the column, draws the first cards of a long column too', async (t) => {
+  const tasks = Array.from({ length: 180 }, (_, n) => ({ ...task(n + 1, `Finished ${n + 1}`, 'done'), sort_order: n * 1000 }));
+  const { page, errors } = await open(t, { tasks, at: '/tasks?view=my&layout=board' });
+  const cards = column(page, 'done').locator('[data-task-card]');
+  await cards.first().waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await cards.count(), 50);
+  await column(page, 'done').getByRole('button', { name: 'Show more in Done' }).scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => document.querySelectorAll('[data-column="done"] [data-task-card]').length === 100);
+  assert.deepEqual(errors, []);
+});
+
 test('Import CSV is in a project, on My Tasks and where there is no project yet, and not in a project that takes no tasks from this person', async (t) => {
   const { page } = await open(t);
   await page.getByRole('button', { name: 'Import CSV' }).click();

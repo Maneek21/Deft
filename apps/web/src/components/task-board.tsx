@@ -105,8 +105,11 @@ function MoreCards({ label, drawn, onMore }: { label: string; drawn: number; onM
   more.current = onMore;
   useEffect(() => {
     if (!button.current) return;
+    // The column scrolls, or the page around it: on My Tasks a column is as high as its cards.
+    let root = button.current.parentElement;
+    while (root && !(root.scrollHeight > root.clientHeight && /auto|scroll/.test(getComputedStyle(root).overflowY))) root = root.parentElement;
     const near = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) more.current(); },
-      { root: button.current.parentElement, rootMargin: '600px 0px' });
+      { root, rootMargin: '600px 0px' });
     near.observe(button.current);
     return () => near.disconnect();
     // Asked again after each step: the end may still be near.
@@ -177,6 +180,10 @@ export function TaskBoard({
   const [isMobile, setIsMobile] = useState(false);
   const [drawn, setDrawn] = useState<Record<string, number>>({});
   useEffect(() => setDrawn({}), [projectPrefix]);
+  // Each card a person opened or dragged stays drawn, wherever it stands: the focus goes back to it when its task closes,
+  // and one that was dropped is not gone from under the pointer.
+  const used = useRef(new Set<string>());
+  for (const id of [selectedTaskId, activeId]) if (id) used.current.add(id);
   const folded = useSyncExternalStore(foldedColumns.subscribe, foldedColumns.get, foldedColumns.get);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   /** On a phone: the column the status row shows as open, and the one that was asked for by its button. */
@@ -371,8 +378,7 @@ export function TaskBoard({
           {COLUMNS.map((col) => {
             const colItems = columnTasks[col.id];
             const limit = drawn[col.id] ?? CARDS_AT_ONCE;
-            // The open task and the card being dragged are drawn wherever they stand.
-            const shown = colItems.length <= limit ? colItems : colItems.filter((task, place) => place < limit || task.id === selectedTaskId || task.id === activeId);
+            const shown = colItems.length <= limit ? colItems : colItems.filter((task, place) => place < limit || used.current.has(task.id));
             return (
               <BoardColumn
                 key={col.id}
