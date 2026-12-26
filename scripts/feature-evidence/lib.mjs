@@ -1,13 +1,23 @@
 // Shared pieces: addresses, waiting, a small API client, two-step codes, and keeping links and keys out of the log.
 import { createHmac } from 'node:crypto';
 import { readdirSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const WEB = 'http://localhost:4010';
-export const API = 'http://localhost:4011';
+const ownAddress = () => Object.values(networkInterfaces()).flat().find((entry) => entry.family === 'IPv4' && !entry.internal)?.address;
+/** Where the app is opened: localhost, or with FEATURE_EVIDENCE_HOST=own this machine's own address, a plain http page. */
+export const HOST = process.env.FEATURE_EVIDENCE_HOST === 'own' ? ownAddress() : 'localhost';
+if (!HOST) throw new Error('This machine has no address of its own');
+export const WEB = `http://${HOST}:4010`;
+export const API = `http://${HOST}:4011`;
 export const HOSTING = 'https://localhost:4013';
+/** The browser engine the stories run in: chromium, firefox or webkit. */
+export const ENGINE = process.env.FEATURE_EVIDENCE_ENGINE || 'chromium';
+if (!['chromium', 'firefox', 'webkit'].includes(ENGINE)) throw new Error(`Not a browser engine: ${ENGINE}`);
+/** The folder of a story's results. Another engine has its own, so the results of one story can lie side by side. */
+export const folderOf = (name, engine = ENGINE) => (engine === 'chromium' ? name : `${name}-${engine}`);
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);

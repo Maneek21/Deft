@@ -52,7 +52,7 @@ export async function run({ open, photo, video, step, check, seen, company }) {
 }
 ```
 
-`example-tasks.mjs` and `example-hosted-invite.mjs` are complete ones.
+`fix171-browsers.mjs` is a complete one.
 
 ### People
 
@@ -88,7 +88,7 @@ await check('A guest cannot create a project', () => api('guest', 'POST', '/api/
 
 ### Rules the tool checks
 
-- Each story has a photo on a light desktop (1440x960), a dark desktop and a phone (390x844), and a video.
+- Unless it is `brief`, each story has a photo on a light desktop (1440x960), a dark desktop and a phone (390x844), and a video.
 - A video is 30 to 120 seconds long and under 10 MB. A step takes about 5 seconds, so plan six steps or more.
 - A story ends within 6 minutes. Two or three videos fit.
 - Console errors, page errors and failed requests are failures. If a story causes one on purpose, list a part of its text
@@ -122,6 +122,13 @@ Without names all stories run. The app uses the ports 4010, 4011 and 4013, so on
 Other settings: `FEATURE_EVIDENCE_POSTGRES` (another local server, as `postgres://user:password@localhost:port`; the
 databases `feature_evidence_test` and `feature_evidence_template_test` are replaced), `FEATURE_EVIDENCE_WORK` (where the
 build goes), and `DEFT_CHROMIUM` (another Chromium).
+
+### Another browser, another address
+
+- `FEATURE_EVIDENCE_ENGINE` is `chromium` (as without it), `firefox` or `webkit`. The last two make photos but no videos.
+- With `FEATURE_EVIDENCE_HOST=own` the app is built for and opened at this machine's own address, `http://<ip>:4010`,
+  as in `docs/self-hosting.md`, instead of `localhost`.
+- `export const brief = true;` in a story: one photo on any screen is enough, and no video is needed.
 
 ## How it works
 

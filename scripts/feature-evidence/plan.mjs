@@ -1,9 +1,10 @@
 // Which commit is tested, and which stories run together.
 //   plan.mjs commit   prints the commit under test: the newest one before the evidence branch's own commits
+//   plan.mjs results <engine>...   prints the names of the result folders
 //   plan.mjs          prints commit, zone and groups as lines for GITHUB_OUTPUT
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { HERE, storyNames } from './lib.mjs';
+import { HERE, folderOf, storyNames } from './lib.mjs';
 
 const OWN = /^(scripts\/feature-evidence\/|\.github\/workflows\/feature-evidence\.yml$)/;
 const GROUP_SIZE = 4;
@@ -28,6 +29,7 @@ export function groups(names, size = GROUP_SIZE) {
 }
 
 if (process.argv[2] === 'commit') console.log(commitUnderTest());
+else if (process.argv[2] === 'results') console.log(process.argv.slice(3).flatMap((engine) => storyNames().map((name) => folderOf(name, engine))).join(' '));
 else {
   const names = storyNames();
   if (!names.length) throw new Error('There are no stories');

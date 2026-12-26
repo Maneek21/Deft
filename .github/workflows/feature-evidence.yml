@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The app is opened at the address of the machine that runs it, as a plain http page.
+  FEATURE_EVIDENCE_HOST: own
   EVIDENCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -56,7 +58,7 @@ jobs:
           if-no-files-found: error
 
   stories:
-    name: Stories ${{ matrix.group.number }} (${{ matrix.group.stories }})
+    name: Stories ${{ matrix.group.number }} in ${{ matrix.engine }} (${{ matrix.group.stories }})
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -64,6 +66,7 @@ jobs:
       # Let every group finish so one failure does not hide another.
       fail-fast: false
       matrix:
+        engine: [firefox, webkit]
         group: ${{ fromJSON(needs.build.outputs.groups) }}
     services:
       postgres:
@@ -83,6 +86,7 @@ jobs:
       COMMIT: ${{ needs.build.outputs.commit }}
       FEATURE_EVIDENCE_ZONE: ${{ needs.build.outputs.zone }}
       STORIES: ${{ matrix.group.stories }}
+      FEATURE_EVIDENCE_ENGINE: ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -102,10 +106,8 @@ jobs:
           path: ${{ runner.temp }}/built
       - name: Unpack the build
         run: bash scripts/feature-evidence/build.sh "$COMMIT" "$RUNNER_TEMP/feature-evidence-work/app" "$RUNNER_TEMP/built/built.tgz"
-      - name: Install Chromium and ffmpeg
-        run: |
-          (cd "$RUNNER_TEMP/feature-evidence-work/app" && pnpm exec playwright install --with-deps chromium)
-          command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install the browser
+        run: cd "$RUNNER_TEMP/feature-evidence-work/app" && pnpm exec playwright install --with-deps "$FEATURE_EVIDENCE_ENGINE"
       - name: Run the stories
         # Ends before the job does, so what was made is still uploaded.
         timeout-minutes: 24
@@ -115,7 +117,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: feature-evidence-part-${{ matrix.group.number }}
+          name: feature-evidence-part-${{ matrix.engine }}-${{ matrix.group.number }}
           path: ${{ runner.temp }}/pack
           retention-days: 3
           if-no-files-found: warn
@@ -146,7 +148,7 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/pack"
-          node scripts/feature-evidence/pack.mjs --out "$RUNNER_TEMP/pack" --commit "$COMMIT"
+          node scripts/feature-evidence/pack.mjs --out "$RUNNER_TEMP/pack" --commit "$COMMIT" --stories "$(node scripts/feature-evidence/plan.mjs results firefox webkit)"
       - if: always()
         run: head -c 60000 "$RUNNER_TEMP/pack/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - if: always()

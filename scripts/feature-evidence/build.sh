@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Puts one commit in its own folder and builds it as for production.
 #   build.sh <commit> <folder> [archive]
+# The app is opened at the address in lib.mjs (FEATURE_EVIDENCE_HOST).
 # With an archive that exists, the built files come from it. With one that does not, it is written after the build.
 set -euo pipefail
 commit=$1 app=$2 archive=${3:-}
 here=$(cd "$(dirname "$0")" && pwd)
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "Not a full commit id"; exit 2; }
-if [ "$(cat "$app/.feature-evidence-built" 2> /dev/null)" = "$commit" ]; then echo "Already built: $commit"; exit 0; fi
+read -r web api < <(node --input-type=module -e 'const { WEB, API } = await import(process.argv[1]); console.log(WEB, API)' "file://$here/lib.mjs")
+if [ "$(cat "$app/.feature-evidence-built" 2> /dev/null)" = "$commit $web" ]; then echo "Already built: $commit"; exit 0; fi
 
-export NEXT_PUBLIC_APP_URL=http://localhost:4010
-export NEXT_PUBLIC_API_URL=http://localhost:4011
-export NEXT_PUBLIC_WS_URL=http://localhost:4011
+# As in the released image: the build holds marks, and the addresses are filled in on the machine that runs it.
+export NEXT_PUBLIC_APP_URL=__DEFT_APP_URL__
+export NEXT_PUBLIC_API_URL=__DEFT_API_URL__
+export NEXT_PUBLIC_WS_URL=__DEFT_WS_URL__
 export NEXT_PUBLIC_FEATURE_HUDDLES=true
 export NEXT_PUBLIC_DEFT_SELF_HOSTED=true
 export NEXT_TELEMETRY_DISABLED=1
@@ -39,6 +42,7 @@ cd "$app"
       tar -czf "$archive" --exclude=apps/web/.next/cache "${found[@]}"
     fi
   fi
+  NEXT_PUBLIC_APP_URL=$web NEXT_PUBLIC_API_URL=$api NEXT_PUBLIC_WS_URL=$api node scripts/inject-public-env.mjs apps/web/.next
 } > "$log" 2>&1 || { tail -n 40 "$log"; exit 1; }
-echo "$commit" > .feature-evidence-built
-echo "Built $commit"
+echo "$commit $web" > .feature-evidence-built
+echo "Built $commit for $web"

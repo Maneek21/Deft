@@ -3,14 +3,14 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openSeat, settle, stillPhoto } from './browser.mjs';
 import { LARGEST_BYTES, LONGEST_S, SHORTEST_S, edit, record, secondsOf } from './film.mjs';
-import { WEB, Session, plain, sleep, slug, until } from './lib.mjs';
+import { ENGINE, WEB, Session, plain, sleep, slug, until } from './lib.mjs';
 
 const BEFORE_STEP_MS = 2_000;
 const HOLD_MS = 1_500;
 const number = (n) => String(n).padStart(2, '0');
 const name = (value) => { if (!/^[a-z_]+$/.test(value)) throw new Error(`Not a table or column: ${value}`); return `"${value}"`; };
 
-export function createContext({ result, folder, work, install, sessions, company, expect, browsers, expected }) {
+export function createContext({ result, folder, work, install, sessions, company, expect, browsers, expected, brief }) {
   const [quick, slow] = browsers;
   const seats = new Set();
   let inSetup = true;
@@ -52,7 +52,11 @@ export function createContext({ result, folder, work, install, sessions, company
     if (ended && !ended.checks) await check(`Step ${ended.number} is followed by a check: ${ended.text}`, () => false);
   };
   const noProblems = async (seat) => {
-    const found = seat.problems.splice(0).filter(({ text }) => !expected.some((pattern) => (pattern instanceof RegExp ? pattern.test(text) : text.includes(pattern))));
+    const all = seat.problems.splice(0);
+    const said = [...new Set(all.map((problem) => problem.text))];
+    for (const text of said) console.log(`BROWSER ${text}`);
+    if (process.env.GITHUB_ACTIONS) console.log(`::notice title=Browser errors, ${ENGINE}::${said.length ? said.join(' | ').replaceAll('%', '%25').slice(0, 3_000) : 'none'}`);
+    const found = all.filter(({ text }) => !expected.some((pattern) => (pattern instanceof RegExp ? pattern.test(text) : text.includes(pattern))));
     const lines = [...new Set(found.map(({ text, where: place }) => `${text} [${place}]`))];
     await check(`No errors in the browser: ${seat.label}${film ? `, ${film.name}` : ''}`, () => { if (lines.length) throw new Error(lines.slice(0, 6).join('; ')); });
   };
@@ -129,6 +133,7 @@ export function createContext({ result, folder, work, install, sessions, company
     },
 
     async video(title, people, run) {
+      if (ENGINE !== 'chromium') throw new Error(`Videos are made in Chromium only, not in ${ENGINE}`);
       if (film) throw new Error('A video cannot start inside another one');
       await endStep();
       steps = 0;
@@ -221,8 +226,9 @@ export function createContext({ result, folder, work, install, sessions, company
       await endStep();
       await this.closeAll();
       if (install.askHosting) await check('The hosting service got only well-formed requests', async () => { const wrong = await install.askHosting('problems'); if (wrong.length) throw new Error(wrong.join(', ')); });
+      if (brief) return check('There is a photo', () => result.photos.length > 0);
       await check('There are photos on a light desktop, a dark desktop and a phone', () => ['desktop, light', 'desktop, dark', 'phone'].every((screen) => result.photos.some((photo) => photo.screen === screen)));
-      await check('There is a video', () => result.videos.length > 0);
+      if (ENGINE === 'chromium') await check('There is a video', () => result.videos.length > 0);
     },
   };
 }
