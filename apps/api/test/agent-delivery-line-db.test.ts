@@ -356,6 +356,32 @@ test('an accepted run stays busy until the original delivery lease expires', asy
   assert.deepEqual(await lines(), [WORKING]);
 });
 
+test('two answers to one question at the same moment: one is posted, also after the question was given out again', async () => {
+  const reply = (body: Record<string, unknown>) => app.request('/channel/reply', {
+    method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const posted = async (eventId: string) => (await db.execute(sql`SELECT m.content FROM messages m JOIN agent_channel_events e ON m.parent_id = e.source_id
+    WHERE e.id = ${eventId} AND m.user_id = ${agent}`)).rows.length;
+  const twice = async (body: Record<string, unknown>) => (await Promise.all(['Mango', 'Papaya'].map((content) => reply({ ...body, content }))))
+    .map((response) => response.status).sort();
+
+  const accepted = await acceptQuestion();
+  assert.deepEqual(await twice({ event_id: accepted, adapter_mode: 'autonomous_platform' }), [200, 409]);
+  assert.equal(await posted(accepted), 1);
+
+  await heard(1);
+  const { eventId } = await ask();
+  const claimed = (await poll()).find((event) => event.id === eventId)!;
+  assert.deepEqual(await twice({ event_id: eventId, claim_token: claimed.claim_token }), [200, 409]);
+  assert.equal(await posted(eventId), 1);
+
+  await db.execute(sql`UPDATE agent_channel_events SET status = 'pending', acked_at = NULL, completed_at = NULL, work_outcome = NULL, outcome_at = NULL,
+    claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = ${eventId}`);
+  const again = (await poll()).find((event) => event.id === eventId)!;
+  assert.equal((await reply({ event_id: eventId, claim_token: again.claim_token, content: 'Fig' })).status, 200);
+  assert.equal(await posted(eventId), 2);
+});
+
 test('a run that took the question and gave no answer in six hours is said to have failed', async () => {
   const eventId = await acceptQuestion();
   await heard(1);
