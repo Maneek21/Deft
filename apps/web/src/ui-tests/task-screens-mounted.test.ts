@@ -3772,6 +3772,12 @@ test('typing over a date of the filter uses no date on the way, and a menu that 
   await page.mouse.click(5, 5);
   await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2028-10-12')));
   assert.deepEqual(await asked(), ['2026-12-26', '2027-11-15', '2028-10-12']);
+  await page.getByRole('button', { name: /^Due/ }).first().click();
+  await from.focus();
+  await page.keyboard.type('2029-7-1', { delay: 20 });
+  await page.mouse.click(5, 5);
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2029-07-01')));
+  assert.deepEqual(await asked(), ['2026-12-26', '2027-11-15', '2028-10-12', '2029-07-01']);
   assert.deepEqual(errors, []);
 });
 
@@ -4056,6 +4062,51 @@ test('after moves that overlapped the board shows the order of the server, read 
       assert.deepEqual(errors, []);
     });
   }
+});
+
+test('a read that began before a move and answers during it moves no card, and the order of the server follows', async (t) => {
+  for (const whole of [false, true]) for (const during of [1, 2]) await t.test(`${whole ? 'the whole list' : 'some tasks'}, answered during move ${during}`, async (at) => {
+    const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));
+    const { page, errors } = await open(at, { keeps: true, tasks });
+    await card(page, 't4').waitFor();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__go = {};
+      const server = w.__deftApiOverride;
+      // The server answers as things are when it is asked; the answers are late, and no list is read after the first.
+      w.__deftApiOverride = (method: string, bare: string, full: string) => {
+        const list = method === 'GET' && bare === '/api/projects/p1/tasks';
+        if (list && w.__go.list) return { status: 500, body: {} };
+        const said = structuredClone(server(method, bare, full));
+        return list || method === 'PATCH' ? new Promise((resolve) => { w.__go[list ? 'list' : bare.split('/').pop()!] = () => resolve(said); }) : said;
+      };
+    });
+    const go = async (one: string) => { await page.evaluate((key: string) => (window as any).__go[key](), one); await page.waitForTimeout(250); };
+    const asked = (one: string) => page.waitForFunction((key: string) => (window as any).__go[key], one);
+    await page.evaluate((all: boolean) => {
+      const say = (window as any).__deftDeliver;
+      if (all) { say('disconnect'); say('connect'); say('presence:init', []); }
+      else for (const id of ['t1', 't2', 't3']) say('task:updated', { id, project_id: 'p1' });
+    }, whole);
+    await asked('list');
+    await dropOn(page, 't4', 't2');
+    await asked('t4');
+    if (during === 1) await go('list');
+    assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't4', 't2', 't3']);
+    await dropOn(page, 't3', 't4');
+    await asked('t3');
+    if (during === 2) await go('list');
+    const dropped = ['t1', 't3', 't4', 't2'];
+    assert.deepEqual(await titlesIn(page, 'todo'), dropped);
+    await go('t4');
+    assert.deepEqual(await titlesIn(page, 'todo'), dropped, 'the first is answered');
+    await go('t3');
+    await page.waitForTimeout(500);
+    const onTheServer = await page.evaluate(() => (window as any).__deftTestData.tasks.toSorted((a: any, b: any) => a.sort_order - b.sort_order || a.number - b.number).map((row: any) => row.id));
+    assert.deepEqual(await titlesIn(page, 'todo'), onTheServer);
+    assert.deepEqual(errors, []);
+  });
 });
 
 test('the board of My Tasks shows the main person of a task, and a subtask moves to another column without a place', async (t) => {
