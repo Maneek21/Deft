@@ -241,8 +241,8 @@ export async function executeMemoryUpdate(
         page_id: page.id,
         details: {
           changed_fields: [
-            ...(typeof args.patch.title === 'string' ? ['title'] : []),
-            ...(typeof args.patch.body === 'string' ? ['content', 'summary'] : []),
+            ...(typeof args.patch.title === 'string' && args.patch.title !== page.title ? ['title'] : []),
+            ...(typeof args.patch.body === 'string' && args.patch.body !== page.content ? ['content', 'summary'] : []),
             ...(typeof args.patch.confidence === 'number' ? ['confidence'] : []),
             ...(isPromotion ? ['scope', 'space_id'] : []),
           ],

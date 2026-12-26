@@ -6,6 +6,7 @@ import { agentActions, agentChannelEvents, messages, wikiPages } from '@deft/db/
 import { db } from './db.js';
 import { askedPlace, requestOfAction, textRoom } from './mcp-tools/request-space.js';
 import type { RequestPlace } from './mcp-tools/types.js';
+import { toPlainText } from './plain-text.js';
 import { readFrozenTarget } from './wiki-proposal-target.js';
 import { orgWikiPageTakesRoomTextSql } from './wiki-visibility.js';
 
@@ -16,8 +17,23 @@ export type GuestReaders = { space_id: string; reads: boolean };
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
-/** The fields of a patch that bring text with them, as the rule of the page counts them. */
-const TEXT_FIELDS = ['title', 'content', 'body', 'summary', 'tags', 'metadata'];
+type PageText = { title: string; content: string; summary: string | null; tags: string[] | null };
+
+/** Whether the change brings text the page does not have, as its writer counts it for the page's log. */
+function bringsText(action: string, written: Record<string, unknown>, page: PageText): boolean {
+  const patch = action === 'wiki_update';
+  const title = patch && typeof written.title === 'string' ? toPlainText(written.title).slice(0, 160) : written.title;
+  const body = action === 'memory_update' ? written.body : written.content;
+  const content = patch && typeof body === 'string' ? body.trim() : body;
+  if (typeof title === 'string' && title !== page.title) return true;
+  if (typeof content === 'string' && content !== page.content) return true;
+  if (action === 'memory_update') return false;
+  if (typeof written.summary === 'string' && (written.summary.trim() || null) !== (page.summary ?? null)) return true;
+  if (!patch) return false;
+  if (written.summary === null && page.summary) return true;
+  const tags = Array.isArray(written.tags) ? written.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0).map((tag) => tag.trim()).slice(0, 10) : null;
+  return (tags !== null && JSON.stringify(tags) !== JSON.stringify(page.tags ?? [])) || Boolean(written.metadata && typeof written.metadata === 'object');
+}
 
 export async function guestReadersOfWaiting(orgId: string, actions: readonly WaitingAction[]): Promise<Map<string, GuestReaders>> {
   const found = new Map<string, GuestReaders>();
@@ -42,13 +58,10 @@ export async function guestReadersOfWaiting(orgId: string, actions: readonly Wai
     // A room named in the change says nothing here: a page of the whole workspace is in none (executeWikiUpdate).
     if (!page?.room || (text(patch.scope) ?? page.scope) !== 'org') continue;
     if (!page.only) continue;
-    // The same answer as the page's log gets once the change is made. An agent's text is from the source it names, else
-    // from where it was asked; Defty's is from the chat it was asked in (wiki-proposal-target.ts).
-    const defty = row.action === 'wiki_write';
-    const named = source ? [{ space_id: source }] : [];
-    const places = defty ? [...named, ...asked.get(row.id) ?? []] : source ? named : asked.get(row.id) ?? [];
+    // The same answer as the page's log gets once the change is made: from the source it names and from where it was asked.
+    const places = [...(source ? [{ space_id: source }] : []), ...asked.get(row.id) ?? []];
     // eslint-disable-next-line no-await-in-loop -- as above
-    const from = TEXT_FIELDS.some((field) => Object.hasOwn(defty ? params : patch, field)) ? await textRoom(db, orgId, places, page.room) : null;
+    const from = bringsText(row.action, row.action === 'wiki_write' ? params : patch, page.text) ? await textRoom(db, orgId, places, page.room) : null;
     found.set(row.id, { space_id: page.room, reads: (from ?? page.room) === page.room });
   }
   if (found.size === 0) return found;
@@ -65,13 +78,15 @@ async function pageOf(orgId: string, row: WaitingAction, params: Record<string, 
   const id = frozen?.mode === 'update' ? frozen.page_id : text(record(params._approval_guard).page_id) ?? text(params.page_id);
   const slug = text(params.slug);
   if (!id && (!slug || frozen)) return null;
-  const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope, space_id: wikiPages.space_id, origin_space_id: wikiPages.origin_space_id })
+  const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope, space_id: wikiPages.space_id, origin_space_id: wikiPages.origin_space_id,
+    title: wikiPages.title, content: wikiPages.content, summary: wikiPages.summary, tags: wikiPages.tags })
     .from(wikiPages).where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), id ? eq(wikiPages.id, id) : eq(wikiPages.slug, slug!))).limit(1);
   if (!page) return null;
+  const written: PageText = page;
   const room = page.space_id ?? page.origin_space_id;
-  if (!room) return { scope: page.scope, room, only: false };
+  if (!room) return { scope: page.scope, room, only: false, text: written };
   const [only] = await db.select({ id: wikiPages.id }).from(wikiPages).where(and(eq(wikiPages.id, page.id), orgWikiPageTakesRoomTextSql(room))).limit(1);
-  return { scope: page.scope, room, only: Boolean(only) };
+  return { scope: page.scope, room, only: Boolean(only), text: written };
 }
 
 async function roomsOfMessages(orgId: string, ids: Array<string | null>): Promise<Map<string, string>> {

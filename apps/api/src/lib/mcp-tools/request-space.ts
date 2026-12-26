@@ -44,24 +44,27 @@ export async function requestPlaces(
 export async function textRoom(
   executor: Pick<typeof db, 'execute'>, orgId: string, places: readonly RequestPlace[], pageRoom: string | null,
 ): Promise<string | null> {
-  let own: string | null = null;
-  for (const { space_id: room, document_id: document = null, task_id: task = null } of places) {
+  const asked = new Map(places.flatMap(({ space_id: room, document_id: document = null, task_id: task = null }) => {
     const from = room ?? (document !== null ? document || 'document' : task);
-    if (from === null) continue;
-    // eslint-disable-next-line no-await-in-loop -- the first place that is not the page's room answers
-    if (from !== pageRoom && !(room === null && pageRoom !== null && await guestsOfRoomRead(executor, orgId, pageRoom, document, task))) return from;
-    own = pageRoom;
+    return from === null ? [] : [[from, { room, document, task }] as const];
+  }));
+  for (const [from, { room }] of asked) if (from !== pageRoom && (room !== null || pageRoom === null)) return from;
+  if (asked.size === 0) return null;
+  const elsewhere = [...asked].filter(([from]) => from !== pageRoom);
+  const guests = elsewhere.length > 0 ? await guestsOfRoom(executor, orgId, pageRoom!) : [];
+  for (const [from, { document, task }] of elsewhere) {
+    if (guests.length === 0) return from;
+    // eslint-disable-next-line no-await-in-loop -- one executor, mostly one place
+    const { readerIds } = document !== null ? await documentCommentAudience(orgId, document, '', executor) : await taskAudience(orgId, task!, '', executor);
+    if (!guests.every((guest) => readerIds.includes(guest))) return from;
   }
-  return own;
+  return pageRoom;
 }
 
-/** Whether the room has guests and all of them can open the document, or else the task. */
-async function guestsOfRoomRead(executor: Pick<typeof db, 'execute'>, orgId: string, room: string, document: string | null, task: string | null): Promise<boolean> {
-  const guests = (await executor.execute<{ user_id: string }>(sql`SELECT seat.user_id FROM space_members seat
+/** Everyone who reads the workspace's pages only through a room, in this one. */
+async function guestsOfRoom(executor: Pick<typeof db, 'execute'>, orgId: string, room: string): Promise<string[]> {
+  return (await executor.execute<{ user_id: string }>(sql`SELECT seat.user_id FROM space_members seat
     JOIN org_members person ON person.user_id = seat.user_id AND person.org_id = ${orgId} AND person.is_active = true
       AND person.role NOT IN ('owner', 'admin', 'member')
-    WHERE seat.space_id = ${room}`)).rows;
-  if (guests.length === 0) return false;
-  const { readerIds } = document !== null ? await documentCommentAudience(orgId, document, '', executor) : await taskAudience(orgId, task!, '', executor);
-  return guests.every(({ user_id }) => readerIds.includes(user_id));
+    WHERE seat.space_id = ${room}`)).rows.map((seat) => seat.user_id);
 }

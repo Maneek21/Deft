@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { closeDb } from '../src/lib/db.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
@@ -79,9 +80,10 @@ async function working(named?: string) {
   return { ...ctx, trust_level: 'autonomous', room: await loadRoomReads(ctx) } as any;
 }
 /** A task that names the guest, or only members. */
+let projects = 0;
 async function task(guest: boolean): Promise<string> {
   const id = randomUUID(), project = randomUUID();
-  await q("INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Work', $3)", [project, fx.orgId, id.slice(0, 5).toUpperCase()]);
+  await q("INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Work', $3)", [project, fx.orgId, `PR${projects += 1}`]);
   await q("INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by) VALUES ($1, $2, $3, 1, 'Work', $4, $5)", [id, fx.orgId, project, guest ? fx.people.guest : null, fx.people.member]);
   return id;
 }
@@ -230,18 +232,46 @@ test('with several requests in hand and none named, the text may be from any of 
   }
 });
 
+test('a source the agent names itself can close a page, never keep it open', { skip }, async () => {
+  const cited = randomUUID();
+  await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'The gate opens at ten.')", [cited, fx.orgId, fx.spaces.team, fx.people.member]);
+  for (const [name, source, room, place] of [
+    ['a message of the page\'s room, asked in another', { source_message_id: cited }, staff, staff],
+    ['the page\'s room, asked in another', { source_space_id: fx.spaces.team }, staff, staff],
+    ['another room, asked in the page\'s', { source_space_id: staff }, fx.spaces.team, staff],
+    ['a message of the page\'s room, asked there', { source_message_id: cited }, fx.spaces.team, fx.spaces.team],
+    ['a message of the page\'s room, asked by nobody', { source_message_id: cited }, null, fx.spaces.team],
+  ] as Array<[string, Record<string, string>, string | null, string]>) {
+    const target = await page(fx.spaces.team);
+    const args = { page_id: target.id, patch: { content: `New text ${randomUUID()}.` }, ...source };
+    assert.equal((await guestReaders(await waiting('wiki_update', args, room)))?.reads, place === fx.spaces.team, `${name}: the card`);
+    worked(await executeWikiUpdate(args as any, asked(room), { skipReceipt: true }));
+    assert.equal((await lastEntry(target.id)).source_space_id, place, name);
+    assert.equal(await guestReads(target.slug), place === fx.spaces.team, name);
+  }
+});
+
 test('what Defty writes is of the chat it was asked in, on its card and in the page\'s log', { skip }, async () => {
   for (const [name, room, reads] of [['the page\'s room', fx.spaces.team, true], ['another room', staff, false]] as const) {
     const message = randomUUID();
     await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please change that page.')", [message, fx.orgId, room, fx.people.member]);
     const target = await page(fx.spaces.team);
     const params = { slug: target.slug, title: target.slug, content: 'New text.', type: 'concept', source_message_id: message };
-    assert.equal((await guestReaders(await waiting('wiki_write', params, null)))?.reads, reads, `${name}: the card`);
-    const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.member, room, 'quick', { source: 'native' });
+    // The same action on its card, and once it is approved.
+    const id = await waiting('wiki_write', params, null);
+    const frozen = await wikiProposalTargetValues('wiki_write', params, fx.orgId, fx.people.member);
+    await q('UPDATE agent_actions SET before_state = $2 WHERE id = $1', [id, JSON.stringify(frozen.before_state)]);
+    assert.equal((await guestReaders(id))?.reads, reads, `${name}: the card`);
+    const written = await executeWikiWriteAction({ employeeId: defty.employeeId, actionId: id, params, orgId: fx.orgId, userId: fx.people.member });
     assert.ok(written.success, JSON.stringify(written));
     assert.equal((await lastEntry(target.id)).source_space_id, room, name);
     assert.equal(await guestReads(target.slug), reads, name);
     assert.equal((await fx.request(fx.people.member, 'GET', `/api/wiki/${target.slug}`)).status, 200, name);
+    // One that runs at once, without a card.
+    const again = { ...params, content: 'Newer text.' };
+    const direct = await executeActionDirect('wiki_write', again, fx.orgId, fx.people.member, room, 'quick', { source: 'native' });
+    assert.ok(direct.success, JSON.stringify(direct));
+    assert.equal(await guestReads(target.slug), reads, `${name}: at once`);
   }
 });
 
@@ -278,7 +308,9 @@ test('the card says whose guests read the page once the change is made', { skip 
     ['a new page for one room', 'wiki_create', { title: 'A', content: 'A', scope: 'space', space_id: fx.spaces.team }, staff, undefined],
     ['an update asked in the page\'s room', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content }, fx.spaces.team, { room_name: team, reads: true }],
     ['an update asked in another room', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content }, staff, { room_name: team, reads: false }],
-    ['one that names its source', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content, source_space_id: fx.spaces.team }, staff, { room_name: team, reads: true }],
+    ['one that names the page\'s room, asked in another', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content, source_space_id: fx.spaces.team }, staff, { room_name: team, reads: false }],
+    ['one that names another room, asked in the page\'s', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content, source_space_id: staff }, fx.spaces.team, { room_name: team, reads: false }],
+    ['one that names the page\'s room, asked there', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content, source_space_id: fx.spaces.team }, fx.spaces.team, { room_name: team, reads: true }],
     ['one that names a room, though the page stays the workspace\'s', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: { ...content, space_id: fx.spaces.team } }, staff, { room_name: team, reads: false }],
     ['one that brings no text', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: { confidence: 0.4 } }, staff, { room_name: team, reads: true }],
     ['one that closes the page', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: { ...content, scope: 'space', space_id: staff } }, staff, undefined],
@@ -292,6 +324,20 @@ test('the card says whose guests read the page once the change is made', { skip 
   }
   const decided = await waiting('wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content }, staff, 'approved');
   assert.equal(await guestReaders(decided), undefined, 'one that is decided');
+});
+
+test('a change that repeats the text of the page brings none, on the card and in the log', { skip }, async () => {
+  for (const [name, change] of [['wiki_update', executeWikiUpdate], ['memory_update', executeMemoryUpdate]] as const) {
+    for (const field of ['title', name === 'wiki_update' ? 'content' : 'body']) {
+      const target = await page(fx.spaces.team);
+      const patch = { [field]: field === 'title' ? target.slug : 'Text.', confidence: 0.4 };
+      const args = name === 'wiki_update' ? { page_id: target.id, patch } : { slug: target.slug, patch };
+      assert.equal((await guestReaders(await waiting(name, args, staff)))?.reads, true, `${name}, ${field}: the card`);
+      worked(await (change as any)(args, asked(staff), { skipReceipt: true }));
+      assert.deepEqual((await lastEntry(target.id)).changed_fields, ['confidence'], `${name}, ${field}`);
+      assert.equal(await guestReads(target.slug), true, `${name}, ${field}`);
+    }
+  }
 });
 
 test('a page guests no longer read says nothing of them; a room the reader may not open has no name', { skip }, async () => {

@@ -992,9 +992,11 @@ export async function executeWikiUpdate(
         })) refuse('wiki_update: source evidence is no longer available');
       }
       sourceUserId = sourceUserId ?? shadowUserId;
-      // An update that names no source has its text from where it was asked, not from the page's own room.
-      const textSpaceId = args.source_space_id || args.source_message_id?.trim()
-        ? sourceSpaceId : await textRoom(tx, ctx.org_id, await requestPlaces(tx, ctx, opts?.actionId), sourceSpaceId) ?? sourceSpaceId;
+      // The text is from where it was asked, and from the source it names: that one is the agent's word, so it can
+      // close the page to its guests, never keep it open.
+      const pageRoom = wikiUpdateSourceSpaceId({}, existingPage);
+      const named = args.source_space_id || args.source_message_id?.trim() ? [{ space_id: sourceSpaceId }] : [];
+      const textSpaceId = await textRoom(tx, ctx.org_id, [...named, ...await requestPlaces(tx, ctx, opts?.actionId)], pageRoom) ?? pageRoom;
 
       // Where a page came from is set once, when it is made; an update only
       // adds a citation (below). A company page's origin room decides which

@@ -343,7 +343,7 @@ export async function executeWikiWriteAction(input: {
           page_id: locked.id,
           details: {
             updated_fields: Object.keys(updates), by_agent: true,
-            ...(asked ? { changed_fields: ['title', 'content', 'summary'].filter((field) => field in updates), source_space_id: asked } : {}),
+            ...(asked ? { changed_fields: ['title', 'content', 'summary'].filter((field) => field in updates && updates[field] !== locked[field as 'title' | 'content' | 'summary']), source_space_id: asked } : {}),
           },
           performed_by: userId,
         });

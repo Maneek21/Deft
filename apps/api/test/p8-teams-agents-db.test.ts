@@ -501,6 +501,12 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
   const activityOf = async (uid: string) => (await (await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/activity`)).json()) as unknown[];
   assert.deepEqual(await activityOf(GUEST_SHARED_ID), []);
   for (const uid of [MEMBER_VISIBLE_ID, OWNER_ID]) assert.ok((await activityOf(uid)).length > 0, uid);
+  const elsewhere = randomUUID();
+  await client.query(`INSERT INTO agent_session_turns (id, org_id, employee_id, trigger_kind, space_id, input_messages_json, latency_ms, result, created_at)
+    VALUES ($1, $2, $3, 'mention', $4, '[]', 10, 'success', now())`, [elsewhere, ORG_ID, VISIBLE_EMPLOYEE_ID, PRIVATE_SPACE_ID]);
+  const turnsOf = async (uid: string) => ((await (await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/turns`)).json()) as { turns: Array<{ id: string }> }).turns.map((turn) => turn.id).sort();
+  assert.ok(!(await turnsOf(GUEST_SHARED_ID)).includes(elsewhere), 'a turn in a room the guest is not in');
+  assert.deepEqual(await turnsOf(MEMBER_VISIBLE_ID), [VISIBLE_TURN_ID, elsewhere].sort());
 
   for (const uid of [GUEST_SHARED_ID, MEMBER_VISIBLE_ID]) {
     const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
