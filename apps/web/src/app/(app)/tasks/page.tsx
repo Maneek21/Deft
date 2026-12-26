@@ -190,7 +190,7 @@ function openBoard(scope: string | null, board: string | null, view: TaskSurface
 }
 
 /** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
-type OwnChanges = { row: Task; adds: Array<Partial<Task>>; last: Promise<unknown> };
+type OwnChanges = { row: Task; adds: Array<Partial<Task>> };
 
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
@@ -813,6 +813,9 @@ export default function TasksPage() {
       const { add_label_ids: added = [], remove_label_ids: removed = [], ...fields } = (pendingBulkAction.updates ?? {}) as Record<string, unknown> & { add_label_ids?: string[]; remove_label_ids?: string[] };
       const things = [...thingsOf(fields), ...[...added, ...removed].map((id) => `label.${id}`)];
       const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
+      const session = api.getAccessToken();
+      await Promise.all(made.map((change) => change.turn));
+      if (!isSameWebSession(session, api.getAccessToken())) return;
       const res = await (pendingBulkAction.danger
         ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
         : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
@@ -1072,9 +1075,9 @@ export default function TasksPage() {
       } : {}),
       ...(patch.label_ids ? { labels: orgLabels.filter((label) => patch.label_ids!.includes(label.id)) } : {}),
     };
-    // Changes of one task go one after the other, each on the version the one before it left. Until the last is
-    // answered the row shows all of them, and no read puts an older one in its place.
-    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [], last: Promise.resolve() };
+    // Changes of one task go one after the other (lib/task-saves.ts), each on the version the one before it left.
+    // Until the last is answered the row shows all of them, and no read puts an older one in its place.
+    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [] };
     ownChanges.current.set(taskId, own);
     own.adds.push(add);
     const arrived = marks.changing(taskId);
@@ -1088,19 +1091,15 @@ export default function TasksPage() {
     };
     show();
     const session = api.getAccessToken();
-    const change = async (before: Promise<unknown>) => {
-      await before;
+    const answer = await made.send(async () => {
       const res = isSameWebSession(session, api.getAccessToken())
-        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }, { keepalive: true }).catch(() => null)
         : null;
-      const updated = res?.ok ? await res.json().catch(() => ({})) : null;
-      if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
-      own.adds.splice(own.adds.indexOf(add), 1);
-      return { res, updated };
-    };
-    const answer = change(own.last);
-    own.last = answer;
-    const { res, updated } = await answer;
+      return { res, updated: res?.ok ? await res.json().catch(() => ({})) : null };
+    });
+    const { res, updated } = answer ?? { res: null, updated: null };
+    if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
+    own.adds.splice(own.adds.indexOf(add), 1);
     show();
     arrived();
     if (own.adds.length === 0) {
@@ -1109,6 +1108,8 @@ export default function TasksPage() {
     }
     if (updated) made.saved();
     else made.failed();
+    // Not sent: a later change of the same counts.
+    if (!answer) return true;
     if (updated) {
       showAgentDispatchNotice(updated);
       return true;
@@ -1133,18 +1134,21 @@ export default function TasksPage() {
     router.push('/tasks?' + params.toString(), { scroll: false });
   };
 
-  const handleTaskUpdated = (updatedTask: any) => {
-    marks.changed(updatedTask.id);
-    setTasks((prev) => prev.map((t) => (t.id === updatedTask.id ? { ...t, ...listRow(updatedTask) } : t)));
+  /** Shows what is saved of a task. The changes of it made in the list that are on their way stay on top. */
+  const showSaved = (id: string, parts: (task: Task) => any) => {
+    marks.changed(id);
+    const own = ownChanges.current.get(id);
+    const adds: Partial<Task> = Object.assign({}, ...(own?.adds ?? []));
+    if (own) own.row = { ...own.row, ...listRow(parts(own.row)) };
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...listRow(parts(t)), ...adds } : t)));
     // As it is now: the answer may come after another task was opened, or this one closed.
-    setSelectedTask((open) => (open?.id === updatedTask.id ? { ...open, ...updatedTask } : open));
+    setSelectedTask((open) => (open?.id === id ? { ...open, ...parts(open), ...adds } : open));
   };
+  const handleTaskUpdated = (updatedTask: any) => showSaved(updatedTask.id, () => updatedTask);
   // What an open task saved, also one that is closed by now.
   const showSave = (save: TaskSave) => {
-    marks.changed(save.id);
+    showSaved(save.id, (task) => savedParts(task, save));
     if (save.again) readAgain([save.id]);
-    setTasks((prev) => prev.map((t) => (t.id === save.id ? { ...t, ...listRow(savedParts(t, save)) } : t)));
-    setSelectedTask((open) => (open?.id === save.id ? { ...open, ...savedParts(open, save) } : open));
   };
   const showSaveRef = useRef(showSave);
   showSaveRef.current = showSave;

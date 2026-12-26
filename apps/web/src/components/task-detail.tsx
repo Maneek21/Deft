@@ -1605,9 +1605,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     setSubtaskSaving(subtask.id);
     try {
       const own = startTaskChange(subtask.id, ['status']);
-      const status = await saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }), newStatus).catch((error) => { own.failed(); throw error; });
+      const status = await own.send(() => saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }, { keepalive: true }), newStatus)).catch((error) => { own.failed(); throw error; });
       own.saved();
-      if (activeTaskId.current !== taskId) return;
+      if (status === undefined || activeTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
       setSaveNotice('Subtask status saved');
     } catch (error) {
@@ -1691,11 +1691,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   /**
    * One change of a task's fields. What the server answers is shown; a refusal is the caller's to say, unless something
-   * later was made of the same field: that is the one to speak of. `took`: a message about the field went away.
+   * later was made of the same field: that is the one to speak of. `took`: a message about the field went away. `now`:
+   * the page goes away, so it does not wait for its turn.
    */
-  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean } = {}) => {
+  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain, now }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean; now?: boolean } = {}) => {
     const own = startTaskChange(id, thingsOf(change));
-    const answer = await sendTaskChange(() => api.patch(`/api/tasks/${id}`, change, { keepalive: JSON.stringify(change).length < 10_000 }));
+    const answer = await own.send(() => sendTaskChange(() => api.patch(`/api/tasks/${id}`, change, { keepalive: JSON.stringify(change).length < 10_000 })), now);
+    if (!answer) return { refusal: null, took: false };
     if (!answer.ok && !answer.unchanged) return { refusal: own.failed() ? answer : null, took: false };
     const row = answer.ok ? answer.data : null;
     const as = (sent: Record<string, unknown>, saved: Record<string, unknown> | null | undefined) =>
@@ -1713,8 +1715,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const title = useTaskTitle({
     taskId,
     saved: task?.id === taskId ? task.title : '',
-    save: async (id, words) => {
-      const { refusal } = await changeTask(id, { title: words });
+    save: async (id, words, leaving) => {
+      const { refusal } = await changeTask(id, { title: words }, { now: leaving });
       return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500 };
     },
     onLeftUnsaved: (id, words, reason) => toastRef.current({

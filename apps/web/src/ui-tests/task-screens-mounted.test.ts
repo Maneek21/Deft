@@ -145,12 +145,13 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean; customFields?: unknown[]; zone?: string };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false, customFields = [], zone }: Options = {}) {
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean; customFields?: unknown[]; zone?: string; /** The test can move the page's clock on. */ clock?: boolean };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false, customFields = [], zone, clock = false }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch, ...(zone && { timezoneId: zone }) });
   t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
+  if (clock) await page.clock.install();
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
@@ -4283,7 +4284,7 @@ test('a task that is read twice while it opens shows the read that began last', 
 
 test('a title saved later takes away the message of the one that was not saved', async (t) => {
   for (const answered of ['before', 'after'] as const) {
-    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST, clock: true });
     await heading(page, 'Saddle stitch and trim').waitFor();
     if (answered === 'after') await hold(page, 'PATCH /api/tasks/t4');
     await retitle(page, 'First');
@@ -4302,6 +4303,7 @@ test('a title saved later takes away the message of the one that was not saved',
     await heading(page, 'Saddle stitch and trim').waitFor();
     await retitle(page, 'Second');
     await titleBox(page).press('Enter');
+    if (answered === 'after') await pastTheWait(page);
     await heading(page, 'Second').waitFor();
     if (answered === 'after') {
       await refuse(page, T4_LOST);
@@ -4395,7 +4397,8 @@ const ORDERED_SERVER = `(() => {
       one.labels = method === 'POST' ? [...one.labels, data.answers['GET /api/tasks/labels'].find((l) => l.id === its)] : one.labels.filter((l) => l.id !== its);
       return { body: { success: true } };
     }
-    const { expected_updated_at: _version, metadata, ...fields } = change;
+    const { expected_updated_at: version, metadata, ...fields } = change;
+    if (version && version !== one.updated_at) return { status: 409, body: { error: 'Task changed after it was loaded', code: 'TASK_STALE', current_task: structuredClone(one) } };
     Object.assign(one, fields, metadata && { metadata: { ...one.metadata, ...metadata } }, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
     const { labels: _labels, project_prefix: _prefix, ...changed } = structuredClone(one);
     return { body: changed };
@@ -4421,6 +4424,11 @@ const orderedServer = async (t: any, extra: Options = {}) => {
   await heading(page, 'Saddle stitch and trim').waitFor();
   return { page, errors };
 };
+/** The writes of t4 that were sent, in order. */
+const writesOfT4 = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__deftApiCalls
+  .filter((c: any) => c.method !== 'GET' && /^\/api\/tasks\/t4(\/labels.*)?$/.test(c.path)).map((c: any) => `${c.method} ${c.path}`));
+/** The page's clock goes past the time that a write without an answer holds the next one. */
+const pastTheWait = (page: any) => page.clock.fastForward(20_000);
 const catchNext = async (page: any, request: string, when: 'asked' | 'released' = 'asked') => {
   const gate: number = await page.evaluate(([r, w]: string[]) => (window as any).__catch(r, w), [request, when]);
   return {
@@ -4506,11 +4514,13 @@ for (const [kind, turn] of Object.entries(TURNS)) {
     await first.caught();
     await works(page);
     await backToT4(page);
-    // The later one has been made, and is not answered yet.
+    // The later one has been made, and is sent once the first is answered.
     const second = await catchNext(page, kind === 'label' ? turn.firstRequest : PATCH_T4);
     await (kind === 'label' ? addUrgent : turn.second)(page);
-    await second.caught();
+    await drawn(page);
+    assert.deepEqual(await writesOfT4(page), [turn.firstRequest]);
     await first.release();
+    await second.caught();
     assert.equal(await messages(page).getByText(NOT_SAVED_YET).count(), 0);
     await second.release();
     await until(page, kind === 'label' ? turn.firstShown : turn.secondShown);
@@ -4532,9 +4542,16 @@ for (const [kind, turn] of Object.entries(TURNS)) {
       await goTo(page, AT_T4);
       await panelOf(page).getByRole('tab', { name: /^Comments/ }).waitFor();
       // The label of the Try again is there already, for the server.
-      await (kind === 'label' && !refused ? removeUrgent : turn.second)(page);
-      await until(page, turn.secondShown);
-      await retry.release();
+      if (kind === 'label' && refused) {
+        // Added by hand while the Try again fails, and then taken off.
+        await addUrgent(page);
+        await retry.release();
+        await until(page, turn.firstShown);
+        await removeUrgent(page);
+      } else {
+        await (kind === 'label' ? removeUrgent : turn.second)(page);
+        await retry.release();
+      }
       await until(page, turn.secondShown);
       await messages(page).getByText(NOT_SAVED_YET).waitFor({ state: 'detached' });
       assert.ok(turn.secondShown(await shownOfT4(page)));
@@ -4542,43 +4559,29 @@ for (const [kind, turn] of Object.entries(TURNS)) {
     }
   });
 
-  test(`a slow answer about a ${kind} leaves the later one on the screen, and what the server holds in the end`, async (t) => {
+  test(`of two changes of a ${kind} made at once the later one counts, on the screen and on the server`, async (t) => {
     for (const when of ['asked', 'released'] as const) {
       const { page, errors } = await orderedServer(t, { offline: true });
-      if (kind === 'label' && when === 'asked') {
-        // Added and taken off: the answer to the first comes last.
-        const first = await catchNext(page, turn.firstRequest);
-        await addUrgent(page);
-        await first.caught();
-        await backToT4(page);
-        await removeUrgent(page);
-        await until(page, turn.secondShown);
-        await first.release();
-        await until(page, turn.secondShown);
-        continue;
-      }
-      if (kind === 'label') {
-        await addUrgent(page);
-        await until(page, turn.firstShown);
-        const off = await catchNext(page, turn.secondRequest!, 'released');
-        await removeUrgent(page);
-        await off.caught();
-        await addUrgent(page).catch(() => {});
-        await off.release();
-        await until(page, turn.secondShown);
-        continue;
-      }
       const first = await catchNext(page, turn.firstRequest, when);
       await turn.first(page);
       await first.caught();
-      await backToT4(page);
-      await turn.second(page);
-      await until(page, turn.secondShown);
+      if (kind === 'label') {
+        // It is on the task already when the first request arrives: the server kept it, or somebody else added it.
+        if (when === 'released') await page.evaluate((label: unknown) => { (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').labels = [label]; }, URGENT);
+        await backToT4(page);
+        await removeUrgent(page);
+      } else {
+        await backToT4(page);
+        await turn.second(page);
+      }
+      await drawn(page);
+      assert.deepEqual(await writesOfT4(page), [turn.firstRequest], 'the second waits for the first');
       await first.release();
-      await until(page, when === 'asked' ? turn.secondShown : turn.firstShown);
+      await until(page, turn.secondShown);
+      assert.deepEqual(await writesOfT4(page), [turn.firstRequest, turn.secondRequest ?? PATCH_T4]);
       const held = await kept(page);
-      const shown = await shownOfT4(page);
-      assert.equal({ title: shown.title, status: shown.column, 'custom field': shown.paper }[kind], { title: held.title, status: held.status, 'custom field': held.metadata.paper }[kind]);
+      assert.equal({ title: held.title, status: held.status, 'custom field': held.metadata.paper, label: held.labels.length }[kind], { title: 'Second', status: 'in_progress', 'custom field': 'Second', label: 0 }[kind]);
+      assert.equal(await messages(page).getByText(NOT_SAVED_YET).count(), 0);
       assert.deepEqual(errors, []);
     }
   });
@@ -4620,18 +4623,21 @@ test('the answer to a slow change puts back nothing else that was saved since', 
   ] as const) {
     // Whichever of the two answers comes last.
     for (const last of ['slow', 'later']) {
-      const { page, errors } = await orderedServer(t, { offline: true });
+      const { page, errors } = await orderedServer(t, { offline: true, clock: true });
       const first = await catchNext(page, PATCH_T4);
       await slow(page);
       await first.caught();
       await backToT4(page);
       if (last === 'slow') {
         await later(page);
+        // The first is not answered for so long that the next one goes.
+        await pastTheWait(page);
         await until(page, laterShown);
         await first.release();
       } else {
         const second = await catchNext(page, PATCH_T4);
         await later(page);
+        await pastTheWait(page);
         await second.caught();
         await first.release();
         await second.release();
@@ -4700,6 +4706,92 @@ for (const [kind, request, make, shown] of [
     assert.deepEqual(errors, []);
   });
 }
+
+test('of three changes of a field made at once the first and the last are sent', async (t) => {
+  const { page } = await orderedServer(t);
+  const first = await catchNext(page, PATCH_T4, 'released');
+  await writeField('Paper', 'First')(page);
+  await first.caught();
+  await writeField('Paper', 'Between')(page);
+  await writeField('Paper', 'Second')(page);
+  await first.release();
+  await until(page, TURNS['custom field']!.secondShown);
+  assert.equal((await kept(page)).metadata.paper, 'Second');
+  assert.equal((await writesOfT4(page)).length, 2);
+});
+
+test('a status picked right after Try again for another one is the one that counts', async (t) => {
+  const { page } = await orderedServer(t, { refused: T4_LOST });
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('Status “Done” was not saved.').waitFor();
+  await works(page);
+  const retry = await catchNext(page, PATCH_T4, 'released');
+  await again(page);
+  await retry.caught();
+  await pick(page, 'Status', 'In Progress');
+  await drawn(page);
+  assert.equal((await writesOfT4(page)).length, 2, 'the pick waits for the Try again');
+  await retry.release();
+  await until(page, TURNS.status!.secondShown);
+  assert.equal((await kept(page)).status, 'in_progress');
+  await messages(page).getByText(NOT_SAVED_YET).waitFor({ state: 'detached' });
+});
+
+for (const [what, edit, holds] of [
+  ['a field was edited', (page: any) => pick(page, 'Priority', 'P0 — Urgent'), (row: any) => row.priority === 'p0'],
+  ['the panel closed on a title', async (page: any) => { await panelOf(page).getByRole('heading').first().click(); await titleBox(page).fill('Trim first'); }, (row: any) => row.title === 'Trim first'],
+  ['the panel closed on a description', (page: any) => typeAtEnd(page, ' Trim first.'), (row: any) => row.description.includes('Trim first.')],
+] as const) {
+  test(`a card is moved at once after ${what}, and both are saved`, async (t) => {
+    const { page, errors } = await orderedServer(t, { offline: true });
+    if (what.includes('description')) await descriptionOf(page).waitFor();
+    const save = await catchNext(page, PATCH_T4, 'released');
+    await edit(page);
+    await closeTask(page);
+    await save.caught();
+    await dropOn(page, 't4', 't3');
+    await column(page, 'in_progress').locator('[data-task-card="t4"]').waitFor();
+    assert.equal((await writesOfT4(page)).length, 1, 'the move waits for the save');
+    await watchColumn(page, 't4', 'todo');
+    await save.release();
+    await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').status === 'in_progress');
+    await drawn(page);
+    const held = await kept(page);
+    assert.ok(holds(held), JSON.stringify(held));
+    assert.equal((await writesOfT4(page)).length, 2);
+    assert.equal(await column(page, 'in_progress').locator('[data-task-card="t4"]').count(), 1);
+    assert.equal(await page.evaluate(() => (window as any).__seenThere), 0, 'the card stays where it was put');
+    assert.equal(await page.getByText('This task changed elsewhere').count(), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('changes of two tasks do not wait for each other', async (t) => {
+  const { page } = await orderedServer(t);
+  const slow = await catchNext(page, PATCH_T4);
+  await pick(page, 'Status', 'Done');
+  await slow.caught();
+  await openT3(page);
+  await pick(page, 'Status', 'Done');
+  await fieldOf(page, 'Status').getByText('Done').waitFor();
+  assert.equal((await kept(page, 't3')).status, 'done');
+  await slow.release();
+});
+
+test('what waits when the page goes away is sent then', async (t) => {
+  const { page } = await orderedServer(t);
+  await catchNext(page, PATCH_T4, 'released').then(async (slow) => { await pick(page, 'Status', 'Done'); await slow.caught(); });
+  await pick(page, 'Priority', 'P0 — Urgent');
+  await addUrgent(page);
+  await panelOf(page).getByRole('heading').first().click();
+  await titleBox(page).fill('Trim first');
+  await drawn(page);
+  assert.deepEqual(await writesOfT4(page), [PATCH_T4]);
+  await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
+  assert.deepEqual((await writesOfT4(page)).sort(), [PATCH_T4, PATCH_T4, PATCH_T4, 'POST /api/tasks/t4/labels']);
+  const held = await kept(page);
+  assert.deepEqual([held.title, held.priority, held.labels.length], ['Trim first', 'p0', 1]);
+});
 
 test('a save that comes while the body of a read is on its way is not taken back by it', async (t) => {
   const { page } = await orderedServer(t);
