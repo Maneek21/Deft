@@ -15,6 +15,7 @@ import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '.
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
 import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
+import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -302,7 +303,8 @@ spaceRoutes.get('/', async (c) => {
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
         name: directChatPersonNameSql(user),
-        left: sql<boolean>`NOT COALESCE(${orgMembers.is_active}, false)`,
+        // Of an agent a guest is not told: their list of people names neither a paused nor a removed one.
+        left: sql<boolean>`(NOT COALESCE(${orgMembers.is_active}, false) AND (${users.kind} <> 'agent' OR ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)}))`,
         present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
       })
         .from(spaceMembers)

@@ -122,6 +122,18 @@ test('a guest is told no name the chat did not show them', async () => {
   assert.deepEqual(row!.past_members.map((one: { name: string }) => one.name).sort(), ['Forge Bot', 'Someone']);
 });
 
+test('a guest is not told whether an agent they do not see is paused or gone', async () => {
+  const left = async (who: string) => (await get(who, '/spaces') as Array<Record<string, any>>).find((one) => one.id === chat.guests)!
+    .past_members.map((one: { name: string; left: boolean }) => [one.name, one.left]).sort();
+  await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [id.added]);
+  try {
+    assert.deepEqual(await left('nora'), [['Forge Bot', false], ['Hidden Bot', true]]);
+    assert.deepEqual(await left('guest'), [['Forge Bot', false], ['Someone', false]]);
+  } finally {
+    await c.query('UPDATE org_members SET is_active = true WHERE user_id = $1', [id.added]);
+  }
+});
+
 test('the list of chats names the people member_ids leaves out', async () => {
   const rows = new Map((await get('nora', '/spaces') as Array<Record<string, any>>).map((row) => [nameOf.get(row.id), row]));
   assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone', left: true }]]);
