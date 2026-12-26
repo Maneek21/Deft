@@ -754,7 +754,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const editorName = document.last_edited_by ? names.get(document.last_edited_by) ?? null : null;
   const editorMember = Array.isArray(members.data) ? members.data.find((member) => member.id === document.last_edited_by) : undefined;
   const editedLine = (
-    <EditedLine at={document.last_edited_at} by={editorName}
+    <EditedLine at={document.last_edited_at} by={editorName} offline={status === 'offline'}
       editor={{ kind: editorMember?.kind, avatarUrl: editorMember?.avatar_url, isDefty: !!deftyUserId && document.last_edited_by === deftyUserId }} />
   );
   const canEdit = canEditRole(document.role);

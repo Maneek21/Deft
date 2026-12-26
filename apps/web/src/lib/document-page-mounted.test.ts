@@ -2679,6 +2679,29 @@ for (const kind of ['document', 'spreadsheet'] as const) {
   });
 }
 
+test('a document that is offline does not say that it was edited just now', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down: boolean | number = false;
+    const { tab, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined, last_edited_at: new Date().toISOString() }, collab: { mode: 'sync', doc, down: () => down },
+    });
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').waitFor();
+    const edited = tab.getByText(/^Edited just now/);
+    await edited.waitFor();
+    down = true;
+    await sockets.at(-1).close({ code: 1011 });
+    await tab.getByText(/You’re offline\./).waitFor();
+    assert.equal(await edited.count(), 0);
+    down = false;
+    await tab.getByText(/You’re offline\./).waitFor({ state: 'detached', timeout: 40_000 });
+    await edited.or(tab.getByText(/^Edited 1m ago/)).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('leaving a document with nothing typed keeps no connection, and neither does lost access or signing out', async () => {
   const browser = await launch();
   try {

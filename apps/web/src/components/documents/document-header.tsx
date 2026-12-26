@@ -327,10 +327,10 @@ export type EditorLook = { kind?: string | null; avatarUrl?: string | null; isDe
 
 /**
  * "Edited {time} by {name}", beside the editor's picture; without either when the viewer may not see who; nothing before
- * the first edit.
+ * the first edit. While the document is offline (`offline`) nobody knows what was edited just now, so that is not said.
  */
-export function EditedLine({ at, by, editor }: { at: string | null; by: string | null; editor?: EditorLook }) {
-  if (!at) return null;
+export function EditedLine({ at, by, editor, offline = false }: { at: string | null; by: string | null; editor?: EditorLook; offline?: boolean }) {
+  if (!at || (offline && formatRelative(at) === 'just now')) return null;
   return (
     <div className="flex min-w-0 items-center gap-2 text-[13px] leading-[18px] text-[var(--on-surface-variant)] print:text-[12px]">
       {by && <PersonAvatar name={by} kind={editor?.kind} avatarUrl={editor?.avatarUrl} isDefty={editor?.isDefty} size={22} className="print:hidden" />}
