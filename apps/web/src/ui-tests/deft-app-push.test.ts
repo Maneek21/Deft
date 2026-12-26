@@ -876,6 +876,25 @@ for (const removed of [true, false]) for (const session of ['the same session', 
   assert.equal(Boolean(f.button('Enable')), removed);
 });
 
+test('a renewal whose answer never came is kept while the server does not say which rows it has', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  app.tokenChanged();
+  f.server.state.subscribe = 'cut';
+  await f.changed();
+  f.server.state.subscribe = 'ok';
+  await ENDINGS['another tab signed out']!(f);
+  await f.signIn('ana');
+  assert.equal(app.subscription, null);
+  assert.deepEqual(f.server.rows.map((row) => row.id), ['device-1'], 'removing works, but this may be the phone\'s own row');
+  f.server.state.status = 'ok';
+  await f.changed();
+  assert.deepEqual(f.server.rows.map((row) => [row.id, row.endpoint]), [['device-1', app.endpoint()]]);
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+});
+
 test('Remove on this phone\'s row before the card knows that it is this phone\'s: notifications stay off', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);

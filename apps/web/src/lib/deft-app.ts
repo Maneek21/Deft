@@ -142,11 +142,14 @@ async function removeRow(row: string): Promise<boolean> {
   return response.ok || response.status === 404;
 }
 
-/** Removes the rows this account has left behind on this phone. What fails is tried again at the next start. */
-async function removeOldRows(app: DeftApp, account: string, session: string | null): Promise<void> {
+/**
+ * Removes the rows this account has left behind on this phone. What fails is tried again at the next start. `known`:
+ * whether a save without an answer can be told from this phone's own row. A renewal changes that row in place.
+ */
+async function removeOldRows(app: DeftApp, account: string, session: string | null, known = true): Promise<void> {
   const signedIn = () => isSameWebSession(session, readStoredAccessToken());
   for (const row of rowsToRemove()) {
-    if (row.account !== account) continue;
+    if (row.account !== account || (row.unsure && !known)) continue;
     // The app may still have the one whose answer never came: the next start makes it this phone's again, or drops it.
     if (row.unsure && (await pushState(app)).subscription?.endpoint === row.endpoint) continue;
     if (!signedIn()) return;
@@ -306,27 +309,34 @@ async function claimOrDrop(app: DeftApp, account: string, signedIn: () => boolea
   else await pushDisable(app);
 }
 
-async function bringUpToDate(app: DeftApp, account: string, session: string | null): Promise<void> {
+/** False when the server did not say which rows it has for this phone. */
+async function bringUpToDate(app: DeftApp, account: string, session: string | null): Promise<boolean> {
   const signedIn = () => isSameWebSession(session, readStoredAccessToken());
   let own = readOwnDevice();
   // `off`: theirs is gone from the app, so one it has now was made after them and its answer never came.
-  if (!own || (own.account !== account && own.off)) return claimOrDrop(app, account, signedIn);
+  if (!own || (own.account !== account && own.off)) {
+    await claimOrDrop(app, account, signedIn);
+    return true;
+  }
   if (own.account !== account) {
     // Somebody else's session ended without a sign-out. Their messages must not be readable here any more.
     await pushDisable(app);
     writeOwnDevice({ ...own, off: true });
-    return;
+    return true;
   }
   const state = await pushState(app);
-  if (state.permission !== 'granted' || !signedIn()) return;
+  if (state.permission !== 'granted' || !signedIn()) return false;
   const server = await serverPush();
-  if (!server || !Array.isArray(server.devices) || !signedIn()) return;
+  if (!server || !Array.isArray(server.devices) || !signedIn()) return false;
   const { devices, expired = [] } = server;
   const onServer = (hash: string) => expired.includes(hash) || devices.some((device) => device.endpoint_hash === hash);
   if (!onServer(own.hash)) {
     // Unless the server saved a renewal and its answer never came: the row has that one's endpoint then.
     const renewed = rowsToRemove().find((row) => row.unsure && row.account === account && onServer(row.hash));
-    if (!renewed) return staysRemoved(app);
+    if (!renewed) {
+      await staysRemoved(app);
+      return true;
+    }
     const { endpoint, hash } = renewed;
     own = { ...own, id: devices.find((device) => device.endpoint_hash === hash)?.id ?? own.id, endpoint, hash };
     writeOwnDevice(own);
@@ -341,11 +351,12 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
   }
   if (!subscription || ended) {
     // For an ended device token as well: the app then asks the phone for the new one, and keeps what it has if there is none.
-    if (typeof server.public_key !== 'string') return;
+    if (typeof server.public_key !== 'string') return true;
     ({ subscription } = await pushEnable(app, server.public_key));
   }
   // Also the same one again: the relay may have failed for a while, and only this makes the server use it again.
   if (ended || subscription.endpoint !== own.endpoint) await saveSubscription(app, account, session, subscription, own.hash);
+  return true;
 }
 
 /**
@@ -355,10 +366,11 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
 export function refreshAppPush(app: DeftApp, account: string): Promise<void> {
   const session = readStoredAccessToken();
   return inTurn(async () => {
+    let known = false;
     try {
-      await bringUpToDate(app, account, session);
+      known = await bringUpToDate(app, account, session);
     } finally {
-      await removeOldRows(app, account, session);
+      await removeOldRows(app, account, session, known);
     }
   });
 }
