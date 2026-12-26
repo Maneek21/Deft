@@ -228,6 +228,8 @@ oauthPublicRoutes.post('/register', async (c) => {
         error_description: `Explicit consent is required for ${reserved.join(', ')}. Choose supported permissions instead.`,
       }, 400);
     }
+    const asked = normalizeScopes(parsed.data.scope);
+    const told = named(asked);
     const clientId = `deft_dcr_${crypto.randomUUID()}`;
     await db.insert(oauthClients).values({
       client_id: clientId,
@@ -251,8 +253,8 @@ oauthPublicRoutes.post('/register', async (c) => {
       ...(parsed.data.application_type
         ? { application_type: parsed.data.application_type }
         : {}),
-      ...(parsed.data.scope?.trim()
-        ? { scope: named(normalizeScopes(parsed.data.scope)).join(' ') || undefined }
+      ...(parsed.data.scope?.trim() && (told.length || !asked.length)
+        ? { scope: told.join(' ') }
         : {}),
     }, 201);
   } catch (err) {
