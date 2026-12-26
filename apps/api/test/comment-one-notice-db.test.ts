@@ -10,8 +10,10 @@ import { after, before, beforeEach, test } from 'node:test';
 import { eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
-import { attentionItems, notifications, orgMembers, spaceMembers, tasks, users } from '@deft/db/schema';
+import webpush from 'web-push';
+import { attentionDeliveries, attentionItems, notifications, orgMembers, spaceMembers, tasks, taskWatchers, users, webPushSubscriptions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
+import { env } from '../src/lib/env.js';
 import { deliverNativeMention, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { taskRoutes } from '../src/routes/tasks.js';
@@ -22,6 +24,7 @@ const skip = !safeTestDatabaseUrl();
 const saved = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
 const app = new Hono();
 const guest = randomUUID();
+const settings = { VAPID_PUBLIC_KEY: env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY: env.VAPID_PRIVATE_KEY, VAPID_SUBJECT: env.VAPID_SUBJECT };
 let f: Awaited<ReturnType<typeof createNativeMentionFixture>>;
 
 before(async () => {
@@ -29,7 +32,11 @@ before(async () => {
   f = await createNativeMentionFixture();
   await db.insert(users).values({ id: guest, name: 'Gus', email: `gus-${guest}@example.test`, kind: 'human' });
   await db.insert(orgMembers).values({ org_id: f.orgId, user_id: guest, role: 'guest' });
-  await db.update(tasks).set({ assignee_id: f.samId }).where(eq(tasks.id, f.taskId));
+  const keys = webpush.generateVAPIDKeys();
+  Object.assign(env, { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'mailto:push-test@example.test' });
+  const { protectPushSubscription } = await import('../src/lib/push-subscription.js');
+  await db.insert(webPushSubscriptions).values({ org_id: f.orgId, user_id: f.samId,
+    ...protectPushSubscription({ endpoint: `https://fcm.googleapis.com/fcm/send/${f.orgId}`, p256dh: keys.publicKey, auth: 'abcdefghijklmnop' }) });
   app.use('*', async (c, next) => {
     const id = c.req.header('x-user')!;
     c.set('user', { id, org_id: f.orgId, email: `${id}@example.test`, role: id === guest ? 'guest' : id === f.ownerId ? 'owner' : 'member' } as never);
@@ -44,24 +51,28 @@ beforeEach(async () => {
   await db.delete(attentionItems).where(eq(attentionItems.org_id, f.orgId));
   await db.delete(notifications).where(eq(notifications.org_id, f.orgId));
   await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${f.orgId}`);
-  await db.update(users).set({ notification_preferences: {} as never }).where(eq(users.id, f.samId));
+  await db.update(users).set({ notification_preferences: { push: { enabled: true, tasks: true } } as never }).where(eq(users.id, f.samId));
+  await db.update(tasks).set({ assignee_id: f.samId, created_by: f.ownerId }).where(eq(tasks.id, f.taskId));
 });
 
 after(async () => {
   try {
+    Object.assign(env, settings);
     if (saved === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = saved;
     if (!f) return;
     await db.execute(sql`DELETE FROM notifications WHERE org_id = ${f.orgId}`);
     await db.execute(sql`DELETE FROM task_comments WHERE org_id = ${f.orgId}`);
     await db.execute(sql`DELETE FROM task_activity WHERE org_id = ${f.orgId}`);
+    await db.execute(sql`DELETE FROM task_watchers WHERE user_id = ${f.samId}`);
+    await db.execute(sql`DELETE FROM web_push_subscriptions WHERE org_id = ${f.orgId}`);
     await cleanupNativeMentionFixture(f);
     await db.delete(users).where(eq(users.id, guest));
   } finally { await closeDb(); }
 });
 
 /** `who` comments on the task, and the mention jobs run. */
-async function comment(who: string, content: string) {
-  const response = await app.request(`/api/tasks/${f.taskId}/comments`, {
+async function comment(who: string, content: string, task = f.taskId) {
+  const response = await app.request(`/api/tasks/${task}/comments`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-user': who }, body: JSON.stringify({ content }),
   });
   assert.equal(response.status, 201, await response.clone().text());
@@ -75,6 +86,8 @@ async function sam() {
   const response = await app.request('/api/attention', { headers: { 'x-user': f.samId } });
   return { told: told.map((row) => row.title), inbox: ((await response.json()) as any).items.map((item: any) => [item.title, item.lane, item.link]) };
 }
+/** The phone alerts that wait to leave for Sam. */
+const alerts = async () => (await db.select({ id: attentionDeliveries.id }).from(attentionDeliveries).where(eq(attentionDeliveries.user_id, f.samId))).length;
 const tag = (id: string) => nativeMentionToken(nativeMentionRef('person', id));
 const TASK = '/tasks?task=DEFT-42';
 
@@ -85,9 +98,34 @@ for (const [how, native] of [['picked from the list', 'true'], ['typed as plain 
     const has = await sam();
     assert.deepEqual(has.told, ['Jordan mentioned you in a comment on DEFT-42']);
     assert.deepEqual(has.inbox.map(([title, lane]: string[]) => [title, lane]), [['Jordan mentioned you in a comment on DEFT-42', 'needs_you']]);
+    assert.equal(await alerts(), 1);
     assert.ok(has.inbox[0][2].startsWith(native === 'true' && how !== 'typed as plain text' ? `/tasks?task=${f.taskId}&comment=` : TASK), has.inbox[0][2]);
   });
 }
+
+for (const assigned of [true, false]) {
+  test(`picked from the list and typed as plain text in one comment, ${assigned ? 'with' : 'without'} the task: the picked name alone`, { skip }, async () => {
+    process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+    if (!assigned) await db.update(tasks).set({ assignee_id: null }).where(eq(tasks.id, f.taskId));
+    await comment(f.ownerId, `${tag(f.samId)} please check, @Sam`);
+    const has = await sam();
+    assert.deepEqual(has.told, ['Jordan mentioned you in a comment on DEFT-42']);
+    assert.equal(has.inbox.length, 1);
+    assert.ok(has.inbox[0][2].startsWith(`/tasks?task=${f.taskId}&comment=`), has.inbox[0][2]);
+    assert.equal(await alerts(), 1);
+  });
+}
+
+test('a picked name that does not reach them leaves the plain one', { skip }, async () => {
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  // Watching a restricted task shows it to Sam; a picked name asks for more.
+  await db.insert(taskWatchers).values({ task_id: f.restrictedId, user_id: f.samId });
+  await comment(f.ownerId, `${tag(f.samId)} please check, @Sam`, f.restrictedId);
+  const has = await sam();
+  assert.deepEqual(has.told, ['Jordan mentioned you in a comment on DEFT-43']);
+  assert.deepEqual(has.inbox.map(([title, lane, link]: string[]) => [title, lane, link]), [['Jordan mentioned you in a comment on DEFT-43', 'needs_you', '/tasks?task=DEFT-43']]);
+  assert.equal(await alerts(), 1);
+});
 
 test('not named, or somebody else is: the notice of the comment', { skip }, async () => {
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
