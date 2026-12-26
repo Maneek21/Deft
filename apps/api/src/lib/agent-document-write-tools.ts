@@ -85,6 +85,7 @@ import { createDocumentInTx, createPlaceRefusal, DocumentRefusal } from './docum
 import { lockActorInTx } from './drive-locks.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
+import { storableAppName } from './person-app-name.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
 import { applySheetOpsToSnapshot, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
 import { readCurrentSheet } from './sheets.js';
@@ -235,15 +236,17 @@ export function parseWriteSheetCellsInput(input: unknown): WriteSheetCellsCall |
  * summary, the suggestion once made, and (M8, consult change "binding") the
  * work item an employee's edit answers. Ids only, never document text.
  */
-export function documentEditActionParams(params: unknown): { document_id: string; summary: string; suggestion_id?: string; work_item_id?: string } {
+export function documentEditActionParams(params: unknown): { document_id: string; summary: string; suggestion_id?: string; work_item_id?: string; app_name?: string } {
   const record = isRecord(params) ? params : {};
   const suggestionId = storableRef(record.suggestion_id);
   const workItemId = storableRef(record.work_item_id);
+  const appName = storableAppName(record.app_name);
   return {
     document_id: storableRef(record.document_id) ?? '',
     summary: typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY) : '',
     ...(suggestionId ? { suggestion_id: suggestionId } : {}),
     ...(workItemId ? { work_item_id: workItemId } : {}),
+    ...(appName ? { app_name: appName } : {}),
   };
 }
 
@@ -734,6 +737,8 @@ export type EditPath = {
   replayOnly?: string;
   /** A person's own call: their mode is read by personRequestOverrideOf. */
   personOwnCall: boolean;
+  /** The app a person's own call came through (person-app-name.ts), named beside the edit. */
+  appName?: string | null;
   /** What the claim row is bound to: the work item's message and channel event, and its id (params.work_item_id). */
   binding: { messageId: string | null; channelEventId: string | null; workItemId: string | null };
   /** The work item still authorizes the edit, read in the write's transaction (consult change, source authority). */
@@ -749,9 +754,9 @@ function defaultEditPath(i: { sourceMessageId?: string }): EditPath {
 }
 
 /** M8: a person's own MCP call. They are the asker; the agent version is credited to them, through their own client. */
-export function personEditPath(): EditPath {
+export function personEditPath(appName: string | null = null): EditPath {
   return {
-    source: MCP_EDIT_SOURCE, agentEmployeeId: null, agentUserId: null, trustCeiling: null, personOwnCall: true,
+    source: MCP_EDIT_SOURCE, agentEmployeeId: null, agentUserId: null, trustCeiling: null, personOwnCall: true, appName,
     binding: { messageId: null, channelEventId: null, workItemId: null }, stillAuthorized: null,
   };
 }
@@ -1070,7 +1075,7 @@ async function claimEditRequest(i: EditCall, key: string): Promise<EditRequestCl
       user_id: i.askerId,
       conversation_id: i.conversationId,
       action: DOCUMENT_EDIT_ACTION,
-      params: documentEditActionParams({ document_id: call.documentId, summary: call.summary, work_item_id: path.binding.workItemId }),
+      params: documentEditActionParams({ document_id: call.documentId, summary: call.summary, work_item_id: path.binding.workItemId, app_name: path.appName }),
       approval_tier: 'quick',
       approval_status: 'approved',
       approved_at: new Date(),

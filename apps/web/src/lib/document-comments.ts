@@ -13,9 +13,12 @@ export type CommentPerson = { id: string; name: string } | null;
 export type TextCommentAnchor = { from?: string; to?: string; quote?: string };
 export type CommentAnchor = TextCommentAnchor | SheetCommentAnchor;
 export type CommentReply = { id: string; body_json: unknown; author: CommentPerson; agent: CommentPerson; created_at: string; updated_at: string };
+export type AgentThatCannotOpen = { user_id: string; name: string; message: string };
 export type CommentThread = {
   id: string; block_id: string | null; anchor: CommentAnchor | null; body_json: unknown; author: CommentPerson; agent: CommentPerson;
   replies: CommentReply[]; resolved_at: string | null; resolved_by: CommentPerson; orphaned: boolean; created_at: string; updated_at: string;
+  /** For the writer alone: the agents they asked here that cannot open the document now, and what to say of each. */
+  agents_cannot_open?: AgentThatCannotOpen[];
 };
 /** A new text-selection comment draft. */
 export type TextCommentDraft = { block_id: string; anchor: { from: string; to: string; quote: string } };

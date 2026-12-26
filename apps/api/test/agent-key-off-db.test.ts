@@ -120,6 +120,28 @@ test('an ended key is refused at the next call, also when it was checked a momen
   assert.equal(await use(key.raw), 401, 'ending it twice changes nothing');
 });
 
+test('deleting an agent whose account a copy shares ends its own keys, and none of the copy\'s', async () => {
+  const agent = await ws.agent('Wren', maya), copy = await ws.agent('Wren two', maya);
+  await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${copy.id}`);
+  const [key, kept] = [await newKey(maya, agent), await newKey(maya, copy)];
+  assert.deepEqual([await use(key.raw), await use(kept.raw)], [200, 200]);
+  await ok(as(maya, 'DELETE', `/api/agent-employees/${agent.id}`));
+  assert.deepEqual([await use(key.raw), await use(kept.raw)], [401, 200]);
+  assert.equal((await shown(kept.id))?.is_active, true);
+  assert.notEqual((await shown(key.id))?.is_active, true, 'the list does not show it as on');
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM mcp_tokens WHERE agent_employee_id = ${agent.id} AND revoked_at IS NULL`), []);
+});
+
+test('a key someone made for another person\'s agent ends when they are removed', async () => {
+  const pia = await ws.person('Pia', 'admin');
+  const agent = await ws.agent('Lark', maya);
+  const key = await newKey(pia, agent);
+  assert.equal(await use(key.raw), 200);
+  await ok(as(owner, 'DELETE', `/api/members/${pia}`));
+  assert.equal(await use(key.raw), 401);
+  assert.equal((await shown(key.id))?.is_active, false);
+});
+
 test('a deleted key is refused, and the agent shows no key', async () => {
   const lena = await ws.person('Lena', 'admin');
   const agent = await ws.agent('Kite', lena);

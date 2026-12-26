@@ -47,6 +47,8 @@ import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai
 import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
+import { isGuestMember } from './guest-org-memory.js';
+import { meansThisRoom } from './resolve-space-target.js';
 import { READS_AFTER_WEB_SEARCH, SEARCH_AFTER_READING_REFUSAL, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
@@ -134,7 +136,7 @@ export function scopeDeftyMessageSearch(input: Record<string, unknown>, request:
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return Boolean(name) && new RegExp(`(?:^|\\s)#${escaped}(?=[\\s?!.,]|$)|\\b(?:in|from|channel|space)\\s+(?:the\\s+)?#?${escaped}(?=[\\s?!.,]|$)`, 'i').test(request);
   };
-  const target = typeof input.space_name === 'string' ? input.space_name.trim().replace(/^#/, '') : '';
+  const target = typeof input.space_name === 'string' && !meansThisRoom(input.space_name) ? input.space_name.trim().replace(/^#/, '') : '';
   const { space_id: _spaceId, space_name: _spaceName, ...scopedInput } = input;
   // A verified current room always wins over a same-named room, even when the
   // human refers to it by name: duplicate names must not become ambiguous.
@@ -549,6 +551,9 @@ export async function runAgentQuery(params: {
   const mayRunAfterWebSearch = (name: string) => name === WEB_SEARCH_TOOL.name ? !readSinceWebResult : allActionTools.has(name) || READS_AFTER_WEB_SEARCH.has(name)
     || installedSchemas.some((tool) => tool.name === name && !installedWrites.has(name));
 
+  /** A guest's proposals are decided by an owner or admin (agent-action-requester.ts). */
+  const decidedByOthers = mode === 'chat_mention' && !noTools && await isGuestMember(orgId, userId);
+
   /** The instructions name a tool only when it is offered. */
   const offersAll = (...names: string[]) => names.every((name) => tools.some((tool) => tool.name === name));
 
@@ -575,7 +580,8 @@ export async function runAgentQuery(params: {
       + (offersAll('check_calendar') ? '\nYou can read native Deft calendar events and imported ICS calendar feeds with check_calendar.' : '');
   if (heldAudience) {
     systemPrompt += '\nOther people can read this conversation. Your tools here return only records everyone in it can see. Use only what they return, never records you know of from elsewhere. If a tool says to ask in a direct message, tell the person to ask you in a direct message for that.';
-    if (notOfferedHere.size > 0) systemPrompt += '\nLookups of people, channels, workload, activity, workspace stats, decisions, saved memories, spreadsheet cells, the calendar and App records are not offered here: if the request needs one, call ask_in_direct_message.';
+    if (offersAll('search_messages')) systemPrompt += '\nWhat was written in this conversation is open to everyone in it, so you can sum it up here. For a summary of this conversation or its day, call search_messages without a query and with limit 50: it reads the latest messages of this conversation, each with its time. Sum up only what it returns. If it returns 50, say that you read the latest 50 messages.';
+    if (notOfferedHere.size > 0) systemPrompt += '\nLookups of people, channels, workload, what a person did, workspace stats, decisions, saved memories, spreadsheet cells, the calendar and App records are not offered here: if the request needs one, call ask_in_direct_message.';
   }
 
   // A no-tools run keeps the platform policy without its tool-call bullet.
@@ -591,6 +597,7 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
+  if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them: they see no approval card, so never point them to one. Say that an owner or admin has to approve it.';
   if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
 
@@ -1219,6 +1226,8 @@ export async function runAgentQuery(params: {
               status: 'skipped',
               message: mode === 'background'
                 ? 'Action requires approval. Trust level does not permit auto-execution.'
+                : decidedByOthers && tool.name !== DOCUMENT_EDIT_ACTION
+                ? 'Write actions from chat mentions require approval. The action has been queued for an owner or admin of this workspace. The person who asked is a guest: they get no card and cannot approve it, so say who has to.'
                 : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Notifications, under Needs you.',
             }),
           });

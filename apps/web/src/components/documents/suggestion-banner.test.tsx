@@ -89,3 +89,11 @@ test('DOCS-UI U6: the asker\'s banner is an info Callout with a "Review changes"
   assert.equal(text(others), "1 suggested edit is waiting for Sam's review");
   assert.doesNotMatch(renderToStaticMarkup(createElement(SuggestionBanner, { suggestions: others, names: NAMES, onReview: () => {} })), /<button/);
 });
+
+test('a suggestion made through the asker\'s own app names the app, never the asker', () => {
+  const own = (id: string, app: string | null) => ({ ...mine(id, 'u-sam', 1), app_name: app });
+  assert.match(text({ mine: [own('s1', 'Claude'), own('s2', 'Claude')], others: [] }), /Claude \(AI app\) has 2 suggested changes for you/);
+  assert.match(text({ mine: [own('s1', null)], others: [] }), /^\S* ?AI app has 1 suggested change for you/);
+  assert.match(text({ mine: [own('s1', 'Claude'), own('s2', 'Codex')], others: [] }), /Agents have 2 suggested changes for you/);
+  assert.match(text({ mine: [own('s1', 'Claude'), mine('s2', 'u-bot', 1)], others: [] }), /Agents have 2 suggested changes for you/);
+});

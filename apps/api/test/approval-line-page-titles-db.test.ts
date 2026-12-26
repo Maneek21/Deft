@@ -55,13 +55,13 @@ after(async () => {
   await closeDb();
 });
 
-/** A room with a guest, and Defty's message in it proposing `actions` for the member. */
-async function propose(actions: Array<{ action: string; params: Record<string, unknown> }>) {
+/** A room with a guest, or the member's own chat with Defty (`dm`), and Defty's message in it proposing `actions` for the member. */
+async function propose(actions: Array<{ action: string; params: Record<string, unknown> }>, type: 'private' | 'dm' | 'group_dm' = 'private') {
   const { member, guest } = fx.people;
   const room = randomUUID();
   await q('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
-    [room, fx.orgId, `line-${room.slice(0, 6)}`, 'private', fx.people.owner]);
-  for (const user of [member, guest, deftyId]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, user]);
+    [room, fx.orgId, `line-${room.slice(0, 6)}`, type, fx.people.owner]);
+  for (const user of type === 'dm' ? [member, deftyId] : [member, guest, deftyId]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, user]);
   const source = randomUUID();
   await q('INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, $5, $6::jsonb)',
     [source, fx.orgId, room, deftyId, 'I can do this once you approve it.', JSON.stringify({ is_agent_reply: true })]);
@@ -162,4 +162,25 @@ test('the line for page actions that did not complete names no title or slug eit
   assert.equal(await lineOf(source), ['Failed - 3 approved actions did not complete.', '- Wiki write did not complete.', '- Add knowledge did not complete.',
     '- Note to wiki did not complete.'].join('\n'));
   for (const [where, value] of Object.entries(await guestGets(room, source))) assert.ok(!value.includes(word), `${where} gives the guest no title or slug`);
+});
+
+test('the member\'s own chat with Defty names each page, and a reminder at the member\'s own time; a group chat names no page', { skip }, async () => {
+  await q("UPDATE users SET timezone = 'Asia/Kolkata' WHERE id = $1", [fx.people.member]);
+  const remindAt = `${new Date().getUTCFullYear() + 1}-12-23T12:33:53Z`;
+  const shown = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(remindAt));
+  for (const type of ['dm', 'group_dm'] as const) {
+    const word = `pg${type}${run}`;
+    const { source, ids } = await propose([
+      { action: 'wiki_write', params: { title: `Page ${word}`, content: 'Body', type: 'fact' } },
+      { action: 'create_reminder', params: { content: 'Call the pier', remind_at: remindAt } },
+      { action: 'wiki_write', params: { title: `Declined ${word}`, content: 'Body', type: 'fact' } },
+    ], type);
+    for (const id of ids.slice(0, 2)) assert.equal((await approve(id)).status, 200);
+    assert.equal((await fx.request(fx.people.member, 'POST', `/api/agent/actions/${ids[2]}/reject`, {})).status, 200);
+    const line = await lineOf(source);
+    assert.equal(line.includes(`Created the wiki page "Page ${word}".`), type === 'dm', line);
+    assert.equal(line.includes(`Declined ${word}`), type === 'dm', line);
+    assert.ok(line.includes(`${shown}, 6:03 PM GMT+5:30`), line);
+  }
+  await q('DELETE FROM reminders WHERE org_id = $1', [fx.orgId]);
 });

@@ -60,7 +60,7 @@ import {
   type SheetCommentAnchor,
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
-import { agentAccessNotice } from './agent-access-hint.js';
+import { agentAccessNotice, agentsThatCannotOpen, type AgentThatCannotOpen } from './agent-access-hint.js';
 import { ownerOfPersonalAccount } from './agent-owner-rule.js';
 import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
@@ -157,6 +157,8 @@ export type CommentReplyView = { id: string; body_json: unknown; author: Person;
 export type CommentView = {
   id: string; block_id: string | null; anchor: DocumentCommentAnchor | null; body_json: unknown; author: Person; agent: Person;
   replies: CommentReplyView[]; resolved_at: Date | null; resolved_by: Person; orphaned: boolean; created_at: Date; updated_at: Date;
+  /** For the writer alone: the agents they asked in this thread that cannot open the document now. */
+  agents_cannot_open?: AgentThatCannotOpen[];
 };
 
 /** The body's plain text, mention tokens included (jsonToText writes a mention node as its token). */
@@ -329,7 +331,14 @@ export async function listComments(userId: string, orgId: string, documentId: st
       created_at: reply.created_at, updated_at: reply.updated_at });
     repliesOf.set(reply.comment_id, list);
   }
+  // What the reader asked themselves, thread by thread.
+  const asked = new Map(threads.filter((thread) => thread.resolved_at === null).map((thread) => [thread.id, [...new Set(
+    [thread, ...replies.filter((reply) => reply.comment_id === thread.id)]
+      .filter((row) => row.author_user_id === userId && row.agent_user_id === null)
+      .flatMap((row) => mentionedPeople(row.body_text)))]]));
+  const cannotOpen = await agentsThatCannotOpen(orgId, userId, documentId, [...asked.values()].flat());
   return threads.map((thread) => {
+    const unheard = (asked.get(thread.id) ?? []).flatMap((id) => cannotOpen.get(id) ?? []);
     let anchor: DocumentCommentAnchor | null = thread.anchor ?? null;
     let orphaned = false;
     if (kind === 'spreadsheet') {
@@ -352,6 +361,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
       resolved_at: thread.resolved_at, resolved_by: person(thread.resolved_by),
       orphaned,
       created_at: thread.created_at, updated_at: thread.updated_at,
+      ...(unheard.length > 0 ? { agents_cannot_open: unheard } : {}),
     };
   });
 }
@@ -452,7 +462,7 @@ export async function replyToComment(
 
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
-  input: z.infer<typeof updateCommentSchema>): Promise<void> {
+  input: z.infer<typeof updateCommentSchema>): Promise<{ agent_access_notice?: string }> {
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
   const editResult = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
@@ -475,7 +485,7 @@ export async function updateComment(userId: string, orgId: string, documentId: s
   await tryCommentNotices(editResult.notices);
   if (newText !== null && editResult.notices?.mentioned.length) {
     const anchorMeta = extractDocumentCommentAnchorMetadata(editResult.blockId, editResult.anchor);
-    await tryDispatchMentionedAgentsOnDocumentComment({
+    const cannotOpen = await tryDispatchMentionedAgentsOnDocumentComment({
       orgId,
       documentId,
       commentId,
@@ -487,7 +497,9 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       anchorPosition: anchorMeta.anchorPosition,
       mentionedUserIds: editResult.notices.mentioned,
     });
+    return accessNoticeFor(orgId, userId, editResult.notices, cannotOpen);
   }
+  return {};
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */

@@ -87,6 +87,7 @@ import { actionAskerAuthoritySql, agentMayActOnEventSql, currentAgentActionSourc
 import { visibleDocumentIdSql } from '../document-access-sql.js';
 import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import { documentsVisibleToAudience, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { personAppName } from '../person-app-name.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import {
   acceptedAutonomousEventSql,
@@ -153,6 +154,10 @@ const agentScopeError = (scope: string) => errorResult(scope === 'write:workspac
   ? "This agent may not change documents yet. Turn on 'Can edit workspace documents' on its Developer page."
   : "This agent may not read documents yet. Turn on 'Can read workspace documents' on its Developer page.");
 
+const DOCUMENT_NOT_FOUND = { code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' } as const;
+/** What an agent reads instead, the same whether the document exists or not, so it can tell the person who asked what to do. */
+export const AGENT_NEEDS_SHARE_COPY = 'Document not found. An agent opens a document only when it is shared with the agent itself, even when everyone in the workspace can open it. If someone asked you about this document, tell them to share it with you, then to ask again.';
+
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
 async function readFor(
   tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
@@ -164,7 +169,7 @@ async function readFor(
   const params = isRecord(args) ? args : {};
   const missing = () => tool === 'drive_list'
     ? failure({ code: 'DRIVE_NOT_FOUND', error: 'Drive not found' })
-    : failure({ code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' });
+    : failure(DOCUMENT_NOT_FOUND);
   if (audience && tool === 'sheet_read_range' && typeof params.document_id === 'string') {
     const id = params.document_id.trim();
     if (id && !(await documentsVisibleToAudience(audience, [id])).has(id)) return missing();
@@ -320,7 +325,7 @@ export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): P
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
@@ -342,7 +347,7 @@ export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext)
   const key = mcpSheetEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidSheetEdit();
   const outcome = await runMcpSheetEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
@@ -423,7 +428,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
   if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);
@@ -507,7 +512,9 @@ function employeeRead(tool: DocumentReadToolName) {
   return async function employeeDocumentRead(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (!isActor(actor)) return actor;
-    return readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
+    const answer = await readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
+    return answer.isError && answer.content[0]?.text.includes(`"code":"${DOCUMENT_NOT_FOUND.code}"`)
+      ? failure({ ...DOCUMENT_NOT_FOUND, error: AGENT_NEEDS_SHARE_COPY }) : answer;
   };
 }
 
