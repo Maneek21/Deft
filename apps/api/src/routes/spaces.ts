@@ -6,7 +6,7 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { directChatPersonNameSql, namedOthersSql } from '../lib/direct-chat-people.js';
+import { directChatPersonToldSql, namedOthersSql } from '../lib/direct-chat-people.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
@@ -302,7 +302,8 @@ spaceRoutes.get('/', async (c) => {
       const memberRows = await db.select({
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
-        name: directChatPersonNameSql(user),
+        name: users.name,
+        told: directChatPersonToldSql(user),
         // Of an agent a guest is not told: their list of people names neither a paused nor a removed one.
         left: sql<boolean>`(NOT COALESCE(${orgMembers.is_active}, false) AND (${users.kind} <> 'agent' OR ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)}))`,
         present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
@@ -319,6 +320,7 @@ spaceRoutes.get('/', async (c) => {
         ))
         .where(inArray(spaceMembers.space_id, dmSpaceIds));
       for (const row of memberRows) {
+        if (!row.present && !row.told) continue;
         if (!row.present) {
           pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name, left: row.left }]);
           continue;
@@ -327,8 +329,8 @@ spaceRoutes.get('/', async (c) => {
         existing.push(row.user_id);
         memberIdsBySpace.set(row.space_id, existing);
       }
-      // Somebody removed from the workspace has no row in the chat any more: where nobody else is left, its name tells who they were.
-      const others = new Set(memberRows.flatMap((row) => (row.user_id === user.id ? [] : row.space_id)));
+      // Somebody removed from the workspace has no row in the chat any more: where the reader is told of nobody else, its name tells who they were.
+      const others = new Set(memberRows.flatMap((row) => (row.user_id !== user.id && (row.present || row.told) ? row.space_id : [])));
       const chats = new Map(orgSpaces.map((space) => [space.id, space]));
       for (const row of memberRows) {
         if (!row.named || others.has(row.space_id)) continue;

@@ -207,12 +207,12 @@ const WORK_DONE = [
 ];
 const PROFILE_ELSEWHERE = ['allowed_user_ids', 'allowed_team_ids', 'invoke_summary', 'resource_summary', 'legacy_broad_project_access'];
 
-/** An agent as a guest gets it: they share a room with it, and may work with one customer of several. Their own stays whole. */
+/** An agent as a guest gets it: they share a room with it, and may work with one customer of several. Whether it has a key is for the workspace. Their own stays whole. */
 function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
   const { access_profile: profile } = row as { access_profile?: { owner_user_id?: string | null } };
   if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
   const without = (source: object, fields: string[]) => Object.fromEntries(Object.entries(source).filter(([field]) => !fields.includes(field)));
-  return { ...without(row, [...WORKS_ELSEWHERE, ...WORK_DONE]), ...(profile && { access_profile: without(profile, PROFILE_ELSEWHERE) }) } as T;
+  return { ...without(row, [...WORKS_ELSEWHERE, ...WORK_DONE, 'has_key']), ...(profile && { access_profile: without(profile, PROFILE_ELSEWHERE) }) } as T;
 }
 
 // ═══ TEMPLATES ═══
@@ -786,7 +786,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     const [found] = await db
       .select(employeeReadFields(user))
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false), personVisibleSql(viewer, agentEmployees.user_id)))
       .limit(1);
 
     if (!found) {

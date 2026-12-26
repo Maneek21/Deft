@@ -9,13 +9,13 @@ type Reader = { id: string; org_id: string };
 export const isDirectChatSql = sql`${spaces.type} IN ('dm', 'group_dm')`;
 
 /**
- * The name of `users` in a direct chat of `reader`, also of somebody who left
- * the workspace and of a paused agent. A guest is told a paused agent's name
- * only where it is a whole name in the chat's stored name: its list of people leaves it out.
+ * Whether `reader` is told that `users` is in a direct chat of theirs. They
+ * are, also of somebody who left the workspace. A guest is told of a paused or
+ * deleted agent only where it is a whole name in the chat's stored name.
  */
-export function directChatPersonNameSql(reader: Reader): SQL<string> {
-  return sql<string>`CASE WHEN ${visibleLiveMemberForOrg(reader.org_id)} OR ${fullWorkspaceViewSql(reader.id, sql`${reader.org_id}`)}
-    OR strpos(', ' || ${spaces.name} || ', ', ', ' || ${users.name} || ', ') > 0 THEN ${users.name} ELSE 'Someone' END`;
+export function directChatPersonToldSql(reader: Reader): SQL<boolean> {
+  return sql<boolean>`(${visibleLiveMemberForOrg(reader.org_id)} OR ${fullWorkspaceViewSql(reader.id, sql`${reader.org_id}`)}
+    OR strpos(', ' || ${spaces.name} || ', ', ', ' || ${users.name} || ', ') > 0)`;
 }
 
 /**
@@ -34,15 +34,15 @@ export function namedOthersSql(own: SQLWrapper): SQL<string | null> {
 
 /**
  * What `reader` calls the direct chat in the row of `spaces`: the other people
- * in it, left out by id and never by name; where nobody else is, the names of
- * those who were, or the reader. Null for a channel. (A direct chat is stored
+ * in it they are told of, left out by id and never by name; where there is
+ * nobody, the names of those who were in it, or the reader. Null for a channel. (A direct chat is stored
  * under everyone's names, the reader's too, as they were when it was made.)
  */
 export function directChatLabelSql(reader: Reader): SQL<string | null> {
   return sql<string | null>`CASE WHEN ${isDirectChatSql} THEN COALESCE(
-    (SELECT string_agg(${directChatPersonNameSql(reader)}, ', ' ORDER BY ${spaceMembers.joined_at}, ${spaceMembers.id})
+    (SELECT string_agg(${users.name}, ', ' ORDER BY ${spaceMembers.joined_at}, ${spaceMembers.id})
       FROM ${spaceMembers} JOIN ${users} ON ${users.id} = ${spaceMembers.user_id}
-      WHERE ${spaceMembers.space_id} = ${spaces.id} AND ${spaceMembers.user_id} <> ${reader.id}),
+      WHERE ${spaceMembers.space_id} = ${spaces.id} AND ${spaceMembers.user_id} <> ${reader.id} AND ${directChatPersonToldSql(reader)}),
     (SELECT COALESCE(${namedOthersSql(users.name)}, ${users.name}) FROM ${users} WHERE ${users.id} = ${reader.id})) END`;
 }
 
