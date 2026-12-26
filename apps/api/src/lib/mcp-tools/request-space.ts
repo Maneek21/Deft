@@ -14,9 +14,10 @@ export const requestTaskSql = sql<string | null>`coalesce(CASE WHEN ${agentChann
 /**
  * On agent_actions, with its request (agent_channel_events) joined when there is one: the room the action was asked for
  * in. A step of a plan was asked for where the plan was made: its text can come from a step before it, which nobody
- * has read.
+ * has read. A page Defty writes was asked for in its chat, whatever message the
+ * call names.
  */
-export const askedSpaceSql = sql<string | null>`coalesce(CASE WHEN ${agentActions.plan_id} IS NOT NULL THEN ${agentActions.conversation_id} END, ${requestSpaceSql})`;
+export const askedSpaceSql = sql<string | null>`coalesce(CASE WHEN ${agentActions.plan_id} IS NOT NULL OR ${agentActions.action} = 'wiki_write' THEN ${agentActions.conversation_id} END, ${requestSpaceSql})`;
 export const requestOfAction = and(eq(agentChannelEvents.id, agentActions.channel_event_id), eq(agentChannelEvents.org_id, agentActions.org_id));
 
 const askedIn = sql<unknown>`${agentActions.before_state}->'asked_in'`;
@@ -35,7 +36,7 @@ export function askedInValues(ctx: Pick<ToolContext, 'room'>, state: Record<stri
 }
 
 export function placesOfAction({ asked_in: others, ...own }: RequestPlace & { asked_in: unknown }): RequestPlace[] {
-  return [own, ...(Array.isArray(others) ? others as RequestPlace[] : [])];
+  return [own, ...(Array.isArray(others) ? others.filter((place): place is RequestPlace => place !== null && typeof place === 'object') : [])];
 }
 
 /**

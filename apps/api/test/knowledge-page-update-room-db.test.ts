@@ -15,6 +15,7 @@ import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { closeDb } from '../src/lib/db.js';
+import { documentTextParamsForViewer } from '../src/lib/document-draft-params.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { executeMemoryUpdate, memoryUpdate } from '../src/lib/mcp-tools/memory-update.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
@@ -45,7 +46,7 @@ async function page(room: string | null, extra: { scope?: string; space?: string
 }
 
 /** A proposal that waits, asked for in `room`. */
-async function waiting(action: string, params: Record<string, unknown>, room: string | null, status = 'pending', step?: { planId: string; room: string }): Promise<string> {
+async function waiting(action: string, params: Record<string, unknown>, room: string | null, status = 'pending', step?: { planId?: string; room: string }): Promise<string> {
   const id = randomUUID();
   const frozen = action === 'wiki_update' ? await wikiUpdateProposalTarget(params, fx.orgId, defty.employeeId) : null;
   let event: string | null = null;
@@ -240,8 +241,11 @@ test('with several requests in hand and none named, the text may be from any of 
         const later = await page(fx.spaces.team);
         const values = args(later) as any;
         worked(await call(values));
-        const [row] = (await q("SELECT id, channel_event_id, params FROM agent_actions WHERE org_id = $1 AND approval_status = 'pending' ORDER BY created_at DESC LIMIT 1", [fx.orgId])).rows;
+        const [row] = (await q("SELECT id, action, channel_event_id, params, before_state FROM agent_actions WHERE org_id = $1 AND approval_status = 'pending' ORDER BY created_at DESC LIMIT 1", [fx.orgId])).rows;
         assert.equal(row.channel_event_id, null, 'the row names no request');
+        assert.ok(row.before_state.asked_in.length > 0);
+        const shown = documentTextParamsForViewer(row, fx.people.member).before_state;
+        assert.ok(!JSON.stringify(shown).includes('asked_in'), 'no reader is told the places');
         assert.equal((await guestReaders(row.id))?.reads, place === fx.spaces.team, `${name}, ${way}: ${label}: the card`);
         worked(await change(row.params, asked(null), { skipReceipt: true, actionId: row.id }));
         assert.equal(await guestReads(later.slug), place === fx.spaces.team, `${name}, ${way}: ${label}: approved`);
@@ -292,15 +296,16 @@ test('a source the agent names itself can close a page, never keep it open', { s
 });
 
 test('what Defty writes is of the chat it was asked in, on its card and in the page\'s log', { skip }, async () => {
-  for (const [name, room, reads] of [['the page\'s room', fx.spaces.team, true], ['another room', staff, false]] as const) {
+  for (const [name, room, cited, reads] of [['the page\'s room', fx.spaces.team, fx.spaces.team, true], ['another room', staff, staff, false],
+    ['another room, with a message of the page\'s room named', staff, fx.spaces.team, false]] as const) {
     const message = randomUUID();
-    await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please change that page.')", [message, fx.orgId, room, fx.people.member]);
+    await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please change that page.')", [message, fx.orgId, cited, fx.people.member]);
     const target = await page(fx.spaces.team);
     const params = { slug: target.slug, title: target.slug, content: 'New text.', type: 'concept', source_message_id: message };
     // The same action on its card, and once it is approved.
     const id = await waiting('wiki_write', params, null);
     const frozen = await wikiProposalTargetValues('wiki_write', params, fx.orgId, fx.people.member);
-    await q('UPDATE agent_actions SET before_state = $2 WHERE id = $1', [id, JSON.stringify(frozen.before_state)]);
+    await q('UPDATE agent_actions SET before_state = $2, conversation_id = $3 WHERE id = $1', [id, JSON.stringify(frozen.before_state), room]);
     assert.equal((await guestReaders(id))?.reads, reads, `${name}: the card`);
     const written = await executeWikiWriteAction({ employeeId: defty.employeeId, actionId: id, params, orgId: fx.orgId, userId: fx.people.member });
     assert.ok(written.success, JSON.stringify(written));
@@ -315,14 +320,14 @@ test('what Defty writes is of the chat it was asked in, on its card and in the p
   }
 });
 
-test('a page that a plan writes has its text from the room the plan was made in; one approved on its card has it from the person', { skip }, async () => {
+test('a page that a plan writes has its text from the room the plan was made in, and one without a plan from the chat', { skip }, async () => {
   for (const [name, room, planned, reads] of [
-    ['a plan of the page\'s room', fx.spaces.team, true, true], ['a plan of another room', staff, true, false], ['no plan, asked in another room', staff, false, true],
+    ['a plan of the page\'s room', fx.spaces.team, true, true], ['a plan of another room', staff, true, false], ['no plan, asked in the page\'s room', fx.spaces.team, false, true], ['no plan, asked in another room', staff, false, false],
   ] as const) {
     const target = await page(fx.spaces.team);
     const params = { slug: target.slug, title: target.slug, content: 'New text.', type: 'concept' };
     const planId = planned ? await plan(room) : undefined;
-    const facts = await waiting('wiki_write', params, null, 'pending', planId ? { planId, room } : undefined);
+    const facts = await waiting('wiki_write', params, null, 'pending', { planId, room });
     assert.equal((await guestReaders(facts))?.reads, reads, `${name}: the card`);
     const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.member, room, 'quick', { source: planned ? 'plan' : 'native', ...(planId ? { planId, planStepId: 's1' } : {}) });
     assert.ok(written.success, JSON.stringify(written));
