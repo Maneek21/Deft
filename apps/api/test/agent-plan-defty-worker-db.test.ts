@@ -651,6 +651,35 @@ test('approved action with no durable execution outcome pauses fail closed witho
   assert.equal(tasks.rows[0]?.count, '0');
 });
 
+test('a step that ran before its worker stopped is not run again', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const run = async (title: string, outcome: 'known' | 'unknown') => {
+    const planId = await createApprovedPlan(defty.employeeId, [{
+      id: 'create-once', description: 'Create one task', tool: 'create_task', params: { title, project_name: projectName },
+    }]);
+    await handlePlanExecutor(planJob(planId));
+    // As the row looks when the worker stops before it stores the step's end.
+    await client.query(
+      `UPDATE agent_plans SET status = 'executing', current_step = 0, steps = jsonb_set(steps, '{0,status}', '"running"') #- '{0,result}' WHERE id = $1`,
+      [planId],
+    );
+    if (outcome === 'unknown') await client.query('UPDATE agent_actions SET executed_at = NULL, result = NULL WHERE plan_id = $1', [planId]);
+    await handlePlanExecutor(planJob(planId));
+    const { rows: [plan] } = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId]);
+    const { rows: made } = await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title]);
+    assert.equal(made.length, 1);
+    return { plan, taskId: made[0].id };
+  };
+
+  const known = await run(`Made once ${suffix}`, 'known');
+  assert.equal(known.plan.status, 'completed');
+  assert.equal(known.plan.steps[0].result.task_id, known.taskId);
+
+  const unknown = await run(`Outcome not stored ${suffix}`, 'unknown');
+  assert.equal(unknown.plan.status, 'paused');
+  assert.match(unknown.plan.error, /execution outcome is unavailable/);
+});
+
 test('membership revocation blocks approved-result replay before plan continuation', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
   const taskTitle = `Revoked replay ${suffix}`;
