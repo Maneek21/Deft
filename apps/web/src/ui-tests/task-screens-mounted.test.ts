@@ -1997,6 +1997,79 @@ test('a comment that fails after another task was opened, or the task was closed
   }
 });
 
+const COMMENT_GONE = 'Your comment was not saved. This task was deleted, or is no longer open to you. What you wrote is still here to copy.';
+
+test('a comment on a task that is not there any more says so, offers no other try, and its words stay to be copied', async (t) => {
+  for (const first of ['the answer', 'an event']) {
+    const { page, errors } = await open(t, { at: AT_T4 });
+    await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+    const words = panelOf(page).getByRole('textbox', { name: 'Add a comment' });
+    await words.click();
+    await page.keyboard.type('Use the coated stock');
+    await page.evaluate(() => { (window as any).__deftTestData.refused = { 'POST /api/tasks/t4/comments': { status: 404, body: { error: 'Task not found', code: 'NOT_FOUND' } } }; });
+    await hold(page, 'POST /api/tasks/t4/comments');
+    await panelOf(page).getByRole('button', { name: 'Comment', exact: true }).click();
+    if (first === 'an event') {
+      await page.evaluate(() => {
+        (window as any).__deftTestData.refused['GET /api/tasks/t4'] = { status: 404, body: { error: 'Task not found' } };
+        (window as any).__deftDeliver('task:updated', { id: 't4' });
+      });
+      await panelOf(page).getByText('This task is no longer available').waitFor();
+      assert.equal(await panelOf(page).getByText(COMMENT_GONE).count(), 0);
+    }
+    await letGo(page);
+    const said = panelOf(page).getByRole('alert').filter({ hasText: COMMENT_GONE });
+    await said.waitFor();
+    assert.equal(await said.getByRole('button').count(), 0);
+    assert.equal((await words.textContent()).trim(), 'Use the coated stock', first);
+    assert.equal(await page.getByText(NOT_SAVED).count(), 0);
+    // It opens again, as after a mistake that somebody undid: nothing is left of the message.
+    await works(page);
+    await panelOf(page).getByRole('button', { name: 'Retry' }).click();
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    assert.equal(await said.count(), 0);
+    assert.equal((await words.textContent()).trim(), 'Use the coated stock', first);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a comment that is refused after its task was closed, because the task is not there any more, can be copied, only by the person who wrote it', async (t) => {
+  for (const person of ['u-priya', 'u-mira']) {
+    const { page } = await open(t, { at: AT_T4, refused: { 'POST /api/tasks/t4/comments': { status: 404, body: { error: 'Task not found', code: 'NOT_FOUND' } } } });
+    await page.evaluate("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.__copied = text; } } })");
+    await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+    await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+    await page.keyboard.type('Use the coated stock');
+    await hold(page, 'POST /api/tasks/t4/comments');
+    await panelOf(page).getByRole('button', { name: 'Comment', exact: true }).click();
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await panelOf(page).waitFor({ state: 'detached' });
+    await storeToken(page, person);
+    await letGo(page);
+    if (person === 'u-priya') {
+      await messages(page).getByText('Your comment on FEST-4 was not saved. This task was deleted, or is no longer open to you.').waitFor();
+      await messages(page).getByRole('button', { name: 'Copy your comment' }).click();
+      await page.waitForFunction(() => (window as any).__copied === 'Use the coated stock');
+    } else {
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('[data-toast]').count(), 0);
+    }
+  }
+});
+
+test('a comment that is refused after its writer signed out says nothing of the task', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'POST /api/tasks/t4/comments': { status: 404, body: { error: 'Task not found', code: 'NOT_FOUND' } } } });
+  await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+  await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+  await page.keyboard.type('Use the coated stock');
+  await hold(page, 'POST /api/tasks/t4/comments');
+  await panelOf(page).getByRole('button', { name: 'Comment', exact: true }).click();
+  await page.evaluate(() => { localStorage.removeItem('deft-access-token'); });
+  await letGo(page);
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByText('no longer').count(), 0);
+});
+
 test('a subtask opens from its parent and by a link, and stays open with a half-written comment when the list is read again', async (t) => {
   const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
   const parent = { ...task(4, 'Saddle stitch and trim', 'todo'), subtasks: [child] };

@@ -20,7 +20,7 @@ import { hasTaskDescription, isRichText, taskDescriptionHtml, taskDescriptionTex
 import { stripHtml } from '@/lib/strip-html';
 import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
-import { copyOrShow, dropCopyByHand } from '@/lib/copy-text';
+import { copyFromMessage, copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { isSignedInStill } from '@/lib/session-writer';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
@@ -497,6 +497,8 @@ function fieldChoiceText(field: string, value: string): string {
   if (field === 'recurrence') return REPEATS.find((choice) => choice.value === value)?.label ?? value;
   return field === 'priority' ? formatPriorityLabel(value) : statusLabel(value);
 }
+
+const COMMENT_TASK_GONE = 'This task was deleted, or is no longer open to you.';
 
 /** Why a change was not saved, and what each field may hold when it is tried again. */
 type Refusal = Extract<TaskChangeAnswer, { ok: false }> & { expected?: ExpectedValues };
@@ -1359,6 +1361,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const openTask = useCallback(async () => {
     access.current = { ...access.current, opening: access.current.opening + 1, refused: false };
     setRefused(false);
+    setCommentProblem(null);
     await loadTask().catch(() => { if (activeTaskId.current === taskId) setLoading(false); });
     if (activeTaskId.current === taskId) setSettledTaskId(taskId);
   }, [loadTask, taskId]);
@@ -1900,7 +1903,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   const handleAddComment = async () => {
     if (!commentEditor?.getText().trim() || submittingComment) return;
-    const html = commentEditor.getHTML();
+    const html = commentEditor.getHTML(), text = commentEditor.getText();
     const sent = new SentText(commentEditor.state);
     const follow = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => sent.see(transaction, ...appendedTransactions);
     commentEditor.on('transaction', follow);
@@ -1908,6 +1911,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const session = api.getAccessToken();
     setSubmittingComment(true);
     setCommentProblem(null);
+    /** The task was deleted, or may not be seen any more: the server does not say which. */
+    let gone: Response | null = null;
     let problem: typeof commentProblem = { text: 'Your comment was not saved. What you wrote is still here.', retry: true };
     try {
       const words = { content: html };
@@ -1922,14 +1927,21 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         if (line && isSameWebSession(session, api.getAccessToken())) toastRef.current({ message: line, tone: 'error' });
       } else {
         // The server says what is wrong with it; sending the same words again would not help.
-        if ((res.status === 400 || res.status === 413 || body?.code === 'PROJECT_DELETED') && typeof body?.error === 'string' && body.error !== 'Invalid input') {
+        if (res.status === 404 && body?.code === 'NOT_FOUND' && isSignedInStill(session)) {
+          gone = res;
+          problem = { text: `Your comment was not saved. ${COMMENT_TASK_GONE} What you wrote is still here to copy.`, retry: false };
+        } else if ((res.status === 400 || res.status === 413 || body?.code === 'PROJECT_DELETED') && typeof body?.error === 'string' && body.error !== 'Invalid input') {
           problem = { text: body.error, retry: false };
         }
       }
     } catch { /* no connection: not saved */ } finally { commentEditor.off('transaction', follow); }
     if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
-      if (problem && isSameWebSession(session, api.getAccessToken())) {
-        toastRef.current({ message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${problem.retry ? '' : ` ${problem.text}`}`, tone: 'error' });
+      if (problem && isSignedInStill(session)) {
+        toastRef.current({
+          message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${gone ? ` ${COMMENT_TASK_GONE}` : problem.retry ? '' : ` ${problem.text}`}`, tone: 'error',
+          // The panel took the words with it, and there is no task to open for them.
+          ...(gone && { action: { label: 'Copy your comment', run: () => copyFromMessage(text) } }),
+        });
       }
       return;
     }
@@ -1938,6 +1950,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       commentEditor.view.dispatch(sent.remove(commentEditor.state.tr));
       void loadComments();
     }
+    if (gone) leaveIfGone.current(gone);
     setCommentProblem(problem);
     setSubmittingComment(false);
   };
@@ -1973,6 +1986,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
             {newComment.trim() && (
               <div className="flex-shrink-0 px-5 pb-5">
                 <p className="deft-label mb-1.5">Your comment, not sent</p>
+                {commentProblem && !commentProblem.retry && <div className="mb-2"><SectionProblem text={commentProblem.text} /></div>}
                 <div className={`${EDITOR_BOX} px-3 py-2`}><EditorContent editor={commentEditor} /></div>
               </div>
             )}
