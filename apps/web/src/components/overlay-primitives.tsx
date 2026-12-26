@@ -17,6 +17,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import type { TiptapEditorHTMLElement } from '@tiptap/core';
 import { Check } from 'lucide-react';
 import { chatMenuOrigin, placeChatMenu } from '@/lib/chat-menu-placement';
 import { isComposingKey } from '@/lib/composing-key';
@@ -77,20 +78,34 @@ function openerChain(from: Element | null): HTMLElement[] {
 const stillThere = (openers: HTMLElement[]) => openers.find((el) => el.isConnected) ?? null;
 
 /**
+ * An editor gets the focus with its own cursor: the browser alone would put the cursor at the start, and what is typed
+ * next would go in there. False for anything else.
+ */
+function focusEditor(el: Element) {
+  const { editor } = el as TiptapEditorHTMLElement;
+  if (!editor || editor.isDestroyed || !editor.isEditable) return false;
+  editor.view.focus();
+  return true;
+}
+
+/**
  * After a dialog or a sheet closed: the focus goes back to what opened it. Is that gone (a deleted row), then to the
  * page's title. While a dialog is still open below, the focus never goes behind it: to what opened this one if that is in
  * the dialog or in a popover of it, else to its first control. A focus that has already moved elsewhere stays there.
  */
 function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
   const active = document.activeElement;
-  if (active && active !== document.body && !panel?.contains(active)) return;
+  if (active && active !== document.body && !panel?.contains(active)) {
+    if (openers.some((el) => el === active)) focusEditor(active);
+    return;
+  }
   if (openers.length === 0) return;
   // Not one that opens in this same step, which takes the focus itself, nor one this screen size hides.
   const below = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')]
     .filter((el) => el !== panel && el.getClientRects().length > 0 && (!el.hasAttribute('data-overlay') || openedBy.has(el))).at(-1);
   const opener = openers.find((el) => el.isConnected && (!below || openerChain(el).some((link) => below.contains(link))));
   if (opener) {
-    opener.focus();
+    if (!focusEditor(opener)) opener.focus();
     return;
   }
   if (below) {
