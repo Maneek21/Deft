@@ -26,6 +26,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - An agent that sends the same request twice at the same moment, to make a document or to comment on one, gets one document or one comment.
 - **Two people who edit a project's name, description or color at the same time no longer lose the first text.** The second one sees what stands there now and decides. An open **Project settings** window also no longer puts an older text back.
 - A connected tool server that does not answer no longer holds up an answer from Defty for a minute or more. Deft gives it 15 seconds, and 30 when you test the connection.
+- **The task board of a big project no longer freezes.** A column draws its first 50 cards and the next ones as you scroll, so opening a task in a project with thousands of them takes a moment, not seconds.
 - The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)

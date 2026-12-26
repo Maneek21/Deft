@@ -240,6 +240,26 @@ test('a folded column is a 44 px strip that takes a dropped card and opens with 
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('tasks:folded-columns')!)), [], 'the choice is remembered');
 });
 
+test('a long column draws its first cards, the open task, and the rest as its end comes near', async (t) => {
+  const tasks = Array.from({ length: 180 }, (_, n) => ({ ...task(n + 1, `Finished ${n + 1}`, 'done'), sort_order: n * 1000 }));
+  const { page, errors } = await open(t, { tasks, at: '/tasks?project=p1&view=board&task=FEST-150' });
+  const done = column(page, 'done');
+  const cards = done.locator('[data-task-card]');
+  await done.locator('[data-task-card="t150"]').waitFor();
+  assert.equal(await cards.count(), 51, 'the first fifty and the open one');
+  assert.equal(await done.getAttribute('aria-label'), 'Done, 180 tasks');
+  await done.getByRole('button', { name: 'Show more in Done' }).press('Enter');
+  await done.locator('[data-task-card="t60"]').waitFor();
+  while (await cards.count() < 180) {
+    const before = await cards.count();
+    await done.getByRole('button', { name: 'Show more in Done' }).scrollIntoViewIfNeeded().catch(() => {});
+    await page.waitForFunction((n: number) => document.querySelectorAll('[data-column="done"] [data-task-card]').length > n, before);
+  }
+  assert.equal(await done.getByRole('button', { name: 'Show more in Done' }).count(), 0);
+  assert.deepEqual(await cards.evaluateAll((all: Element[]) => all.map((card) => card.getAttribute('data-task-card')).slice(148, 151)), ['t149', 't150', 't151'], 'each stands in its place');
+  assert.deepEqual(errors, []);
+});
+
 test('Import CSV is in a project, on My Tasks and where there is no project yet, and not in a project that takes no tasks from this person', async (t) => {
   const { page } = await open(t);
   await page.getByRole('button', { name: 'Import CSV' }).click();
