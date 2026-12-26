@@ -273,6 +273,29 @@ test('an older sign-in that is refused late says nothing about the connection ma
   assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true, 'it is not made to wait either');
 });
 
+test('what began with the settings of before leaves the new ones alone, whether it is refused or connects', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: string[] = [], told: string[] = [];
+  manager.setAuthErrorHandler((id) => told.push(id));
+  const old = { listTools: async () => ({ tools: [] }), close: async () => { closed.push('old'); } };
+  let settle: Array<(refused: boolean) => void> = [];
+  (manager as any).connectFreshClient = () => new Promise((resolve, reject) => { settle.push((refused) => refused ? reject(new Error('401 Unauthorized')) : resolve(old)); });
+  const late = [manager.executeTool(connectionConfig, 'look', {}), manager.discoverTools(connectionConfig).then(() => 'found', (error: Error) => error.message)] as const;
+  await new Promise((resolve) => setImmediate(resolve));
+  // Somebody saves the right sign-in; nothing has connected with it yet.
+  await manager.disconnect(connectionConfig.connectionId);
+  settle[0]!(true);
+  assert.equal((await late[0]).error, '401 Unauthorized');
+  settle[1]!(false);
+  assert.match(String(await late[1]), /changed meanwhile/);
+  assert.deepEqual([closed, told], [['old'], []]);
+  const renewed = { callTool: async () => ({ content: [] }), close: async () => undefined };
+  (manager as any).connectFreshClient = async () => renewed;
+  assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true, 'it is not made to wait');
+  assert.equal(await manager.connect(connectionConfig), renewed);
+});
+
 test('a tool server that never answers is given up after the limit, whichever way it hangs', async (t) => {
   const reply = (id: unknown, result: unknown) => JSON.stringify({ jsonrpc: '2.0', id, result });
   // One hangs at once, one after the handshake, and one lists page after page, each soon enough.

@@ -236,6 +236,8 @@ function toolErrorMessage(result: CallToolResult): string {
 export class MCPClientManager {
   private pool = new Map<string, PoolEntry>();
   private health = new Map<string, HealthEntry>();
+  /** How often a connection was closed on purpose: its settings changed, or it is gone. What began before says nothing about it now. */
+  private closings = new Map<string, number>();
   private orgConnectionCount = new Map<string, Set<string>>();
   private toolCache = new ToolCache();
   private idleTimer: ReturnType<typeof setInterval> | null = null;
@@ -277,10 +279,17 @@ export class MCPClientManager {
       return existing.client;
     }
 
+    const begun = this.closingsOf(config.connectionId);
     // Enforce per-org limit, evict LRU if needed
     await this.enforceOrgLimit(config.orgId);
 
     const client = await this.connectFreshClient(config, `deft-mcp-${config.connectionSlug}`, to);
+
+    // Its settings changed while it connected: it was made with the old ones.
+    if (this.closingsOf(config.connectionId) !== begun) {
+      await client.close().catch(() => {});
+      throw new Error("This connection was changed meanwhile. Try again.");
+    }
 
     // Another answer connected meanwhile: one connection is kept, this one closed.
     const sooner = this.pool.get(config.connectionId);
@@ -305,6 +314,7 @@ export class MCPClientManager {
    * Disconnect a specific connection and remove from pool.
    */
   async disconnect(connectionId: string, clearHealth = true): Promise<void> {
+    if (clearHealth) this.closings.set(connectionId, this.closingsOf(connectionId) + 1);
     const entry = this.pool.get(connectionId);
     if (!entry) {
       this.toolCache.invalidate(connectionId);
@@ -324,15 +334,22 @@ export class MCPClientManager {
     if (clearHealth) this.health.delete(connectionId);
   }
 
-  /** Whether another connection than the one that failed is kept: somebody made it meanwhile, and the failure says nothing about it. */
-  private isReplaced(connectionId: string, failed: Client | undefined): boolean {
+  private closingsOf(connectionId: string): number {
+    return this.closings.get(connectionId) ?? 0;
+  }
+
+  /**
+   * Whether a failure says nothing about the connection as it is now: another client than the one that failed is kept,
+   * or it was closed on purpose since the attempt began.
+   */
+  private isReplaced(connectionId: string, failed: Client | undefined, begun: number): boolean {
     const kept = this.pool.get(connectionId);
-    return kept !== undefined && kept.client !== failed;
+    return this.closingsOf(connectionId) !== begun || (kept !== undefined && kept.client !== failed);
   }
 
   /** Counts a failure and closes the connection that failed. */
-  private async noteFailure(connectionId: string, failed: Client | undefined): Promise<void> {
-    if (this.isReplaced(connectionId, failed)) return;
+  private async noteFailure(connectionId: string, failed: Client | undefined, begun: number): Promise<void> {
+    if (this.isReplaced(connectionId, failed, begun)) return;
     this.recordFailure(connectionId);
     await this.disconnect(connectionId, false);
   }
@@ -389,13 +406,14 @@ export class MCPClientManager {
   ): Promise<MCPToolDiscovery> {
     let result;
     let client: Client | undefined;
+    const begun = this.closingsOf(config.connectionId);
     try {
       const connected = client = await this.connect(config, "look");
       const { limit, timeout } = this.answerLimit(config, "look");
       result = await answerWithin(limit, (signal) => connected.listTools({}, { cacheMode: "refresh", timeout, signal }));
       this.clearFailures(config.connectionId);
     } catch (error) {
-      await this.noteFailure(config.connectionId, client);
+      await this.noteFailure(config.connectionId, client, begun);
       throw error;
     }
 
@@ -408,7 +426,7 @@ export class MCPClientManager {
       });
 
     const discovery = { tools, providerTools };
-    this.toolCache.setDiscovery(config.connectionId, discovery);
+    if (this.closingsOf(config.connectionId) === begun) this.toolCache.setDiscovery(config.connectionId, discovery);
     return discovery;
   }
 
@@ -448,6 +466,7 @@ export class MCPClientManager {
   ): Promise<MCPResult> {
     const startTime = Date.now();
     let client: Client | undefined;
+    const begun = this.closingsOf(config.connectionId);
 
     try {
       client = await this.connect(config);
@@ -477,7 +496,7 @@ export class MCPClientManager {
       const message = error instanceof Error ? error.message : "Unknown error";
 
       // Authentication failures are never retried and immediately enter backoff.
-      if (isAuthenticationError(message) && !this.isReplaced(config.connectionId, client)) {
+      if (isAuthenticationError(message) && !this.isReplaced(config.connectionId, client, begun)) {
         this.health.set(config.connectionId, {
           failureCount: 0,
           firstFailureAt: 0,
@@ -497,7 +516,7 @@ export class MCPClientManager {
         };
       }
 
-      await this.noteFailure(config.connectionId, client);
+      await this.noteFailure(config.connectionId, client, begun);
       return {
         success: false,
         content: null,
