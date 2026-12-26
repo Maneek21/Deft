@@ -947,9 +947,10 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId),
     )).for('update');
     if (!pending || pending.status === 'suppressed') return null;
-    // Told before, and the notice was deleted since as an old one (old-records-retention.ts): not told again.
+    // Told before, and the notice was read or deleted since: not told again. Its entry goes a year after it was closed
+    // (attention-maintenance.ts), the notice after that (old-records-retention.ts).
     if (pending.status === 'delivered' && (await tx.select({ id: notifications.id }).from(notifications)
-      .where(and(eq(notifications.id, deliveryId), eq(notifications.org_id, orgId)))).length === 0) return null;
+      .where(and(eq(notifications.id, deliveryId), eq(notifications.org_id, orgId), eq(notifications.is_read, false)))).length === 0) return null;
     const [state] = await tx.select().from(nativeReferenceStates).where(and(
       eq(nativeReferenceStates.id, pending.source_state_id), eq(nativeReferenceStates.org_id, orgId),
     ));

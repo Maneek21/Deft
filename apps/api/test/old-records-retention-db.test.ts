@@ -401,7 +401,9 @@ test('an edit of a tagged message takes the Inbox entry before its notice, as th
 });
 
 test('an edit gives no words back to an entry closed so long ago that it has none, with its notice or without', { skip }, async () => {
-  for (const tag of [nativeMentionToken(nativeMentionRef('person', ben)), `<@${ben}|Ben>`]) {
+  await q("UPDATE users SET notification_preferences = '{}' WHERE id = $1", [ben]);
+  // Without a tag it is the room's own entry.
+  for (const tag of [nativeMentionToken(nativeMentionRef('person', ben)), `<@${ben}|Ben>`, 'plain']) {
     for (const kept of [true, false]) {
       await fresh();
       const id = await post(`${tag} on Tuesday`);
@@ -424,9 +426,11 @@ test('a tag delivered a year ago is not delivered again, in a message or a docum
   const [{ id: delivery }] = await noticesOf(ben);
   await readNotices(ben);
   await yearPasses();
-  await run();
-  // An entry closed for a year is gone as well, with its record of the notice.
+  // An entry closed for a year is gone, with its record of the notice; the notice itself goes later that day.
   await q('DELETE FROM attention_items WHERE org_id = $1', [fx.orgId]);
+  await deliverNativeMention(fx.orgId, delivery);
+  assert.deepEqual([(await noticesOf(ben)).length, await itemsOf(ben)], [1, []]);
+  await run();
   await deliverNativeMention(fx.orgId, delivery);
   assert.deepEqual([await noticesOf(ben), await itemsOf(ben)], [[], []]);
 

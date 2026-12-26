@@ -85,8 +85,10 @@ export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, mess
 
 /** The room entries that show the message (room-notices.ts) get its new words; answers the ids of their notices. */
 async function refreshRoomEntryText(tx: CoreDatabaseTransaction, message: { id: string; orgId: string; spaceId: string }, body: string | null): Promise<string[]> {
-  // Only of someone in the room: whoever left it never gets the new words.
-  const refreshed = await tx.update(attentionItems).set({ body, updated_at: new Date() }).where(and(
+  // Only of someone in the room: whoever left it never gets the new words. One closed long ago has none any more
+  // (attention-maintenance.ts); its notice gets them.
+  const words = sql`CASE WHEN ${attentionItems.metadata} ? 'retention_redacted_at' THEN NULL ELSE ${body}::text END`;
+  const refreshed = await tx.update(attentionItems).set({ body: words, updated_at: new Date() }).where(and(
     eq(attentionItems.org_id, message.orgId), eq(attentionItems.source_type, 'message'),
     eq(attentionItems.source_id, message.id), eq(attentionItems.dedupe_key, roomEntryKey(message.spaceId)),
     sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${message.spaceId} AND sm.user_id = ${attentionItems.user_id})`,
