@@ -1445,12 +1445,25 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 - Backups now hold `uploads.tar`, not compressed. Restore them with the script
   of this release; it also reads older backups.
 
-**Going back to 171.** Turn **Personal agents** off and pause the ones that are
-connected, and let waiting work finish. Then start 171.6 on the upgraded
-database, without its `db:upgrade`. Keys and webhooks that ended stay
-ended. A task rule made for one project works in every
-project on 171.6, so turn those rules off first. Events that repeat show
-only on their first date until you are on 172 again.
+**Going back to 171.** First, on 172:
+
+1. Turn **Personal agents** off and pause the ones that are connected. Pause
+   the agents that a schedule or a webhook starts, too.
+2. Turn off the task rules made for one project. On 171.6 they work in every
+   project.
+3. Ask everybody to stop writing, and wait a few minutes. 171.6 does not know
+   some of the jobs 172 leaves waiting and drops them, such as the notices of
+   the last messages.
+
+Then stop 172 and start 171.6 on the upgraded database. Don't run its
+`db:upgrade`; it refuses a newer database. Until you are on 172 again:
+
+- An event that repeats shows only on its first date, and only to the person
+  who made it.
+- Event reminders, agent schedules, and task rules that start when a task is
+  made or assigned do not run.
+- A webhook's call to a paused agent is lost.
+- Keys and webhooks that ended stay ended.
 
 ### Moving from 170 to 171
 

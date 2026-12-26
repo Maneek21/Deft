@@ -18,7 +18,7 @@ This is a core release with no Hermes compatibility claim.
 ### Before you upgrade
 
 - **Stop the old app, run `pnpm db:upgrade`, then start the new app.** Eighteen database upgrades, from `0.3.0-preview.172` to `0.3.0-preview.172.23` (some numbers are not used). They only add tables, columns and indexes, and change none of your data. In our tests they took under two seconds; a large workspace takes longer. The schema head is `0.3.0-preview.172.23`.
-- **Going back to 171.6:** turn **Personal agents** off under **Settings → Agent employees** and pause the ones that are connected, let waiting work finish, then start the 171.6 app on the upgraded database. Don't run 171.6's `db:upgrade` there; it refuses a newer database. On 171.6 a task rule made for one project works in every project, so turn those rules off first. Events that repeat show only on their first date until you are on 172 again.
+- **Going back to 171.6** works on the upgraded database, but take the steps in `docs/self-hosting.md` first (**Moving from 171 to 172**). Without them the last notices can be lost, and a task rule made for one project works in every project. The later dates of repeating events, event reminders and agent schedules are missing until you are on 172 again.
 - **Backups** now hold `uploads.tar`, not compressed, so a backup needs as much free space as your uploads take. Restore a new backup with the restore script of this release; it also reads older backups.
 - **Three new things are on after the upgrade.** Owners and admins can turn each of them off:
   - Members can connect their own Claude and Codex: **Settings → Agent employees → Personal agents**.
