@@ -146,6 +146,21 @@ test('a file keeps its own name for people; on disk it has a plain one', options
   assert.equal((await upload('page ü.html', 'text/html', '<p>hi</p>')).body.processing_status, 'blocked');
 });
 
+test('two files with the same name are both kept, each with its own words', options, async () => {
+  const send = async (text: string) => {
+    const form = new FormData();
+    form.set('file', new File([text], 'plan ü.txt', { type: 'text/plain' }));
+    return (await ask(fx.people.member, 'POST', '/api/upload', form)).body;
+  };
+  const [one, two] = [await send('first'), await send('second')];
+  assert.notEqual(one.id, two.id);
+  assert.deepEqual([one.name, two.name], ['plan ü.txt', 'plan ü.txt']);
+  for (const [file, text] of [[one, 'first'], [two, 'second']] as const) {
+    const res = await app.request(`/api/files/${file.id}`, { headers: { authorization: `Bearer ${tokens.get(fx.people.member)}` } });
+    assert.equal(await res.text(), text);
+  }
+});
+
 const noticesOf = async (user: string) => (await fx.client.query(`SELECT type, title, body, link FROM notifications WHERE org_id = $1 AND user_id = $2 ORDER BY created_at`, [fx.orgId, user])).rows;
 /** Runs the job of that name to its end without success. */
 async function giveUp(name: string, data: object, orgId = fx.orgId) {

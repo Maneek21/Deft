@@ -520,6 +520,25 @@ test('sending later: times are the person’s own, a past one is refused beside 
   await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
 });
 
+test('an hour that a clock change skips is refused beside the field', async (t) => {
+  const zone = 'America/New_York';
+  const page = await open(t, { zone });
+  await page.locator('.deft-composer-editor, [contenteditable="true"]').first().click();
+  await page.keyboard.type('Doors open at nine');
+  await page.getByRole('button', { name: 'Schedule send' }).click();
+  const popup = page.getByRole('dialog', { name: 'Schedule send' });
+  // The next day whose clocks go from 1:59 to 3:00.
+  let hour = Math.ceil(Date.now() / 3_600_000) + 24;
+  while (!(CLOCK(new Date(hour * 3_600_000), zone).endsWith('T01:00') && CLOCK(new Date((hour + 1) * 3_600_000), zone).endsWith('T03:00'))) hour += 1;
+  await popup.getByLabel('Custom time').fill(CLOCK(new Date(hour * 3_600_000), zone).replace('T01:00', 'T02:30'));
+  await popup.getByRole('button', { name: 'Send', exact: true }).click();
+  await popup.getByRole('alert').filter({ hasText: 'There is no such time on that day. Choose another one.' }).waitFor();
+  assert.equal(await page.evaluate(() => (window as any).__asked.includes('POST /api/scheduled-messages')), false);
+  await popup.getByLabel('Custom time').fill(CLOCK(new Date((hour + 1) * 3_600_000), zone));
+  await popup.getByRole('button', { name: 'Send', exact: true }).click();
+  await page.getByText(/^Your message will be sent /).waitFor();
+});
+
 for (const first of ['the word that it is lost', 'the answer']) test(`leaving a room asks first, says how to come back, and opens another room; ${first} comes first`, async (t) => {
   const page = await open(t, { at: '/chat?space=space-b' });
   await page.evaluate((lossFirst: boolean) => { (window as any).__lossFirst = lossFirst; }, first !== 'the answer');
