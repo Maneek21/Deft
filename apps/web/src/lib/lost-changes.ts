@@ -1,6 +1,6 @@
 /**
- * Changes to a document that could not be saved any more after its page had closed (lib/collab-session.ts), said on
- * whatever screen is open: the app layout hears of them. On its own, so that the layout loads nothing of live editing.
+ * Changes to a document that could not be saved any more (lib/collab-session.ts), said on whatever screen is open, the
+ * document's own or another: the app layout hears of them. On its own, so that the layout loads nothing of live editing.
  */
 export type LostChanges = {
   /** The document's title; null when it is not known. */
