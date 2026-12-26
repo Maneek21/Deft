@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { cutText } from './plain-text.js';
 import { fetchPublicHttpText } from './public-http-fetch.js';
 
 export type LinkPreview = {
@@ -154,6 +155,24 @@ export function extractLinkMetadata(html: string, url: string): Promise<LinkPrev
   });
 }
 
+const TITLE_MAX_CHARS = 300;
+const DESCRIPTION_MAX_CHARS = 1_000;
+const ADDRESS_MAX_CHARS = 2_048;
+
+/** A preview is stored on its message and sent with it: a page's own texts are cut, and an address too long to be one is left out. */
+function boundedLinkPreview(preview: LinkPreview): LinkPreview {
+  const text = (value: string | null, max: number) => (value === null ? null : cutText(value.replaceAll('\0', ''), max));
+  const address = (value: string | null) => (value !== null && value.length <= ADDRESS_MAX_CHARS ? text(value, ADDRESS_MAX_CHARS) : null);
+  return {
+    url: preview.url,
+    title: text(preview.title, TITLE_MAX_CHARS),
+    description: text(preview.description, DESCRIPTION_MAX_CHARS),
+    image: address(preview.image),
+    favicon: address(preview.favicon),
+    siteName: text(preview.siteName, TITLE_MAX_CHARS),
+  };
+}
+
 export async function fetchLinkPreview(url: string): Promise<LinkPreview | null> {
   try {
     const res = await fetchPublicHttpText(url, {
@@ -163,7 +182,8 @@ export async function fetchLinkPreview(url: string): Promise<LinkPreview | null>
       userAgent: 'DeftBot/1.0 (link preview)',
     });
     if (!res.contentType.includes('text/html')) return null;
-    return await extractLinkMetadata(res.text, url);
+    const preview = await extractLinkMetadata(res.text, url);
+    return preview && boundedLinkPreview(preview);
   } catch {
     return null;
   }
