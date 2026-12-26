@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { eq, and, desc, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -262,7 +263,8 @@ agentPlanRoutes.put('/:id', async (c) => {
       await assertPlanStepsAllowedFor(user.org_id, user.id, body.steps, existing.agent_employee_id);
       // M7 fix round 1 (I2): an edited plan stores no document text either.
       // Consult confirm C5: the caller sets none of the fields the executor
-      // writes; each step keeps the stored step's, matched by id.
+      // writes; each step keeps the stored step's, matched by id. A step
+      // with another tool or other params is another action, and runs as one.
       updates.steps = planStepsForStorage(body.steps as any[]).map((step: any) => {
         const prior = (existing.steps as PlanStep[]).find((stored) => stored.id === step.id);
         return {
@@ -272,6 +274,7 @@ agentPlanRoutes.put('/:id', async (c) => {
           ...(typeof prior?.error === 'string' ? { error: prior.error } : {}),
           ...(prior && prior.result !== undefined ? { result: prior.result } : {}),
           ...(prior?.content_omitted === true ? { content_omitted: true } : {}),
+          ...(prior?.action_id && prior.tool === step.tool && isDeepStrictEqual(prior.params, step.params) ? { action_id: prior.action_id } : {}),
         };
       });
     }

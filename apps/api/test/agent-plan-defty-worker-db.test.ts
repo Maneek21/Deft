@@ -668,7 +668,7 @@ test('a step that ran before its worker stopped is not run again', { skip: !canR
     const { rows: [plan] } = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId]);
     const { rows: made } = await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title]);
     assert.equal(made.length, 1);
-    return { plan, taskId: made[0].id };
+    return { planId, plan, taskId: made[0].id };
   };
 
   const known = await run(`Made once ${suffix}`, 'known');
@@ -678,6 +678,67 @@ test('a step that ran before its worker stopped is not run again', { skip: !canR
   const unknown = await run(`Outcome not stored ${suffix}`, 'unknown');
   assert.equal(unknown.plan.status, 'paused');
   assert.match(unknown.plan.error, /execution outcome is unavailable/);
+
+  // Resumed, it is still not run again: not after an edit that leaves the step as it was, and not by hand.
+  const { planId } = unknown;
+  const now = async () => {
+    const { rows: [plan] } = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId]);
+    const { rows } = await client.query('SELECT title FROM tasks WHERE org_id = $1 AND title LIKE $2 ORDER BY title', [orgId, `Outcome not stored%${suffix}%`]);
+    return { plan, titles: rows.map((row) => row.title) };
+  };
+  const edit = async (params: Record<string, unknown>) => {
+    const response = await app.request(`/api/agent-plans/${planId}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps: [{ id: 'create-once', description: 'Create one task', tool: 'create_task', params }] }),
+    });
+    assert.equal(response.status, 200, await response.text());
+  };
+  for (const again of ['resumed', 'edited']) {
+    if (again === 'edited') await edit({ title: `Outcome not stored ${suffix}`, project_name: projectName });
+    await resumePlan(planId);
+    await handlePlanExecutor(planJob(planId));
+    const { plan, titles } = await now();
+    assert.equal(plan.status, 'paused', again);
+    assert.match(plan.error, /execution outcome is unavailable/, again);
+    assert.equal(titles.length, 1, again);
+  }
+
+  // A step changed to do something else is a new action, and doesn't take over the old one.
+  await edit({ title: `Outcome not stored, new ${suffix}`, project_name: projectName });
+  await resumePlan(planId);
+  await handlePlanExecutor(planJob(planId));
+  const changed = await now();
+  assert.equal(changed.plan.status, 'completed');
+  assert.deepEqual(changed.titles, [`Outcome not stored ${suffix}`, `Outcome not stored, new ${suffix}`]);
+  assert.notEqual(changed.plan.steps[0].result.task_id, unknown.taskId);
+});
+
+test('an outcome that is stored after the step was cut short is taken when the plan is resumed', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const title = `Outcome stored late ${suffix}`;
+  const planId = await createApprovedPlan(defty.employeeId, [{
+    id: 'create-once', description: 'Create one task', tool: 'create_task', params: { title, project_name: projectName },
+  }]);
+  await handlePlanExecutor(planJob(planId));
+  const { rows: [action] } = await client.query('SELECT id, result, executed_at FROM agent_actions WHERE plan_id = $1', [planId]);
+  await client.query(
+    `UPDATE agent_plans SET status = 'executing', current_step = 0, steps = jsonb_set(steps, '{0,status}', '"running"') #- '{0,result}' WHERE id = $1`,
+    [planId],
+  );
+  await client.query('UPDATE agent_actions SET executed_at = NULL, result = NULL WHERE id = $1', [action.id]);
+  await handlePlanExecutor(planJob(planId));
+  await client.query('UPDATE agent_actions SET executed_at = $2, result = $3 WHERE id = $1', [action.id, action.executed_at, JSON.stringify(action.result)]);
+  await resumePlan(planId);
+  await handlePlanExecutor(planJob(planId));
+  const { rows: [plan] } = await client.query('SELECT status, steps FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal(plan.status, 'completed');
+  assert.equal(plan.steps[0].result.task_id, action.result.task_id);
+  assert.equal((await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount, 1);
+});
+
+test('no two steps of a plan share an id', { skip: !canRun }, async () => {
+  const step = { id: 'twice', description: 'List projects', tool: 'list_projects', params: {} };
+  await assert.rejects(createApprovedPlan((await ensureDeftyEmployee(orgId)).employeeId, [step, step]), /no two steps share an id/);
 });
 
 test('membership revocation blocks approved-result replay before plan continuation', { skip: !canRun }, async () => {

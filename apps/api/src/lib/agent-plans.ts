@@ -12,11 +12,11 @@ import { logId } from './log-metadata.js';
  *   - Failure recovery: agent reasons about alternatives on step failure
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, desc, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
@@ -25,10 +25,12 @@ import { executeToolCall } from './agent-context.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction } from './agent-approval.js';
 import {
   executeActionDirect,
+  isModuleTaskLinkWriteAction,
   isModuleWriteAction,
   preflightPlanActionInput,
 } from './agent-actions.js';
 import { ACTION_TOOLS } from './agent-tools.js';
+import { isModuleRecordBulkCreateAction } from './module-record-bulk-create.js';
 import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
@@ -56,6 +58,8 @@ export interface PlanStep {
   id: string;
   /** Stamped by approve/resume, separately from caller-controlled result keys. */
   approved_by_user_id?: string;
+  /** The id of the action this step stores when it runs directly, kept before it runs. A step that runs again finds its own outcome by it. */
+  action_id?: string;
   description: string;
   tool: string;
   params: Record<string, any>;
@@ -376,7 +380,7 @@ const CONDITION_OPERATORS: ReadonlySet<string> = new Set(['eq', 'neq', 'gt', 'lt
 
 /** A step id, and each id in a step's depends_on: a short plain token (consult confirm C5). */
 const PLAN_STEP_ID = /^[A-Za-z0-9_-]{1,64}$/u;
-export const PLAN_STEP_ID_ERROR = 'Each plan step id, and each id in depends_on, must be 1 to 64 letters, digits, dashes or underscores';
+export const PLAN_STEP_ID_ERROR = 'Each plan step id, and each id in depends_on, must be 1 to 64 letters, digits, dashes or underscores, and no two steps share an id';
 /** The most characters a step condition's value keeps (consult confirm C5). */
 const CONDITION_VALUE_MAX_CHARS = 200;
 /** What anyone but its creator reads for a document-touching plan's step error (consult confirm C5). */
@@ -398,9 +402,9 @@ function neutralContextEntry(entry: Record<string, unknown>): Record<string, unk
   return isPlainRecord(out.result) ? { ...out, result: neutral(out.result) } : out;
 }
 
-/** True when every step is an object whose id, and each id it depends on, is id-shaped (consult confirm C5). */
+/** True when every step is an object whose id, and each id it depends on, is id-shaped (consult confirm C5), and no id is used twice. */
 function planStepIdsWellFormed(steps: unknown[]): boolean {
-  return steps.every((step) => isPlainRecord(step)
+  return new Set(steps.map((step) => (isPlainRecord(step) ? step.id : step))).size === steps.length && steps.every((step) => isPlainRecord(step)
     && typeof step.id === 'string' && PLAN_STEP_ID.test(step.id)
     && (step.depends_on == null || (Array.isArray(step.depends_on)
       && step.depends_on.every((id) => typeof id === 'string' && PLAN_STEP_ID.test(id)))));
@@ -424,7 +428,7 @@ function conditionValue(condition: Record<string, unknown>): { value?: unknown }
  * `description`, `tool`, `params`, `depends_on` and `condition`, each only in
  * its own type (a condition's value capped, consult confirm C5), and only
  * for a `stored` step, the fields the executor and the routes write
- * (`status`, `result`, `error`, `content_omitted`, `approved_by_user_id`):
+ * (`status`, `result`, `error`, `content_omitted`, `approved_by_user_id`, `action_id`):
  * a caller sets none of them (consult confirm C5). Every other key is
  * dropped, so no text survives in a field nothing reviews. A step that isn't
  * an object is returned as it is.
@@ -446,6 +450,7 @@ function allowlistedStep(step: unknown, system: 'caller' | 'stored'): unknown {
     if ('result' in step && step.result !== undefined) out.result = step.result;
     if (step.content_omitted === true) out.content_omitted = true;
     if (typeof step.approved_by_user_id === 'string') out.approved_by_user_id = step.approved_by_user_id;
+    if (typeof step.action_id === 'string') out.action_id = step.action_id;
   }
   return out;
 }
@@ -1182,7 +1187,6 @@ async function executePlanUnlocked(
     }
 
     // Mark step running (announced only after the step's claim, below)
-    const interrupted = step.status === 'running';
     step.status = 'running';
     await updatePlanProgress(planId, steps, context, i);
 
@@ -1316,16 +1320,22 @@ async function executePlanUnlocked(
           if (noProject) throw new PlanApprovalBoundaryError(noProject);
         }
         // A worker that stopped in the middle of this step may have run it
-        // already. Module writes find their own outcome by their key.
-        const [ranBefore] = interrupted && !priorDecision && !isModuleWriteAction(step.tool)
+        // already: its action says so, and as long as the action has no
+        // outcome the step never runs again, however often the plan is
+        // resumed. Module writes find their own outcome by their key.
+        const findsOwnOutcome = isModuleWriteAction(step.tool) || isModuleTaskLinkWriteAction(step.tool) || isModuleRecordBulkCreateAction(step.tool);
+        const [ranBefore] = step.action_id && !priorDecision
           ? await db.select({ id: agentActions.id, executed_at: agentActions.executed_at, result: agentActions.result, error: agentActions.error })
-            .from(agentActions).where(and(
-              eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
-              eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), isNull(agentActions.runtime_request_key),
-            )).orderBy(desc(agentActions.created_at)).limit(1)
+            .from(agentActions).where(and(eq(agentActions.id, step.action_id), eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId))).limit(1)
           : [];
         if (ranBefore && !ranBefore.executed_at && !ranBefore.error) {
           throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was interrupted and its execution outcome is unavailable`);
+        }
+        const runsDirectly = !priorDecision && (autoExec || (!isDependency && !destructiveStep));
+        // Kept before the step runs. A failed attempt is tried again as a new action.
+        if (runsDirectly && !findsOwnOutcome && (!step.action_id || ranBefore?.error)) {
+          step.action_id = randomUUID();
+          await updatePlanProgress(planId, steps, context, i);
         }
         const execResult = ranBefore && !ranBefore.error
           ? { actionId: ranBefore.id, success: true, result: ranBefore.result }
@@ -1333,7 +1343,7 @@ async function executePlanUnlocked(
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
             error: priorDecision.error ?? 'Action requires human approval', approvalTier: priorDecision.tier }
-          : !priorDecision && (autoExec || (!isDependency && !destructiveStep))
+          : runsDirectly
           ? await executeActionDirect(
             step.tool,
             resolvedParams,
@@ -1346,6 +1356,7 @@ async function executePlanUnlocked(
               source: 'plan',
               planId,
               planStepId: step.id,
+              ...(findsOwnOutcome ? {} : { actionId: step.action_id }),
             },
           )
           : await executeReviewedPlanDependency({
