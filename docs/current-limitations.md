@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.171`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
+This page covers `v0.3.0-preview.171.4`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.171 keeps the `0.3.0-preview.170.1` schema. Upgrading from 170 needs no database changes.
+- Preview.171.4 adds two small database upgrades: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app. The schema head is `0.3.0-preview.171.4`.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
 - Supported release-to-release upgrades use `pnpm db:upgrade` and begin at the `v0.2.0-preview.1` schema baseline.
@@ -33,13 +33,16 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Your own Claude or Codex has fixed settings: it proposes changes for your approval and takes at most 50 actions a day. It has no apps, app records, connected tools, webhooks, triggers or schedules, and it does not run plans. Team details and workloads, calendar events and work records are not available to it either.
 - Your own Claude or Codex writes messages only where you asked it. In a direct message with you, it cannot post to a room or change a room's page; ask it in that room instead. It proposes a workspace page only in a room that everyone who can read the page is in.
 - Before going back to 171, turn **Personal agents** off under **Agent employees** and pause the ones that are connected. 171 does not know the switch or these limits.
-- An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
+- An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade. It answers while its window is open.
 - When you remove a person, Deft pauses their agents and revokes the keys. Check **Agent employees** after upgrading. Agents whose owner left before 171 can still be running.
+- Ending an agent's key under **Settings → Service API access** ends that key everywhere. A key you have ended cannot be turned on again. To replace a key, make a new one on the agent's page: that ends the old one and keeps the agent's document access. An agent can hold a second key for its chat channel, so to stop an agent altogether, pause it.
+- If you turned off or deleted an agent's key before 171.4, open the agent and make a new key. That ends every older one.
 - Agents keep their existing names. If a name is blank, reserved (such as Defty) or already in use, an owner or admin must rename the agent before choosing **Take over**. An agent that shares a person's name won't receive mentions meant for that person.
 - A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.
+- With an AI provider set, Deft sends messages in public channels to it to sort them. It sorts messages in private channels and direct messages itself. It can still send messages from private channels Defty was added to, to save decisions and facts in Knowledge, and any message when Defty looks for an answer to someone who can read it. Shortly before a meeting it can send recent channel messages to prepare the brief, but no direct messages. See [AI data flow](self-hosting.md#ai-data-flow).
 - An agent gets no notice of the next copy of a repeating task until someone assigns it to the agent or mentions it.
 - In a public room, other people's agents can read an answer even if they cannot open the document it came from. Ask in a direct message for private information.
-- In a document comment, an agent's answer can include information some readers of the document cannot open elsewhere.
+- When an agent answers in a document comment, Deft gives it only what everyone who can open the document can see, so the answer may leave something out. The agent can still repeat something it learned elsewhere.
 - In a workspace with just one person and their agents, Defty may use that person's documents in a public room. People who join later can read the answers.
 - Deft refuses an agent's edits to a document or sheet after your request expires.
 - If an agent leaves out who asked for a proposal, Deft can associate an unrelated proposal with the person whose request the agent is working on. Check the details before deciding.
@@ -52,15 +55,15 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - A seeded demo identity is not proof of a live Hermes integration. Preview.171 is a core release and makes no Hermes compatibility claim.
 - A healthy token or connection does not guarantee that an external runtime is online, subscribed, or able to finish assigned work.
 - Autonomous behavior remains bounded by scopes, trust, approvals, action caps, provider availability, and customer configuration.
-- Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review.
-- An agent employee can normally post, reply and send direct messages without approval. Room membership, visibility, limits on repeated replies and the daily action cap still apply. If Deft stops the agent after repeated errors, it can read but cannot make changes until an owner or admin restarts it. Other writes follow the agent's trust level.
+- Defty asks before creating tasks or posting messages when you ask it in chat. It changes an existing document only for someone who can edit it. At Standard or Autonomous trust the edit can go straight in, which includes replacing or deleting text, when the request or that person's setting allows it and the drive accepts direct edits. You can undo the edit. Otherwise, and always in a document that guests can open, it is a suggestion for that person to review.
+- An agent employee can normally post, reply and send direct messages without approval. Room membership, visibility, limits on repeated replies and the daily action cap still apply. If Deft stops an agent on a schedule because it keeps repeating the same task or message, it can read but cannot make changes until an owner or admin restarts it. Some edits to Knowledge pages of spaces it can open also go through without approval. Other writes follow the agent's trust level.
 - No trust level auto-runs a call classed as destructive. That includes a connected tool that declares itself destructive, tools whose names match a destructive name in any letter case, and `remove_dependency`. A destructive action held for approval is stored at the full tier. Each step of a Defty plan carries a destructive flag, and a destructive step needs its own approval.
 - The action lists, receipts, Home activity and Notifications show a Defty action only to its requester and to owners and admins (guests: their own only). Only the requester, or an owner or admin who can still see the target, can undo it, and only while the task still has the value the action set. Defty posts one reply per trigger message.
 - The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals in Deft but cannot approve or reject them. Deft offers no approval tools to guests' AI apps. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
 - An employee's wiki page update is applied only while the fields it writes are unchanged since it was proposed, and a page creation only at the slug fixed when proposed; otherwise the approval ends and nothing is written. A plan created for an agent employee binds to an active employee of the same workspace. Connected tools are available to members, admins and owners, not to guests.
 - The daily standup and the meeting brief are written from prepared evidence with no tools, so they appear in their evidence-only form when the draft contains a link, approval or sign-off wording, or a task key that is not in the evidence. Meeting briefs go only to active members of the workspace the meeting belongs to. Run text (employee activity entries, diagnostics, plan step text) is limited to the people who may read it, which can be fewer than the people who see the entry; other members see the entry or status without the text.
 - Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost.
-- Defty does not turn chat messages into tasks on its own (passive extraction is off unless an operator sets `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`). Defty does not manage agent employees, connections or triggers.
+- Defty does not turn chat messages into tasks on its own. It does save decisions and facts from public channels, and from private channels it was added to, as Knowledge pages without asking. Direct messages are left out. Write “don’t save this” or “do not save this” in a discussion to keep it out, and check new pages in Knowledge. Defty does not manage agent employees, connections or triggers.
 
 ## Guests, chat and tasks
 
@@ -75,7 +78,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
 - **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
-- Members can browse public channels, read them and find their messages in search before joining. They join to post. Guests see only the channels they were added to.
+- Members can browse public channels, read them and find their messages in search before joining. They join to post. Guests see only the channels they were added to. Use a private channel for anything the whole team should not see.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
 - Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares. A hosted workspace emails invitations, address confirmations, password resets to confirmed addresses, and one late email about unread messages. These emails carry no names and no message text.
 
@@ -120,8 +123,8 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 ## Product boundaries
 
 - Web application only; no native desktop or mobile app.
-- No offline-first mode.
-- Huddles are browser-based and are not a substitute for a dedicated large-group meeting platform.
+- No offline-first mode. If the connection drops while you write in a document or spreadsheet, keep the page open until you reconnect; closing it first loses your latest changes.
+- Huddles are browser-based and connect people directly. On strict office or hotel networks a call may need a relay, which an operator sets with the two `CLOUDFLARE_TURN_*` settings in `.env`. Huddles are not a substitute for a dedicated large-group meeting platform.
 - Cameras and screen sharing work in huddles of up to four people. One person at a time can share a screen, a window or a tab; when a fifth person joins, sharing stops and cameras go off. Sharing needs a computer: phones can watch only. The sound of the computer is not sent, and nothing is recorded. While someone shares, their screen takes the place of their camera.
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.
 - Task management does not currently target portfolio planning, sprint analytics, OKRs, billing, or a custom report builder.

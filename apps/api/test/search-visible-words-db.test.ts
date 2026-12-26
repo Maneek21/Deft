@@ -6,10 +6,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { sql } from 'drizzle-orm';
 import pg from 'pg';
 import { slackPayloadToMarkdown } from '@deft/shared';
 
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
+const { messageSearchMatch } = await import('../src/lib/message-search-match.js');
 const { searchMessagesPage } = await import('../src/routes/search.js');
 const { humanSearch } = await import('../src/lib/mcp-tools/human.js');
 const { executeToolCall } = await import('../src/lib/agent-context.js');
@@ -136,6 +138,24 @@ test('an older mention is read as its name, and the language of a block of code 
   assert.deepEqual(await found('main = bake'), ['fence']);
   assert.deepEqual(await found('@bread & butter is'), ['toldSigns']);
   assert.deepEqual([await found('spelt'), await found('erlang')], [['fences'], []]);
+});
+
+const reads = async (content: string, words: string) => {
+  const { rows } = await db.execute(sql`SELECT (${messageSearchMatch(words, sql`made.content`)}) AS found FROM (SELECT ${content}::text AS content) made`) as unknown as { rows: Array<{ found: boolean }> };
+  return rows[0]!.found;
+};
+
+test('the words after a < that opens no tag are found', async () => {
+  assert.equal(await reads('<p>Check <x in the log</p><p>Order flour tomorrow</p>', 'order flour'), true);
+  assert.equal(await reads('<p>a <b order <br> c</p>', 'c'), true);
+});
+
+test('an older mention whose name ends in & is read as its name', async () => {
+  for (const name of ['AT&', 'A&G', 'A&gt', '&', 'A&&g', 'Q&A&']) {
+    const message = `<p>&lt;@old_id|${name}&gt; is open</p>`;
+    assert.equal(await reads(message, `@${name} is open`), true, name);
+    assert.equal(await reads(message, 'old_id'), false, name);
+  }
 });
 
 test('the search tool of connected assistants follows the same rule', async () => {

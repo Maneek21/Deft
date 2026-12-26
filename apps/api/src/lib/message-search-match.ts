@@ -13,14 +13,14 @@ const FILE_MARKER = /\[\[file:(?:[^:\[\]]|\[[^:\[\]])*:((?:[^:\[\]]|\[[^:\[\]])*
 const OTHER_MARKER = /\[\[(?:deft|clip):(?:[^\[\]]|\[[^\[\]])*\]\]/;
 const HTML_BLOCK_FIRST = /^\s*<(?:pre|ul|ol|blockquote|h[1-6]|hr|img|table)[\s>]/;
 const LINE_TAG = /<\/?(?:p|br|div|li|ul|ol|h[1-6]|hr|pre|blockquote|table|tr|td|th)(?:\s(?:"[^"]*"|'[^']*'|[^'"<>])*)?\/?>/;
-const ANY_TAG = /<[a-z\/!](?:"[^"]*"|'[^']*'|[^'"<>])*>?/;
+const ANY_TAG = /<[a-z\/!](?:"[^"]*"|'[^']*'|[^'"<>])*>/;
 const MARKDOWN_LINK = /!?\[([^\[\]]*)\]\((?:https?:|mailto:|\/|#)(?:\(|(?:\[[^\s()\[\]]*\])*[^\s()\[])*(?:\[[^\s()\[\]]*\])*(?:\s+"[^"]*")?\)/;
 const MARKDOWN_MARK = /\*+|__|~~|`+/;
 const MARKDOWN_ESCAPE = /\\([!-\/:-@[-`{-~])/;
 
 /** An older mention, `<@id|Riya>`, as plain text writes it and as HTML does. */
 const OLD_MENTION = /<@[^|<>]+\|([^<>]+)>/;
-const OLD_MENTION_IN_HTML = /&lt;@[^|&<>]+\|((?:[^&<>]|(?:&(?:gt?)?)*&(?:[^&<>g]|g[^&<>t]|gt[^&<>;]))+)&gt;/;
+const OLD_MENTION_IN_HTML = /&lt;@[^|&<>]+\|((?:[^&<>]|(?:&(?:gt?)?)*&(?:[^&<>g]|g[^&<>t]|gt[^&<>;]))+(?:&(?:gt?)?)*|(?:&(?:gt?)?)+)&gt;/;
 /** The line that opens a block of code, with its language. */
 const CODE_FENCE = /(^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?```+)[^\n`]*$/m;
 /** Text in which every `<` opens a tag that ends, with no other `<` or `>` in it. */
