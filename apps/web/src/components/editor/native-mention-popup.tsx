@@ -33,7 +33,7 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
     // The arrow keys can reach a line the list has scrolled away.
     useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [selected]);
     useImperativeHandle(ref, () => ({ onKeyDown(event) {
-      if (event.isComposing || helpOnly) return false;
+      if (event.isComposing || event.keyCode === 229 || helpOnly) return false;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         setIndex((place + (event.key === 'ArrowDown' ? 1 : -1) + open.length) % Math.max(1, open.length));

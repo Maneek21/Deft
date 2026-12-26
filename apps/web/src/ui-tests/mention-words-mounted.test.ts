@@ -318,3 +318,20 @@ test('an agent whose handle was typed comes first, before those it is only a par
   await at.type(' ');
   await at.shows();
 });
+
+test('a key that belongs to an input method picks nothing from the @ list', async t => {
+  const at = await open(t);
+  await at.type('@jo');
+  await at.shows('Jo', 'Jonah Berg', 'Jonah Lind');
+  const press = (key: string) => at.page.locator('.deft-composer-editor').evaluate((editor, pressed) => {
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: pressed, keyCode: 229, bubbles: true, cancelable: true }));
+  }, key);
+  await press('ArrowDown');
+  await at.page.waitForTimeout(100);
+  assert.match(await at.chosen(), /^Jo$/);
+  // What the editor does with it is its own matter: no name is put in.
+  await press('Enter');
+  await at.page.waitForTimeout(100);
+  assert.equal(await at.text(), '@jo');
+  assert.equal(await at.sent(), undefined);
+});
