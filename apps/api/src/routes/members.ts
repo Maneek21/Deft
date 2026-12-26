@@ -1640,7 +1640,7 @@ memberRoutes.post('/invite', async (c) => {
 
     // The seat check and the membership write share one transaction (and, on
     // a hosted cell, one seat lock), so two invites cannot both take the last seat.
-    const added = await withSeatRetry(() => db.transaction(async (tx) => {
+    const added = await withSeatRetry(() => againAfterDeadlock(() => db.transaction(async (tx) => {
       // The one locked path (lib/membership-guard.ts): account, membership,
       // the owner-only rule (a person who is or was an owner or admin is the
       // owner's; an admin may grant admin to someone never privileged), then
@@ -1736,7 +1736,7 @@ memberRoutes.post('/invite', async (c) => {
         expires_at: expiresAtDate ?? undefined,
       });
       return { userId, inviteToken, expiresAtDate, notice };
-    }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
+    })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
@@ -1869,7 +1869,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
     }
 
     const revokedAt = new Date();
-    const result = await db.transaction(async (tx) => {
+    const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // Find the person first, then lock account -> invite -> membership ->
       // sessions: the membership guard's order (account, membership, invites).
       const [found] = await tx.select().from(invites)
@@ -1916,7 +1916,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       }
       await tx.delete(invites).where(eq(invites.id, inviteId));
       return { revokedSessionIds, deactivatedUserId, closedActions, documentLosses, stoppedWork };
-    });
+    }));
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
       if (result.failure === 'GUARD') return c.json({ error: result.error, code: 'FORBIDDEN' }, 403);

@@ -93,6 +93,7 @@ import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { docFavorites, docFolderLinks, documents, driveMembers, drives, type DocRole, type DriveMemberRow, type DriveRow } from '@deft/db/documents';
 import { auditLog, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { DOC_ROLE_RANK, canHoldDocumentAccess, driveRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged, type DocumentAccessChange } from '../lib/document-access-events.js';
@@ -833,7 +834,8 @@ driveRoutes.patch('/:id/members/:memberId', async (c) => {
 driveRoutes.delete('/:id/members/:memberId', async (c) => {
   try {
     const user = c.get('user');
-    const outcome = await db.transaction(async (tx) => {
+    // Again after a deadlock: the same person may be leaving the workspace at this moment, which ends this row too.
+    const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
       await lockActorInTx(tx, user);
       const access = await locked(tx, user, c.req.param('id'), 'manage');
       const row = await lockedMember(tx, access, c.req.param('memberId'));
@@ -844,7 +846,7 @@ driveRoutes.delete('/:id/members/:memberId', async (c) => {
         });
       }
       return { access, loss: await accessLossInTx(tx, memberChange(user.org_id, access.drive.id, row)) };
-    });
+    }));
     await finishAccessLoss(outcome.loss.change, outcome.loss.result);
     if (outcome.access.adminPath) await tellMembersOfAdminChange(user, outcome.access.drive, 'removed');
     return c.json({ success: true });
