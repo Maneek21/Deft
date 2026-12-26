@@ -10,6 +10,8 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 let instructions = '';
 let lastCall = '';
+/** What the action compiler makes of the next request. Null: no provider is reached. */
+let nextCompiled: Array<{ name: string; input: Record<string, unknown> }> | null = null;
 let nextResponses: Array<{ content: any[]; stop_reason: string }> = [];
 const at = (path: string) => new URL(path, import.meta.url).href;
 mock.module(at('../src/lib/agent-llm.ts'), { namedExports: {
@@ -20,7 +22,12 @@ mock.module(at('../src/lib/agent-llm.ts'), { namedExports: {
     return { ...(nextResponses.shift() ?? { content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }), usage: { input_tokens: 5, output_tokens: 5 } };
   },
 } });
-mock.module(at('../src/lib/llm.ts'), { namedExports: { ...await import('../src/lib/llm.js'), llm: async () => { throw new Error('no provider in this test'); } } });
+mock.module(at('../src/lib/llm.ts'), { namedExports: { ...await import('../src/lib/llm.js'), llm: async () => {
+  if (!nextCompiled) throw new Error('no provider in this test');
+  const toolCalls = nextCompiled;
+  nextCompiled = null;
+  return { text: '', toolCalls, usage: { input: 1, output: 1 }, model: 'test-compiler' };
+} } });
 mock.module(at('../src/lib/app-installed-tool-discovery.ts'), { namedExports: {
   ...await import('../src/lib/app-installed-tool-discovery.js'), installedToolSchemas: async () => [],
 } });
@@ -132,6 +139,41 @@ test('there Defty asks for no details of what it can’t do, and says it once', 
   assert.deepEqual(await actionsIn(spaceId), []);
   // A question that needs no yes is answered as before.
   assert.equal((await ask(guest, spaceId, 'What is the team room for?', 'It is for everybody.', false)).content, 'It is for everybody.');
+});
+
+test('there the same is said when the action compiler drafts the request, with a clear target and an unclear one', { skip }, async () => {
+  const { guest, member } = fx.people;
+  for (const spaceId of [await dm(guest), await room(guest, member)]) {
+    for (const calls of [
+      [{ name: 'post_message', input: { space_name: teamName, content: 'The samples are here' } }],
+      [{ name: 'post_message', input: { space_name: 'no-such-room', content: 'The samples are here' } }],
+      [{ name: 'post_message', input: { space_name: teamName, content: 'The samples are here' } }, { name: 'update_task_status', input: { task_identifier: 'NONE-404', new_status: 'done' } }],
+      [{ name: 'add_dependency', input: { source_task_identifier: 'one', target_task_identifier: 'two' } }],
+      [{ name: 'request_action_clarification', input: { question: 'Which room do you mean?', draft_actions: [{ action: 'post_message', params: { content: 'The samples are here' } }] } }],
+    ]) {
+      nextCompiled = calls;
+      const reply = await ask(guest, spaceId, 'Send a message about the samples', 'The team room is open to you. I have drafted the message.', false);
+      assert.equal(nextCompiled, null, 'the compiler was asked');
+      assert.equal(reply.content, `The team room is open to you.\n\n${APPROVAL_BY_NOBODY_COPY}`, JSON.stringify(calls));
+      assert.deepEqual([reply.metadata.action_graph, reply.metadata.proposal_preparation_warnings, reply.metadata.pending_actions, reply.metadata.defty_pending], [undefined, undefined, undefined, undefined]);
+    }
+    assert.deepEqual(await actionsIn(spaceId), []);
+  }
+});
+
+test('where somebody can approve, what the compiler drafts for a guest waits, and an unclear target is asked for', { skip }, async () => {
+  const { guest, admin } = fx.people;
+  const spaceId = await room(guest, admin);
+  nextCompiled = [{ name: 'post_message', input: { space_name: teamName, content: 'The samples are here' } }];
+  const waits = await ask(guest, spaceId, 'Send a message about the samples', 'I drafted the message.', false);
+  assert.ok(waits.content.includes(APPROVAL_BY_OTHERS_COPY), waits.content);
+  assert.equal(waits.metadata.action_graph.actions.length, 1);
+  assert.equal(await listedFor(admin, spaceId), 1);
+  nextCompiled = [{ name: 'post_message', input: { space_name: 'no-such-room', content: 'The samples are here' } }];
+  const unclear = await ask(guest, spaceId, 'Send a message about the samples', 'I drafted the message.', false);
+  assert.ok(unclear.metadata.proposal_preparation_warnings.length > 0 && unclear.content.includes(unclear.metadata.proposal_preparation_warnings[0]), unclear.content);
+  assert.ok(!unclear.content.includes(APPROVAL_BY_NOBODY_COPY));
+  assert.equal(await listedFor(admin, spaceId), 1);
 });
 
 test('a guest in a private room without an owner or admin hears the same; with one, the request waits for them', { skip }, async () => {

@@ -62,7 +62,7 @@ import {
   AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
 } from '../../lib/document-audience.js';
 import {
-  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY,
+  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY, WRITE_SHEET_CELLS_ACTION,
 } from '../../lib/agent-document-write-tools.js';
 import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-access.js';
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
@@ -388,9 +388,11 @@ export async function resolvePendingActionTargets(
    * request's own (pendingEditLinkIsOwn); without it, none is.
    */
   run?: { requestMessageId: string } | null,
-): Promise<{ actions: any[]; warnings: string[] }> {
+): Promise<{ actions: any[]; warnings: string[]; documentWarnings: string[] }> {
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
+  /** Those of the warnings that are about a change to a document. */
+  const documentWarnings: string[] = [];
 
   for (let action of actions) {
     if (!isRecord(action?.params)) {
@@ -678,13 +680,14 @@ export async function resolvePendingActionTargets(
       // it keeps the document, the summary and the operations its suggestion is
       // made from (persistAgentReplyWithActions stores { document_id, summary }).
       const documentId = typeof action.params.document_id === 'string' ? action.params.document_id : '';
+      const refuse = (warning: string) => { warnings.push(warning); documentWarnings.push(warning); };
       const role = documentId ? await documentRoleFor(userId, orgId, documentId) : null;
       if (!role) {
-        warnings.push('I could not find that document.');
+        refuse('I could not find that document.');
         continue;
       }
       if (!roleAtLeast(role, 'edit')) {
-        warnings.push(EDIT_REFUSAL_COPY.asker_cannot_edit);
+        refuse(EDIT_REFUSAL_COPY.asker_cannot_edit);
         continue;
       }
       // R (8 Dec): a sheet edit carries `sheetOps`, a document edit `ops`
@@ -698,7 +701,7 @@ export async function resolvePendingActionTargets(
       if (action.existing_action_id !== undefined
         && !(await pendingEditLinkIsOwn(orgId, userId, sourceSpaceId, run?.requestMessageId ?? null, action, documentId))) {
         // Not this request's own pending edit: dropped, never linked to this reply.
-        warnings.push('I could not attach that edit suggestion to this reply.');
+        refuse('I could not attach that edit suggestion to this reply.');
         continue;
       }
       resolvedActions.push({
@@ -790,8 +793,10 @@ export async function resolvePendingActionTargets(
     resolvedActions.push(action);
   }
 
-  return { actions: resolvedActions, warnings };
+  return { actions: resolvedActions, warnings, documentWarnings };
 }
+
+const isDocumentEdit = (action: unknown): boolean => action === DOCUMENT_EDIT_ACTION || action === WRITE_SHEET_CELLS_ACTION;
 
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
@@ -2018,6 +2023,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     let fallbackProjectName: string | null = null;
     let compiledActionDraft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null = null;
     let actionCompilerRecoveryAttempted = false;
+    /** The answer's text is the compiler's own line about its drafts. */
+    let answeredByCompiler = false;
     if (pendingDraft && !followed) {
       actionCompilerRecoveryAttempted = true;
       try {
@@ -2077,6 +2084,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const webSearch = followed || wantsDiscussionTask ? null : await openWebSearch(orgId, userId, { spaceId, message: content }).catch(() => null);
     try {
       if (compiledActionDraft && (compiledActionDraft.actions.length > 0 || compiledActionDraft.clarification)) {
+        answeredByCompiler = true;
         result = {
           text: compiledActionDraft.summary
             ?? compiledActionDraft.clarification
@@ -2423,10 +2431,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
     const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
+    const documentWarnings = [...resolvedPendingActions.documentWarnings];
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);
-      else proposalValidationWarnings.push(validation.message);
+      else {
+        proposalValidationWarnings.push(validation.message);
+        if (isDocumentEdit(action.action)) documentWarnings.push(validation.message);
+      }
     }
     let pendingActions = validatedPendingActions.map(normalizePendingApprovalTier);
     const pendingActionTargetWarnings = [...proposalValidationWarnings, ...resolvedPendingActions.warnings];
@@ -2484,6 +2496,12 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       pendingActions = pendingActions.filter((action: any) => !undecidable.has(action));
     }
     const cannotDoHere = nobodyDecidesHere || undecidable.size > 0;
+    // The reply is made from what is handed on with it, so what nobody can approve is no part of that.
+    const undecidableNodes = new Set([...undecidable].map((action) => action.node_id));
+    const decidableNodes = compiledActionDraft?.graph?.actions.filter((node) => !undecidableNodes.has(node.id) && (!nobodyDecidesHere || isDocumentEdit(node.tool)));
+    const actionGraph = !cannotDoHere ? compiledActionDraft?.graph
+      : compiledActionDraft?.graph && decidableNodes?.length ? { ...compiledActionDraft.graph, actions: decidableNodes } : undefined;
+    const keptWarnings = nobodyDecidesHere ? documentWarnings : pendingActionTargetWarnings;
     const decidedByOthers = proposesForGuest && pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION);
     const approvalCopy = (text: string) => normalizeApprovalSurfaceCopy(text, decidedByOthers);
     const referentialApprovalReplyText = !cannotDoHere && fallbackReferentialStatusUpdates?.length
@@ -2511,7 +2529,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ? approvalCopy(compiledActionDraft.summary)
       : approvalCopy(result.text));
     const primaryReply = cannotDoHere
-      ? pendingActions.length > 0 ? `${approvalReplyText}\n\n${REST_BY_NOBODY_COPY}` : nobodyApprovesCopy(result.text)
+      ? pendingActions.length > 0 ? `${approvalReplyText}\n\n${REST_BY_NOBODY_COPY}` : nobodyApprovesCopy(answeredByCompiler ? '' : result.text)
       : targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
@@ -2570,8 +2588,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       web_search: webSearchForStorage(webSearch),
       pending_actions: pendingActions.length > 0 ? pendingActions : undefined,
       action_compiler_metrics: compiledActionDraft?.metrics,
-      action_graph: compiledActionDraft?.graph,
-      proposal_preparation_warnings: pendingActionTargetWarnings.length ? pendingActionTargetWarnings : undefined,
+      action_graph: actionGraph,
+      proposal_preparation_warnings: keptWarnings.length ? keptWarnings : undefined,
       agent_run_metrics: result.metrics,
       read_diagnostics: projectAgentReadDiagnostics(result.executedActions),
       // M9 carry-forward 4: each edit that went straight in, references only, for the reply's Undo button
