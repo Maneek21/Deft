@@ -14,7 +14,7 @@ import { RuleWebAddress, WebAddressSecret, WhatIsSent } from '@/components/task-
 import { useAuth } from '@/lib/auth-context';
 import { canWriteWorkflowRules, workflowRulesReadOnlyReason } from '@/lib/workflow-rules-access';
 import {
-  RULE_STARTS, TARGET_STATUSES, ruleStartText, ruleSteps, ruleStepsText, SEND_STEP, stepsFitForm, type RuleStep, type TaskRule,
+  RULE_STARTS, TARGET_STATUSES, ruleGapText, ruleStartText, ruleSteps, ruleStepsText, SEND_STEP, stepsFitForm, type RuleStep, type TaskRule,
 } from '@/lib/task-rules';
 import { Bell, CheckSquare, Loader2, MessageSquare, Pencil, Plus, Tags, Trash2, Zap, X } from 'lucide-react';
 
@@ -395,6 +395,7 @@ export default function TaskRulesPage() {
         ) : (
           <div className="space-y-2">
             {rules.map((rule) => {
+              const gap = canWrite && membersLookup === 'ok' && labelsLookup === 'ok' ? ruleGapText(rule, members, labels) : null;
               return (
                 <div key={rule.id} className="deft-soft-card p-3">
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -405,6 +406,7 @@ export default function TaskRulesPage() {
                     <div className="text-[11px] mt-0.5 text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                       {ruleStartText(rule)}: {ruleStepsText(rule)}
                     </div>
+                    {gap && <p className="mt-1 text-xs text-[var(--on-surface)] [overflow-wrap:anywhere]">{gap}</p>}
                   </div>
                   {canWrite && (
                   <div className="flex items-center gap-2">

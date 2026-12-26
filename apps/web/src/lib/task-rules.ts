@@ -68,6 +68,17 @@ export function ruleStepsText(rule: Pick<TaskRule, 'action_type' | 'action_confi
   return [...ruleSteps(rule).map((step) => STEP_NAMES[step.kind] ?? step.kind), ...(sends ? [sends] : [])].join(', ');
 }
 
+/** What a rule can no longer do, because the person or label it names is gone; null when nothing is missing. */
+export function ruleGapText(rule: Pick<TaskRule, 'action_type' | 'action_config'>, people: ReadonlyArray<{ id: string }>, labels: ReadonlyArray<{ id: string }>): string | null {
+  const gone = (list: ReadonlyArray<{ id: string }>, id: unknown) => typeof id === 'string' && id !== '' && !list.some((entry) => entry.id === id);
+  const missing = ruleSteps(rule).flatMap((step) => {
+    if (step.kind === 'assign_to' && gone(people, step.user_id)) return ['the person it assigns tasks to is no longer in the workspace'];
+    if (step.kind === 'notify' && gone(people, step.user_id)) return ['the person it notifies is no longer in the workspace'];
+    return step.kind === 'add_label' && gone(labels, step.label_id) ? ['its label was deleted'] : [];
+  });
+  return missing.length === 0 ? null : `Part of this rule does nothing: ${[...new Set(missing)].join(', and ')}. Edit the rule to choose again.`;
+}
+
 export type WebAddress = {
   url: string;
   /** Why nothing is sent: too many failures in a row, or who saved the rule last is no longer an owner or admin. */

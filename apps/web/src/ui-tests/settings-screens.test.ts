@@ -1663,6 +1663,17 @@ test('task rules: the project of a rule that was deleted is shown as such, and a
   assert.equal((written(page, 'PATCH')[0] as any).project_id, 'p2');
 });
 
+test('task rules: a rule that names a person or label that is gone says so', async () => {
+  const several = { ...RULE, id: 'r2', name: 'Hand over', action_config: { actions: [{ kind: 'assign_to', user_id: 'u9' }, { kind: 'notify', user_id: 'u1' }, { kind: 'add_label', label_id: 'l9' }] } };
+  const page = await show(RULE_PAGE, { api: ruleApi([RULE, several]) });
+  await page.until('it says so', () => page.text().includes('Part of this rule does nothing: the person it assigns tasks to is no longer in the workspace, and its label was deleted. Edit the rule to choose again.'));
+  assert.equal(page.text().split('Part of this rule does nothing').length, 2, 'the other rule is whole');
+  // Without the list of people nothing is said about them.
+  const unread = await show(RULE_PAGE, { api: (method, at) => at === '/api/members' ? { status: 500, body: {} } : ruleApi([several])(method, at) });
+  await unread.until('the rule', () => unread.text().includes('Hand over'));
+  assert.doesNotMatch(unread.text(), /does nothing/);
+});
+
 test('task rules: the page says who a rule acts for', async () => {
   const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
   await page.until('it says so', () => page.text().includes('A rule acts for the person who saved it last.'));
