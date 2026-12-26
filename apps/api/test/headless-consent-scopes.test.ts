@@ -59,7 +59,7 @@ test('existing grants and client limits stay distinct from catalog choices', () 
   const defaults = ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'read:calendar', 'read:modules'];
   assert.deepEqual(authorizationScopeSelection(undefined, {}).scopes, defaults);
   assert.deepEqual(normalizeScopes('unknown:legacy'), defaults);
-  assert.deepEqual(REMOTE_MCP_AUTHORIZATION_SCOPES, [...REMOTE_MCP_SCOPES, 'offline_access']);
+  assert.deepEqual(REMOTE_MCP_AUTHORIZATION_SCOPES, [...REMOTE_MCP_SCOPES, 'ask:defty', 'offline_access']);
   assert.deepEqual(authorizationScopeSelection('read:apps invoke:apps', { scope: 'read:apps' }).scopes, ['read:apps']);
   assert.equal(profileForScopes(['read:apps', 'read:app-runs']), 'knowledge');
   assert.equal(profileForScopes(['invoke:apps']), 'task-helper');
