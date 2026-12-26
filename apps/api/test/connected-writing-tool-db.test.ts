@@ -332,6 +332,8 @@ test('whoever changes while the question waits for its lock counts as they are t
 });
 
 test('a provider that changed since the person saw its name gets nothing', { skip }, async () => {
+  // The mark needs none of the keys that App Runs have.
+  assert.equal(process.env.DEFT_APP_RUN_KEYRINGS, undefined);
   const second = await madeUpProvider('openai');
   try {
     const seen = await question();
