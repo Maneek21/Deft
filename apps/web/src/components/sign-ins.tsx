@@ -8,6 +8,7 @@ import { LoadFailed } from '@/components/load-failed';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { thisBrowserPush } from '@/lib/browser-push';
+import { appPushAccount, deftApp, thisAppPush, withThisAppPush } from '@/lib/deft-app';
 import { bringIntoView, read, send } from '@/lib/settings-request';
 import { formatDateTime } from '@/lib/time';
 
@@ -36,7 +37,7 @@ const pushStays = (workspace: string | null) => (workspace
 
 /** Settings -> Profile -> Security: where the person is signed in, and signing out there. */
 export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => void }) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const [signIns, setSignIns] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
@@ -82,12 +83,26 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
     setBusy(true);
     setDone('');
     setProblem('');
+    const app = deftApp();
+    let named = 'signIn' in what ? undefined : what.push;
+    const endOthers = (push: typeof named) => {
+      named = push;
+      return send(api.post('/api/auth/sign-ins/end-others', push === undefined ? {} : { this_browser_push: push }));
+    };
     const answer = 'signIn' in what
       ? await send(api.delete(`/api/auth/sign-ins/${what.signIn.id}`))
-      : await send(api.post('/api/auth/sign-ins/end-others', what.push === undefined ? {} : { this_browser_push: what.push }));
+      // The phone may have renewed its subscription since the question was asked.
+      : await (app && what.push !== undefined ? withThisAppPush(app, appPushAccount(user, org), endOthers) : endOthers(what.push));
+    // Signed out before it could be sent.
+    if (!answer) {
+      setBusy(false);
+      return;
+    }
     // Already over: it leaves the list, which is what was asked for.
     if (answer.ok || answer.code === 'NOT_FOUND') {
-      if (answer.ok) setDone('signIn' in what ? 'Signed out there.' : 'Signed out everywhere else.');
+      // The question said that the notifications everywhere else stop.
+      if (answer.ok) setDone('signIn' in what ? 'Signed out there.'
+        : `Signed out everywhere else.${what.push !== undefined && named === undefined ? ` ${everyPushStays}` : ''}`);
       // Gone at once, also when the list cannot be loaded again.
       setSignIns((list) => list && { ...list, rows: list.rows.filter((row) => ('signIn' in what ? row.id !== what.signIn.id : row.current)) });
       void load();
@@ -102,7 +117,8 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
   const askEverywhereElse = async () => {
     if (preparing) return;
     setPreparing(true);
-    const push = await thisBrowserPush();
+    const app = deftApp();
+    const push = await (app ? thisAppPush(app, appPushAccount(user, org)) : thisBrowserPush());
     setPreparing(false);
     setAsking({ push });
   };

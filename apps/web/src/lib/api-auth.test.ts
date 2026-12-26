@@ -209,6 +209,32 @@ test('a protected resource still refreshes the session and retries once', async 
   assert.equal(browser.location.href, '/tasks');
 });
 
+test('a request that is given up while the session is renewed is not sent again', async (t) => {
+  const browser = installBrowserGlobals(t, '/inbox');
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const token = (n: number) => `h.${Buffer.from(JSON.stringify({ id: 'u', org_id: 'o', sid: 's', n })).toString('base64url')}.s`;
+  api.setTokens(token(1), token(2));
+  const stop = new AbortController();
+  let arrived = 0;
+  let renewals = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith('/api/auth/refresh')) {
+      renewals += 1;
+      stop.abort();
+      return Response.json({ accessToken: token(3), refreshToken: token(4) });
+    }
+    init?.signal?.throwIfAborted();
+    arrived += 1;
+    return Response.json({ code: 'UNAUTHORIZED' }, { status: 401 });
+  }) as typeof fetch;
+
+  await assert.rejects(api.post('/api/attention/mark-all-seen', { lane: 'updates' }, { signal: stop.signal }), { name: 'AbortError' });
+  assert.equal(renewals, 1);
+  assert.equal(arrived, 1);
+  assert.equal(browser.local.getItem('deft-access-token'), token(3), 'the session is renewed all the same');
+});
+
 test('a protected request with only a refresh token starts once under the refreshed same session', async (t) => {
   const browser = installBrowserGlobals(t, '/tasks');
   const token = (jti: string) => {
