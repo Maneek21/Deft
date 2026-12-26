@@ -2680,3 +2680,27 @@ test('leaving a document with nothing typed keeps no connection, and neither doe
     await browser.close();
   }
 });
+
+test('a blank document takes the first words at once, and Enter in the title goes on to the text', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('');
+    const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined, title: 'Untitled' }, collab: { mode: 'sync', doc }, ready: null });
+    await tab.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
+    await tab.keyboard.type('First words');
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('First words'), 'the words are in the document');
+    await tab.getByRole('textbox', { name: 'Document title' }).click();
+    await tab.keyboard.press('Enter');
+    await tab.keyboard.type('Zero. ');
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Zero. First words'), 'at the start of the text');
+    assert.deepEqual(errors, []);
+    await tab.close();
+
+    const written = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: serverDoc('Ship the checkout redesign.').doc } });
+    await written.tab.waitForTimeout(500);
+    assert.equal(await written.tab.evaluate(() => document.activeElement === document.body), true, 'a written document does not take the cursor');
+    await written.tab.close();
+  } finally {
+    await browser.close();
+  }
+});

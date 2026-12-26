@@ -274,6 +274,18 @@ export function DocumentEditor({
   useEffect(() => {
     if (editor) onEditorRef.current?.(editor);
   }, [editor]);
+  // A blank document takes the first words at once: the cursor is on the page, unless the person already writes elsewhere.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!editor || !editable || opened.current) return;
+    // After the Yjs binding has drawn the document.
+    const ready = setTimeout(() => {
+      opened.current = true;
+      const elsewhere = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]');
+      if (!editor.isDestroyed && editor.isEmpty && !elsewhere) editor.commands.focus('start');
+    }, 0);
+    return () => clearTimeout(ready);
+  }, [editor, editable]);
   // The suggestion under review, drawn in place (a meta transaction: no document change, not in the undo history).
   useEffect(() => {
     setSuggestionPreview(editor, suggestionPreview ?? null);

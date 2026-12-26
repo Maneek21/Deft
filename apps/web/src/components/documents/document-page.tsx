@@ -249,7 +249,11 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
-function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
+function TitleField({ title, editable, onSave, onEnter }: {
+  title: string; editable: boolean; onSave: (next: string) => void;
+  /** Enter has saved the title: on to the text. */
+  onEnter?: () => void;
+}) {
   const className = `deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere] ${PAPER_TITLE}`;
   const field = useRef<HTMLTextAreaElement>(null);
   /** The field's height follows its wrapped text. */
@@ -305,6 +309,7 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
           if (event.key !== 'Enter') return;
           event.preventDefault();
           event.currentTarget.blur();
+          onEnter?.();
         }}
         // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
         className={`deft-control resize-none overflow-hidden print:hidden ${className}`}
@@ -973,7 +978,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               </div>
               <div ref={setTitleElement}>
-                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }}
+                  onEnter={() => { if (liveEditor && !liveEditor.isDestroyed) liveEditor.commands.focus('start'); }} />
               </div>
               <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
                 <DocumentKnowledgeDot pages={knowledgePages} />
