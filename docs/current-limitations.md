@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.171.4`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
+This page covers `v0.3.0-preview.171.5`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.171.4 adds two small database upgrades: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app. The schema head is `0.3.0-preview.171.4`.
+- Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app. The schema head is `0.3.0-preview.171.4`.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
 - Supported release-to-release upgrades use `pnpm db:upgrade` and begin at the `v0.2.0-preview.1` schema baseline.
@@ -35,7 +35,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - If you turned off or deleted an agent's key before 171.4, open the agent and make a new key. That ends every older one.
 - Agents keep their existing names. If a name is blank, reserved (such as Defty) or already in use, an owner or admin must rename the agent before choosing **Take over**. An agent that shares a person's name won't receive mentions meant for that person.
 - A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.
-- With an AI provider set, Deft sends messages in public and private channels to it to sort them. It sorts direct messages itself, but can still send them when Defty looks for an answer to someone who can read them, or shortly before a meeting to prepare the brief. See [AI data flow](self-hosting.md#ai-data-flow).
+- With an AI provider set, Deft sends messages in public and private channels to it to sort them. It sorts direct messages itself, but can still send them when someone who can read them asks Defty or presses Catch up, or shortly before a meeting to prepare the brief. See [AI data flow](self-hosting.md#ai-data-flow).
 - An agent gets no notice of the next copy of a repeating task until someone assigns it to the agent or mentions it.
 - In a public room, other people's agents can read an answer even if they cannot open the document it came from. Ask in a direct message for private information.
 - When an agent answers in a document comment, Deft gives it only what everyone who can open the document can see, so the answer may leave something out. The agent can still repeat something it learned elsewhere.
@@ -64,7 +64,9 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 ## Guests, chat and tasks
 
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
-- Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- A guest can open a company Knowledge page only when it came from one of their rooms and Deft added no text to it from a room they are not in. Deft can't tell where pasted text came from. Pages that left a room before 171.5 stay as they are; if you invite guests, check which of those they can open.
+- Guests see Deft's built-in skills, not the skills your team wrote.
+- Guests cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
@@ -107,7 +109,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 ## Product boundaries
 
 - Web application only; no native desktop or mobile app.
-- No offline-first mode. If the connection drops while you write in a document or spreadsheet, keep the page open until you reconnect; closing it first loses your latest changes.
+- No offline-first mode. If the connection drops while you write in a document or spreadsheet, stay on that page until you reconnect; leaving or closing it first can lose your latest changes.
 - Huddles are browser-based and connect people directly. On strict office or hotel networks a call may need a relay, which an operator sets with the two `CLOUDFLARE_TURN_*` settings in `.env`. Huddles are not a substitute for a dedicated large-group meeting platform.
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.
 - Task management does not currently target portfolio planning, sprint analytics, OKRs, billing, or a custom report builder.
