@@ -6,7 +6,7 @@ test('every personal handler belongs to one domain and backs its legacy registra
   const { domains } = await import('../src/lib/mcp-tools/human/registry.js');
   assert.deepEqual(Object.keys(domains), [
     'search', 'tasks', 'agents', 'chat', 'people', 'triage', 'calendar', 'knowledge',
-    'docs', 'personal', 'apps', 'records', 'jobs', 'resources', 'files', 'admin',
+    'docs', 'personal', 'apps', 'records', 'jobs', 'resources', 'files', 'admin', 'writing',
   ]);
   assert.ok(domains.people.some(tool => tool.name === 'space_list'));
   const tools = Object.values(domains).flat();

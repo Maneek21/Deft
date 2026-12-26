@@ -62,6 +62,9 @@ for (const kind of KINDS) {
     end.abort();
     assert.deepEqual(await answer, { outcome: 'NO_ANSWER' });
     assert.equal(asked.length, 1);
+    // Gone before it was asked: no words leave.
+    assert.deepEqual(await ask({ signal: AbortSignal.abort() }), { outcome: 'NO_ANSWER' });
+    assert.equal(asked.length, 1);
     // The answer began, and then the time was over.
     const slow = await start(t, kind, (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write(`{"x":"${WORDS}`); });
     const later = new AbortController();

@@ -302,6 +302,21 @@ test('an existing connection with inactive invocation explains how to reconnect'
   assert.doesNotMatch(access.textContent!, /choose.*here/i);
 });
 
+for (const [who, guest, scopes, says, not] of [
+  ['alone', false, ['ask:defty', 'offline_access'], /Can ask Defty to write from a text it sends along\..*It uses your workspace's AI provider and its key\./, /Can make changes|Read-only/],
+  ['with something to read', false, ['read:workspace', 'ask:defty'], /Read-only access within its granted permissions\. Can ask Defty to write/, /Can make changes/],
+  ['of a guest', true, ['ask:defty'], /No permissions granted\..*Unavailable to guests\./, /Can ask Defty/],
+] as const) {
+  test(`a connection that may ask Defty to write, ${who}, says what that means`, async t => {
+    const { document } = await mount(t, settings, {
+      '@/lib/api': { api: { get: async () => Response.json({ is_guest: guest, tokens: [{ id: '1', name: 'Sample', scopes }] }) } },
+    });
+    const access = Array.from(document.querySelectorAll('h3')).find(node => node.textContent === 'Access')!.parentElement!;
+    assert.match(access.textContent!, says);
+    assert.doesNotMatch(access.textContent!, not);
+  });
+}
+
 async function customTokenForm(t: TestContext, guest = false) {
   const { document, click, sent } = await mount(t, settings, {}, guest);
   await click('Add connection');
