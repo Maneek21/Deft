@@ -19,3 +19,21 @@ test('any other name is not shown', () => {
     'Claude (a) (b) c', '(Claude)', 'Cläude', 'constructor', '2.0', '', '   ', null, undefined, 7, { name: 'Claude' }, `Claude (${'x'.repeat(400)})`,
   ]) assert.equal(knownAppName(given), null, String(given));
 });
+
+test('a long name is read at once', () => {
+  for (const length of [160, 300]) {
+    const fill = (part: string) => part.repeat(length).slice(0, length - 12);
+    for (const given of [
+      `claude 1a${fill('1')}!`, `claude 1a${fill('1.')}!`, `claude 1${fill('1')}!`, `claude 1${fill('.1')}!`, `claude 1${fill('a')}!`, `claude 1a${fill('a1')}!`,
+      `claude${fill(' ')}!`, `claude${fill(' 1')}!`, `claude${fill(' 1a1')}!`, `claude${fill(' / ')}!`, `claude${fill('/1')}!`,
+      `claude ${fill('(')}!`, `claude ${fill(')')}!`, `claude ${fill('()')}!`, `claude ${fill(' (')}!`, `claude ${fill(' (1a.1)')}!`,
+    ]) {
+      const from = performance.now();
+      assert.equal(knownAppName(given), null, given);
+      const took = performance.now() - from;
+      assert.ok(took < 50, `${given.slice(0, 20)} (${length}) took ${took} ms`);
+    }
+  }
+  assert.equal(knownAppName(`claude 1a${'1'.repeat(280)}`), 'Claude');
+  assert.equal(knownAppName(`claude 1a.${'1.'.repeat(140)}1`), 'Claude');
+});

@@ -23,7 +23,7 @@ for (const [other, name] of [
 export function knownAppName(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 300) return null;
   const name = value.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').toLowerCase().replace(/[-_\s]+/g, ' ').trim()
-    .replace(/ ?\([^()]*\)$/, '').replace(/(?: |\/| \/ )v?\d+(?:\.\d+)*(?: ?[a-z]+(?:\.?\d+)*)?$/, '');
+    .replace(/ ?\([^()]*\)$/, '').replace(/(?: |\/| \/ )v?\d+(?:\.\d+)*(?: ?[a-z]+(?:\.?\d+(?:\.\d+)*)?)?$/, '');
   return KNOWN_APPS.get(name) ?? null;
 }
 
