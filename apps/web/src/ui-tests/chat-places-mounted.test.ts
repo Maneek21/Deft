@@ -649,6 +649,50 @@ for (const first of ['the word that it is lost', 'the answer']) test(`leaving a 
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
 });
 
+for (const elsewhere of [false, true]) test(`somebody who left a room ${elsewhere ? 'while going to another page' : 'with no room in the address'}, is in it again and is then removed is told so`, async (t) => {
+  const page = await open(t, { at: elsewhere ? '/chat?space=space-b' : '/chat', spaces: [SPACES[1]!, SPACES[0]!, ...SPACES.slice(2)] });
+  await row(page, 'b0').waitFor();
+  const notice = page.getByText('You no longer have access to this room');
+  if (elsewhere) await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__deftApiOverride = async (method: string, bare: string, full: string) => {
+      if (method === 'DELETE') await new Promise<void>((done) => { w.__letLeave = done; });
+      return answer(method, bare, full);
+    };
+  });
+  await page.getByTitle('View members').click();
+  await page.getByRole('button', { name: 'Leave space' }).click();
+  await page.getByRole('dialog', { name: 'Leave #design?' }).getByRole('button', { name: 'Leave' }).click();
+  if (elsewhere) {
+    await page.waitForFunction(() => (window as any).__letLeave);
+    await page.evaluate(() => { const w = window as any; w.__deftElsewhere(true); w.__deftRouter.push('/inbox'); });
+    await row(page, 'b0').waitFor({ state: 'detached' });
+    await page.evaluate(() => (window as any).__letLeave());
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { const w = window as any; w.__deftElsewhere(false); w.__deftRouter.push('/chat?space=space-a'); });
+  }
+  await row(page, 'a159').waitFor();
+  await room(page, 'design').waitFor({ state: 'detached' });
+  assert.equal(await notice.count(), 0);
+  // In it again: the server says so, or the list does when it is read next.
+  await page.evaluate(([spaces, listOnly]: any[]) => {
+    const w = window as any;
+    w.__deftTestData.spaces = spaces;
+    if (listOnly) w.__deftChangeUser({});
+    else w.__deftDeliver('space:member_joined', { space_id: 'space-b', user_id: 'u-priya' });
+  }, [SPACES, elsewhere]);
+  await room(page, 'design').click();
+  await row(page, 'b0').waitFor();
+  await page.waitForTimeout(200);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.spaces = w.__deftTestData.spaces.filter((one: any) => one.id !== 'space-b');
+    w.__deftDeliver('space:access_lost', { space_id: 'space-b' });
+  });
+  await notice.waitFor();
+});
+
 test('the last person in a room is told that nobody can add them again, also when agents are left; without the list nothing is asked', async (t) => {
   const page = await open(t, { at: '/chat?space=space-b' });
   const people = (kinds: string[]) => page.evaluate((kinds: string[]) => {

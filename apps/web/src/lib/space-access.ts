@@ -214,7 +214,7 @@ export function showsNoAccessNotice(urlSpaceId: string | null, lostSpaceId: stri
   return !!lostSpaceId && (!urlSpaceId || urlSpaceId === lostSpaceId);
 }
 
-/** The rooms this tab asked to leave, until a refusal or until another one is open: losing one is no surprise, so another room opens and no notice is shown. */
+/** The rooms this tab asked to leave, until a refusal, until the chat page shows the room no more, or until the person is in it again: losing one is no surprise, so another room opens and no notice is shown. */
 const leaving = new Set<string>();
 export const leavingRoom = {
   begin: (spaceId: string) => { leaving.add(spaceId); },
