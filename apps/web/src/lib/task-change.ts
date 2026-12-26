@@ -30,6 +30,10 @@ export function taskRefusalText(status: number, body: unknown): string {
   return /[.!?]$/.test(error) ? error : `${error}.`;
 }
 
+/** What is said when somebody else changed the same field: what it holds now, and that `wanted` was not saved. Null is no value. */
+export const changedMeanwhileText = (name: string, now: string | null, wanted: string | null) =>
+  `${name} was ${now === null ? 'cleared' : `changed to “${now}”`} meanwhile, so ${wanted === null ? 'it was not cleared' : `“${wanted}” was not saved`}.`;
+
 /** Sends one change of a task. Never throws: without a connection it was not saved either, and says so. */
 export async function sendTaskChange(request: () => Promise<Response>): Promise<TaskChangeAnswer> {
   let response: Response;

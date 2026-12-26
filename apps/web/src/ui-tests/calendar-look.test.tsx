@@ -237,7 +237,9 @@ test('the event box deletes quietly; the question has the solid red button', () 
 test('a reschedule that cannot reach the server says so too', () => {
   const page = read('../app/(app)/calendar/page.tsx');
   const handler = page.slice(page.indexOf('const handleTaskReschedule'), page.indexOf('const handleEventClick'));
-  assert.match(handler, /try \{[\s\S]*api\.patch[\s\S]*catch/);
+  // No answer comes back as a refusal (ui-tests/task-changes-elsewhere-mounted.test.ts drops the connection).
+  assert.match(handler, /changeShownTask\([\s\S]*if \(refusal\) setToast\('Couldn\\'t reschedule the task'\)/);
+  assert.match(read('../lib/change-task.ts'), /sendTaskChange\(\(\) => api\.patch/);
 });
 
 test('day list: the count leaves zeros out, says "1 event" and documents, and counts reminders', () => {
