@@ -6067,3 +6067,26 @@ test('a link shown to copy by hand goes when the task is not there any more, als
   await panelOf(page).getByText('This task is no longer available').waitFor();
   await byHand.waitFor({ state: 'detached' });
 });
+
+test('a subtask that a colleague set back after it was done here can be set done again', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0]!, subtasks: [child] }, ...TASKS.slice(1)], unlisted: [child] });
+  const server = (status?: string) => page.evaluate((next: string | undefined) => {
+    const { tasks, unlisted } = (window as any).__deftTestData;
+    if (next) unlisted[0].status = next;
+    tasks[0].subtasks = [{ ...unlisted[0] }];
+    return unlisted[0].status;
+  }, status);
+  await panelOf(page).getByRole('tab', { name: /^Subtasks/ }).click();
+  const mark = (name: string) => panelOf(page).getByRole('button', { name: `${name} Fold the cover`, exact: true });
+  await mark('Complete').click();
+  await mark('Reopen').waitFor();
+  assert.equal(await server(), 'done');
+  await server('in_progress');
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4' }));
+  await mark('Complete').click();
+  await mark('Reopen').waitFor();
+  assert.equal(await server(), 'done');
+  assert.equal(await page.getByText('was not saved').count(), 0);
+  assert.deepEqual(errors, []);
+});

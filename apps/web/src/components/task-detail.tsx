@@ -1305,14 +1305,15 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         return [...reads.current.running.keys()].some((other) => other > read) || loadTask(true);
       }
       reads.current.shown = read;
-      tasksRead([taskId], place);
+      const itsSubtasks: Subtask[] = data.subtasks || [];
+      tasksRead([taskId, ...itsSubtasks.map((subtask) => subtask.id)], place);
       setTogether((last) => (last?.taskId === taskId && last.began > began ? last : { taskId, began, signOffs, hours }));
       if (signOffs !== undefined) showMarkRef.current(data.sign_off ?? null);
       setTask(normalized);
       writing.title = normalized.title;
       writing.key = `${normalized.project_prefix || projectPrefix}-${normalized.number}`;
       receiveDescription.current(normalized, revision);
-      setSubtasks(data.subtasks || []);
+      setSubtasks(itsSubtasks);
       setParentTask(data.parent_task || null);
       setAgentProgress(data.agent_outcome ? null : data.agent_progress || null);
       setAgentOutcome(data.agent_outcome || null);
