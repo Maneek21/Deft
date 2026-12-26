@@ -85,7 +85,10 @@ pushRoutes.post('/subscribe', async (c) => {
     .where(eq(webPushSubscriptions.endpoint_hash, protectedSubscription.endpoint_hash))
     .limit(1);
   if (existing && (existing.org_id !== user.org_id || existing.user_id !== user.id)) {
-    return c.json({ error: 'This browser subscription belongs to another account', code: 'SUBSCRIPTION_CONFLICT' }, 409);
+    const error = existing.user_id === user.id
+      ? 'Notifications in this browser are on for another workspace of yours.'
+      : 'This browser subscription belongs to another account';
+    return c.json({ error, code: 'SUBSCRIPTION_CONFLICT' }, 409);
   }
 
   const values = {

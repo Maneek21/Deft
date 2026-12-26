@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
 import { Hono } from 'hono';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { orgMembers, users, webPushSubscriptions, webSessions } from '@deft/db/schema';
 import { accountMailWorld, PASSWORD, type Name } from './fixtures/account-mail.js';
@@ -131,6 +131,32 @@ test('only the person’s own refresh token ends a subscription', { skip }, asyn
   const forged = jwt.sign({ ...(jwt.decode(accessToken) as object), purpose: 'web-refresh' }, 'another secret');
   for (const refreshToken of [accessToken, forged, 'x']) assert.equal((await w.call('POST', '/api/auth/logout', { body: { refreshToken, endpoint_hash: mine } })).status, 401);
   assert.deepEqual(await left('member'), [mine]);
+});
+
+// Turning notifications on in another workspace.
+const subscribe = async (token: string, endpoint: string) => {
+  const { env } = await import('../src/lib/env.js');
+  const saved = { VAPID_PUBLIC_KEY: env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY: env.VAPID_PRIVATE_KEY, VAPID_SUBJECT: env.VAPID_SUBJECT };
+  Object.assign(env, { VAPID_PUBLIC_KEY: 'made-up', VAPID_PRIVATE_KEY: 'made-up', VAPID_SUBJECT: 'mailto:nobody@test.local' });
+  try {
+    const response = await app.request('/api/push/subscribe', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ endpoint, keys: { p256dh: 'p'.repeat(20), auth: 'a'.repeat(20) } }),
+    });
+    return { status: response.status, body: await response.json() as { error?: string; code?: string } };
+  } finally {
+    Object.assign(env, saved);
+  }
+};
+const anEndpoint = () => `https://93.184.216.34/${randomUUID()}`;
+
+test('notifications that are on for another workspace: the person is told so, and nobody else', { skip }, async () => {
+  const endpoint = anEndpoint();
+  assert.equal((await subscribe((await signIn('member', w.otherOrgId)).accessToken, endpoint)).status, 201);
+  const mine = await subscribe((await signIn('member')).accessToken, endpoint);
+  assert.deepEqual(mine, { status: 409, body: { error: 'Notifications in this browser are on for another workspace of yours.', code: 'SUBSCRIPTION_CONFLICT' } });
+  const theirs = await subscribe((await signIn('admin')).accessToken, endpoint);
+  assert.deepEqual(theirs, { status: 409, body: { error: 'This browser subscription belongs to another account', code: 'SUBSCRIPTION_CONFLICT' } });
 });
 
 // A new password ends every sign-in of the person, so every browser's notifications too.
