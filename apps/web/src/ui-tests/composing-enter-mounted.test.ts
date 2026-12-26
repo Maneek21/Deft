@@ -20,9 +20,10 @@ before(async () => {
 import { createRoot } from 'react-dom/client';
 import { TemplateEditorDialog } from ${from('components/template-editor-dialog.tsx')};
 import { ExperienceComposeAddressControl } from ${from('components/apps/experience-compose-controls-recipients.tsx')};
+import { TaskQuickCreate } from ${from('components/task-quick-create.tsx')};
 const Address = () => { const [value, onChange] = useState([]); const [pendingText, onPendingTextChange] = useState(''); return createElement(ExperienceComposeAddressControl, { label: 'To', value, onChange, pendingText, onPendingTextChange }); };
 const template = { id: 't1', name: 'Open day', description: null, updated_at: '2026-12-01T10:00:00.000Z', tasks: [{ title: 'Book the hall' }] };
-const views = { address: [Address, {}], template: [TemplateEditorDialog, { template, onClose() {}, onSaved() {} }] };
+const views = { address: [Address, {}], task: [TaskQuickCreate, { projectId: 'p1', onClose() {}, onCreated() {} }], template: [TemplateEditorDialog, { template, onClose() {}, onSaved() {} }] };
 createRoot(document.getElementById('root')).render(createElement(...views[window.__view]));`,
       resolveDir: web, loader: 'tsx',
     },
@@ -71,3 +72,18 @@ for (const [view, label, typed, removes] of [
     await tab.close();
   });
 }
+
+test('task: the Enter that accepts a word creates no task, and the next Enter creates it', async () => {
+  const tab = await mount('task');
+  const sent: string[] = [];
+  tab.on('request', (request: any) => { if (request.method() === 'POST' && request.url().endsWith('/api/projects/p1/tasks')) sent.push(request.postDataJSON().title); });
+  const field = tab.getByLabel('Task title', { exact: true });
+  await field.fill('資料');
+  await acceptWord(field);
+  await field.fill('資料を送る');
+  const created = tab.waitForRequest((request: any) => request.method() === 'POST' && request.url().endsWith('/api/projects/p1/tasks'));
+  await field.press('Enter');
+  await created;
+  assert.deepEqual(sent, ['資料を送る']);
+  await tab.close();
+});
