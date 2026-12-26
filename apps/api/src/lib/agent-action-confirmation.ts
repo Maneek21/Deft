@@ -89,7 +89,7 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
     case 'comment_on_document':
       return `Added the comment.${documentLink(result)}`;
     case 'edit_document':
-      return result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.';
+      return `${result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.'}${documentLink({ ...params, ...result })}`;
     case 'write_canvas':
       return `Updated the canvas.${documentLink(result)}`;
     case 'create_reminder':

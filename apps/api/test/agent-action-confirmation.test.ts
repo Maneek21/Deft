@@ -77,3 +77,11 @@ test('compound confirmations remain concise but auditable', () => {
     '- Set the reminder for 2026-07-20T09:00:00Z.',
   ].join('\n'));
 });
+
+test('an applied document edit links to its document, and names nothing in it', () => {
+  const params = { document_id: 'doc-1', summary: 'Shorten the intro' };
+  assert.equal(summarizeConfirmedAction({ action: 'edit_document', params, result: { document_id: 'doc-1', status: 'accepted' } }),
+    'Applied the suggested edit. [Open it](/d/doc-1)');
+  assert.equal(summarizeConfirmedAction({ action: 'edit_document', params, result: { status: 'partially_accepted' } }),
+    'Applied part of the suggested edit. [Open it](/d/doc-1)');
+});
