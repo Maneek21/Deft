@@ -28,13 +28,16 @@ process.env.DEFT_SHEETS_ENABLED = 'true';
 
 /** What the model was sent on each call of the run, as JSON. */
 const providerCalls: string[] = [];
+/** Its instructions on the last call. */
+let instructions = '';
 let nextResponses: Array<{ content: any[]; stop_reason: string }> = [];
 const at = (path: string) => new URL(path, import.meta.url).href;
 
 const actualLlm = await import('../src/lib/agent-llm.js');
 mock.module(at('../src/lib/agent-llm.ts'), { namedExports: {
   ...actualLlm,
-  createAgentMessage: async (params: { messages: unknown }) => {
+  createAgentMessage: async (params: { messages: unknown; system: string }) => {
+    instructions = params.system;
     providerCalls.push(JSON.stringify(params.messages));
     return { ...(nextResponses.shift() ?? { content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }), usage: { input_tokens: 5, output_tokens: 5 } };
   },
@@ -318,6 +321,9 @@ test('a guest who asks for the edit counts as a guest who can open the document'
   const dm = (await ensureDeftyDm(fx.orgId, guest))!;
   const item = await insertItem('document', { driveId });
   await assertSuggested(item, await askDefty({ asker: guest, spaceId: dm, content: 'Tighten the second part, just do it', item, body: 'Beta new' }), 'the asker is a guest');
+  // What Defty tells them of it: this one is theirs to review, everything else is an owner's or admin's to approve.
+  assert.match(instructions, /The person asking is a guest\. An owner or admin of the workspace decides on what you propose for them, except a change to a document: /);
+  assert.match(instructions, /A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it\./);
 });
 
 test('every way a guest can open it counts: a room\'s drive, the drive itself, a room\'s folder, a share with the person, a share with a room', { skip }, async () => {

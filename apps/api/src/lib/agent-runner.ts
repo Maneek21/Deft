@@ -599,7 +599,7 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
-  if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them: they see no approval card, so never point them to one. Say that an owner or admin has to approve it.';
+  if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
   if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
 
