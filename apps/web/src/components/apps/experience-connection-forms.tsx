@@ -1,7 +1,8 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import type {AppConnectionFormContext} from '../../../../../packages/app-kit/src/connection-form';
-import {api,isSameWebSession} from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import {createConnectionFormFlow} from '@/lib/app-connection-form-flow';
 import {ExperienceInitialConnectCompletion} from './experience-initial-connect-consent';
 
@@ -10,7 +11,7 @@ export function ExperienceConnectionForms(props:Props){
  const [context,setContext]=useState<AppConnectionFormContext|null>(null),[selected,setSelected]=useState(props.targetKey??''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[reload,setReload]=useState(0);
  const client=useRef<ReturnType<typeof createConnectionFormFlow>|null>(null),alive=useRef(false),working=useRef(false),generation=useRef(0);
  useEffect(()=>{alive.current=true;const ticket=++generation.current,anchor=api.getAccessToken();let active=true;
-  const current=()=>active&&alive.current&&generation.current===ticket&&!document.hidden&&isSameWebSession(anchor,api.getAccessToken());
+  const current=()=>active&&alive.current&&generation.current===ticket&&!document.hidden&&isSignedInStill(anchor);
   const hidden=()=>{if(document.hidden){active=false;setContext(null);setNotice('');working.current=false;setBusy(false);props.onBusy(false);}else setReload(value=>value+1);};
   const flow=createConnectionFormFlow({installationId:props.installationId,ownerId:props.ownerId,orgId:props.orgId,current,fetch:(path,init)=>api.fetch(path,init)});client.current=flow;
   void flow.load().then(value=>{if(current()){setContext(value);setSelected(previous=>value.targets.some(row=>row.target_key===(props.targetKey??previous))?props.targetKey??previous:value.targets[0]?.target_key??'');}}).catch(()=>{if(current())setNotice('Additional account connections could not be loaded.');});

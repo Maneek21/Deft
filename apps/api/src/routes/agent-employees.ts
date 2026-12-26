@@ -4698,6 +4698,9 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     };
 
     if (data.dry_run) {
+      // Who may not save it is told the same here, and nothing of who has the agent.
+      const may = await manageAgent({ userId: user.id, changes: { accessPreset: true }, orgId: user.org_id, requiresOwner: false }, id, async () => null);
+      if (!may.ok) return managementRefused(c, may);
       const [existing] = await db
         .select()
         .from(agentEmployees)

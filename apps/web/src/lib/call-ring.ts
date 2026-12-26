@@ -1,37 +1,63 @@
 import type { HuddleRing } from '@/hooks/use-huddle';
-import { onSessionEnd } from './session-local-data';
+import { onSessionEnd, onSessionHeld, sessionHolder } from './session-local-data';
 
-/** The last calls that rang here, for the other tabs. */
+/** The last calls that rang here and the person they rang for, for the other tabs. */
 const RANG_KEY = 'deft-call-rang';
 const RANG_KEPT = 20;
+type Rang = { person?: string; calls: string[] };
 /** The same for this page alone, where the browser refuses storage. */
 let rangInPage: string[] = [];
 
-function rang(): string[] {
+/** Null for nothing, and for what an earlier version kept, which does not say for whom. */
+function storedRang(): Rang | null {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(RANG_KEY) ?? '[]');
-    if (Array.isArray(kept)) return [...kept.filter((id): id is string => typeof id === 'string'), ...rangInPage];
-  } catch { /* refused, or from an earlier version */ }
-  return rangInPage;
-}
-
-function keepRang(huddleId: string): void {
-  const kept = [...new Set([...rang(), huddleId])].slice(-RANG_KEPT);
-  try {
-    localStorage.setItem(RANG_KEY, JSON.stringify(kept));
-    rangInPage = [];
+    const kept = JSON.parse(localStorage.getItem(RANG_KEY) ?? 'null') as Partial<Rang> | null;
+    if (!kept || !Array.isArray(kept.calls)) return null;
+    return { person: typeof kept.person === 'string' ? kept.person : undefined, calls: kept.calls.filter((id): id is string => typeof id === 'string') };
   } catch {
-    rangInPage = kept;
+    return null; // Refused.
   }
 }
 
-/** What rang for one person says nothing about the next one: here, in the other tabs, and in public/deft-sw.js. A page that nobody was signed in on, as one that just opened, had nothing to forget. */
-onSessionEnd((held) => {
-  if (!held) return;
+/** What rang for somebody else counts for nothing. */
+const isTheirs = (kept: Rang) => Boolean(kept.person && sessionHolder() && kept.person !== sessionHolder());
+
+function rang(): string[] {
+  const kept = storedRang();
+  return kept && !isTheirs(kept) ? [...kept.calls, ...rangInPage] : rangInPage;
+}
+
+function store(calls: string[]): void {
+  try {
+    localStorage.setItem(RANG_KEY, JSON.stringify({ person: sessionHolder() ?? storedRang()?.person, calls }));
+    rangInPage = [];
+  } catch {
+    rangInPage = calls;
+  }
+}
+const keepRang = (huddleId: string) => store([...new Set([...rang(), huddleId])].slice(-RANG_KEPT));
+
+const tellWorker = (message: object) => {
+  void navigator.serviceWorker?.getRegistration('/deft-sw.js').then((worker) => worker?.active?.postMessage(message)).catch(() => {});
+};
+
+function forgetRang(): void {
   rangInPage = [];
   try { localStorage.removeItem(RANG_KEY); } catch { /* refused: nothing is kept there */ }
-  void navigator.serviceWorker?.getRegistration('/deft-sw.js').then((worker) => worker?.active?.postMessage({ type: 'deft-calls-forget' })).catch(() => {});
-});
+  tellWorker({ type: 'deft-calls-forget' });
+}
+
+/** What rang for one person says nothing about the next one: here, in the other tabs, and in public/deft-sw.js. A page that nobody was signed in on, as one that just opened, had nothing to forget. */
+onSessionEnd((held) => { if (held) forgetRang(); });
+
+/** The person before may have only closed the tab, or their session ran out with no page open: nothing was forgotten then. */
+function callsFor(person: string): void {
+  const kept = storedRang();
+  if (kept && isTheirs(kept)) forgetRang();
+  // Also when no call has rung yet: an alert that the server sends from now on is this person's.
+  if (kept?.person !== person) store(rang());
+  tellWorker({ type: 'deft-calls-for', person });
+}
 const ICON = '/brand/deft-icon.png';
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
@@ -86,15 +112,16 @@ async function onceInThisBrowser(huddleId: string, ring: () => Promise<boolean>)
   }
 }
 
-/** Tells public/deft-sw.js, which forgets when the browser stops it, whether a call has rung here. Answers how to stop. */
+/** Tells public/deft-sw.js, which forgets when the browser stops it, whether a call has rung here, and for whom. Answers how to stop. */
 export function answerCallWorker(): () => void {
+  const stopCallsFor = onSessionHeld(callsFor);
   const worker = navigator.serviceWorker;
-  if (!worker) return () => {};
+  if (!worker) return stopCallsFor;
   const answer = ({ data, ports }: MessageEvent) => {
     if (data?.type === 'deft-call-rang?' && typeof data.tag === 'string') ports[0]?.postMessage(rang().some((id) => data.tag === `huddle-${id}`));
   };
   worker.addEventListener('message', answer);
-  return () => worker.removeEventListener('message', answer);
+  return () => { stopCallsFor(); worker.removeEventListener('message', answer); };
 }
 
 /**
@@ -107,9 +134,9 @@ export async function ringForCall(call: Pick<HuddleRing, 'huddle_id' | 'space_id
   await onceInThisBrowser(call.huddle_id, async () => {
     const worker = await navigator.serviceWorker?.getRegistration('/deft-sw.js').catch(() => undefined);
     if ((await worker?.getNotifications({ tag }).catch(() => []))?.length) return true;
-    const tellWorker = () => worker?.active?.postMessage({ type: 'deft-call-rang', tag });
+    const hasRung = () => worker?.active?.postMessage({ type: 'deft-call-rang', tag, person: sessionHolder() });
     const played = await playChime();
-    if (played) tellWorker();
+    if (played) hasRung();
     // Permission is asked for only in Settings: this is not something the person pressed.
     if (document.hasFocus() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return played;
     const title = place ? `Huddle in ${place}` : 'Huddle';
@@ -117,7 +144,7 @@ export async function ringForCall(call: Pick<HuddleRing, 'huddle_id' | 'space_id
     try {
       if (worker?.active) {
         await worker.showNotification(title, { ...options, icon: ICON, badge: ICON, data: { url: `/chat?space=${encodeURIComponent(call.space_id)}` } });
-        if (!played) tellWorker();
+        if (!played) hasRung();
       } else {
         const alert = new Notification(title, options);
         alert.onclick = () => { window.focus(); alert.close(); };

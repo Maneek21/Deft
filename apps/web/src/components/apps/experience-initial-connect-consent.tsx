@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { appConnectionSessionTag, type AppConnectionTarget } from '@/lib/app-connection-session-flow';
 import { ownerConnectionContext, ownerConnectionReview, ownerResourceRequest, type OwnerPolicy, type OwnerResourceRequest } from '@/lib/app-owner-connection';
 import { finishAcknowledgedInitialConnection, initialConnectChoice, initialConnectPlan, initialConnectPlanKey } from '@/lib/app-initial-connect-consent';
@@ -23,7 +24,7 @@ export function ExperienceInitialConnectConsent(props: Props) {
     setPolicies([]); setReview(null); setNotice(''); setBusy(false); working.current = false;
     void api.fetch(`/api/app-owner-connections/${props.installationId}/context`, { signal: controller.signal, cache: 'no-store' })
       .then(async response => { if (!response.ok) return; const value = ownerConnectionContext(await response.json(), props.installationId);
-        if (!controller.signal.aborted && isSameWebSession(anchor, api.getAccessToken())) { setPolicies(value); setSelected(value[0]?.policy.key ?? ''); props.onRecords(value.some(policy => !!policy.record_store_keys?.length)); if (value.some(policy => !!policy.record_store_keys?.length) && !value.some(policy => policy.record_store_keys?.length && policy.admission)) setNotice('Your workspace needs to approve an account operator before you can connect.'); } })
+        if (!controller.signal.aborted && isSignedInStill(anchor)) { setPolicies(value); setSelected(value[0]?.policy.key ?? ''); props.onRecords(value.some(policy => !!policy.record_store_keys?.length)); if (value.some(policy => !!policy.record_store_keys?.length) && !value.some(policy => policy.record_store_keys?.length && policy.admission)) setNotice('Your workspace needs to approve an account operator before you can connect.'); } })
       .catch(() => { /* Existing settings still expose supported recovery and reload. */ });
     return () => { controller.abort(); notify.current(false); };
   }, [props.installationId, props.ownerId, props.orgId, props.sessionScope]);
@@ -32,7 +33,7 @@ export function ExperienceInitialConnectConsent(props: Props) {
   async function act(accept: boolean) {
     if (!policy || working.current || props.disabled || document.hidden || active.current?.signal.aborted) return;
     const controller = active.current!, anchor = api.getAccessToken();
-    const current = () => !controller.signal.aborted && !document.hidden && isSameWebSession(anchor, api.getAccessToken());
+    const current = () => !controller.signal.aborted && !document.hidden && isSignedInStill(anchor);
     working.current = true; setBusy(true); notify.current(true); setNotice('');
     try {
       if (!anchor || !current()) throw Error('Account setup session ended.');
@@ -100,7 +101,7 @@ export function ExperienceInitialConnectCompletion(props: Identity & { target: P
   useEffect(() => {
     if (props.disabled || props.target.session?.state !== 'connected') return;
     const abort = new AbortController(), anchor = api.getAccessToken();
-    const current = () => !abort.signal.aborted && !document.hidden && isSameWebSession(anchor, api.getAccessToken());
+    const current = () => !abort.signal.aborted && !document.hidden && isSignedInStill(anchor);
     const key = initialConnectPlanKey(props.orgId, props.ownerId, props.installationId, props.target.target_key);
     const stored = sessionStorage.getItem(key); if (!stored) return;
     void (async () => {

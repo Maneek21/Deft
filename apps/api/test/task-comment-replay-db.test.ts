@@ -203,6 +203,35 @@ test('a comment on a deleted task is not found and writes nothing, new or sent a
   }
 });
 
+test('a comment by someone removed meanwhile, or in a project deleted meanwhile, writes nothing, new or sent again', async () => {
+  const leaver = randomUUID(), otherProject = randomUUID();
+  await db.insert(users).values({ id: leaver, name: 'Lea Leaver', email: `${leaver}@test.local` });
+  await db.insert(orgMembers).values({ org_id: org, user_id: leaver, role: 'member' });
+  await db.insert(projects).values({ id: otherProject, org_id: org, name: 'Goes', prefix: 'GOE', created_by: writer });
+  const remove = `WITH gone AS (UPDATE org_members SET is_active = false WHERE user_id = '${leaver}' RETURNING user_id) UPDATE tasks SET sort_order = sort_order WHERE id = $1`;
+  const deleteProject = `WITH gone AS (UPDATE projects SET is_deleted = true WHERE id = '${otherProject}' RETURNING id) UPDATE tasks SET sort_order = sort_order WHERE id = $1`;
+  try {
+    for (const [change, code, status] of [[remove, 'NOT_FOUND', 404], [deleteProject, 'PROJECT_DELETED', 409]] as const) for (const again of [false, true]) {
+      await db.update(orgMembers).set({ is_active: true }).where(eq(orgMembers.user_id, leaver));
+      await db.update(projects).set({ is_deleted: false }).where(eq(projects.id, otherProject));
+      // Their name on the task alone does not open it to them any more.
+      const taskId = await makeTask({ project_id: otherProject, assignee_id: leaver }), key = randomUUID();
+      if (again) assert.equal((await send(taskId, '<p>In time</p>', key, { user: leaver })).status, 201);
+      const before = await written(taskId);
+      const answer = await sendDuring(change, taskId, '<p>In time</p>', key, leaver);
+      assert.deepEqual([answer.status, answer.body.code], [status, code]);
+      assert.deepEqual(await written(taskId), before);
+    }
+  } finally {
+    await db.delete(nativeCreateRequests).where(eq(nativeCreateRequests.user_id, leaver));
+    for (const table of [notifications, taskComments, taskActivity]) await db.delete(table).where(eq(table.org_id, org));
+    await db.delete(tasks).where(eq(tasks.project_id, otherProject));
+    await db.delete(projects).where(eq(projects.id, otherProject));
+    await db.delete(orgMembers).where(eq(orgMembers.user_id, leaver));
+    await db.delete(users).where(eq(users.id, leaver));
+  }
+});
+
 test('a comment sent again by someone who can no longer open the task is not found', async () => {
   // A restricted task, saved while the comment is sent and before it.
   for (const during of [true, false]) {

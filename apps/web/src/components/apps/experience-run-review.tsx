@@ -5,6 +5,7 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from '@/components/runtime-app-input-review';
 import { AppRunInspector } from './app-run-inspector';
 import { api, isSameWebSession } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import type { ExperienceRunReviewTarget } from '@/lib/app-experience-run-review';
 import { readExperienceRunResult, type ExperienceRunResult } from '@/lib/app-experience-run-result';
 import { runtimeSetupWebDeadline } from '@/lib/app-runtime-setup';
@@ -72,7 +73,7 @@ export function ExperienceRunReview({ initial, refresh, onClose, returnFocusRef 
     resultPending.current?.abort(); const controller = new AbortController(); resultPending.current = controller;
     const generation = ++resultGeneration.current, token = api.getAccessToken();
     const current = () => active.current && !controller.signal.aborted && generation === resultGeneration.current
-      && !document.hidden && isSameWebSession(token, api.getAccessToken()) && runtimeSetupWebDeadline(api.getAccessToken()) > Date.now();
+      && !document.hidden && isSignedInStill(token) && runtimeSetupWebDeadline(api.getAccessToken()) > Date.now();
     setBusy(true); setResult(null); setNotice('');
     try {
       const before = await refresh();
@@ -91,7 +92,7 @@ export function ExperienceRunReview({ initial, refresh, onClose, returnFocusRef 
     setBusy(true); setNotice(''); const token = api.getAccessToken(); let dispatched = false;
     try {
       const current = await refresh();
-      if (!active.current || document.hidden || !isSameWebSession(token, api.getAccessToken())
+      if (!active.current || document.hidden || !isSignedInStill(token)
         || current.approvalId !== target.approvalId || current.bindingId !== target.bindingId || current.state !== 'pending_approval') throw new Error('Changed');
       dispatched = true;
       const response = await api.post(`/api/agent/actions/${encodeURIComponent(current.approvalId!)}/${decision}`, {});

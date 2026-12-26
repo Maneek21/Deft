@@ -4,7 +4,8 @@ import {appConsentDeadline,appConsentExpiryValid} from '../../../../../packages/
 import { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { ResourceRefV2 } from '@deft/shared/resources-v2';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { appApiError } from '@/lib/apps';
@@ -70,7 +71,7 @@ function ShareReviewView(identity: Identity) {
   const generation=useRef(0),sourceExpiry=useRef(0),disposed=useRef(false);
   const ref: ResourceRefV2={schema_version:'deft.resource_ref.v2',provider:{kind:'app_runtime',provider_instance_id:identity.registrationId},resource_type:identity.resourceType,resource_id:identity.projectionId};
   const current=(request:number,session:string|null)=>!disposed.current && request===generation.current && !document.hidden
-    && isSameWebSession(session,api.getAccessToken()) && sourceExpiry.current>Date.now();
+    && isSignedInStill(session) && sourceExpiry.current>Date.now();
   useLayoutEffect(()=>{
     disposed.current=false;let timer:ReturnType<typeof setTimeout>|undefined;
     const clear=()=>{generation.current++;sourceExpiry.current=0;setReview(null);setGrant(null);setFields([]);setSelected([]);setBusy(false);};
@@ -151,7 +152,7 @@ function SharedResourceView({grantId}:{grantId:string}) {
   const [reload,setReload]=useState(0);
   const generation=useRef(0),deadline=useRef(0),disposed=useRef(false);
   const current=(request:number,session:string|null)=>!disposed.current&&request===generation.current&&!document.hidden
-    &&deadline.current>Date.now()&&isSameWebSession(session,api.getAccessToken());
+    &&deadline.current>Date.now()&&isSignedInStill(session);
   useLayoutEffect(()=>{
     disposed.current=false;let timer:ReturnType<typeof setTimeout>|undefined;
     const clear=()=>{generation.current++;deadline.current=0;setScope(null);setData(null);setHits([]);setCursor(null);setComplete(null);setLabel('Shared App record');setBusy(false);};
@@ -231,7 +232,7 @@ function InventoryView({appId}:{appId?:string}) {
   const [items,setItems]=useState<{grant_id:string;label:string;state:string;expires_at:string}[]>([]);
   const [cursor,setCursor]=useState<string|null>(null),[error,setError]=useState<string|null>(null),[busy,setBusy]=useState(true);
   const generation=useRef(0),disposed=useRef(false);
-  const current=(request:number,session:string|null)=>!disposed.current&&request===generation.current&&!document.hidden&&isSameWebSession(session,api.getAccessToken());
+  const current=(request:number,session:string|null)=>!disposed.current&&request===generation.current&&!document.hidden&&isSignedInStill(session);
   const load=async(next:string|null=null)=>{
     const request=++generation.current,session=api.getAccessToken();setBusy(true);setError(null);setItems([]);setCursor(null);
     try{

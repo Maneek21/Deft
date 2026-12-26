@@ -218,6 +218,62 @@ test('an edit that waits on a change of who sees the task does not undo it', asy
   }
 });
 
+/** Another connection makes `change` and saves it once the request waits for it. */
+async function during(change: Array<[string, unknown[]]>, request: () => ReturnType<typeof patch>) {
+  const holder = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await holder.connect();
+  try {
+    const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
+    await holder.query('BEGIN');
+    for (const step of change) await holder.query(...step);
+    let settled = false;
+    const pending = request().finally(() => { settled = true; });
+    for (let i = 0; i < 800 && !settled; i += 1) {
+      if ((await c.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await holder.query('COMMIT');
+    return await pending;
+  } finally {
+    await holder.end();
+  }
+}
+
+test('who sees a task stays as it is when the role that allowed the change was taken away while it waited', async () => {
+  for (const [person, take, back] of [
+    [admin, [`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [org, admin]], [`UPDATE org_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [org, admin]]],
+    [lead, ['UPDATE projects SET lead_id = NULL WHERE id = $1', [project]], ['UPDATE projects SET lead_id = $2 WHERE id = $1', [project, lead]]],
+  ] as Array<[string, [string, unknown[]], [string, unknown[]]]>) {
+    const id = await task(false);
+    try {
+      const answer = await during([['SELECT id FROM users WHERE id = $1 FOR UPDATE', [person]], ['SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [id]], take],
+        () => patch(person, id, { metadata: { visibility: 'restricted', visible_user_ids: [person] } }));
+      assert.deepEqual([answer.status, answer.body?.code], [403, 'FORBIDDEN'], roleOf(person));
+      assert.equal(await metadataOf(id), null);
+    } finally {
+      await c.query(...back);
+    }
+  }
+});
+
+test('someone who may not change who sees a task hears that before anything is compared', async () => {
+  const id = await task(true);
+  const change = { metadata: { visibility: 'org' } };
+  const compared = [{ expected_updated_at: '2020-01-01T00:00:00.000Z' }, { expected: { metadata: { visibility: ['org'] } } }];
+  for (const [viewer, codes] of [[named, [[403, 'FORBIDDEN'], [403, 'FORBIDDEN']]], [creator, [[409, 'TASK_STALE'], [409, 'FIELD_CHANGED']]]] as const) {
+    for (const [at, expected] of compared.entries()) {
+      const answer = await patch(viewer, id, { ...change, ...expected });
+      assert.deepEqual([answer.status, answer.body?.code], codes[at], roleOf(viewer));
+    }
+  }
+  // Restricted while the change waited: the same answer, not what is there now.
+  const open = await task(false);
+  const { updated_at: version } = (await c.query('SELECT updated_at FROM tasks WHERE id = $1', [open])).rows[0];
+  const answer = await during([['UPDATE tasks SET metadata = $2, updated_at = now() WHERE id = $1', [open, JSON.stringify({ visibility: 'restricted', visible_user_ids: [named] })]]],
+    () => patch(named, open, { metadata: { visibility: 'org' }, expected_updated_at: version.toISOString() }));
+  assert.deepEqual([answer.status, answer.body?.code], [403, 'FORBIDDEN']);
+});
+
 test('other metadata, and a value sent unchanged, are still anyone\'s to edit', async () => {
   const id = await task(true, { berth: 'B4' });
   const field = await patch(named, id, { metadata: { berth: 'B6' } });

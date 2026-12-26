@@ -639,7 +639,7 @@ test('an agent helping a guest needs a shared project, even when the guest has a
   }
 });
 
-test('uploading a plan checks project sharing at preview and again at approval', options, async () => {
+async function approvedPlanImport() {
   await fresh();
   const { compileMessageWorkspacePlanImport, executeWorkspacePlanImport } = await import('../src/lib/workspace-plan-import.js');
   const messageId = await say(guestRoom, gail, 'Import this project plan');
@@ -657,6 +657,30 @@ test('uploading a plan checks project sharing at preview and again at approval',
   const actionParams = draft.actions[0].params, actionId = randomUUID();
   await db.execute(sql`INSERT INTO agent_actions (id,org_id,user_id,message_id,action,params,approval_tier,approval_status)
     VALUES (${actionId},${orgId},${gail},${messageId},'workspace_plan_import',${JSON.stringify(actionParams)}::jsonb,'full','approved')`);
+  return { actionParams, actionId, messageId, preview, compileMessageWorkspacePlanImport, executeWorkspacePlanImport };
+}
+
+test('an import that finds its tasks made already marks its action done', options, async () => {
+  const { actionParams, actionId, executeWorkspacePlanImport } = await approvedPlanImport();
+  const run = () => executeWorkspacePlanImport({ orgId, userId: gail, actionParams, actionId });
+  const made = await run();
+  try {
+    assert.equal(made.replayed, false);
+    await db.execute(sql`UPDATE agent_actions SET executed_at = NULL, result = NULL WHERE id = ${actionId}`);
+    assert.equal((await run()).replayed, true);
+    const row = (await db.execute(sql`SELECT executed_at, result FROM agent_actions WHERE id = ${actionId}`)).rows[0] as any;
+    assert.ok(row.executed_at);
+    assert.equal(row.result.tasks[0].id, made.tasks[0]!.id);
+  } finally {
+    for (const task of made.tasks) {
+      await db.execute(sql`DELETE FROM task_activity WHERE task_id = ${task.id}`);
+      await db.execute(sql`DELETE FROM tasks WHERE id = ${task.id}`);
+    }
+  }
+});
+
+test('uploading a plan checks project sharing at preview and again at approval', options, async () => {
+  const { actionParams, actionId, messageId, preview, compileMessageWorkspacePlanImport, executeWorkspacePlanImport } = await approvedPlanImport();
   await db.execute(sql`UPDATE tasks SET assignee_id = ${gail} WHERE id = ${record.visible.task}`);
   await db.execute(sql`DELETE FROM project_spaces WHERE project_id = ${record.visible.project}`);
   try {

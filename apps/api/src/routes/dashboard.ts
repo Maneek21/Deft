@@ -17,7 +17,9 @@ import { DAYS_ROW_LIMIT, eventsOnDays } from '../lib/event-repeat.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { toldTaskActivitySql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { withoutHiddenParents } from '../lib/task-parent-projection.js';
+import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { projectOrder } from '../lib/project-order.js';
 import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
@@ -106,7 +108,7 @@ dashboardRoutes.get('/', async (c) => {
       dueThisWeek: sql<boolean>`(${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date) is true`,
       overdue: sql<boolean>`(${overdueSql(today)}) is true`,
       inProgress: sql<boolean>`${tasks.status} = 'in_progress'`,
-      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
+      parent_task_id: tasks.parent_task_id,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -125,7 +127,9 @@ dashboardRoutes.get('/', async (c) => {
     const dueThisWeek = [];
     const inProgress = [];
     const overdue = [];
-    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, ...task } of workRows) {
+    // A parent that this person may not see is none to them.
+    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, parent_task_id: parent, ...row } of await withoutHiddenParents(workRows, user.org_id, user.id)) {
+      const task = { ...row, is_subtask: parent !== null };
       myWork.push(task);
       const { assignee_id, ...own } = task;
       if (started) inProgress.push(own);
@@ -275,6 +279,7 @@ dashboardRoutes.get('/', async (c) => {
             eq(projects.is_deleted, false),
             eq(projects.is_archived, false),
             visibleTaskCondition(user.id, user.org_id),
+            toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)]),
           ))
           .orderBy(desc(taskActivity.created_at))
           .limit(15);

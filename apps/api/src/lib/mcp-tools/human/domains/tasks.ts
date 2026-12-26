@@ -8,7 +8,8 @@ import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, users } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
-import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
+import { taskAliasColumns, toldTaskActivitySql, visibleTaskSql } from '../../../task-visibility.js';
+import { fullWorkspaceViewSql } from '../../../people-visibility-sql.js';
 import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
 import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
@@ -134,14 +135,13 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     LIMIT 10
   `);
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-  // Nor is a guest told that a parent was deleted.
   const activity = await db.execute(sql`
     SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field, a.old_value, a.new_value, a.created_at
     FROM task_activity a
     LEFT JOIN users u ON u.id = a.user_id
     WHERE a.org_id = ${ctx.org_id}
       AND a.task_id = ${args.task_id}
-      ${viewer.guest ? sql`AND a.action <> 'parent_deleted'` : sql``}
+      AND ${toldTaskActivitySql([fullWorkspaceViewSql(ctx.user_id, sql`${ctx.org_id}`)], sql`a.action`)}
     ORDER BY a.created_at DESC
     LIMIT 10
   `);

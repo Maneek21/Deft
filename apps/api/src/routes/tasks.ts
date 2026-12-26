@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionReaches, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
-import { eq, ne, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
+import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -17,7 +17,8 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
@@ -49,6 +50,7 @@ import {
   withTaskAssignmentRevision,
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
+import { holdAccount, tasksStillOpen } from '../lib/task-held.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
@@ -414,7 +416,7 @@ taskRoutes.get('/my', async (c) => {
         and(
           // Primary assignee or co-assignee, in a live project.
           assignedToUserSql(person ?? user.id),
-          listedTaskSql(user.org_id),
+          person === undefined ? listedTaskSql(user.org_id, topLevelTaskForSql(user.id, user.org_id)) : listedTaskSql(user.org_id),
           // A person sees all of their own tasks; of another's, those they may see.
           person === undefined ? undefined : visibleTaskCondition(user.id),
           taskListIdsSql(query.ids, user.id, user.org_id),
@@ -450,8 +452,8 @@ taskRoutes.get('/my', async (c) => {
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }])
     );
 
-    const tasksWithLabels = result.map((t) => ({
-      ...withoutTaskAssignmentMetadata(t),
+    const tasksWithLabels = (await withoutHiddenParents(result, user.org_id, user.id)).map((t) => ({
+      ...t,
       labels: labelsMap.get(t.id) ?? [],
       blockers: blockers.get(t.id) ?? [],
       subtask_count: subtaskCountMap.get(t.id)?.total ?? 0,
@@ -592,9 +594,21 @@ taskRoutes.patch('/bulk', async (c) => {
 /**
  * Deletes tasks that this person may delete. Their subtasks stay: whoever deletes a task may not be allowed to delete
  * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
+ * Asked again with the tasks held: `lost` are those that are not this person's to delete any more, and stay.
  */
-async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, userId: string): Promise<void> {
-  const { gone, kept } = await db.transaction(async (tx) => {
+async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ lost: string[] }> {
+  const { gone, kept, lost } = await db.transaction(async (tx) => {
+    await holdAccount(tx, userId);
+    // With their subtasks, in id order: this and a change of many wait for each other instead of deadlocking.
+    const held = await tx.select({ id: tasks.id }).from(tasks)
+      .where(and(or(inArray(tasks.id, asked), inArray(tasks.parent_task_id, asked)), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+      .orderBy(tasks.id).for('no key update');
+    const there = asked.filter((id) => held.some((task) => task.id === id));
+    const open = await tasksStillOpen(tx, orgId, userId, there);
+    if ([...open.values()].some((task) => task.project_deleted)) throw new ProjectDeletedError();
+    const taskIds = there.filter((id) => { const task = open.get(id); return task && canDeleteTask({ id: userId }, task, task.role); });
+    const lost = there.filter((id) => !taskIds.includes(id));
+    if (taskIds.length === 0) return { gone: [], kept: [], lost };
     const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
       .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
       .returning({ id: tasks.id, project_id: tasks.project_id });
@@ -605,10 +619,12 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
     if (activity.length > 0) {
       await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
     }
-    return { gone: deleted, kept: subtasks.map(({ id }) => id) };
+    return { gone: deleted, kept: subtasks.map(({ id }) => id), lost };
   });
   for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
-  if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
+  // A guest reads these tasks again without being told that they had a parent.
+  if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] }, undefined, { task_ids: kept });
+  return { lost };
 }
 
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
@@ -634,10 +650,15 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: 'You cannot delete every selected task', code: 'FORBIDDEN' }, 403);
     }
 
-    await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
+    const { lost } = await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
+    if (lost.length === taskIds.length) {
+      return c.json({ error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' }, 404);
+    }
+    const deleted = taskIds.filter((id) => !lost.includes(id));
 
-    return c.json({ success: true, deleted: taskIds.length, deleted_ids: taskIds });
+    return c.json({ success: true, deleted: deleted.length, deleted_ids: deleted });
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to bulk delete tasks:');
     return c.json({ error: 'Failed to bulk delete tasks', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -732,7 +753,7 @@ taskRoutes.get('/table', async (c) => {
 
     const days = await tableDays(c.req.query('tz'), user);
     // The table lists top-level tasks; the export adds their subtasks (lib/task-csv-export.ts).
-    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), isNull(tasks.parent_task_id)];
+    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine && query.personId === null ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
     const cursorSignature = JSON.stringify({
@@ -1615,12 +1636,11 @@ taskRoutes.post('/:id/comments', async (c) => {
     let mentionsQueued = false;
     // Read again with the task held, so that it is not deleted or closed to this person before the comment is saved.
     const holdOpenTask = async (tx: CoreDatabaseTransaction) => {
-      // The account before the task, as someone's removal holds them (membership-guard.ts).
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      await holdAccount(tx, user.id);
       await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).for('share');
-      const [open] = await tx.select({ id: tasks.id }).from(tasks)
-        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
+      const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
       if (!open) throw new NativeCreateError('Task not found', 'NOT_FOUND', 404);
+      if (open.project_deleted) throw new ProjectDeletedError();
     };
     const { value: comment, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
@@ -1815,9 +1835,7 @@ taskRoutes.get('/:id/activity', async (c) => {
         eq(taskActivity.acting_agent_employee_id, agentEmployees.id),
         eq(taskActivity.org_id, agentEmployees.org_id),
       ))
-      // A guest hears of no parent they can't see (withoutHiddenParent), nor of one that is gone.
-      .where(and(eq(taskActivity.task_id, taskId),
-        (await peopleViewer(user.org_id, user.id)).guest ? ne(taskActivity.action, 'parent_deleted') : undefined))
+      .where(and(eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
       .orderBy(desc(taskActivity.created_at));
 
     return c.json(result);
@@ -2285,7 +2303,8 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     const found = await getVisibleTaskWithProject(taskId, user.org_id, user.id);
-    if (!found) {
+    // A deleted task can still be read, not changed.
+    if (!found || found.task.is_deleted) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
     const { task: existingTask, project } = found;
@@ -2318,13 +2337,51 @@ taskRoutes.patch('/:id', async (c) => {
       if (Number.isNaN(expectedUpdatedAt.getTime())) {
         return c.json({ error: 'Invalid expected_updated_at', code: 'VALIDATION_ERROR' }, 400);
       }
-      if (expectedUpdatedAt.getTime() !== existingTask.updated_at.getTime()) {
-        return c.json({
-          error: 'Task changed after it was loaded',
-          code: 'TASK_STALE',
-          current_task: await withoutHiddenParent(existingTask, user.org_id, user.id),
-        }, 409);
-      }
+    }
+
+    // Task 4.11 — shallow-merge custom field updates into existing metadata
+    // so the UI can PATCH a single field without clobbering the others.
+    // Pass null explicitly to clear all custom fields while preserving the
+    // server-owned assignment revision token.
+    const metadataPatch = parsed.data.metadata;
+    const computeMergedMetadata = (current: unknown, nextRevisionId: string | null) => {
+      const base = metadataPatch !== undefined
+        ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
+        : (current && typeof current === 'object' && !Array.isArray(current)
+            ? { ...(current as Record<string, unknown>) }
+            : null);
+      return nextRevisionId
+        ? withTaskAssignmentRevision(base, nextRevisionId)
+        : base;
+    };
+    // Seeing a task is not deciding who else does: changing its audience
+    // (taskAudienceChanged) needs its creator, its project's lead, or an owner
+    // or admin. Checked here, and again against the row as locked for the
+    // write (below), so an edit made while someone else changes the audience
+    // can neither undo that change nor make one of its own unchecked.
+    // Inside the write's transaction, `executor` is that transaction, so the
+    // lookups use the connection that already holds the row lock, and the role
+    // is read again: it can have been taken away while the change waited.
+    const mayChangeAudience = async (executor: Pick<typeof db, 'select'> = db) => {
+      const [lead] = await executor.select({ lead_id: projects.lead_id }).from(projects)
+        .where(eq(projects.id, existingTask.project_id)).limit(1);
+      const [member] = await executor.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
+        .limit(1);
+      return canChangeTaskAudience(user, existingTask, lead?.lead_id, member?.role ?? null);
+    };
+    /** What this change would do to who sees the task is not this person's to decide. Asked before anything is compared. */
+    const audienceRefusedFor = async (current: unknown, executor?: Pick<typeof db, 'select'>) => metadataPatch !== undefined
+      && taskAudienceChanged(current, computeMergedMetadata(current, null)) && !await mayChangeAudience(executor);
+    const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
+    if (await audienceRefusedFor(existingTask.metadata)) return audienceRefusal();
+
+    if (expectedUpdatedAt && expectedUpdatedAt.getTime() !== existingTask.updated_at.getTime()) {
+      return c.json({
+        error: 'Task changed after it was loaded',
+        code: 'TASK_STALE',
+        current_task: await withoutHiddenParent(existingTask, user.org_id, user.id),
+      }, 409);
     }
 
     // Not dates at all, whatever the task holds.
@@ -2468,48 +2525,7 @@ taskRoutes.patch('/:id', async (c) => {
       updateData.recurrence = parsed.data.recurrence;
     }
 
-    // Task 4.11 — shallow-merge custom field updates into existing metadata
-    // so the UI can PATCH a single field without clobbering the others.
-    // Pass null explicitly to clear all custom fields while preserving the
-    // server-owned assignment revision token.
-    const metadataPatch = parsed.data.metadata;
-    const assigneeRequestedChange = 'assignee_id' in updateData;
-    const computeMergedMetadata = (current: unknown, nextRevisionId: string | null) => {
-      const base = metadataPatch !== undefined
-        ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
-        : (current && typeof current === 'object' && !Array.isArray(current)
-            ? { ...(current as Record<string, unknown>) }
-            : null);
-      return nextRevisionId
-        ? withTaskAssignmentRevision(base, nextRevisionId)
-        : base;
-    };
-    // Seeing a task is not deciding who else does: changing its audience
-    // (taskAudienceChanged) needs its creator, its project's lead, or an owner
-    // or admin. Checked here, and again against the row as locked for the
-    // write (below), so an edit made while someone else changes the audience
-    // can neither undo that change nor make one of its own unchecked.
-    let audienceAllowed: boolean | undefined;
-    // Inside the write's transaction, `executor` is that transaction, so the
-    // lookups use the connection that already holds the row lock.
-    const mayChangeAudience = async (executor: Pick<typeof db, 'select'> = db) => {
-      if (audienceAllowed === undefined) {
-        const [lead] = await executor.select({ lead_id: projects.lead_id }).from(projects)
-          .where(eq(projects.id, existingTask.project_id)).limit(1);
-        const [member] = await executor.select({ role: orgMembers.role }).from(orgMembers)
-          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
-          .limit(1);
-        audienceAllowed = canChangeTaskAudience(user, existingTask, lead?.lead_id, member?.role ?? null);
-      }
-      return audienceAllowed;
-    };
-    const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
-    if (metadataPatch !== undefined) {
-      updateData.metadata = computeMergedMetadata(existingTask.metadata, null);
-      if (taskAudienceChanged(existingTask.metadata, updateData.metadata) && !await mayChangeAudience()) {
-        return audienceRefusal();
-      }
-    }
+    if (metadataPatch !== undefined) updateData.metadata = computeMergedMetadata(existingTask.metadata, null);
 
     // Task 0.6 — project_id moves are rejected earlier in the handler with
     // 400 PROJECT_CHANGE_UNSUPPORTED. If a same-project project_id slipped
@@ -2529,6 +2545,7 @@ taskRoutes.patch('/:id', async (c) => {
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
     let taskDeleted = false;
+    let projectDeleted = false;
     let unexpectedNow: Record<string, unknown> | null = null;
     let assigneeRefused = false;
     let noChange = false;
@@ -2536,6 +2553,7 @@ taskRoutes.patch('/:id', async (c) => {
     let movedOnSeen: PlacedTask[] = [];
     let nextTask: SpawnNextRecurringTaskResult | undefined;
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
+    const assigneeRequestedChange = 'assignee_id' in updateData;
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
     let committedAssignmentRevisionId: string | null = null;
@@ -2571,18 +2589,16 @@ taskRoutes.patch('/:id', async (c) => {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      // The account before the task, as someone's removal holds them (membership-guard.ts).
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      await holdAccount(tx, user.id);
       const column: typeof existingTask.status = updateData.status ?? existingTask.status;
       const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
         orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
       });
       // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
       const stillTheirs = async () => {
-        const [open] = await tx.select({ id: tasks.id }).from(tasks)
-          .innerJoin(orgMembers, and(eq(orgMembers.org_id, tasks.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
-        return Boolean(open);
+        const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
+        projectDeleted = open?.project_deleted === true;
+        return Boolean(open) && !projectDeleted;
       };
       // The column is not the one the person saw.
       if (placed === null) {
@@ -2596,6 +2612,10 @@ taskRoutes.patch('/:id', async (c) => {
         .for('no key update');
       if (!lockedTask || lockedTask.is_deleted || !await stillTheirs()) {
         taskDeleted = true;
+        return null;
+      }
+      if (await audienceRefusedFor(lockedTask.metadata, tx)) {
+        audienceRefused = true;
         return null;
       }
       if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
@@ -2653,13 +2673,8 @@ taskRoutes.patch('/:id', async (c) => {
         }
       }
       if (metadataPatch !== undefined || revisionForUpdate !== null) {
-        // The merge and the audience check again, on the metadata as it is now.
-        const merged = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
-        if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
-          audienceRefused = true;
-          return null;
-        }
-        updateData.metadata = merged;
+        // Merged again, on the metadata as it is now.
+        updateData.metadata = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
       }
       if (placed) {
         updateData.sort_order = placed.place;
@@ -2736,6 +2751,7 @@ taskRoutes.patch('/:id', async (c) => {
         ...invalidStatusTransition.value,
       }, 400);
     }
+    if (projectDeleted) return c.json(PROJECT_DELETED, 409);
     if (taskDeleted) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
@@ -2914,10 +2930,12 @@ taskRoutes.delete('/:id', async (c) => {
       return c.json({ error: 'Only the person who made this task, its assignee, or an owner or admin can delete it', code: 'FORBIDDEN' }, 403);
     }
 
-    await deleteTasksKeepingSubtasks([taskId], user.org_id, user.id);
+    const { lost } = await deleteTasksKeepingSubtasks([taskId], user.org_id, user.id);
+    if (lost.length > 0) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
 
     return c.json({ success: true });
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to delete task:');
     return c.json({ error: 'Failed to delete task', code: 'INTERNAL_ERROR' }, 500);
   }

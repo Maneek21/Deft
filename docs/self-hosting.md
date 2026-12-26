@@ -1177,6 +1177,21 @@ apps, so the uploads volume can hold more than the page shows.
 To make room, delete files from a drive and then from its **Trash** with **Delete forever**. A
 file's older versions are deleted with it. Deft empties the trash by itself after 30 days.
 
+### Old notices and logs
+
+Deft deletes a notice when at least 12 months have passed since it was read, and its technical
+logs after 12 months. It does this by itself once a day, a limited number at a time, so a large
+backlog takes a few days. The logs are the check-ins of agents and the runs of task rules.
+
+An unread notice stays, unless its Inbox entry was closed more than a year ago: then it goes as
+well. A few old records that still have a use stay as well, such as the notice of a mention in a
+document comment: it keeps an edit of that comment from telling the person again.
+Messages, tasks and their history, documents, files, Knowledge pages, approvals, the audit log and
+the record of what each agent did are never deleted by this.
+
+The 12 months are fixed: no setting changes them. A backup made earlier still holds the older rows,
+so make one before you upgrade if you want to keep them.
+
 ## Backups
 
 Deft takes no backups by itself on your own server. Schedule one of the commands below,
@@ -1419,6 +1434,73 @@ calendar ICS feeds. None of these is a restorable backup. Use Postgres, uploads,
 configuration backups for recovery.
 
 ## Upgrading
+
+### Moving from 171 to 172
+
+Stop the old app before you run `pnpm db:upgrade`, and start the new one after
+it. The upgrades only add tables, columns and indexes. Check that `/health`
+reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
+`schema_head` and `schema_applied`.
+
+- The first start ends agent keys, live connections and webhooks made by
+  somebody who is no longer a member: removed, or now a guest. An agent that
+  used such a key needs a new one: open **Settings → Agent employees** and
+  choose the agent. If it says **Its owner has left**, take it over first,
+  make the key, then resume it. A webhook that ended cannot be turned on
+  again: delete it, make a new one, and give the sender its new address and
+  key. The server's log says how many agents had a key or webhook end.
+- If the server's log says that the check of agent keys could not finish, see
+  that the database answers and start Deft again.
+- Three things are on after the upgrade, each with its own switch: members'
+  own Claude and Codex (**Settings → Agent employees**), links for people
+  without an account (**Settings → Links outside**) and **Download your data**
+  (**Settings → Workspace**).
+- Set the time zone in **Settings → Workspace**. An older workspace stays on
+  UTC until you do.
+- Backups now hold `uploads.tar`, not compressed. Restore them with the script
+  of this release; it also reads older backups.
+
+**Going back to 171.** Tried with a small workspace, back and forward again:
+nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
+take these steps first, on 172:
+
+1. Turn **Personal agents** off and pause the ones that are connected. Don't
+   pause other agents for this: 171.6 drops webhook calls to an agent that is
+   paused or at its daily limit. If calls already wait for such an agent,
+   resume it or raise its limit first; the query in step 3 does not show them.
+2. Turn off the task rules made for one project. On 171.6 they work in every
+   project.
+3. Choose a moment when nobody works, and leave 172 running for a minute. Then
+   run this on Deft's database. It must show no rows, or the notices of the
+   last messages are lost (the messages themselves are safe):
+
+   ```sql
+   SELECT name, status, count(*) FROM job_queue
+   WHERE status = 'running'
+      OR (status = 'pending' AND cron_key IS NULL
+          AND run_at < now() + interval '5 min')
+   GROUP BY 1, 2;
+   ```
+
+4. Stop 172, make a backup, and start 171.6 on the same database. Don't run its
+   `db:upgrade`; it refuses a newer database. `/health` then shows a newer
+   `schema_applied` than `schema_head`, which is right here.
+
+Until you are on 172 again:
+
+- An event that repeats shows only on its first date, and only to the person
+  who made it.
+- Event reminders and agent schedules do not run. Task rules that start when a
+  task is made or assigned do not run either, and no rule sends to a web
+  address. Reminders missed meanwhile come once, late.
+- A webhook that starts a schedule gives its agent only the call itself,
+  without the schedule's prompt and without a message in the room.
+- Figma, YouTube and Loom in a document show "Image not available". They stay
+  in the document.
+- Keys and webhooks that ended stay ended.
+
+To go forward again, run 172's `pnpm db:upgrade` and start it. Check the
+reminders of events that were moved meanwhile.
 
 ### Moving from 170 to 171
 
