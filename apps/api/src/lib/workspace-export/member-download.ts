@@ -6,10 +6,11 @@
  * of this folder it never loads the app's database client.
  *
  * It writes `<id>.tmp/` and `<id>.zip.partial` in `folder` and names the zip
- * `<id>.zip` only once it is whole. The server removes what is left over.
+ * `<id>.zip` only once it is whole. It answers once that is on disk. The server removes what is left over.
  */
 import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { syncDirectory } from '../sync-directory.js';
 import { isDiskFullError, measureStorage } from '../workspace-limits.js';
 import { exportWorkspace } from './export.js';
 import { packZip } from './zip.js';
@@ -75,6 +76,7 @@ export async function makeDownload(request: DownloadRequest, databaseUrl: string
     const size = await packZip(content, partial, request.topName, new Date(manifest.as_of), (bytes) => { zipped = bytes; check(); }, () => new Stopped('too_large'));
     await rm(content, { recursive: true, force: true });
     await rename(partial, join(folder, `${id}.zip`));
+    await syncDirectory(folder);
     return { ok: true, size };
   } catch (error) {
     if (error instanceof Stopped) return { ok: false, failure: error.failure };

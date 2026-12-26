@@ -13,7 +13,7 @@ This roadmap communicates direction, not delivery dates. Deft is an alpha and pr
 
 ## Current core preview
 
-- `v0.3.0-preview.170` is the latest published prerelease, a core release
+- The latest published prerelease is on the [releases page](https://github.com/Maneek21/Deft/releases); it is a core release
 - Connected Apps and bounded scheduled actions ship as experimental, opt-in capabilities
 - Hermes certification and its bundle are excluded from this release
 - Release assets include operational notes, checksums, provenance, SBOM, and the exact revision
@@ -22,7 +22,7 @@ This roadmap communicates direction, not delivery dates. Deft is an alpha and pr
 
 - Define a stable API, migration, and configuration compatibility policy
 - Publish a supported release and security maintenance policy
-- Complete independent security review of the highest-risk auth, permission, MCP, agent, upload, and WebSocket paths
+- Review the security of the highest-risk auth, permission, MCP, agent, upload, and WebSocket paths
 - Establish measurable performance envelopes for small and medium team deployments
 - Close accessibility and cross-browser gaps on core workspace workflows
 - Make observability and failure recovery understandable without source-code access

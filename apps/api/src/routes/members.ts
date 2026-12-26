@@ -7,6 +7,7 @@ import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock, waitAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor } from '../lib/avatar-address.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import {
@@ -359,34 +360,6 @@ type Reassigned = { replacement_user_id: string | null; primary_open_tasks: numb
 /** The membership was gone or already inactive under the removal's locks (a removal that raced another). */
 class MemberAlreadyRemovedError extends Error {}
 
-/** How many times a removal or a role change runs when PostgreSQL picks it as a deadlock victim. */
-const REMOVAL_ATTEMPTS = 3;
-
-/** SQLSTATE 40P01 (deadlock_detected), on the error or a cause drizzle wraps it in. */
-function isDeadlock(error: unknown): boolean {
-  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; depth += 1) {
-    if ((current as { code?: unknown }).code === '40P01') return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
-}
-
-/** Waits before the transaction runs again as a deadlock victim. Any other error, or the last attempt's, is thrown. */
-async function waitAfterDeadlock(error: unknown, attempt: number): Promise<void> {
-  if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
-  await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 40)));
-}
-
-async function againAfterDeadlock<T>(run: () => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await run();
-    } catch (error) {
-      await waitAfterDeadlock(error, attempt);
-    }
-  }
-}
-
 /**
  * Removes a member: the one locked path, the owner-only rule, then (under the
  * same locks) the reassignment of their open work and the end of every
@@ -398,7 +371,7 @@ async function againAfterDeadlock<T>(run: () => Promise<T>): Promise<T> {
  * membership in opposite orders (each member's row first, the replacement's
  * second, after the room-access lock), and PostgreSQL rolls one back with
  * 40P01. That transaction runs again, from the room-access lock, up to
- * REMOVAL_ATTEMPTS times after a short jittered pause: by then the other
+ * DEADLOCK_ATTEMPTS times after a short jittered pause: by then the other
  * removal has committed, and the retry answers as it would have done had it
  * come second (its replacement is no longer active). Each attempt collects
  * afresh, so the steps after commit run once, for the attempt that committed.
@@ -1185,9 +1158,12 @@ memberRoutes.get('/directory', async (c) => {
           assigned_tasks_total: taskStats.total,
           led_projects: stats.projects.get(row.member_id) ?? 0,
           wiki_pages: stats.wiki.get(row.member_id) ?? 0,
-          active_mcp_tokens: stats.mcp.get(row.member_id) ?? 0,
-          active_api_keys: stats.api.get(row.member_id) ?? 0,
-          active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
+          // Not for a guest: they rise when the person connects something, for whichever customer.
+          ...(viewer.guest && row.member_id !== user.id ? {} : {
+            active_mcp_tokens: stats.mcp.get(row.member_id) ?? 0,
+            active_api_keys: stats.api.get(row.member_id) ?? 0,
+            active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
+          }),
         },
         agent: row.agent_employee_id ? {
           id: row.agent_employee_id,
@@ -1495,9 +1471,12 @@ memberRoutes.get('/:id/detail', async (c) => {
           assigned_tasks_total: taskStats.total,
           led_projects: stats.projects.get(memberId) ?? 0,
           wiki_pages: stats.wiki.get(memberId) ?? 0,
-          active_mcp_tokens: stats.mcp.get(memberId) ?? 0,
-          active_api_keys: stats.api.get(memberId) ?? 0,
-          active_oauth_grants: stats.oauth.get(memberId) ?? 0,
+          // Not for a guest: they rise when the person connects something, for whichever customer.
+          ...(viewer.guest && memberId !== user.id ? {} : {
+            active_mcp_tokens: stats.mcp.get(memberId) ?? 0,
+            active_api_keys: stats.api.get(memberId) ?? 0,
+            active_oauth_grants: stats.oauth.get(memberId) ?? 0,
+          }),
         },
         agent: member.agent_employee_id ? {
           id: member.agent_employee_id,
