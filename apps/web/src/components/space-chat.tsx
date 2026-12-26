@@ -140,6 +140,7 @@ import {
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { leftAloneNote } from '@/lib/chat-place';
 import { QuotedWords } from './quoted-words';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useArrivalMotion } from '@/lib/motion';
@@ -1717,6 +1718,7 @@ export function SpaceChat({
 
   const typingText = useTypingNames(spaceId, user?.id);
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
+  const aloneNote = leftAloneNote(spaces.find((space) => space.id === spaceId), user);
   const broadcasts = supportsChatBroadcasts(spaceType);
   const canRename = !isDm && spaces.some(s => s.id === spaceId && s.can_rename);
   const displayName = isDm
@@ -2104,6 +2106,9 @@ export function SpaceChat({
 
         {/* Rich text composer — hidden while recording so the recorder
             owns the input area (single focused interaction). */}
+        {!clipRecording && aloneNote && (
+          <p className="mx-4 mb-1.5 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{aloneNote}</p>
+        )}
         {!clipRecording && (
         <RichComposer
           key={spaceId}

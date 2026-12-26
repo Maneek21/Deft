@@ -730,3 +730,16 @@ test('the last person in a room is told that nobody can add them again, also whe
   await page.getByText('Could not load the members.').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Leave space' }).count(), 0);
 });
+
+test('a direct chat whose other person has left keeps their name, and says that they read nothing any more', async (t) => {
+  const gone = (id: string, past: Array<Record<string, unknown>>, members = ['u-priya']) => ({ ...SPACES[1], id, name: 'Priya Shah, Lena Gone', type: 'dm', member_ids: members, past_members: past });
+  const spaces = [SPACES[0], { ...gone('space-b', [{ id: 'u-lena', name: 'Lena Gone', left: true }]) }, gone('space-p', [{ id: 'u-forge', name: 'Forge Bot', left: false }])] as unknown as typeof SPACES;
+  const page = await open(t, { at: '/chat?space=space-b', spaces });
+  const note = page.getByText("Lena Gone is no longer in this workspace and won't see new messages.");
+  await note.waitFor();
+  const named = (id: string, name: string) => page.locator(`a[href="/chat?space=${id}"]`).getByText(name, { exact: true }).count();
+  assert.deepEqual([await named('space-b', 'Lena Gone'), await named('space-p', 'Forge Bot'), await page.getByText('Unknown', { exact: true }).count()], [1, 1, 0]);
+  await room(page, 'general').click();
+  await row(page, 'a159').waitFor({ state: 'attached' });
+  assert.equal(await note.count(), 0);
+});

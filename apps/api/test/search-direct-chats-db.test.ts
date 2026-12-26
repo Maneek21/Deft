@@ -124,8 +124,8 @@ test('a guest is told no name the chat did not show them', async () => {
 
 test('the list of chats names the people member_ids leaves out', async () => {
   const rows = new Map((await get('nora', '/spaces') as Array<Record<string, any>>).map((row) => [nameOf.get(row.id), row]));
-  assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone' }]]);
-  assert.deepEqual(rows.get('paused')!.past_members, [{ id: id.paused, name: 'Forge Bot' }]);
+  assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone', left: true }]]);
+  assert.deepEqual(rows.get('paused')!.past_members, [{ id: id.paused, name: 'Forge Bot', left: false }]);
   assert.deepEqual([[...rows.get('riya')!.member_ids].sort(), rows.get('riya')!.past_members], [[id.nora, id.riya].sort(), undefined]);
   assert.equal(rows.get('channel')!.member_ids, undefined);
 });

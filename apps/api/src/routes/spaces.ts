@@ -296,12 +296,13 @@ spaceRoutes.get('/', async (c) => {
     const dmSpaceIds = orgSpaces.filter((s) => s.type === 'dm' || s.type === 'group_dm').map((s) => s.id);
     let memberIdsBySpace = new Map<string, string[]>();
     // The people in them that member_ids leaves out: they left the workspace, or are a paused agent.
-    const pastMembersBySpace = new Map<string, Array<{ id: string; name: string }>>();
+    const pastMembersBySpace = new Map<string, Array<{ id: string; name: string; left: boolean }>>();
     if (dmSpaceIds.length > 0) {
       const memberRows = await db.select({
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
         name: directChatPersonNameSql(user),
+        left: sql<boolean>`NOT COALESCE(${orgMembers.is_active}, false)`,
         present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
       })
         .from(spaceMembers)
@@ -314,7 +315,7 @@ spaceRoutes.get('/', async (c) => {
         .where(inArray(spaceMembers.space_id, dmSpaceIds));
       for (const row of memberRows) {
         if (!row.present) {
-          pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name }]);
+          pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name, left: row.left }]);
           continue;
         }
         const existing = memberIdsBySpace.get(row.space_id) ?? [];
