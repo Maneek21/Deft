@@ -15,7 +15,7 @@ function originOf(address: string): string | null {
 export function deftOrigins(): string[] {
   const addresses = [
     env.DEFT_PUBLIC_URL, env.NEXT_PUBLIC_APP_URL, env.NEXT_PUBLIC_API_URL, process.env.NEXT_PUBLIC_WS_URL ?? '',
-    'http://localhost:3000', 'http://localhost:3001', `http://localhost:${env.API_PORT}`,
+    ...['3000', '3001', env.API_PORT].flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`]),
     ...corsAllowedWebOrigins(),
   ];
   return [...new Set(addresses.map(originOf).filter((origin) => origin !== null))];
