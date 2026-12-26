@@ -1,6 +1,7 @@
 // Importing an Excel file into a sheet and exporting a sheet as one (api lib/sheet-xlsx-import.ts, sheet-xlsx-export.ts).
-import { api, isSameWebSession } from './api';
+import { api } from './api';
 import { parseExportFilename, saveBlob } from './document-export';
+import { isSignedInStill } from './session-writer';
 
 export const EXCEL_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -83,7 +84,7 @@ export async function exportExcel(documentId: string, signal?: AbortSignal): Pro
     if (!res.ok) return await refusal(res, 'Could not export this sheet right now.');
     const file = await res.blob();
     // Not after Cancel, nor for the next person who signs in here.
-    if (signal?.aborted || !isSameWebSession(session, api.getAccessToken())) return { ok: true, value: null };
+    if (signal?.aborted || !isSignedInStill(session)) return { ok: true, value: null };
     saveBlob(file, parseExportFilename(res.headers.get('Content-Disposition'), 'Spreadsheet', 'xlsx'));
     return { ok: true, value: null };
   } catch {

@@ -736,6 +736,23 @@ test('Export CSV sends the filters and the sort of the table, says it is busy, a
   assert.deepEqual(errors, []);
 });
 
+test('an export that arrives after another tab signed somebody else in is not saved, and nothing is said', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table' });
+  await answerExport(page);
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+  await page.evaluate((token: string) => {
+    localStorage.setItem('deft-access-token', token);
+    (window as any).__saved = 0;
+    URL.createObjectURL = () => { (window as any).__saved += 1; return 'blob:none'; };
+  }, `x.${Buffer.from(JSON.stringify({ id: 'u-rahul', org_id: 'org-1', sid: 'other' })).toString('base64url')}.x`);
+  await letGo(page);
+  await page.getByRole('button', { name: 'Export CSV' }).waitFor();
+  assert.equal(await page.evaluate(() => (window as any).__saved), 0);
+  assert.equal(await page.getByText('Tasks exported to').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('an export that has nothing in it, is too large or fails says so', async (t) => {
   for (const [status, body, shown] of [
     [422, { error: 'No tasks match. Change the filters and try again.', code: 'NOTHING_TO_EXPORT' }, 'No tasks match. Change the filters and try again.'],

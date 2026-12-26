@@ -83,6 +83,11 @@ async function mount(origin: string, refuse = false) {
   await tab.getByRole('button', { name: 'Copy', exact: true }).waitFor();
   return tab;
 }
+/** Presses what copies `text`, and waits until the browser's clipboard has it: it writes a moment after the press. */
+const copies = async (tab: any, button: any, text: string) => {
+  await button.click();
+  if (await tab.evaluate(() => !!navigator.clipboard)) await tab.waitForFunction(async (wanted: string) => await navigator.clipboard.readText() === wanted, text);
+};
 const pasted = async (tab: any) => {
   const field = tab.getByLabel('Paste here');
   await field.fill('');
@@ -105,11 +110,11 @@ for (const [origin, has] of [[PLAIN, false], [LOCAL, true]] as const) test(`a Co
   assert.ok(await button.evaluate((element: Element) => element === document.activeElement), 'focus stays on the button');
   assert.equal(await pasted(tab), 'first line\nsecond line');
   await tab.getByRole('button', { name: 'Open' }).click();
-  await tab.getByRole('button', { name: 'Copy receipt' }).click();
+  await copies(tab, tab.getByRole('button', { name: 'Copy receipt' }), 'in a dialog');
   await tab.keyboard.press('Escape');
   assert.equal(await pasted(tab), 'in a dialog');
   await tab.getByRole('button', { name: 'Options' }).click();
-  await tab.getByRole('menuitem', { name: 'Copy link' }).click();
+  await copies(tab, tab.getByRole('menuitem', { name: 'Copy link' }), 'the link');
   assert.equal(await pasted(tab), 'the link');
   assert.equal(await byHand(tab).count(), 0);
 });

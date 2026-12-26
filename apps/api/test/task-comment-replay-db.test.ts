@@ -127,6 +127,24 @@ test('a comment sent again after the server stopped tells everyone who was not t
   }
 });
 
+test('a comment sent again tells anew for a day only, by the clock of the database', async () => {
+  const hours = (count: number) => sql`now() - make_interval(hours => ${count})`;
+  for (const [age, again] of [[23, true], [25, false], [24 * 400, false]] as const) {
+    const taskId = await makeTask({ assignee_id: agentB }), content = '<p>@Nia Named and @Agent A please look</p>', key = randomUUID();
+    const { body } = await send(taskId, content, key);
+    const all = { notices: await noticesOf(taskId), agents: (await heard(body.id, taskId)).agents.sort() };
+    assert.deepEqual([all.notices.includes(`mention ${named}`), all.agents], [true, [employeeA, employeeB].sort()]);
+    // The notices were read, and their time is over.
+    await db.delete(notifications).where(sql`${notifications.metadata}->>'task_id' = ${taskId}`);
+    await untold(body.id, taskId);
+    await db.update(taskComments).set({ created_at: hours(age) }).where(eq(taskComments.id, body.id));
+    const answer = await send(taskId, content, key);
+    assert.deepEqual([answer.status, answer.body.id, answer.body.content, answer.body.user_name], [201, body.id, content, 'Wren Writer']);
+    assert.equal((await stored(content)).filter((row) => row.id === body.id).length, 1);
+    assert.deepEqual({ notices: await noticesOf(taskId), agents: (await heard(body.id, taskId)).agents.sort() }, again ? all : { notices: [], agents: [] }, `${age} hours old`);
+  }
+});
+
 test('the same words written twice as two comments tell twice', async () => {
   const taskId = await makeTask({ assignee_id: assignee });
   for (let i = 0; i < 2; i += 1) assert.equal((await send(taskId, '<p>Ping</p>', randomUUID())).status, 201);

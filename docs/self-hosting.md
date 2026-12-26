@@ -1190,7 +1190,8 @@ Messages, tasks and their history, documents, files, Knowledge pages, approvals,
 the record of what each agent did are never deleted by this.
 
 The 12 months are fixed: no setting changes them. A backup made earlier still holds the older rows,
-so make one before you upgrade if you want to keep them.
+so make one before you upgrade if you want to keep them. Restored on 173 or later, it loses the
+older rows again at the next daily run (05:00 UTC).
 
 ## Backups
 

@@ -132,6 +132,25 @@ test('download saves the file under its name; delete asks first', async () => {
   await tab.getByText('You can ask once in 24 hours.', { exact: false }).waitFor();
 });
 
+test('a download does not start once another tab has signed somebody else in', async () => {
+  const server: Server = { view: view({ export: file(), ask_again_at: soon }), calls: [] };
+  let letGo = () => {};
+  server.wait = (call) => (call === 'POST /e1/pass' ? new Promise((resolve) => { letGo = resolve; }) : undefined);
+  const tab = await open(server);
+  const passed = tab.waitForResponse((response: any) => response.url().endsWith('/pass'));
+  await tab.getByRole('button', { name: 'Download' }).click();
+  await tab.locator('button[aria-busy=true]').waitFor();
+  // The storage event reaches this page later than the answer.
+  await tab.evaluate((token: string) => {
+    window.addEventListener('storage', (event) => event.stopImmediatePropagation(), true);
+    localStorage.setItem('deft-access-token', token);
+  }, `header.${Buffer.from(JSON.stringify({ id: 'other', org_id: 'org', sid: 'o', jti: 'j' })).toString('base64url')}.signature`);
+  letGo();
+  await passed;
+  await tab.waitForTimeout(300);
+  assert.equal(server.forms, undefined);
+});
+
 test('a download that is refused says so, and the page stays; the browser shows no error page', async () => {
   const server: Server = { view: view({ export: file(), ask_again_at: soon }), calls: [] };
   server.answer = (call) => (call === 'POST /e1/pass' ? { status: 409, body: { error: 'A download is already running. Wait for it to finish.', code: 'DOWNLOAD_RUNNING' } } : undefined);

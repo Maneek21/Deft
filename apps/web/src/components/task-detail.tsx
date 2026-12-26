@@ -19,7 +19,7 @@ import { useAuth } from '@/lib/auth-context';
 import { hasTaskDescription, isRichText, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { stripHtml } from '@/lib/strip-html';
 import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
 import { copyFromMessage, copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { isSignedInStill } from '@/lib/session-writer';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
@@ -1925,7 +1925,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         problem = null;
         commentIntent.acknowledgeSuccess(key);
         const line = agentAccessNotice(body);
-        if (line && isSameWebSession(session, api.getAccessToken())) toastRef.current({ message: line, tone: 'error' });
+        if (line && isSignedInStill(session)) toastRef.current({ message: line, tone: 'error' });
       } else {
         // The server says what is wrong with it; sending the same words again would not help.
         if (res.status === 404 && body?.code === 'NOT_FOUND' && isSignedInStill(session)) {

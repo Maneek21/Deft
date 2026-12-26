@@ -42,7 +42,7 @@ export async function mayStillRead(document: string): Promise<boolean> {
   const id = document.slice(document.indexOf('\n') + 1);
   const status = await api.fetch(`/api/documents/${encodeURIComponent(id)}`, { method: 'GET', once: true, signal: AbortSignal.timeout(ASK_MS) })
     .then((response) => response.status, () => 0);
-  return status !== 403 && status !== 404 && !hasStoredSessionChanged(session);
+  return status !== 401 && status !== 403 && status !== 404 && !hasStoredSessionChanged(session);
 }
 
 export const changesLostMessage = ({ title }: LostChanges) =>

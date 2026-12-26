@@ -4699,36 +4699,36 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
 
     if (data.dry_run) {
       // Who may not save it is told the same here, and nothing of who has the agent.
-      const may = await manageAgent({ userId: user.id, changes: { accessPreset: true }, orgId: user.org_id, requiresOwner: false }, id, async () => null);
-      if (!may.ok) return managementRefused(c, may);
-      const [existing] = await db
-        .select()
-        .from(agentEmployees)
-        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-        .limit(1);
-      if (!existing) {
-        return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-      }
-      const invalidReference = await validateAccessPresetReferences({
-        orgId: user.org_id,
-        allowedUserIds: data.allowed_user_ids,
-        allowedTeamIds: data.allowed_team_ids,
-        projectIds: data.project_ids,
-        executor: db,
+      const may = await manageAgent({ userId: user.id, changes: { accessPreset: true }, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+        const [existing] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+          .limit(1);
+        if (!existing) {
+          refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        }
+        const invalidReference = await validateAccessPresetReferences({
+          orgId: user.org_id,
+          allowedUserIds: data.allowed_user_ids,
+          allowedTeamIds: data.allowed_team_ids,
+          projectIds: data.project_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
+        checkPersonalAccess(existing, nextPolicy, agent.ownerLeft);
+        const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
+        const requestsStopped = await countRequestsStoppedBy(
+          tx, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
+        );
+        const audience = await accessAudienceChange(user.org_id, user.id, existing, nextPolicy, tx);
+        const losesNobody = audience.loses.names.length + audience.loses.more === 0;
+        return {
+          ...preview, warnings: preview.warnings.filter((warning) => !losesNobody || warning !== TEAM_LOSES_IT), requests_stopped: requestsStopped, audience,
+        };
       });
-      if (invalidReference) {
-        return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
-      }
-      checkPersonalAccess(existing, nextPolicy);
-      const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
-      const requestsStopped = await countRequestsStoppedBy(
-        db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
-      );
-      const audience = await accessAudienceChange(user.org_id, user.id, existing, nextPolicy);
-      const losesNobody = audience.loses.names.length + audience.loses.more === 0;
-      return c.json({ dry_run: true, preview: {
-        ...preview, warnings: preview.warnings.filter((warning) => !losesNobody || warning !== TEAM_LOSES_IT), requests_stopped: requestsStopped, audience,
-      } });
+      if (!may.ok) return managementRefused(c, may);
+      return c.json({ dry_run: true, preview: may.value });
     }
 
     let managed: Awaited<ReturnType<typeof manageAgent<{
@@ -4801,7 +4801,6 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       if (err instanceof PersonalProgramRunning) {
         return c.json({ error: 'Close the program running this agent before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
       }
-      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
     }
 
@@ -4817,6 +4816,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {
+    if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
     if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to update agent access preset:');
     return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);

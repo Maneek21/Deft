@@ -595,8 +595,9 @@ taskRoutes.patch('/bulk', async (c) => {
  * Deletes tasks that this person may delete. Their subtasks stay: whoever deletes a task may not be allowed to delete
  * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
  * Asked again with the tasks held: `lost` are those that are not this person's to delete any more, and stay.
+ * `deleted` are those that this deleted, without one that somebody else deleted at the same moment.
  */
-async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ lost: string[] }> {
+async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ deleted: string[]; lost: string[] }> {
   const { gone, kept, lost } = await db.transaction(async (tx) => {
     await holdAccount(tx, userId);
     // With their subtasks, in id order: this and a change of many wait for each other instead of deadlocking.
@@ -624,7 +625,7 @@ async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId
   for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
   // A guest reads these tasks again without being told that they had a parent.
   if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] }, undefined, { task_ids: kept });
-  return { lost };
+  return { deleted: gone.map(({ id }) => id), lost };
 }
 
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
@@ -650,11 +651,10 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: 'You cannot delete every selected task', code: 'FORBIDDEN' }, 403);
     }
 
-    const { lost } = await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
-    if (lost.length === taskIds.length) {
+    const { deleted } = await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
+    if (deleted.length === 0) {
       return c.json({ error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' }, 404);
     }
-    const deleted = taskIds.filter((id) => !lost.includes(id));
 
     return c.json({ success: true, deleted: deleted.length, deleted_ids: deleted });
   } catch (err) {
@@ -1634,6 +1634,8 @@ taskRoutes.post('/:id/comments', async (c) => {
     }
 
     let mentionsQueued = false;
+    // The notices of a comment are deleted after a time, so an older one sent again tells nobody anew.
+    let tellsAgain = true;
     // Read again with the task held, so that it is not deleted or closed to this person before the comment is saved.
     const holdOpenTask = async (tx: CoreDatabaseTransaction) => {
       await holdAccount(tx, user.id);
@@ -1647,8 +1649,10 @@ taskRoutes.post('/:id/comments', async (c) => {
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => {
         await holdOpenTask(tx);
-        const [found] = await tx.select().from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1);
-        return found;
+        const [found] = await tx.select({ comment: taskComments, recent: sql<boolean>`${taskComments.created_at} > now() - interval '1 day'` })
+          .from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1);
+        tellsAgain = found?.recent === true;
+        return found?.comment;
       },
       create: async (tx) => {
         await holdOpenTask(tx);
@@ -1684,6 +1688,7 @@ taskRoutes.post('/:id/comments', async (c) => {
       user_avatar: userData?.avatar_url ?? null,
       user_kind: userData?.kind ?? null,
     };
+    if (!tellsAgain) return c.json(answer, 201);
     // Also when it is sent again because its first answer was lost: the server may have stopped before it told everyone.
     // Each notice below is written once for this comment, so nobody is told twice. The task may have another assignee
     // since: the comment is not for them.

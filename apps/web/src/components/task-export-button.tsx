@@ -3,8 +3,9 @@
 import { useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { useToast } from '@/components/toast';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
 import { parseExportFilename, saveBlob } from '@/lib/document-export';
+import { isSignedInStill } from '@/lib/session-writer';
 
 const FAILED = 'The export did not finish. Try again.';
 
@@ -32,7 +33,7 @@ export function TaskExportButton({ params, path = '/api/tasks/table/export', lab
       }
       const file = await res.blob();
       // Not for the next person who signs in here.
-      if (!isSameWebSession(session, api.getAccessToken())) return;
+      if (!isSignedInStill(session)) return;
       const name = parseExportFilename(res.headers.get('Content-Disposition'), what.toLowerCase(), 'csv');
       saveBlob(file, name);
       say(`${what} exported to ${name}`);

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { AppDialog } from '@/components/overlay-primitives';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from '@/components/runtime-app-input-review';
 import { AppRunInspector } from './app-run-inspector';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
 import { isSignedInStill } from '@/lib/session-writer';
 import type { ExperienceRunReviewTarget } from '@/lib/app-experience-run-review';
 import { readExperienceRunResult, type ExperienceRunResult } from '@/lib/app-experience-run-result';
@@ -50,7 +50,7 @@ export function ExperienceRunReview({ initial, refresh, onClose, returnFocusRef 
     const storage = (event: StorageEvent) => { if (event.key === 'deft-access-token' || event.key === 'deft-refresh-token') clear(); };
     const timer = setInterval(() => {
       const token = api.getAccessToken();
-      if (!isSameWebSession(sessionAnchor.current, token) || runtimeSetupWebDeadline(token) <= Date.now()) clear();
+      if (!isSignedInStill(sessionAnchor.current) || runtimeSetupWebDeadline(token) <= Date.now()) clear();
     }, 250);
     document.addEventListener('visibilitychange', hidden); addEventListener('storage', storage);
     return () => { active.current = false; resultPending.current?.abort();
