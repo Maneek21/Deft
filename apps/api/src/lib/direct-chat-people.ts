@@ -1,4 +1,4 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, users } from '@deft/db/schema';
 import { visibleLiveMemberForOrg } from './member-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
@@ -19,15 +19,40 @@ export function directChatPersonNameSql(reader: Reader): SQL<string> {
 }
 
 /**
+ * The names a direct chat is stored under, without one of the reader's own
+ * (`own`). Only they still tell who was in it once somebody is removed from the
+ * workspace, as their row in the chat goes too. The whole stored name where
+ * `own` is not in it; null where it names nobody else.
+ */
+export function namedOthersSql(own: SQLWrapper): SQL<string | null> {
+  const names = sql`(', ' || ${spaces.name} || ', ')`;
+  const name = sql`(', ' || ${own} || ', ')`;
+  return sql<string | null>`CASE WHEN strpos(${names}, ${name}) > 0
+    THEN NULLIF(btrim(overlay(${names} PLACING ', ' FROM strpos(${names}, ${name}) FOR length(${name})), ', '), '')
+    WHEN strpos(${spaces.name}, ', ') > 0 THEN ${spaces.name} END`;
+}
+
+/**
  * What `reader` calls the direct chat in the row of `spaces`: the other people
- * in it, left out by id and never by name, or the reader where nobody else is.
- * Null for a channel. (A direct chat is stored under everyone's names, the
- * reader's too, as they were when it was made.)
+ * in it, left out by id and never by name; where nobody else is, the names of
+ * those who were, or the reader. Null for a channel. (A direct chat is stored
+ * under everyone's names, the reader's too, as they were when it was made.)
  */
 export function directChatLabelSql(reader: Reader): SQL<string | null> {
   return sql<string | null>`CASE WHEN ${isDirectChatSql} THEN COALESCE(
     (SELECT string_agg(${directChatPersonNameSql(reader)}, ', ' ORDER BY ${spaceMembers.joined_at}, ${spaceMembers.id})
       FROM ${spaceMembers} JOIN ${users} ON ${users.id} = ${spaceMembers.user_id}
       WHERE ${spaceMembers.space_id} = ${spaces.id} AND ${spaceMembers.user_id} <> ${reader.id}),
-    (SELECT ${users.name} FROM ${users} WHERE ${users.id} = ${reader.id})) END`;
+    (SELECT COALESCE(${namedOthersSql(users.name)}, ${users.name}) FROM ${users} WHERE ${users.id} = ${reader.id})) END`;
+}
+
+/**
+ * The names a direct chat was made with, the reader's own left out, where fewer
+ * people are in it now: search finds it by somebody who is gone as well. Null
+ * for any other row of `spaces`.
+ */
+export function formerDirectChatLabelSql(reader: Reader): SQL<string | null> {
+  return sql<string | null>`CASE WHEN ${isDirectChatSql}
+    AND cardinality(string_to_array(${spaces.name}, ', ')) > (SELECT count(*) FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = ${spaces.id})
+    THEN (SELECT ${namedOthersSql(users.name)} FROM ${users} WHERE ${users.id} = ${reader.id}) END`;
 }

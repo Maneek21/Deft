@@ -6,7 +6,7 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { directChatPersonNameSql } from '../lib/direct-chat-people.js';
+import { directChatPersonNameSql, namedOthersSql } from '../lib/direct-chat-people.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
@@ -306,6 +306,9 @@ spaceRoutes.get('/', async (c) => {
         // Of an agent a guest is not told: their list of people names neither a paused nor a removed one.
         left: sql<boolean>`(NOT COALESCE(${orgMembers.is_active}, false) AND (${users.kind} <> 'agent' OR ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)}))`,
         present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
+        // On the reader's own row: who else the chat is named after, and whether to say that they are not in it any more.
+        named: sql<string | null>`CASE WHEN ${users.id} = ${user.id} THEN ${namedOthersSql(users.name)} END`,
+        tells: sql<boolean>`(${users.id} = ${user.id} AND ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)})`,
       })
         .from(spaceMembers)
         .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
@@ -323,6 +326,15 @@ spaceRoutes.get('/', async (c) => {
         const existing = memberIdsBySpace.get(row.space_id) ?? [];
         existing.push(row.user_id);
         memberIdsBySpace.set(row.space_id, existing);
+      }
+      // Somebody removed from the workspace has no row in the chat any more: where nobody else is left, its name tells who they were.
+      const others = new Set(memberRows.flatMap((row) => (row.user_id === user.id ? [] : row.space_id)));
+      const chats = new Map(orgSpaces.map((space) => [space.id, space]));
+      for (const row of memberRows) {
+        if (!row.named || others.has(row.space_id)) continue;
+        const { name, type } = chats.get(row.space_id)!;
+        pastMembersBySpace.set(row.space_id, (type === 'group_dm' ? row.named.split(', ') : [row.named])
+          .map((person, index) => ({ id: `${row.space_id}:${index}`, name: person, left: row.tells && row.named !== name })));
       }
     }
 

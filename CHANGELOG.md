@@ -13,7 +13,6 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### Changed
 
 - **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text, and the readable conversations show that text where Deft shows the player. The workspace export also holds the recordings, under the same conditions as other files. The list of what an export leaves out now names everything that is not in it.
-
 - An approval card says "guests too" when a guest will read what is about to be posted: in a channel or thread, on a task or document, or in a project, and when a new task is for a guest.
 - Shared saved views of a project follow who the project is shared with.
 - The list of agents tells a guest whether an agent is connected.
@@ -25,7 +24,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **A webhook's call is no longer lost when too many wait** for an agent that is paused or at its daily limit. Deft now answers `429` with `Retry-After`, and the sender can send it again. Until now such a call was accepted and then dropped. A call whose data names a character the database cannot store now arrives with a replacement sign in its place; it was refused.
 - A task rule that names a person who has left, or a label that was deleted, says so in **Settings → Task rules**. That step does nothing until you choose again.
 - **A stuck or overdue task that an agent has is no longer forgotten.** The reminder goes to the person who made the task, or to the project's lead. Until now it went to the agent, which reads no reminders. The same is true for a task of somebody who has left.
-- A direct chat with somebody who has left keeps their name in the sidebar, where it said "Unknown", and says over the message box that they won't see new messages.
+- A direct chat with somebody who was removed from the workspace keeps their name in the sidebar, where it said "Unknown", and says over the message box that they won't see new messages.
 - An agent that sends the same request twice at the same moment, to make a document or to comment on one, gets one document or one comment.
 - **Two people who edit a project's name, description or color at the same time no longer lose the first text.** The second one sees what stands there now and decides. An open **Project settings** window also no longer puts an older text back.
 - A connected tool server that does not answer no longer holds up an answer from Defty for a minute or more. Deft gives it 15 seconds, and 30 when you test the connection.

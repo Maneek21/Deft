@@ -150,6 +150,7 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     assert.equal(await open('noor'), 1);
     // Another spelling of the address, as older invitations have it.
     await db.insert(invites).values({ org_id: here.orgId, email: address('noor').toUpperCase(), token: `older-${run}`, invited_by: id });
+    assert.deepEqual(await inPeople('noor'), { status: 'active', invite: null, open: 0 }, 'whatever its capital letters');
     // Signing in takes any active workspace of theirs: this one is the only one.
     await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, there.orgId), eq(orgMembers.user_id, id)));
     assert.ok((await login('noor')).accessToken);
@@ -194,6 +195,7 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     await db.insert(orgMembers).values({ org_id: here.orgId, user_id: other, role: 'member' });
     assert.ok((await login('Twin')).accessToken);
     assert.equal(await open('twin'), 1);
+    assert.equal((await inPeople('twin')).open, 1, 'the one of them who is in does not stand for the other');
     assert.equal((await accept(tokenOf(one))).status, 200);
   });
 });

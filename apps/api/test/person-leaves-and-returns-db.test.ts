@@ -15,6 +15,8 @@ import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
 import { PERSONAL_AGENT_MARK } from '../src/lib/personal-agent-rule.js';
 import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { memberRoutes } from '../src/routes/members.js';
+import { searchRoutes } from '../src/routes/search.js';
+import { spaceRoutes } from '../src/routes/spaces.js';
 import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
@@ -44,7 +46,7 @@ async function request(method: string, path: string, body: object = {}) {
     c.set('user', { id: owner, email: `${owner}@test.invalid`, sid: randomUUID(), org_id: ws.orgId, role: 'owner' });
     await next();
   });
-  app.route('/members', memberRoutes);
+  app.route('/members', memberRoutes).route('/search', searchRoutes).route('/spaces', spaceRoutes);
   const res = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(method === 'GET' ? {} : { body: JSON.stringify(body) }) });
   return { status: res.status, body: await res.json() as Record<string, any> };
 }
@@ -53,6 +55,42 @@ const inviteBack = async (id: string) => {
   const invited = await request('POST', '/members/invite', { email: `${id}@test.invalid`, role: 'member' });
   assert.equal(invited.status, 201, JSON.stringify(invited.body));
 };
+
+test('a direct chat keeps the name of a removed person, also in search and once they are back', options, async () => {
+  const [mira, theo] = [await ws.person('Mira Quill'), await ws.person('Theo Quill')];
+  const chat = async (type: 'dm' | 'group_dm', name: string, people: string[]) => {
+    const made = await request('POST', '/spaces', { type, name, user_ids: people });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    return made.body.id as string;
+  };
+  const [one, three] = [await chat('dm', 'Olive, Mira Quill', [mira]), await chat('group_dm', 'Mira Quill, Olive, Theo Quill', [mira, theo])];
+  const listed = async (id: string) => {
+    const { member_ids, past_members } = (await request('GET', '/spaces')).body.find((space: { id: string }) => space.id === id);
+    return { member_ids: [...member_ids].sort(), past: past_members?.map((person: { name: string; left: boolean }) => [person.name, person.left]) };
+  };
+  const found = async (q = 'mira') => ((await request('GET', `/search?q=${q}`)).body.spaces as Array<{ id: string; label: string }>).map(({ id, label }) => [id, label.split(', ').sort().join(', ')]);
+  assert.deepEqual([await listed(one), await found()], [{ member_ids: [owner, mira].sort(), past: undefined }, [[one, 'Mira Quill'], [three, 'Mira Quill, Theo Quill']]]);
+
+  await remove(mira);
+  assert.deepEqual(await listed(one), { member_ids: [owner], past: [['Mira Quill', true]] });
+  assert.deepEqual(await listed(three), { member_ids: [owner, theo].sort(), past: undefined }, 'a group goes by those who are in it');
+  assert.deepEqual(await found(), [[one, 'Mira Quill'], [three, 'Mira Quill, Theo Quill']], 'and is found by who was in it');
+  assert.deepEqual(await found('theo'), [[three, 'Theo Quill']]);
+  assert.deepEqual(await found('olive'), [], 'never by the name of the reader');
+  await remove(theo);
+  assert.deepEqual(await listed(three), { member_ids: [owner], past: [['Mira Quill', true], ['Theo Quill', true]] });
+  assert.deepEqual(await found(), [[one, 'Mira Quill'], [three, 'Mira Quill, Theo Quill']]);
+
+  await inviteBack(mira);
+  assert.deepEqual((await listed(one)).past, [['Mira Quill', true]], 'back in the workspace, not in the chat');
+  // Whoever goes by another name now finds the chat under the whole name it was made with.
+  await ws.run(sql`UPDATE users SET name = 'Olivia' WHERE id = ${owner}`);
+  try {
+    assert.deepEqual((await listed(one)).past, [['Olive, Mira Quill', false]]);
+  } finally {
+    await ws.run(sql`UPDATE users SET name = 'Olive' WHERE id = ${owner}`);
+  }
+});
 
 test('messages a removed person had scheduled are cancelled and stay unsent when they are back', options, async () => {
   const person = await ws.person('Mia');

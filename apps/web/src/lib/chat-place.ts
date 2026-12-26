@@ -26,12 +26,12 @@ export function chatPlace(space: ChatPlace, me: { id: string } | null | undefine
   return { people: names.map((name, index) => ({ id: `${space.id}:${index}`, name: name.trim() })), label: space.name, said: space.name };
 }
 
-/** What a direct chat says over its message box when everybody else in it has left the workspace; null otherwise. */
+/** What a direct chat says over its message box when everybody else who was in it is gone; null otherwise. */
 export function leftAloneNote(space: ChatPlace | undefined, me: { id: string } | null | undefined): string | null {
   if (!space || !isDirectChat(space.type) || (space.member_ids ?? []).some((id) => id !== me?.id)) return null;
   const gone = (space.past_members ?? []).filter((person) => person.id !== me?.id);
   if (gone.length === 0 || !gone.every((person) => person.left)) return null;
   return gone.length === 1
-    ? `${gone[0]!.name} is no longer in this workspace and won't see new messages.`
-    : "The others in this chat are no longer in this workspace and won't see new messages.";
+    ? `${gone[0]!.name} is no longer in this chat and won't see new messages.`
+    : "The others are no longer in this chat and won't see new messages.";
 }
