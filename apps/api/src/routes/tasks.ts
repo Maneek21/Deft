@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionReaches, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
-import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
+import { eq, ne, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -1815,7 +1815,9 @@ taskRoutes.get('/:id/activity', async (c) => {
         eq(taskActivity.acting_agent_employee_id, agentEmployees.id),
         eq(taskActivity.org_id, agentEmployees.org_id),
       ))
-      .where(eq(taskActivity.task_id, taskId))
+      // A guest hears of no parent they can't see (withoutHiddenParent), nor of one that is gone.
+      .where(and(eq(taskActivity.task_id, taskId),
+        (await peopleViewer(user.org_id, user.id)).guest ? ne(taskActivity.action, 'parent_deleted') : undefined))
       .orderBy(desc(taskActivity.created_at));
 
     return c.json(result);

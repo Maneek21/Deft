@@ -12,17 +12,18 @@ import { closeDb, db } from '../src/lib/db.js';
 import { setupSocket } from '../src/socket.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
+import { humanTaskGet } from '../src/lib/mcp-tools/human/domains/tasks.js';
 
 const run = randomUUID().slice(0, 8);
-const org = randomUUID(), otherOrg = randomUUID(), maker = randomUUID(), colleague = randomUUID();
+const org = randomUUID(), otherOrg = randomUUID(), maker = randomUUID(), colleague = randomUUID(), guest = randomUUID();
 const project = randomUUID(), otherProject = randomUUID();
 const app = new Hono();
 let number = 0;
 
 before(async () => {
   await db.insert(orgs).values([org, otherOrg].map((id, i) => ({ id, name: 'Subtasks', slug: `subtasks-${i}-${run}` })));
-  await db.insert(users).values([maker, colleague].map((id) => ({ id, name: `Person ${id.slice(0, 4)}`, email: `${id}@test.local` })));
-  await db.insert(orgMembers).values([maker, colleague].map((id) => ({ org_id: org, user_id: id, role: 'member' as const })));
+  await db.insert(users).values([maker, colleague, guest].map((id) => ({ id, name: `Person ${id.slice(0, 4)}`, email: `${id}@test.local` })));
+  await db.insert(orgMembers).values([maker, colleague, guest].map((id) => ({ org_id: org, user_id: id, role: id === guest ? 'guest' as const : 'member' as const })));
   await db.insert(projects).values([[project, org, 'SUB'], [otherProject, otherOrg, 'OTH']].map(([id, org_id, prefix]) => ({ id: id!, org_id: org_id!, name: prefix!, prefix: prefix!, created_by: maker })));
   app.use('*', async (c, next) => {
     c.set('user', { id: c.req.header('x-test-user') ?? maker, org_id: org, email: 'm@test.local', role: 'member' });
@@ -34,7 +35,7 @@ before(async () => {
 after(async () => {
   for (const table of [taskActivity, tasks, projects, orgMembers]) await db.delete(table).where(inArray(table.org_id, [org, otherOrg]));
   await db.delete(orgs).where(inArray(orgs.id, [org, otherOrg]));
-  await db.delete(users).where(inArray(users.id, [maker, colleague]));
+  await db.delete(users).where(inArray(users.id, [maker, colleague, guest]));
   await closeDb();
 });
 
@@ -67,6 +68,21 @@ test('the subtasks of a deleted task are in the list of the project from then on
   assert.equal((await row(gone)).is_deleted, true);
   assert.equal((await row(elsewhere)).parent_task_id, parent, 'another workspace is left alone');
   assert.deepEqual([await history(parent), await history(child)], [['deleted'], ['parent_deleted']]);
+});
+
+test('a guest is not told that a task was part of another one, on the task page and in their own app', async () => {
+  const parent = await make('Secret plan');
+  const child = await make('Buy string', { parent_task_id: parent, assignee_id: guest });
+  assert.equal((await app.request(`/tasks/${parent}`, { method: 'DELETE' })).status, 200);
+  await db.insert(taskActivity).values({ org_id: org, task_id: child, user_id: maker, action: 'title_changed', field: 'title', old_value: 'Buy rope', new_value: 'Buy string' });
+  for (const [person, actions] of [[guest, ['title_changed']], [colleague, ['title_changed', 'parent_deleted']]] as const) {
+    const res = await app.request(`/tasks/${child}/activity`, { headers: { 'x-test-user': person } });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json() as Array<{ action: string }>).map((line) => line.action), actions);
+    const answer = await humanTaskGet({ task_id: child }, { org_id: org, user_id: person, scopes: ['read:tasks'] } as any);
+    const { recent_activity: recent } = JSON.parse((answer.content[0] as { text: string }).text) as { recent_activity: Array<{ action: string }> };
+    assert.deepEqual(recent.map((line) => line.action), [...actions].reverse());
+  }
 });
 
 test('several tasks deleted together keep the subtasks that are not among them', async () => {

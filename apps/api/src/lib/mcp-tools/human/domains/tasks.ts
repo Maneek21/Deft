@@ -133,17 +133,19 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     ORDER BY c.created_at DESC
     LIMIT 10
   `);
+  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
+  // Nor is a guest told that a parent was deleted.
   const activity = await db.execute(sql`
     SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field, a.old_value, a.new_value, a.created_at
     FROM task_activity a
     LEFT JOIN users u ON u.id = a.user_id
     WHERE a.org_id = ${ctx.org_id}
       AND a.task_id = ${args.task_id}
+      ${viewer.guest ? sql`AND a.action <> 'parent_deleted'` : sql``}
     ORDER BY a.created_at DESC
     LIMIT 10
   `);
   // A guest sees no email address but their own (lib/people-visibility.ts).
-  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const withUserEmail = (row: Record<string, unknown>) => ({
     ...row,
     user_email: emailFor(viewer, row.user_id as string | null, (row.user_email as string | null) ?? null),
