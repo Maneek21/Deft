@@ -21,6 +21,7 @@ import { askForWriting, type WritingAnswer } from './connected-writing-question.
 import { db } from './db.js';
 import { derivedKey } from './encryption.js';
 import { isHostedMode } from './hosted-mode.js';
+import { logNumber } from './log-metadata.js';
 import { decodeOrgAIConfig, resolveReasonProviderFromConfig, type OrgAIConfigStored, type ResolvedReasonProvider } from './org-ai-config.js';
 import { activeOrgMembershipWhere } from './org-membership.js';
 import { getDayBoundaries } from './task-dates.js';
@@ -203,6 +204,9 @@ export async function writeForApp(caller: Caller, question: WritingQuestion): Pr
     // Its time ends it. The answer was paid for and is given all the same.
     .catch(() => console.warn('[connected-writing] The end of a question could not be written down'));
   if (answer.outcome === 'written') return { text: answer.text };
-  console.warn(`[connected-writing] ${answer.outcome}${'status' in answer && answer.status !== undefined ? ` ${answer.status}` : ''}`);
+  if (answer.outcome === 'NO_ANSWER') console.warn('[connected-writing] NO_ANSWER');
+  else if (answer.outcome === 'NOT_WRITTEN') console.warn('[connected-writing] NOT_WRITTEN');
+  else if (answer.status === undefined) console.warn('[connected-writing] PROVIDER_REFUSED before it was asked');
+  else console.warn(`[connected-writing] PROVIDER_REFUSED ${logNumber(answer.status)}`);
   return refusalOf(answer);
 }
