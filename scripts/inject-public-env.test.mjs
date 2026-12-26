@@ -115,3 +115,9 @@ test('refuses an API or live-connection address that is not an http or https URL
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('an address without http is no reason not to start', () => {
+  const env = { NEXT_PUBLIC_APP_URL: 'deft.example', NEXT_PUBLIC_API_URL: 'https://deft.example', NEXT_PUBLIC_WS_URL: 'https://deft.example' };
+  assert.equal(ownComputerNotice(env), null);
+  assert.match(ownComputerNotice({ ...env, NEXT_PUBLIC_API_URL: 'http://localhost:3001' }), /^NEXT_PUBLIC_API_URL names this computer/);
+});
