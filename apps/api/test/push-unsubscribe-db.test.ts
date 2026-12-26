@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import test, { after, before, beforeEach } from 'node:test';
+import { Hono } from 'hono';
+import { eq, inArray } from 'drizzle-orm';
+import { orgMembers, webPushSubscriptions, webSessions } from '@deft/db/schema';
+import { accountMailWorld, type Name } from './fixtures/account-mail.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+// What a browser asks when its person logs out, and how it learns whose subscription it holds.
+const skip = !safeTestDatabaseUrl();
+let w: Awaited<ReturnType<typeof accountMailWorld>>;
+let db: typeof import('../src/lib/db.js').db;
+let app: Hono;
+let sessions: typeof import('../src/lib/web-sessions.js');
+
+before(async () => {
+  if (skip) return;
+  ({ db } = await import('../src/lib/db.js'));
+  sessions = await import('../src/lib/web-sessions.js');
+  w = await accountMailWorld();
+  const { authMiddleware } = await import('../src/middleware/auth.js');
+  const { pushRoutes } = await import('../src/routes/push.js');
+  app = new Hono();
+  app.use('*', authMiddleware);
+  app.route('/api/push', pushRoutes);
+  await db.insert(orgMembers).values({ org_id: w.otherOrgId, user_id: w.id.member, role: 'member' });
+});
+const clear = async () => {
+  await db.delete(webPushSubscriptions).where(inArray(webPushSubscriptions.user_id, Object.values(w.id)));
+  await db.delete(webSessions).where(inArray(webSessions.user_id, Object.values(w.id)));
+};
+beforeEach(async () => { if (!skip) await clear(); });
+after(async () => {
+  if (skip) return;
+  await clear();
+  await w.close();
+  await (await import('../src/lib/db.js')).closeDb();
+});
+
+const signIn = async (name: Name, orgId = w.orgId) => sessions.createWebSession({ id: w.id[name], email: w.address(name), org_id: orgId });
+async function pushFor(name: Name, orgId = w.orgId) {
+  const hash = createHash('sha256').update(randomUUID()).digest('hex');
+  await db.insert(webPushSubscriptions).values({ org_id: orgId, user_id: w.id[name], endpoint: 'x', endpoint_hash: hash, p256dh: 'x', auth: 'x' });
+  return hash;
+}
+const left = async (name: Name) => (await db.select({ hash: webPushSubscriptions.endpoint_hash }).from(webPushSubscriptions)
+  .where(eq(webPushSubscriptions.user_id, w.id[name]))).map((row) => row.hash).sort();
+const end = (token: string, endpoint_hash: unknown) => app.request('/api/push/unsubscribe', {
+  method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ endpoint_hash }),
+});
+const status = async (token: string) => (await app.request('/api/push/status', { headers: { authorization: `Bearer ${token}` } })).json() as Promise<any>;
+
+test('a browser ends its own subscription; the person’s other device stays, and a second time does no harm', { skip }, async () => {
+  const [here, phone] = [await pushFor('member'), await pushFor('member')];
+  const { accessToken } = await signIn('member');
+  for (let i = 0; i < 2; i++) {
+    const response = await end(accessToken, here);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { success: true });
+    assert.deepEqual(await left('member'), [phone]);
+  }
+});
+
+test('another person’s subscription stays, and the answer does not tell that there is one', { skip }, async () => {
+  const theirs = await pushFor('admin');
+  const response = await end((await signIn('member')).accessToken, theirs);
+  assert.deepEqual([response.status, await response.json()], [200, { success: true }]);
+  assert.deepEqual(await left('admin'), [theirs]);
+});
+
+test('a subscription turned on in another workspace is the person’s own: listed as such, and ended with the log out', { skip }, async () => {
+  const [there, theirs] = [await pushFor('member', w.otherOrgId), await pushFor('admin')];
+  const { accessToken } = await signIn('member');
+  const answer = await status(accessToken);
+  assert.deepEqual(answer.devices, [], 'the list in Settings is of this workspace');
+  assert.deepEqual(answer.own_endpoint_hashes, [there]);
+  assert.ok(!JSON.stringify(answer).includes(theirs));
+  assert.equal((await end(accessToken, there)).status, 200);
+  assert.deepEqual(await left('member'), []);
+});
+
+test('without a session, or without a hash, nothing is ended', { skip }, async () => {
+  const here = await pushFor('member');
+  const session = await signIn('member');
+  for (const wrong of [undefined, '', here.slice(1), here.toUpperCase() + 'x', [here]]) assert.equal((await end(session.accessToken, wrong)).status, 400);
+  await sessions.revokeWebSession(session.refreshToken);
+  assert.equal((await end(session.accessToken, here)).status, 401);
+  assert.deepEqual(await left('member'), [here]);
+});

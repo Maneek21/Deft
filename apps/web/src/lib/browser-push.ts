@@ -1,3 +1,6 @@
+import { api, readStoredAccessToken, readStoredRefreshToken } from './api';
+import { onSessionEnd, onSessionHeld, sessionHolder } from './session-local-data';
+
 export async function activePushRegistration(serviceWorker: ServiceWorkerContainer, timeoutMs = 15_000) {
   await serviceWorker.register('/deft-sw.js');
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -24,8 +27,11 @@ export async function currentPushDevice(
 async function browserPushHash(serviceWorker: ServiceWorkerContainer): Promise<string | null> {
   const registration = await serviceWorker.getRegistration('/deft-sw.js');
   const subscription = await registration?.pushManager.getSubscription();
-  if (!subscription) return null;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint));
+  return subscription ? endpointHash(subscription) : null;
+}
+
+async function endpointHash({ endpoint }: PushSubscription): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -36,5 +42,77 @@ export async function thisBrowserPush(): Promise<string | null | undefined> {
     return await browserPushHash(navigator.serviceWorker);
   } catch {
     return undefined;
+  }
+}
+
+const pushSupported = () => typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window;
+const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+/** How long the server has to answer when a person logs out, and how long the log out waits for all of this. */
+const SERVER_MS = 1000;
+const LOG_OUT_MS = 1200;
+
+let ending: Promise<void> | null = null;
+
+/**
+ * Ends the notifications of this browser and closes the ones it shows. With the access token of the person logging
+ * out, the server forgets the subscription first. Never fails, and answers within LOG_OUT_MS: what is still under way
+ * then goes on by itself.
+ */
+export function endBrowserPush(accessToken: string | null = null): Promise<void> {
+  if (!pushSupported()) return Promise.resolve();
+  ending ??= Promise.race([endHere(accessToken).catch(() => {}), wait(LOG_OUT_MS)]).finally(() => { ending = null; });
+  return ending;
+}
+
+async function endHere(accessToken: string | null): Promise<void> {
+  const registration = await navigator.serviceWorker.getRegistration('/deft-sw.js');
+  if (!registration) return;
+  const subscription = await registration.pushManager.getSubscription();
+  if (subscription && accessToken) {
+    // Not through `api`: by now nobody is signed in on this page.
+    await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/push/unsubscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ endpoint_hash: await endpointHash(subscription) }),
+      signal: AbortSignal.timeout(SERVER_MS),
+      keepalive: true,
+    }).catch(() => {});
+  }
+  await subscription?.unsubscribe().catch(() => {});
+  for (const notice of await registration.getNotifications()) notice.close();
+}
+
+/** The person this page has found the browser's subscription to be right for. */
+let checkedFor: string | undefined;
+
+// Also when a page opens and nobody is signed in: the sign-in may have ended with no page open. While a session is
+// stored, somebody is: keepOnlyPushOf decides then.
+onSessionEnd(() => {
+  checkedFor = undefined;
+  if (!readStoredAccessToken() && !readStoredRefreshToken()) void endBrowserPush();
+});
+onSessionHeld((person) => { void keepOnlyPushOf(person).catch(() => {}); });
+
+/** Whether the server says that the subscription is not this person's, in any workspace. Any doubt is a no. */
+async function isSomebodyElses(hash: string): Promise<boolean> {
+  const response = await api.fetch('/api/push/status', { requestTimeoutMs: 10_000 });
+  const own: unknown = response.ok ? (await response.json()).own_endpoint_hashes : null;
+  return Array.isArray(own) && !own.includes(hash);
+}
+
+/** Ends the subscription that the person before left in this browser. */
+async function keepOnlyPushOf(person: string): Promise<void> {
+  if (checkedFor === person || !pushSupported()) return;
+  checkedFor = person;
+  try {
+    const hash = await browserPushHash(navigator.serviceWorker);
+    if (hash === null || !await isSomebodyElses(hash)) return;
+    // One that is being turned on in another tab reaches the server a moment after the browser has it.
+    await wait(2000);
+    if (!await isSomebodyElses(hash) || sessionHolder() !== person || await browserPushHash(navigator.serviceWorker) !== hash) return;
+    await endBrowserPush();
+  } catch {
+    // Asked again with the next sign-in check.
+    if (checkedFor === person) checkedFor = undefined;
   }
 }

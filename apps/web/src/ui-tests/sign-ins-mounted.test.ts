@@ -131,7 +131,7 @@ test('everywhere else names this browser’s notifications, or leaves them out w
   for (const [push, body, text] of [
     ['https://push.example.test/one', null, 'Notifications in the others stop'],
     [null, { this_browser_push: null }, 'Notifications in the others stop'],
-    ['broken', {}, 'Notifications there go on until you remove'],
+    ['broken', {}, 'Notifications there can go on until Deft is next opened in that browser. To stop them now, remove it'],
   ] as const) {
     let rows: unknown[] = [HERE, OLD];
     const f = await open(t, { get rows() { return rows; }, push, answer: (method) => { if (method === 'POST') rows = [HERE]; return null; } });
@@ -239,15 +239,15 @@ test('what was ended leaves the list at once, also when the list cannot be loade
 
 test('notifications of another workspace are not sent to this workspace’s settings', async (t) => {
   const only = await open(t, { rows: [HERE, OTHER] });
-  await only.tab.getByText('Notifications of Harbor Bakery go on until you remove that browser').waitFor();
+  await only.tab.getByText('Notifications of Harbor Bakery can go on until Deft is next opened in that browser').waitFor();
   assert.equal(await only.tab.getByRole('button', { name: 'Availability & notifications' }).count(), 0);
   await only.tab.getByRole('button', { name: /Dec 10/ }).click();
   const text = await only.tab.getByRole('dialog').innerText();
-  assert.match(text, /Notifications of Harbor Bakery in that browser go on until you remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”\./);
+  assert.match(text, /Notifications of Harbor Bakery in that browser can go on until Deft is next opened there\. To stop them now, remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”\./);
 
   const both = await open(t, { rows: [HERE, OLD, OTHER] });
   await both.tab.getByRole('button', { name: 'Availability & notifications' }).waitFor();
-  assert.equal(await both.tab.getByText('Notifications of Harbor Bakery go on').count(), 1);
+  assert.equal(await both.tab.getByText('Notifications of Harbor Bakery can go on').count(), 1);
   await both.tab.getByRole('button', { name: /Dec 18/ }).click();
   assert.doesNotMatch(await both.tab.getByRole('dialog').innerText(), /Harbor Bakery/);
 

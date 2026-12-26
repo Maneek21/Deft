@@ -43,6 +43,9 @@ pushRoutes.get('/status', async (c) => {
       eq(appIntegrationNotificationPolicies.owner_user_id, user.id),
       eq(appIntegrationNotificationPolicies.enabled, true),
     )).limit(1);
+  // Of every workspace: a browser with a subscription that is not here holds the one of somebody else.
+  const own = await db.select({ endpoint_hash: webPushSubscriptions.endpoint_hash }).from(webPushSubscriptions)
+    .where(eq(webPushSubscriptions.user_id, user.id));
   return c.json({
     configured: webPushConfigured(),
     public_key: webPushConfigured() ? env.VAPID_PUBLIC_KEY : null,
@@ -50,6 +53,7 @@ pushRoutes.get('/status', async (c) => {
     message_previews: env.PUSH_MESSAGE_PREVIEWS_ENABLED,
     mail_alerts: Boolean(mailAlerts),
     devices,
+    own_endpoint_hashes: own.map((row) => row.endpoint_hash),
   });
 });
 
@@ -98,6 +102,16 @@ pushRoutes.post('/subscribe', async (c) => {
     ? await db.update(webPushSubscriptions).set(values).where(eq(webPushSubscriptions.id, existing.id)).returning()
     : await db.insert(webPushSubscriptions).values(values).returning();
   return c.json({ device }, existing ? 200 : 201);
+});
+
+// A browser whose person logs out. Only their own, in whichever workspace it was turned on; none is fine too.
+pushRoutes.post('/unsubscribe', async (c) => {
+  const user = c.get('user') as { id: string; org_id: string };
+  const parsed = z.object({ endpoint_hash: z.string().regex(/^[0-9a-f]{64}$/) }).safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Invalid push subscription', code: 'VALIDATION_ERROR' }, 400);
+  await db.delete(webPushSubscriptions)
+    .where(and(eq(webPushSubscriptions.endpoint_hash, parsed.data.endpoint_hash), eq(webPushSubscriptions.user_id, user.id)));
+  return c.json({ success: true });
 });
 
 pushRoutes.delete('/:id', async (c) => {

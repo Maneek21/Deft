@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, isSameWebSession, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, readStoredAccessToken, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { endBrowserPush } from './browser-push';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
@@ -351,6 +352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           api.useStoredTokens(null, null);
           leaveSession();
         } else {
+          void endBrowserPush();
           clearSessionCacheScope();
           setUser(null);
           setOrg(null);
@@ -611,9 +613,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     forgetReturnAddress();
     const refreshToken = readStoredRefreshToken();
     authGeneration.current.advance();
+    const notificationsEnd = endBrowserPush(readStoredAccessToken());
     api.clearTokens();
     leaveSession();
     router.replace(options.destination ?? '/login');
+    await notificationsEnd;
     if (refreshToken && options.revokeServer !== false) {
       await revokeWebSessionBestEffort(refreshToken);
     }
