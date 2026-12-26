@@ -1,5 +1,5 @@
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm';
 import { files, messageAttachments as messageAttachmentLinks, messages, orgMembers, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../../lib/db.js';
 import { againAfterDeadlock } from '../../lib/deadlock.js';
@@ -22,6 +22,18 @@ type ScheduledMessageJobData = {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+/** Whether the message is more than an hour late, by the database's clock. The column holds UTC without a zone. */
+const tooLate = sql<boolean>`clock_timestamp() > (${scheduledMessages.scheduled_for} + interval '1 hour') AT TIME ZONE 'UTC'`;
+
+/** Whether the sender is in the workspace, held until the transaction ends. */
+async function holdSenderMembership(tx: Tx, { org_id, user_id }: typeof scheduledMessages.$inferSelect): Promise<boolean> {
+  const [account] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user_id)).for('key share');
+  if (!account) return false;
+  const [membership] = await tx.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true))).for('share');
+  return Boolean(membership);
+}
+
 /**
  * Whether the sender may still post in the room, held until the transaction ends: a removal or an archiving at the same
  * moment is ordered before this (nothing is sent) or after the commit. The locks are taken as a removal takes them:
@@ -30,11 +42,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  */
 async function holdSenderPlace(tx: Tx, scheduled: typeof scheduledMessages.$inferSelect): Promise<boolean> {
   const { org_id, user_id, space_id } = scheduled;
-  const [account] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user_id)).for('key share');
-  if (!account) return false;
-  const [membership] = await tx.select({ id: orgMembers.id }).from(orgMembers)
-    .where(and(eq(orgMembers.org_id, org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true))).for('share');
-  if (!membership) return false;
+  if (!(await holdSenderMembership(tx, scheduled))) return false;
   const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
     .where(and(eq(spaceMembers.space_id, space_id), eq(spaceMembers.user_id, user_id))).for('share');
   if (!seat) return false;
@@ -72,24 +80,29 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
  *
  * The pending -> sending claim, message insert, and sent transition share one
  * transaction. A crash rolls the claim back; a retry after commit observes the
- * terminal status and becomes a no-op. Socket delivery remains best-effort —
- * clients recover the committed message through the normal history fetch.
+ * terminal status and becomes a no-op. A message more than an hour late is
+ * called off in that same transaction, with the notice to its sender. Socket
+ * delivery remains best-effort — clients recover the committed message through
+ * the normal history fetch.
  * A transaction ended by a deadlock runs again here, within the same try of the job.
  */
 async function sendOne(scheduledId: string): Promise<boolean> {
   const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
-    const [scheduled] = await tx
+    const [claimed] = await tx
       .update(scheduledMessages)
       .set({ status: 'sending' })
       .where(and(
         eq(scheduledMessages.id, scheduledId),
         eq(scheduledMessages.status, 'pending'),
       ))
-      .returning();
+      .returning({ ...getTableColumns(scheduledMessages), late: tooLate });
 
-    if (!scheduled) return null;
+    if (!claimed) return null;
+    const { late, ...scheduled } = claimed;
 
-    if (!(await holdSenderPlace(tx, scheduled))) {
+    if (late || !(await holdSenderPlace(tx, scheduled))) {
+      // Who left the workspace is not told of a late one.
+      const tells = !late || await holdSenderMembership(tx, scheduled);
       await tx
         .update(scheduledMessages)
         .set({ status: 'cancelled' })
@@ -100,7 +113,7 @@ async function sendOne(scheduledId: string): Promise<boolean> {
       await releaseScheduledMessageAttachments(tx, {
         orgId: scheduled.org_id, userId: scheduled.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(scheduled.content))),
       });
-      return { unsent: scheduled };
+      return { showNotice: tells ? await tellUnsentScheduledMessage(tx, scheduled) : null };
     }
 
     const [message] = await tx
@@ -168,8 +181,8 @@ async function sendOne(scheduledId: string): Promise<boolean> {
   }));
 
   if (!result) return false;
-  if ('unsent' in result) {
-    await tellUnsentScheduledMessage(result.unsent!).catch(() => console.warn('[scheduled-message] the sender was not told'));
+  if ('showNotice' in result) {
+    result.showNotice?.();
     return false;
   }
 
