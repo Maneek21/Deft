@@ -251,7 +251,7 @@ function OAuthAuthorizeContent() {
         {/* Nothing is said about access until the request is known. */}
         {preview?.cannot_give && (
           <>
-            <AuthAlert tone="info" role="status">{preview.cannot_give}</AuthAlert>
+            <AuthAlert tone="info">{preview.cannot_give}</AuthAlert>
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
             <button type="button" onClick={deny} className="deft-btn deft-btn-secondary w-full">Cancel</button>
           </>

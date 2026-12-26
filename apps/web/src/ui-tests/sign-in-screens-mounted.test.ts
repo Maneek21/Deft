@@ -105,13 +105,13 @@ const SERVER = serverScopes('REMOTE_MCP_AUTHORIZATION_SCOPES');
 const DEFAULT_READ = serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES');
 
 /** The access page, with the server's answer to "what does this app ask for". */
-async function openAccess(answer: { scopes: string[]; available_scopes: string[]; mode?: 'deft-choice' | 'client-requested' } | null, hold?: Promise<void>) {
+async function openAccess(answer: { scopes: string[]; available_scopes: string[]; mode?: 'deft-choice' | 'client-requested'; cannot_give?: string } | null, hold?: Promise<void>) {
   const page = path.join(web, 'src/app/oauth/authorize/page.tsx');
   const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), async (route, method) => {
     if (route === '/api/oauth/authorize/preview') {
       await hold;
       if (!answer) return { status: 400, body: { error_description: 'Unknown client' } };
-      return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null }, resource: 'http://127.0.0.1/mcp', scopes: answer.scopes, available_scopes: answer.available_scopes, scope_selection_mode: answer.mode ?? 'deft-choice', profile: 'default' } };
+      return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null }, resource: 'http://127.0.0.1/mcp', scopes: answer.scopes, available_scopes: answer.available_scopes, scope_selection_mode: answer.mode ?? 'deft-choice', profile: 'default', cannot_give: answer.cannot_give } };
     }
     // Stops the test here: an answer with a redirect would leave the page.
     if (route === '/api/oauth/authorize' && method === 'POST') return { status: 400, body: { error_description: 'stopped by the test' } };
@@ -427,6 +427,34 @@ test('a permission the page has no words for still has a box, and counts as an a
     await f.tick('admin:later');
     await f.tab.getByText('Workspace helper access').waitFor();
     await f.tab.getByRole('listitem').filter({ hasText: 'admin:later' }).waitFor();
+  } finally {
+    await f.close();
+  }
+});
+
+test('asking Defty to write has a box and a line in plain words, and is sent like the others', async () => {
+  const f = await openAccess({ scopes: ['ask:defty', 'offline_access'], available_scopes: ['ask:defty', 'offline_access'], mode: 'client-requested' });
+  try {
+    await f.box('ask:defty').waitFor({ state: 'attached' });
+    await f.tab.getByText("It uses your workspace's AI provider and its key.").waitFor();
+    await f.tab.getByRole('listitem').filter({ hasText: 'Ask Defty to write something from a text that it sends along' }).waitFor();
+    await f.tab.getByRole('button', { name: 'Allow access' }).click();
+    await f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' }).waitFor();
+    assert.deepEqual(f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize')?.body, { client_id: 'c1', scope: 'ask:defty offline_access' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('when the only permission an app asked for cannot be given, the page says why and offers only the way back', async () => {
+  const why = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI.';
+  const f = await openAccess({ scopes: ['offline_access'], available_scopes: ['offline_access'], mode: 'client-requested', cannot_give: why });
+  try {
+    await f.tab.getByText(why, { exact: true }).waitFor();
+    assert.equal(await f.tab.getByRole('heading', { name: 'Connect Deft to Helper?' }).count(), 1);
+    assert.equal(await f.tab.getByRole('checkbox').count(), 0);
+    assert.deepEqual(await f.tab.getByRole('button').allTextContents(), ['Cancel']);
+    assert.equal(await f.tab.getByText(/No access chosen|connector|permissions? on/).count(), 0);
   } finally {
     await f.close();
   }

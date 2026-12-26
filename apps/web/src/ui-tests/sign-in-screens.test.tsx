@@ -14,7 +14,7 @@ import ForgotPasswordPage from '@/app/forgot-password/page';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET, RevealButton } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { AuthContext } from '@/lib/auth-context';
-import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, ASK_DEFTY_LABEL, accessPreset, accessSummary, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 import { block } from './theme-tokens';
 import { serverScopes } from './server-scopes';
 
@@ -130,7 +130,7 @@ test('L-122: setup offers Cancel only where it was given a way back', () => {
 
 test('every permission the server offers has its own box, a name added later included', () => {
   const server = serverScopes('REMOTE_MCP_AUTHORIZATION_SCOPES');
-  assert.equal(server.length, 17);
+  assert.equal(server.length, 18);
   const offered = [...server, 'admin:later'];
   const groups = scopeGroups(offered);
   assert.deepEqual([...groups.read, ...groups.actions, ...groups.session].sort(), [...offered].sort(), 'each in one group');
@@ -143,6 +143,9 @@ test('every permission the server offers has its own box, a name added later inc
       assert.match(page, /'approve:actions': APPROVAL_ACCESS_LABEL,/);
       assert.match(APPROVAL_ACCESS_LABEL, /^Approve or reject pending agent actions\b[^.]*\./);
       assert.match(APPROVAL_ACCESS_LABEL, /requires permission to make that change\./);
+    } else if (scope === 'ask:defty') {
+      assert.match(page, /'ask:defty': ASK_DEFTY_LABEL,/);
+      assert.equal(ASK_DEFTY_LABEL, "Ask Defty to write something from a text that the app sends along. It uses your workspace's AI provider and its key.");
     } else {
       assert.ok(page.includes(`'${scope}': '`) || page.includes(`  ${scope}: '`), scope);
     }

@@ -124,6 +124,7 @@ const accessAreas = {
   Calendar: ['read:calendar', 'write:calendar'],
   Apps: ['read:modules', 'write:modules', 'read:apps', 'invoke:apps', 'read:app-runs', 'read:app-private-resources'],
   Workspace: ['read:workspace', 'write:workspace', 'approve:actions'],
+  Defty: ['ask:defty'],
 };
 
 export function limitAccess(selected: readonly string[], area: keyof typeof accessAreas): string[] {
