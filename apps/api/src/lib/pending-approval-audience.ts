@@ -10,7 +10,7 @@
  * the read audience (module-action-visibility.ts), not this predicate.
  */
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { agentActions } from '@deft/db/schema';
+import { agentActions, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
 import { readReviewGateScope, reviewableActionSql, type ReviewGateScope } from './agent-action-review-gate.js';
@@ -48,18 +48,17 @@ export function pendingApprovalSql(viewer: Viewer, teamMembers?: string[], scope
  * action: the review gate wants a reviewer who reads its room and the one of the message it cites (sourceMessageRoomSql).
  */
 export async function ownerOrAdminReviewsFrom(orgId: string, spaceId: string, sourceMessageId?: string | null): Promise<boolean> {
-  const { rows } = await db.execute(sql`SELECT EXISTS (
-    SELECT 1 FROM org_members reviewer JOIN users person ON person.id = reviewer.user_id AND person.kind = 'human'
-    WHERE reviewer.org_id = ${orgId} AND reviewer.is_active = true AND reviewer.role IN ('owner', 'admin')
-      AND NOT EXISTS (
-        SELECT 1 FROM spaces room
+  const [reviewer] = await db.select({ id: orgMembers.id }).from(orgMembers)
+    .innerJoin(users, and(eq(users.id, orgMembers.user_id), eq(users.kind, 'human')))
+    .where(and(
+      eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.role, ['owner', 'admin']),
+      sql`NOT EXISTS (SELECT 1 FROM spaces room
         WHERE room.org_id = ${orgId}
           AND (room.id = ${spaceId} OR room.id = (SELECT cited.space_id FROM messages cited WHERE cited.id = ${sourceMessageId ?? null} AND cited.org_id = ${orgId}))
           AND (room.is_archived OR (room.type <> 'public'
-            AND NOT EXISTS (SELECT 1 FROM space_members seat WHERE seat.space_id = room.id AND seat.user_id = reviewer.user_id)))
-      )
-  ) AS found`);
-  return (rows[0] as { found: boolean }).found;
+            AND NOT EXISTS (SELECT 1 FROM space_members seat WHERE seat.space_id = room.id AND seat.user_id = ${orgMembers.user_id}))))`,
+    )).limit(1);
+  return Boolean(reviewer);
 }
 
 export async function reviewableApprovalCountsByEmployee(
