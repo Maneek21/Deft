@@ -7,6 +7,8 @@ export const title = `Writing in documents (${side})`;
 export const hosted = false;
 // Offline is a part of the story, and what cannot be reached then is told in the console.
 export const expected = ['net::ERR_INTERNET_DISCONNECTED', /WebSocket connection to .* failed/, 'Failed to fetch RSC payload', 'page error: Failed to fetch',
+  // A read begun offline is sent again once the connection is back, and one document is deleted by then.
+  ...(after ? [/404.*\/api\/documents\/[^ ]*\/authors/] : []),
   // The older version sends a long text, and no AI service is set up here.
   ...(after ? [] : ['/api/ai/transform'])];
 
@@ -162,6 +164,34 @@ export async function run({ open, photo, video, step, check, seen, api, until, s
 
   const page = await open('member');
 
+  // Words typed offline in a document that is deleted before the connection is back.
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
+    if (!after) break;
+    const title = 'Lamps for the hall';
+    const { id } = (await api('member', 'POST', '/api/documents', { title, json: doc(line('l1', 'Six lamps are in the cellar.')) })).document;
+    const late = await open('member', screen);
+    const offline = await cuttable(late);
+    const leave = async () => {
+      if (screen.phone) await late.getByRole('button', { name: /menu|navigation/i }).first().click();
+      await late.getByRole('link', { name: 'Tasks', exact: true }).first().click();
+      await seen(late, 'Print the posters');
+    };
+    await ready(late, id, 'Six lamps are in the cellar.');
+    await leave();
+    await late.goBack();
+    await seen(late, 'Six lamps are in the cellar.');
+    await offline(true);
+    await seen(late, /You’re offline\./);
+    await body(late).getByText('Six lamps are in the cellar.').click();
+    await late.keyboard.press('End');
+    await late.keyboard.type(' Two are broken.');
+    await leave();
+    await api('member', 'DELETE', `/api/documents/${id}`);
+    await offline(false);
+    await check('It says which changes were not saved', () => late.getByText('The last changes to “Lamps for the hall” were not saved').waitFor({ timeout: 60_000 }));
+    await photo(late, name('changes that could not be saved'));
+  }
+
   // The first words of a new document.
   await page.goto(`/drive/${made.drive}`);
   await page.getByRole('button', { name: 'New document', exact: true }).first().click();
@@ -216,6 +246,16 @@ export async function run({ open, photo, video, step, check, seen, api, until, s
       await check('The table has a row and a column more', async () => (await planner.locator('tr').count()) === 4 && (await planner.locator('tr').first().locator('th').count()) === 4);
     }
     await photo(planner, name('a table with the cursor in it'));
+    if (!after) continue;
+    // Scrolled out of view, the table takes its bar along.
+    await planner.keyboard.press('Control+End');
+    for (let n = 1; n <= 40; n += 1) { await planner.keyboard.type(`Line ${n}`); await planner.keyboard.press('Enter'); }
+    await planner.locator('tr').nth(1).locator('td').first().click();
+    const bar = planner.getByRole('toolbar', { name: 'Table' });
+    await bar.waitFor();
+    await planner.locator('main[data-print-main]').evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await check('The bar is gone while the table is out of view', () => bar.waitFor({ state: 'hidden' }));
+    await photo(planner, name('below a table that is out of view'));
   }
 
   // A list from Word, in a task's description.
