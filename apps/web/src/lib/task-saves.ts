@@ -1,4 +1,4 @@
-import { withdrawToast } from '@/components/toast';
+import { shownToasts, withdrawToast } from '@/components/toast';
 import { changeOrder } from './change-order';
 import { getActiveSessionCacheScope } from './session-cache';
 import { onSessionEnd } from './session-local-data';
@@ -145,7 +145,11 @@ export type ExpectedValues = { [field: string]: unknown[] | { [field: string]: u
 
 export const thingsOf = ({ metadata, ...fields }: Values): string[] => [...Object.keys(fields), ...Object.keys((metadata ?? {}) as Values).map((id) => `metadata.${id}`)];
 /** The name of the message that says one thing of a task was not saved (toast `once`). */
-export const unsavedNotice = (id: string, thing: string) => `task-unsaved:${id}:${thing}`;
+export const unsavedNotice = (id: string, thing: string) => `${UNSAVED_NOTICE}${id}:${thing}`;
+const UNSAVED_NOTICE = 'task-unsaved:', OF_TITLE = ':title';
+// The words of a title that was not saved are in its message, once its task is closed.
+onUnsavedAsked(() => shownToasts().filter((name) => name.startsWith(UNSAVED_NOTICE) && name.endsWith(OF_TITLE))
+  .map((name) => ({ kind: 'task', id: name.slice(UNSAVED_NOTICE.length, -OF_TITLE.length) })));
 /** The name of the one that says it is saved after all. */
 export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${thing}`;
 

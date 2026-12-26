@@ -51,6 +51,7 @@ import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
+import { DESCRIPTION_DRAFT, onUnsavedAsked } from '@/lib/unsaved-changes';
 import { chosenNow, hasSaved, onItsWay, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, valueOf, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { useToast, withdrawToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
@@ -1165,7 +1166,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const dueDateInputRef = useRef<HTMLInputElement>(null);
   const startDateInputRef = useRef<HTMLInputElement>(null);
   const subtaskCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
-  const descriptionDraftKey = chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, `task-description:${taskId}`);
+  const descriptionDraftKey = chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, `${DESCRIPTION_DRAFT}${taskId}`);
   const activeTaskId = useRef(taskId);
   useEffect(() => { activeTaskId.current = taskId; }, [taskId]);
 
@@ -1627,6 +1628,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     commentEditor?.commands.clearContent();
   }, [commentIdentity, commentEditor]);
 
+  const commentWaits = commentProblem !== null && newComment.trim() !== '';
+  useEffect(() => (commentWaits ? onUnsavedAsked(() => [{ kind: 'comment' }]) : undefined), [commentWaits]);
+
   // Load activity
   useEffect(() => {
     if (activeTab !== 'comments') return;
@@ -1935,6 +1939,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     commentEditor.on('transaction', follow);
     const submittedIdentity = commentIdentity;
     const session = api.getAccessToken();
+    // Also when the panel closes before the answer.
+    const over = onUnsavedAsked(() => (isSignedInStill(session) ? [{ kind: 'comment' }] : []));
     setSubmittingComment(true);
     setCommentProblem(null);
     /** The task was deleted, or may not be seen any more: the server does not say which. */
@@ -1960,7 +1966,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
           problem = { text: body.error, retry: false };
         }
       }
-    } catch { /* no connection: not saved */ } finally { commentEditor.off('transaction', follow); }
+    } catch { /* no connection: not saved */ } finally {
+      over();
+      commentEditor.off('transaction', follow);
+    }
     if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
       if (problem && isSignedInStill(session)) {
         toastRef.current({

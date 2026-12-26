@@ -38,11 +38,13 @@ import { deliver } from '@/lib/socket';
 import { forgetBoards, keptBoard } from '@/lib/task-board-memory';
 import { announceProjectChange } from '@/lib/project-changes';
 import { Toasts } from '@/components/toast';
+import { unsavedNow } from '@/lib/unsaved-changes';
 import { CopyByHand } from '@/components/copy-by-hand';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
 window.__deftDeliver = deliver;
+window.__unsaved = unsavedNow;
 window.__endSession = () => { const before = api.getAccessToken; api.getAccessToken = () => null; window.__sessionBack = () => { api.getAccessToken = before; }; };
 // The page drops an answer that is not for the session that asked, so the token has to name one.
 api.getAccessToken = () => ${JSON.stringify(TOKEN)};
@@ -4610,6 +4612,96 @@ test('a title saved later takes away the message of the one that was not saved',
     }
     assert.equal(await messages(page).getByText('was not saved').count(), 0, answered);
     assert.equal((await kept(page)).title, 'Second');
+  }
+});
+
+/** What the question before logging out counts now, each once. */
+const unsaved = (page: any): Promise<string[]> => page.evaluate(() => [...new Set((window as any).__unsaved().map((one: any) => [one.kind, one.id].filter(Boolean).join(' ')))]);
+const untilUnsaved = async (page: any, wanted: string[]) => {
+  for (let i = 0; i < 80; i += 1) { if (JSON.stringify(await unsaved(page)) === JSON.stringify(wanted)) return; await page.waitForTimeout(50); }
+  assert.deepEqual(await unsaved(page), wanted);
+};
+
+test('a comment counts as not sent while it is on its way, and after it failed as long as it is in its box', async (t) => {
+  const { page } = await open(t, { at: AT_T4 });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  const words = panel.getByRole('textbox', { name: 'Add a comment' });
+  const write = async () => { await words.click(); await page.keyboard.type('Use the coated stock'); };
+  const press = () => panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await write();
+  assert.deepEqual(await unsaved(page), [], 'half a comment is not on its way');
+  await hold(page, 'POST /api/tasks/t4/comments');
+  await press();
+  await untilUnsaved(page, ['comment']);
+  await letGo(page);
+  await untilUnsaved(page, []);
+  // Failed: until it is sent, or taken out of the box.
+  await refuse(page, { 'POST /api/tasks/t4/comments': 'network-error' });
+  await write();
+  await press();
+  await panel.getByText(NOT_SAVED).waitFor();
+  await untilUnsaved(page, ['comment']);
+  await works(page);
+  await panel.getByRole('button', { name: 'Retry' }).click();
+  await untilUnsaved(page, []);
+  await refuse(page, { 'POST /api/tasks/t4/comments': 'network-error' });
+  await write();
+  await press();
+  await untilUnsaved(page, ['comment']);
+  await words.fill('');
+  await untilUnsaved(page, []);
+  // On its way when the task closes, and then lost with the box.
+  await write();
+  await hold(page, 'POST /api/tasks/t4/comments');
+  await press();
+  await closeTask(page);
+  assert.deepEqual(await unsaved(page), ['comment']);
+  await letGo(page);
+  await messages(page).getByText('Your comment on FEST-4 was not saved.').waitFor();
+  await untilUnsaved(page, []);
+});
+
+test('a title that failed after its task closed counts as long as its message is there', async (t) => {
+  for (const how of ['Try again', 'Dismiss message', 'a newer title']) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
+    await writeTitle('Fold')(page);
+    await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+    await closeTask(page);
+    await messages(page).getByText('The title “Fold” was not saved.').waitFor();
+    await untilUnsaved(page, ['task t4']);
+    await works(page);
+    if (how === 'a newer title') {
+      await goTo(page, AT_T4);
+      await writeTitle('Bind')(page);
+    } else await messages(page).getByRole('button', { name: how }).click();
+    await untilUnsaved(page, []);
+    assert.equal((await kept(page)).title, { 'Try again': 'Fold', 'a newer title': 'Bind' }[how] ?? 'Saddle stitch and trim');
+  }
+});
+
+test('a description that failed after its task closed counts as long as its words are kept', async (t) => {
+  for (const how of ['saved', 'replaced', 'signed out']) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await typeAtEnd(page, ' Trim to A5.');
+    await closeTask(page);
+    await messages(page).getByText('Your description for FEST-4 is not saved yet.').first().waitFor();
+    await untilUnsaved(page, ['task t4']);
+    // The message about it is not what keeps it.
+    for (const close of await messages(page).getByRole('button', { name: 'Dismiss message' }).all()) await close.click();
+    await openT3(page);
+    assert.deepEqual(await unsaved(page), ['task t4']);
+    if (how === 'signed out') {
+      await page.evaluate(() => (window as any).__deftSessionEnds());
+    } else {
+      await works(page);
+      if (how === 'replaced') await elsewhere(page, { description: '<p>Two colours, uncoated.</p>' });
+      await goTo(page, AT_T4);
+      if (how === 'replaced') await otherVersion(page).getByRole('button', { name: 'Use the other version' }).click();
+      else await panelOf(page).getByText('Description saved').waitFor();
+    }
+    await untilUnsaved(page, []);
   }
 });
 
