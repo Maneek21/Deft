@@ -10,11 +10,11 @@ export type LinkPreview = {
 };
 
 /**
- * The preview cards saved with a message (api lib/announce-chat-message.ts), for a room opened again. Only for links the
- * message still has: an edit may have taken one out.
+ * A message's preview cards: those that came `live`, or for a room opened again those saved with it (api
+ * lib/announce-chat-message.ts). Only for links the message still has: an edit may have taken one out.
  */
-export function savedLinkPreviews(metadata: unknown, content: string): LinkPreview[] {
-  const saved = (metadata as { link_previews?: unknown } | null | undefined)?.link_previews;
+export function shownLinkPreviews(live: readonly LinkPreview[] | undefined, metadata: unknown, content: string): LinkPreview[] {
+  const saved = live ?? (metadata as { link_previews?: unknown } | null | undefined)?.link_previews;
   if (!Array.isArray(saved)) return [];
   const written = decodeHtmlEntitiesOnce(content);
   return saved.filter((preview): preview is LinkPreview => typeof preview?.url === 'string'

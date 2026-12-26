@@ -434,6 +434,23 @@ test('the card saved with a link is there when the room is opened, for links the
   assert.equal(await page.getByText('No link').count(), 0);
 });
 
+test('the card of a link goes when the link is edited out, also when the card came live', async (t) => {
+  const page = await open(t);
+  const url = 'https://yard.example/gate';
+  await arrive(page, 'linked', 170, { content: `<p>See <a href="${url}">the gate</a></p>` });
+  await arrive(page, 'next', 171, { content: `<p>And <a href="${url}">the gate again</a></p>` });
+  await page.evaluate((url: string) => {
+    for (const id of ['linked', 'next']) (window as any).__deftDeliver('message:link_previews', { message_id: id, previews: [{ url, title: `The gate of ${id}`, description: null, image: null, favicon: null, siteName: null }] });
+  }, url);
+  for (const id of ['linked', 'next']) {
+    const card = page.getByText(`The gate of ${id}`);
+    await card.waitFor();
+    await page.evaluate((id: string) => (window as any).__deftDeliver('message:edited', { id, space_id: 'space-a', content: '<p>See you there</p>', edited_at: '2026-10-02T08:00:00.000Z' }), id);
+    await row(page, id).getByText('See you there').waitFor();
+    assert.equal(await card.count(), 0);
+  }
+});
+
 test('a message emptied in its edit box is not saved: it can be deleted instead', async (t) => {
   const page = await open(t, { mine: true });
   await menu(page, 'a159', 'Edit');

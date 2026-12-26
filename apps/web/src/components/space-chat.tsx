@@ -123,7 +123,7 @@ import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-ou
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
-import { savedLinkPreviews, type LinkPreview } from '@/lib/saved-link-previews';
+import { shownLinkPreviews, type LinkPreview } from '@/lib/saved-link-previews';
 import { MESSAGE_TEXT } from './message-text';
 import { EditBox } from './message-edit-box';
 import { useMessageEdit } from '@/hooks/use-message-edit';
@@ -2863,7 +2863,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews ?? savedLinkPreviews(meta, msg.content), meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(shownLinkPreviews(previews, meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments
@@ -3035,7 +3035,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews ?? savedLinkPreviews(meta, msg.content), meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(shownLinkPreviews(previews, meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments
