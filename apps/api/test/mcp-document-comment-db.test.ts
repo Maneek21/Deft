@@ -234,6 +234,13 @@ test('document_comment: an employee comments as itself through its grants; a ret
   assert.equal((await threadsOf(doc.id)).length, 1, 'no second thread');
   assert.equal((await actionsOf(doc.id)).length, 1, 'no second action');
   assert.equal(await noticeCount(thread.id), notices, 'no second notification');
+
+  // The same new request twice at once: one more thread and action, and both answers name them.
+  const raced = { ...args, idempotency_key: `e-race-${run}` };
+  const [x, y] = await Promise.all([employee(raced), employee(raced)]);
+  assert.equal(x.isError || y.isError, false, `${x.text} ${y.text}`);
+  assert.deepEqual([x.content.comment_id, x.content.action_id], [y.content.comment_id, y.content.action_id]);
+  assert.deepEqual([(await threadsOf(doc.id)).length, (await actionsOf(doc.id)).length], [2, 2]);
 });
 
 test('document_comment: a stopped employee can repeat a pending comment but cannot queue another', { skip }, async () => {

@@ -737,6 +737,14 @@ test('document_create: a person\'s document now, retry-safe; an employee\'s as a
   const { rows: [agentDoc] } = await fx.client.query('SELECT d.created_by, dr.kind, dr.owner_user_id FROM documents d JOIN drives dr ON dr.id = d.drive_id WHERE d.id = $1',
     [mine.content.document_id]);
   assert.deepEqual([agentDoc.created_by, agentDoc.kind, agentDoc.owner_user_id], [fx.people.agentUser, 'personal', fx.people.agentUser]);
+  // The same request twice at once makes one document, and both answers name it.
+  const twice = { title: `Agent once ${run}`, idempotency_key: `m8-agent-create-${run}` };
+  const [x, y] = await Promise.all([employee('document_create', twice), employee('document_create', twice)]);
+  assert.equal(x.isError || y.isError, false, `${x.text} ${y.text}`);
+  assert.ok(x.content.document_id);
+  assert.equal(x.content.document_id, y.content.document_id);
+  const { rows: once } = await fx.client.query('SELECT id FROM documents WHERE org_id = $1 AND title = $2', [fx.orgId, twice.title]);
+  assert.equal(once.length, 1);
   await setEmployeeTrust('conservative');
   const waits = await employee('document_create', { title: `Agent draft ${run}` }, employeeCtx({ trust: 'conservative' }));
   assert.equal(waits.content.status, 'queued_for_approval', waits.text);

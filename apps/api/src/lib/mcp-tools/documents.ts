@@ -523,6 +523,20 @@ export const employeeDocumentGet = employeeRead('document_get');
 export const employeeSheetReadRange = employeeRead('sheet_read_range');
 export const employeeDriveList = employeeRead('drive_list');
 
+/** The requests that run now, by their key. */
+const runningRequests = new Map<string, Promise<unknown>>();
+
+/** Two calls of one request run one after the other, so the second answers what the first one made. One process serves the tools. */
+async function oneAtATime<T>(requestKey: string, run: () => Promise<T>): Promise<T> {
+  const mine = (runningRequests.get(requestKey) ?? Promise.resolve()).then(run, run);
+  runningRequests.set(requestKey, mine);
+  try {
+    return await mine;
+  } finally {
+    if (runningRequests.get(requestKey) === mine) runningRequests.delete(requestKey);
+  }
+}
+
 /**
  * document_create for an employee: create_document as an ordinary governed
  * write as its own user (executeActionDirect: its own trust decides whether
@@ -540,35 +554,38 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
   const requestKey = idempotencyKey
     ? `document-create:${createHash('sha256').update(`${ctx.org_id}\u0000${ctx.employee_id}\u0000${idempotencyKey}`).digest('hex')}`
     : null;
-  if (requestKey) {
-    const [prior] = await db.select({
-      id: agentActions.id, approval_status: agentActions.approval_status, result: agentActions.result, error: agentActions.error,
-      executed_at: agentActions.executed_at, params: agentActions.params,
-    }).from(agentActions).where(and(
-      eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id), eq(agentActions.runtime_request_key, requestKey),
-      eq(agentActions.action, CREATE_DOCUMENT_ACTION),
-    )).limit(1);
-    if (prior) return createReplay(prior, ctx.room?.audience);
-  }
-  if (actor.stopped) return errorResult(actor.stopped);
-  const unusable = createDocumentParamsRefusal(params);
-  if (unusable) return failure(unusable);
-  let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
-  try {
-    outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
-      ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
-    });
-  } catch (error) {
-    if (error instanceof DocumentWriteStopped) return errorResult(error.message);
-    throw error;
-  }
-  if (outcome.requiresApproval) {
-    return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The document will be created once a person approves it.' });
-  }
-  if (!outcome.success) return failure({ error: outcome.error ?? 'The document could not be created', code: 'CREATE_FAILED', action_id: outcome.actionId });
-  const documentId = isRecord(outcome.result) ? storableRef(outcome.result.document_id) : null;
-  return textResult({ created: true, document_id: documentId, url: documentId ? `/d/${documentId}` : null, action_id: outcome.actionId });
+  const create = async (): Promise<ToolResult> => {
+    if (requestKey) {
+      const [prior] = await db.select({
+        id: agentActions.id, approval_status: agentActions.approval_status, result: agentActions.result, error: agentActions.error,
+        executed_at: agentActions.executed_at, params: agentActions.params,
+      }).from(agentActions).where(and(
+        eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id), eq(agentActions.runtime_request_key, requestKey),
+        eq(agentActions.action, CREATE_DOCUMENT_ACTION),
+      )).limit(1);
+      if (prior) return createReplay(prior, ctx.room?.audience);
+    }
+    if (actor.stopped) return errorResult(actor.stopped);
+    const unusable = createDocumentParamsRefusal(params);
+    if (unusable) return failure(unusable);
+    let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
+    try {
+      outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
+        agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
+        ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
+      });
+    } catch (error) {
+      if (error instanceof DocumentWriteStopped) return errorResult(error.message);
+      throw error;
+    }
+    if (outcome.requiresApproval) {
+      return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The document will be created once a person approves it.' });
+    }
+    if (!outcome.success) return failure({ error: outcome.error ?? 'The document could not be created', code: 'CREATE_FAILED', action_id: outcome.actionId });
+    const documentId = isRecord(outcome.result) ? storableRef(outcome.result.document_id) : null;
+    return textResult({ created: true, document_id: documentId, url: documentId ? `/d/${documentId}` : null, action_id: outcome.actionId });
+  };
+  return requestKey ? oneAtATime(requestKey, create) : create();
 }
 
 /**
@@ -588,32 +605,34 @@ export async function employeeDocumentComment(args: unknown, ctx: ToolContext): 
   if (!idempotencyKey) return failure({ error: COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
   const key = commentRequestKey(ctx.org_id, ['employee', ctx.employee_id, `key:${idempotencyKey}`], params);
   if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
-  const prior = await employeeCommentReplay(ctx.org_id, key);
-  if (prior) return prior;
-  if (actor.stopped) return errorResult(actor.stopped);
-  let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
-  try {
-    outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key,
-      ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
-    });
-  } catch (error) {
-    if (error instanceof DocumentWriteStopped) return errorResult(error.message);
-    // A refusal is fixed text (no access, a missing block), made before any action is written.
-    if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
-    // Two calls of one request raced: the other one's thread and action answer this one.
-    if (isCommentRequestConflict(error)) {
-      const raced = await employeeCommentReplay(ctx.org_id, key);
-      if (raced) return raced;
+  return oneAtATime(key, async () => {
+    const prior = await employeeCommentReplay(ctx.org_id, key);
+    if (prior) return prior;
+    if (actor.stopped) return errorResult(actor.stopped);
+    let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
+    try {
+      outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
+        agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key,
+        ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
+      });
+    } catch (error) {
+      if (error instanceof DocumentWriteStopped) return errorResult(error.message);
+      // A refusal is fixed text (no access, a missing block), made before any action is written.
+      if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
+      // Two calls of one request raced: the other one's thread and action answer this one.
+      if (isCommentRequestConflict(error)) {
+        const raced = await employeeCommentReplay(ctx.org_id, key);
+        if (raced) return raced;
+      }
+      throw error;
     }
-    throw error;
-  }
-  if (outcome.requiresApproval) {
-    return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The comment will be posted once a person approves it.' });
-  }
-  if (!outcome.success) return failure({ error: outcome.error ?? 'The comment could not be added', code: 'COMMENT_FAILED', action_id: outcome.actionId });
-  const result = isRecord(outcome.result) ? outcome.result : {};
-  return textResult({ commented: true, document_id: storableRef(result.document_id), comment_id: storableRef(result.comment_id), action_id: outcome.actionId });
+    if (outcome.requiresApproval) {
+      return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The comment will be posted once a person approves it.' });
+    }
+    if (!outcome.success) return failure({ error: outcome.error ?? 'The comment could not be added', code: 'COMMENT_FAILED', action_id: outcome.actionId });
+    const result = isRecord(outcome.result) ? outcome.result : {};
+    return textResult({ commented: true, document_id: storableRef(result.document_id), comment_id: storableRef(result.comment_id), action_id: outcome.actionId });
+  });
 }
 
 /**
