@@ -319,6 +319,15 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
     }
   };
 
+  // Saved in another way than by this box, as by "Try again" in the message: the box has nothing left to say.
+  const editedTask = editingTitle ? tasks.find((task) => task.id === editingTitle.taskId) : undefined;
+  const titleKey = editingTitle ? `${editingTitle.taskId}:title` : '';
+  useEffect(() => {
+    if (!editingTitle || !cellErrors[titleKey] || editedTask?.title !== editingTitle.value.trim()) return;
+    setEditingTitle(null);
+    setCellErrors(({ [titleKey]: _gone, ...rest }) => rest);
+  }, [editingTitle, cellErrors, titleKey, editedTask?.title]);
+
   const cellState = (taskId: string, field: string) => {
     const key = `${taskId}:${field}`;
     if (savingCells.has(key)) return <Loader2 size={12} className="shrink-0 animate-spin" aria-label="Saving" style={{ color: 'var(--outline)' }} />;
