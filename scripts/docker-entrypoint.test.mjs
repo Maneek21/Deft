@@ -335,3 +335,18 @@ test('started as another user, it changes no owner and no user', async (t) => {
   assert.deepEqual(steps.sort(), ['api as 1234', 'inject as 1234', 'web as 1234', 'web stopped']);
   assert.equal(stderr, '');
 });
+
+test('a stop does not wait for a web server that keeps its connections open', async (t) => {
+  const fixture = await createFixture({
+    api: idleServer('api'),
+    web: '#!/bin/sh\ntrap \'\' TERM\necho ready >> "$TERMINATION_MARKER"\nwhile :; do sleep 0.1; done\n',
+  });
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const entrypoint = fixture.start();
+  t.after(() => entrypoint.kill('SIGKILL'));
+  const marker = path.join(fixture.root, 'terminated');
+  while (((await readFile(marker, 'utf8').catch(() => '')).match(/ready/g) ?? []).length < 2) await new Promise((resolve) => setTimeout(resolve, 50));
+  entrypoint.kill('SIGTERM');
+  assert.deepEqual(await waitForExit(entrypoint, 6_000), { code: 0, signal: null });
+  assert.match(await readFile(marker, 'utf8'), /api/);
+});
