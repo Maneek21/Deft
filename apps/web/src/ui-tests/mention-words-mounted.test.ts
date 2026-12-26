@@ -219,6 +219,48 @@ for (const native of [true, false]) {
     assert.equal(await at.text(), '@Jonah and @here');
   });
 
+  test(`${which} stays closed after Escape for letters typed and taken away, until that @ is gone or another is written`, async t => {
+    const at = await open(t, { native });
+    const closed = async () => { await at.page.waitForTimeout(120); await at.shows(); };
+    await at.type('hi @Jona');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.shows();
+    await at.type('h');
+    await closed();
+    for (let left = 5; left; left -= 1) { await at.press('Backspace'); await closed(); }
+    await at.type('Jonah');
+    await closed();
+    if (native) {
+      // Text put in before it moves it, and the cursor may go and come back.
+      await at.press('Home');
+      await at.type('oh ');
+      await at.press('End');
+      // The same text put in again is the same @.
+      await at.page.locator('.deft-composer-editor').evaluate((element: any) => element.editor.commands.setContent(element.editor.getJSON()));
+      await at.press('End');
+      await closed();
+    }
+    await at.type(' B');
+    await closed();
+    await at.press('Backspace');
+    await at.press('Backspace');
+    await closed();
+    await at.press('Backspace');
+    await closed();
+    for (let left = 5; left; left -= 1) await at.press('Backspace');
+    assert.equal(await at.text(), native ? 'oh hi' : 'hi');
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.type(' or @Jo');
+    await at.shows('Jo', 'Jonah Berg', 'Jonah Lind');
+    await at.press('ArrowDown');
+    await at.press('Enter');
+    await at.shows();
+    assert.match(await at.text(), /hi @Jonah or/);
+  });
+
   test(`${which} leaves Enter alone with nothing to pick`, async t => {
     const at = await open(t, { native });
     await at.type('ask @nobody');

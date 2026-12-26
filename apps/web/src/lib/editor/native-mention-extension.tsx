@@ -87,6 +87,8 @@ export const NativeMention = Node.create<{
     const forget = () => { asked = null; nothingFits = null; groupsRead = null; found = null; names.clear(); lastAnswered = lastAsked; };
     // Where the @ stands that all of this is about; null when it is gone.
     let place: number | null = null;
+    // The @ whose list Escape closed, and its words: it stays closed until that @ is gone or another is written.
+    let closed: { at: number | null; words: string } | null = null;
     const goesOn = (query: string) => {
       const words = query.toLowerCase();
       return asked !== null && (words.startsWith(asked) || asked.startsWith(words))
@@ -121,6 +123,10 @@ export const NativeMention = Node.create<{
       state: {
         init: () => null,
         apply: transaction => {
+          if (closed && transaction.docChanged) {
+            const at = closed.at === null ? null : transaction.mapping.mapResult(closed.at, 1);
+            closed = at && { ...closed, at: at.deletedAfter ? null : at.pos };
+          }
           if (place !== null && transaction.docChanged) {
             const at = transaction.mapping.mapResult(place, 1);
             place = at.deletedAfter ? null : at.pos;
@@ -136,7 +142,10 @@ export const NativeMention = Node.create<{
         // Another @ starts afresh. The same words where the text was only put in again are the same @.
         if (!match || (match.range.from !== place && !(place === null && match.query.toLowerCase() === asked))) forget();
         place = match?.range.from ?? null;
-        return match;
+        if (!match || !closed) return match;
+        const words = match.query.toLowerCase();
+        closed = place === closed.at || (closed.at === null && words === closed.words) ? { at: place, words } : null;
+        return closed ? null : match;
       },
       allow: ({ state, range }) => nativeMentionsAvailable() && this.editor.isEditable
         && !this.editor.isActive('code') && !this.editor.isActive('codeBlock')
@@ -208,7 +217,13 @@ export const NativeMention = Node.create<{
             if (props.clientRect) popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
           },
           onKeyDown: ({ event }) => {
-            if (event.key === 'Escape') { event.stopPropagation(); forget(); exitSuggestion(this.editor.view, pluginKey); return true; }
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              if (place !== null) closed = { at: place, words: pluginKey.getState(this.editor.state)?.query?.toLowerCase() ?? '' };
+              forget();
+              exitSuggestion(this.editor.view, pluginKey);
+              return true;
+            }
             return renderer?.ref?.onKeyDown(event) ?? event.key === 'Enter';
           },
           onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); rowObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },
