@@ -1,12 +1,14 @@
 'use client';
 
-import { useEffect, useRef, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, Suspense } from 'react';
 import { dropUnbackedOAuthMarker } from '@/lib/oauth-popup-marker';
 import { useAuth } from '@/lib/auth-context';
 import Link from 'next/link';
+import { deftApp } from '@/lib/deft-app-bridge';
 import { AuthAlert, AuthCard, AuthScreen, RevealButton, LINK_TARGET } from '@/components/auth-screen';
 import { TwoStepError, type TwoStepPending } from '@/lib/two-step';
 
+const neverChanges = () => () => {};
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 /** After this the page stays as it is: it must not change under someone who reads it. */
 const WORKSPACE_CHECK_MS = 3000;
@@ -21,6 +23,7 @@ export default function LoginPage() {
 
 function LoginContent() {
   const { login, verifyTwoStep } = useAuth();
+  const inApp = useSyncExternalStore(neverChanges, () => deftApp() !== null, () => false);
   const [email, setEmail] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
@@ -100,7 +103,8 @@ function LoginContent() {
     }
   };
 
-  if (empty) {
+  // In the phone app nobody makes an account: there sign-in stays.
+  if (empty && !inApp) {
     return (
       <AuthScreen width="md">
         <AuthCard>
@@ -197,12 +201,15 @@ function LoginContent() {
       </AuthCard>
 
       <div className="flex flex-col items-center gap-2 text-[14px] text-[var(--outline)]">
-        <p>
-          Don&apos;t have an account?{' '}
-          <Link href="/signup" className={`text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
-            Sign up
-          </Link>
-        </p>
+        {/* Not in the phone app. The server's page has it: there the mark on <html> hides it until React takes it out. */}
+        {!inApp && (
+          <p className="[[data-deft-app]_&]:hidden">
+            Don&apos;t have an account?{' '}
+            <Link href="/signup" className={`text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
+              Sign up
+            </Link>
+          </p>
+        )}
         <Link href="/license" className={`text-[12px] underline underline-offset-4 ${LINK_TARGET}`}>License &amp; source</Link>
       </div>
     </AuthScreen>

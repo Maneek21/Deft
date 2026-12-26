@@ -6,7 +6,9 @@ import {
   pinnedPushAgent,
   PushEndpointRefusedError,
   pushAgentFor,
+  pushRelayHost,
   resolvePushEndpoint,
+  validatePushRelayEnvironment,
 } from '../src/lib/push-endpoint.js';
 import { publicFetchDeps } from '../src/lib/public-http-fetch.js';
 
@@ -14,6 +16,12 @@ function setHosted(t: test.TestContext, on: boolean) {
   const old = process.env.DEFT_HOSTED;
   if (on) process.env.DEFT_HOSTED = 'true'; else delete process.env.DEFT_HOSTED;
   t.after(() => { if (old === undefined) delete process.env.DEFT_HOSTED; else process.env.DEFT_HOSTED = old; });
+}
+
+function setRelay(t: test.TestContext, host: string | undefined) {
+  const old = process.env.PUSH_RELAY_HOST;
+  if (host === undefined) delete process.env.PUSH_RELAY_HOST; else process.env.PUSH_RELAY_HOST = host;
+  t.after(() => { if (old === undefined) delete process.env.PUSH_RELAY_HOST; else process.env.PUSH_RELAY_HOST = old; });
 }
 
 function fakeDns(t: test.TestContext, answers: Record<string, string[]>) {
@@ -83,6 +91,86 @@ test('hosted: a known service that resolves to an internal address is still refu
   setHosted(t, true);
   fakeDns(t, { 'fcm.googleapis.com': ['10.0.0.1'] });
   await refuses('https://fcm.googleapis.com/fcm/send/abc');
+});
+
+const RELAY_DNS = {
+  'relay.example.test': ['93.184.216.34'],
+  'relay.example.test.': ['93.184.216.34'],
+  'fcm.googleapis.com': ['142.250.1.1'],
+  'sub.relay.example.test': ['93.184.216.35'],
+  'relay.example.test.attacker.test': ['93.184.216.36'],
+  'evil-relay.example.test': ['93.184.216.37'],
+  'relay-example.test': ['93.184.216.38'],
+  'example.test': ['93.184.216.39'],
+};
+
+test('hosted: without PUSH_RELAY_HOST the relay is a stranger like any other', async (t) => {
+  setHosted(t, true);
+  fakeDns(t, RELAY_DNS);
+  for (const unset of [undefined, '', '  ']) {
+    setRelay(t, unset);
+    await refuses('https://relay.example.test/v1/push/k1.abc');
+    await resolvePushEndpoint('https://fcm.googleapis.com/fcm/send/abc');
+  }
+});
+
+test('hosted: PUSH_RELAY_HOST allows exactly that host, beside the known services', async (t) => {
+  setHosted(t, true);
+  setRelay(t, 'Relay.example.test');
+  fakeDns(t, RELAY_DNS);
+  await resolvePushEndpoint('https://relay.example.test/v1/push/k1.abc');
+  await resolvePushEndpoint('https://RELAY.example.test./v1/push/k1.abc');
+  await resolvePushEndpoint('https://fcm.googleapis.com/fcm/send/abc');
+  for (const endpoint of [
+    'https://sub.relay.example.test/v1/push/k1.abc',
+    'https://relay.example.test.attacker.test/v1/push/k1.abc',
+    'https://evil-relay.example.test/v1/push/k1.abc',
+    'https://relay-example.test/v1/push/k1.abc',
+    'https://example.test/v1/push/k1.abc',
+    'https://relay.example.test@example.test/v1/push/k1.abc',
+    'https://example.test/relay.example.test',
+    'https://relay.example.test:8443/v1/push/k1.abc',
+    'http://relay.example.test/v1/push/k1.abc',
+    'https://r\u0435lay.example.test/v1/push/k1.abc', // a Cyrillic letter
+  ]) await refuses(endpoint);
+});
+
+test('hosted: on the relay only its push addresses are allowed', async (t) => {
+  setHosted(t, true);
+  setRelay(t, 'relay.example.test');
+  fakeDns(t, RELAY_DNS);
+  await resolvePushEndpoint('https://relay.example.test:443/v1/push/k1.abc_-');
+  for (const rest of ['', '/', '/v1/devices', '/health', '/v1/push', '/v1/push/', '/v1/pushed/k1.abc', '/V1/push/k1.abc', '//v1/push/k1.abc',
+    '/x/v1/push/k1.abc', '/v1/push/../devices', '/v1/push/%2e%2e/devices', '/v1/push/%2e%2e%2fdevices', '/v1/push/%252e%252e/devices', '/v1/push/k1.abc/more', '/v1/push/k1.abc?to=1', '/v1/push/k1.abc?', '/v1/push/?k1.abc', '/v1/push/k1.abc#1']) {
+    await refuses(`https://relay.example.test${rest}`);
+  }
+});
+
+test('hosted: the relay too must resolve to a public address', async (t) => {
+  setHosted(t, true);
+  setRelay(t, 'relay.example.test');
+  fakeDns(t, { 'relay.example.test': ['10.0.0.1'] });
+  await refuses('https://relay.example.test/v1/push/k1.abc');
+});
+
+test('self-hosted: PUSH_RELAY_HOST changes nothing', async (t) => {
+  setHosted(t, false);
+  fakeDns(t, RELAY_DNS);
+  for (const host of [undefined, 'relay.example.test']) {
+    setRelay(t, host);
+    await resolvePushEndpoint('https://relay.example.test/v1/push/k1.abc');
+    await resolvePushEndpoint('https://example.test/send/1');
+    await refuses('https://10.0.0.5/v1/push/k1.abc');
+  }
+});
+
+test('PUSH_RELAY_HOST that is not a host name stops the start', () => {
+  for (const value of ['https://push.example.com', 'push.example.com/', 'push.example.com:443', '*.example.com', '.example.com', 'localhost', '10.0.0.1', 'a b.com', 'push.example.com,evil.com']) {
+    assert.throws(() => validatePushRelayEnvironment({ PUSH_RELAY_HOST: value }), /host name only/, value);
+    assert.equal(pushRelayHost({ PUSH_RELAY_HOST: value }), null, value);
+  }
+  for (const value of [undefined, '', 'push.example.com', ' Push.Example.com ']) validatePushRelayEnvironment({ PUSH_RELAY_HOST: value });
+  assert.equal(pushRelayHost({ PUSH_RELAY_HOST: ' Push.Example.com ' }), 'push.example.com');
 });
 
 test('the send agent connects only to the checked address', async (t) => {

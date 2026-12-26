@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Deft</string>
+    <string name="channel_name">Messages and reminders</string>
+    <string name="welcome">Welcome to Deft</string>
+    <string name="address_label">Workspace address</string>
+    <string name="address_hint">name.deft.ing</string>
+    <string name="address_help">The address you use for Deft in a browser. Ask your workspace admin if you do not know it.</string>
+    <string name="continue_label">Continue</string>
+    <string name="checking">Checking…</string>
+    <string name="clearing">Signing out…</string>
+    <string name="address_empty">Type your workspace address.</string>
+    <string name="address_invalid">That is not a web address. It looks like name.deft.ing.</string>
+    <string name="address_not_https">The address must start with https://.</string>
+    <string name="address_not_deft">There is no Deft server at %1$s. Check the address.</string>
+    <string name="address_unreachable">%1$s does not answer. Check the address and your connection.</string>
+    <string name="address_insecure">%1$s has no secure connection, so Deft did not open it.</string>
+    <string name="address_moved">%1$s leads to %2$s. If that is your workspace, type that address.</string>
+    <string name="change_address">Change address</string>
+    <string name="change_title">Change workspace address?</string>
+    <string name="change_text">You will be signed out of %1$s on this phone, and its notifications stop here.</string>
+    <string name="change_confirm">Change</string>
+    <string name="cancel">Cancel</string>
+    <string name="offline_title">Deft can’t be reached</string>
+    <string name="offline_text">Check your connection, then try again.</string>
+    <string name="insecure_title">The connection is not secure</string>
+    <string name="insecure_text">%1$s could not prove that it is your workspace, so Deft did not open it. Check the date and time of this phone and the network you use, then try again.</string>
+    <string name="take_photo">Take photo</string>
+    <string name="choose_file">Choose file</string>
+    <string name="use_last_photo">Use the photo just taken</string>
+    <string name="camera_refused">To take a photo, allow the camera for Deft in the phone’s settings.</string>
+    <string name="file_saved">File saved</string>
+    <string name="file_failed">The file could not be saved. Try again.</string>
+    <string name="file_too_large">Files over %1$d MB cannot be saved here. Use Deft in a browser.</string>
+    <string name="file_no_app">No app on this phone opens this file.</string>
+    <string name="print_failed">This phone cannot print.</string>
+    <string name="try_again">Try again</string>
+</resources>

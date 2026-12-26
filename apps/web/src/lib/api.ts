@@ -4,6 +4,7 @@ import { noteApiResponse } from './error-telemetry';
 import { isUnanswered, noteSentWrite, noteUnsentWrite, UnansweredWriteError, watchWrite } from './unsent-write';
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 import { forgetChatDraftOwner } from './chat-drafts';
+import { endAppSession } from './deft-app-bridge';
 import { rememberReturnAddress } from './return-address';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 /**
@@ -23,11 +24,15 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
  * for that person. A request on the MCP authorization page belongs to the
  * outside client, whoever signs in, and `from=oauth` keeps the sign-in page
  * without COOP (next.config.ts), so the client's pop-up keeps its opener.
+ * In the phone app the page leaves once the app has forgotten its keys, a second later at most: the promise is that wait.
  */
-function sendToLoginAfterExpiry(session: string | null) {
+function sendToLoginAfterExpiry(session: string | null): Promise<void> | undefined {
   const oauth = window.location.pathname === '/oauth/authorize';
   rememberReturnAddress(oauth ? null : webSessionIdentity(session)?.split(':')[0] ?? null);
-  window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1';
+  const leave = () => { window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1'; };
+  const forgotten = endAppSession();
+  if (forgotten) return forgotten.then(leave);
+  leave();
 }
 
 // ── Concurrency-guarded token refresh ────────────────────────────────────────
@@ -479,7 +484,8 @@ class ApiClient {
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
           console.warn('[auth] Session expired, redirecting to login');
-          sendToLoginAfterExpiry(requestSessionAnchor);
+          const leaving = sendToLoginAfterExpiry(requestSessionAnchor);
+          if (leaving) await leaving;
         }
       }
     }
@@ -529,13 +535,14 @@ class ApiClient {
     return this.fetch(path);
   }
 
-  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean }) {
+  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean; signal?: AbortSignal }) {
     const sent = this.fetch(path, {
       method: 'POST',
       ...(options?.keepalive ? { keepalive: true } : {}),
       requestTimeoutMs: options?.requestTimeoutMs,
       body: body ? JSON.stringify(body) : undefined,
       headers: options?.headers,
+      signal: options?.signal,
     });
     // One with a time limit ends by itself, and its screen says so.
     return options?.requestTimeoutMs ? sent : watchWrite(path, sent);
@@ -613,7 +620,8 @@ class ApiClient {
       } else {
         if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
-        if (typeof window !== 'undefined') sendToLoginAfterExpiry(requestSessionAnchor);
+        const leaving = typeof window !== 'undefined' ? sendToLoginAfterExpiry(requestSessionAnchor) : undefined;
+        if (leaving) await leaving;
       }
     }
 
