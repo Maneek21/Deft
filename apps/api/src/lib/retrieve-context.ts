@@ -19,6 +19,7 @@ import { documents } from '@deft/db/documents';
 import { embedQuiet, EMBED_DIMS } from './embed.js';
 import { unrestrictedTaskCondition, visibleTaskCondition } from './task-visibility.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
+import { wikiWeightSql } from './wiki-low-confidence.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { visibleDocumentKindCondition } from './sheets-flag.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
@@ -358,11 +359,11 @@ function notePermitted(audience: AudienceCheck, rows: ReadonlyArray<{ id: string
  * (NULL embedding rows get cosine_similarity = 0, so FTS alone drives their score).
  */
 function hybridScoreExpr(forFTS: string, vectorLiteral: string) {
-  return sql<number>`(0.4 * ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) + 0.6 * coalesce(1 - (embedding <=> ${vectorLiteral}::vector), 0)) * ${wikiPages.confidence}`;
+  return sql<number>`(0.4 * ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) + 0.6 * coalesce(1 - (embedding <=> ${vectorLiteral}::vector), 0)) * ${wikiWeightSql}`;
 }
 
 function ftsScoreExpr(forFTS: string) {
-  return sql<number>`ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) * ${wikiPages.confidence}`;
+  return sql<number>`ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) * ${wikiWeightSql}`;
 }
 
 // ─── Internal branch helpers ──────────────────────────────────────────────────
@@ -871,7 +872,8 @@ async function fetchDecisions(
         summary: wikiPages.summary,
         content: wikiPages.content,
         scope: wikiPages.scope,
-        confidence: wikiPages.confidence,
+        confidence: wikiWeightSql,
+        tags: wikiPages.tags,
         rawScore: scoreExpr,
         permitted: audienceColumn(audience),
       })
@@ -890,7 +892,7 @@ async function fetchDecisions(
       .orderBy(sql`${scoreExpr} DESC`)
       .limit(resultLimit);
 
-  const mapRows = (rows: Array<{ id: string; title: string; slug: string; summary: string | null; content: string; scope: string | null; confidence: number; rawScore: number; permitted: boolean }>) => {
+  const mapRows = (rows: Array<{ id: string; title: string; slug: string; summary: string | null; content: string; scope: string | null; confidence: number; tags: string[] | null; rawScore: number; permitted: boolean }>) => {
     notePermitted(audience, rows);
     return rows.map((row) => ({
       source_type: 'decision' as ContextSource,
@@ -904,6 +906,8 @@ async function fetchDecisions(
         slug: row.slug,
         summary: row.summary ?? null,
         type: 'decision',
+        // Only a decision that was taken back carries it.
+        ...(row.tags?.includes('reversed') ? { is_reversed: true } : {}),
       },
     }));
   };
@@ -926,7 +930,7 @@ async function fetchDecisions(
       anchor ? sql`search_vector @@ plainto_tsquery('english', ${anchor})` : undefined,
       sql`${coverage} >= ${minimum}`,
     );
-    const score = sql<number>`(0.5 + 0.5 * ${coverage}::float / ${terms.length})`;
+    const score = sql<number>`(0.5 + 0.5 * ${coverage}::float / ${terms.length}) * ${wikiWeightSql}`;
     const recalled = await buildQuery(score, sql`${candidateMatch}`, Math.min(limit, 20));
     return mapRows(recalled).map(row => ({ ...row, metadata: { ...row.metadata, retrieval: 'text_fallback' } }));
   };

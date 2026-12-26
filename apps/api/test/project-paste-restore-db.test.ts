@@ -54,9 +54,9 @@ test('tasks made one after the other are listed in the order of their numbers', 
   const titles = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`);
   for (const title of titles) assert.equal((await call('POST', `/${project}/tasks`, { title }, { 'Idempotency-Key': `paste-${title.replace(' ', '-')}` })).status, 201);
   assert.equal((await call('POST', `/${project}/tasks`, { title: 'Line 3' }, { 'Idempotency-Key': 'paste-Line-3' })).status, 201, 'the same request again');
-  // Rows that were written in another order than their numbers.
+  // Rows that share a place, written in another order than their numbers.
   for (const number of [103, 101, 102]) {
-    await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by) VALUES($1,$2,$3,$4,$5,$6)`, [randomUUID(), org, project, number, `Later ${number}`, lead]);
+    await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by,sort_order) VALUES($1,$2,$3,$4,$5,$6,50)`, [randomUUID(), org, project, number, `Later ${number}`, lead]);
   }
   // One was dragged to the top: the others keep their order.
   await c.query('UPDATE tasks SET sort_order=-1 WHERE project_id=$1 AND number=103', [project]);

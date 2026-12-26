@@ -474,7 +474,7 @@ export async function failJob(
       AND lock_expires_at > now()
     RETURNING id, name, data, status, queue, run_at, org_id
     )
-    SELECT settled.name, settled.data, settled.status,
+    SELECT settled.name, settled.data, settled.status, settled.org_id,
       CASE WHEN settled.status = 'pending'
         THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
       ${queueWakeReplyRelease(sql`settled`)} AS released,
@@ -491,22 +491,28 @@ export async function failJob(
       error,
     });
   }
-  if (row.status === 'failed') await noticeFailedAgentWork(row);
+  if (row.status === 'failed') await noticeFailedWork(row);
   return true;
 }
 
 /**
  * Work that failed for good is not lost in silence: a reply job tells its
  * requester once (defty-wake.ts), and a task that never reached its agent
- * says so in its own activity (workers/handlers/agent-employee-task.ts).
+ * says so in its own activity (workers/handlers/agent-employee-task.ts). The
+ * person of a scheduled message or a reminder is told (scheduled-work-notice.ts).
  */
-async function noticeFailedAgentWork(row: Record<string, unknown>): Promise<void> {
-  if (row.name !== 'agent-reply' && row.name !== 'agent-employee-task') return;
+async function noticeFailedWork(row: Record<string, unknown>): Promise<void> {
+  if (!['agent-reply', 'agent-employee-task', 'scheduled-message-send', 'reminder-fire'].includes(String(row.name))) return;
   try {
     const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
     if (row.name === 'agent-reply') {
       const { postDeftyReplyFailureNotice } = await import('./defty-wake.js');
       await postDeftyReplyFailureNotice(data);
+    } else if (row.name === 'scheduled-message-send' || row.name === 'reminder-fire') {
+      const { giveUpReminder, giveUpScheduledMessage } = await import('./scheduled-work-notice.js');
+      if (typeof row.org_id !== 'string') return;
+      if (typeof data?.scheduledId === 'string') await giveUpScheduledMessage(row.org_id, data.scheduledId);
+      else if (typeof data?.reminderId === 'string') await giveUpReminder(row.org_id, data.reminderId);
     } else {
       const { showFailedTaskHandOver } = await import('../workers/handlers/agent-employee-task.js');
       await showFailedTaskHandOver(data);
@@ -609,7 +615,7 @@ export async function cleanupStaleJobs(): Promise<number> {
     WHERE ${staleJobSql()}
     RETURNING id, org_id, name, data, status, error, queue, run_at
     )
-    SELECT recovered.name, recovered.data, recovered.status, recovered.error,
+    SELECT recovered.name, recovered.data, recovered.status, recovered.error, recovered.org_id,
       CASE WHEN recovered.status = 'pending'
         THEN ${queueWakeNotify(sql`recovered.queue`, sql`recovered.run_at`)} END AS woke,
       CASE WHEN recovered.status = 'failed' THEN ${queueWakeNextTaskChange(sql`recovered`)} END AS next_change
@@ -617,7 +623,7 @@ export async function cleanupStaleJobs(): Promise<number> {
   `);
   const rows = resultRows(result);
   for (const row of rows) {
-    if (row.status === 'failed') await noticeFailedAgentWork(row);
+    if (row.status === 'failed') await noticeFailedWork(row);
     if (row.name !== OBSERVE_CHAT_MESSAGE_JOB) continue;
     await markObservationFailedFromJobData({
       data: typeof row.data === 'string' ? JSON.parse(row.data) : row.data,

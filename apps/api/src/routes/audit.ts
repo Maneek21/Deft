@@ -7,6 +7,7 @@ import type { AuthUser } from '../middleware/auth.js';
 import { assertModuleAuditReadAccess, humanModuleActor } from '../lib/module-service.js';
 import { isModuleError } from '../lib/module-errors.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
+import { readableDocumentTitles, readableTaskNames } from '../lib/item-names.js';
 import { loadMessagesForReader } from '../lib/space-membership.js';
 import { visibleDocumentCondition, visibleDocumentIdSql } from '../lib/document-access.js';
 import { legacyNoteVisibleSql } from '../lib/legacy-note-rule.js';
@@ -205,13 +206,22 @@ function endedSignInsDetails(event: AuditEvent): Record<string, unknown> | null 
  * the action and the entity, and is marked `content_omitted`. A message
  * entry also keeps its message id, space id and action id, as before. The
  * actor of a download through a file link is no person of the workspace: its
- * entry says so in `actor_name`.
+ * entry says so in `actor_name`. A readable entry about a document or a task
+ * also says what that item is called now, in `entity_title`.
  */
 async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   const canRead = await loadReadableEntities(events, user);
+  const readable = (type: string) => events.filter((event) => event.entity_type === type && canRead(event)).map((event) => event.entity_id);
+  const names: Record<string, Map<string, string>> = {
+    document: await readableDocumentTitles(user, readable('document')),
+    task: await readableTaskNames(user, readable('task'), { deleted: true }),
+  };
   return events.map((entry) => {
     const event = entry.actor_type === 'someone_with_a_link' ? { ...entry, actor_name: 'Someone with a link' } : entry;
-    if (canRead(event)) return event;
+    if (canRead(event)) {
+      const title = Object.hasOwn(names, event.entity_type) ? names[event.entity_type]!.get(event.entity_id) : undefined;
+      return title === undefined ? event : { ...event, entity_title: title };
+    }
     const details = taskExportDetails(event) ?? endedSignInsDetails(event);
     if (details) return { ...event, before_state: null, after_state: null, metadata: details };
     if (event.entity_type === 'message') {

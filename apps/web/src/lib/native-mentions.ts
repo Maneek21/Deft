@@ -2,12 +2,17 @@
 import { api } from './api';
 import { useEffect, useState } from 'react';
 import { type NativeMentionRef, nativeMentionKey } from '@deft/shared/native-mentions';
+import type { MentionGroup } from './mention-suggestions';
 import { refreshWhileVisible } from './visible-refresh';
 
 export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;
-  group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents' | 'Channel'; avatar_url?: string | null; description?: string | null;
+  group?: 'People' | 'Agents' | 'Groups' | 'Tasks' | 'Wikis' | 'Documents' | 'Channel'; avatar_url?: string | null; description?: string | null;
   broadcast?: 'here' | 'all';
+  /** A mention group: it is written as its handle, which is what tells its members. */
+  handle?: string;
+  /** What an agent is called by after an @, besides its name. */
+  agent_handle?: string;
   /** An agent this person may not use: whom to ask. It is shown, and cannot be picked. */
   ask_for_access?: string;
   /** An agent that is not in the room the reference is written in: it can be picked, and will not see it. */
@@ -59,6 +64,15 @@ export async function searchNativeReferences(query: string, spaceId?: string | n
   if (!r.ok) throw new Error('Could not load references. Try typing again.');
   const result = await r.json();
   return nativeMentionSessionKey() === key ? result.items : [];
+}
+/** The mention groups this person may see (GET /api/groups decides), or null when they could not be read. */
+export async function readMentionGroups(): Promise<MentionGroup[] | null> {
+  const key = nativeMentionSessionKey();
+  try {
+    const r = await api.get('/api/groups');
+    const groups: unknown = r.ok ? await r.json() : null;
+    return Array.isArray(groups) && nativeMentionSessionKey() === key ? groups : null;
+  } catch { return null; }
 }
 type Pending = { ref: NativeMentionRef; key: string; done: (value: NativeProjection) => void };
 let pending: Pending[] = [];

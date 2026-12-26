@@ -50,6 +50,7 @@ import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-v
 import { visibleProjectSql } from '../project-visibility.js';
 import { calendarDayInZone, isValidTimezone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
+import { decisionState, wikiWeightSql } from '../wiki-low-confidence.js';
 import {
   employeeMcpWikiVisibilityCondition,
   employeeOwnMemoryCondition,
@@ -75,6 +76,7 @@ type WikiSnippet = {
   summary: string | null;
   type: string;
   confidence: number;
+  is_reversed?: boolean;
   scope?: string | null;
   tier?: string | null;
   space_id?: string | null;
@@ -835,17 +837,18 @@ export async function platformContext(
         const noQueryOrderBy = effectiveSpaceId
           ? [
               desc(sql<number>`CASE WHEN ${wikiPageMatchesSpaceExpr(ctx.org_id, effectiveSpaceId)} THEN 1 ELSE 0 END`),
-              desc(wikiPages.confidence),
+              desc(wikiWeightSql),
               desc(wikiPages.updated_at),
             ]
-          : [desc(wikiPages.confidence), desc(wikiPages.updated_at)];
+          : [desc(wikiWeightSql), desc(wikiPages.updated_at)];
         const rows = await db
           .select({
             slug: wikiPages.slug,
             title: wikiPages.title,
             summary: wikiPages.summary,
             type: wikiPages.type,
-            confidence: wikiPages.confidence,
+            confidence: wikiWeightSql,
+            tags: wikiPages.tags,
             scope: wikiPages.scope,
             space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id, roomAudience),
             origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id, roomAudience),
@@ -895,6 +898,7 @@ export async function platformContext(
           summary: r.summary,
           type: r.type as string,
           confidence: r.confidence,
+          ...decisionState(r),
           scope: r.scope,
           tier: r.scope === 'org' ? 'org' : r.agent_employee_id === ctx.employee_id ? 'employee' : null,
           space_id: r.space_id,

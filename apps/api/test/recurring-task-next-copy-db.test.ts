@@ -11,6 +11,9 @@ import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { humanTaskTransition, humanTaskUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { executeTaskUpdate } from '../src/lib/mcp-tools/writes.js';
 import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 
@@ -53,14 +56,17 @@ async function repeating(due: string, recurrence = 'monthly'): Promise<string> {
   await c.query('INSERT INTO task_labels(task_id,label_id) VALUES($1,$2)', [id, label]);
   return id;
 }
-async function patch(id: string, body: Record<string, unknown>) {
+async function request(path: string, body: Record<string, unknown>): Promise<Response> {
   const app = new Hono();
   app.use('*', async (ctx, next) => {
     ctx.set('user' as never, { id: owner, org_id: org, email: `${owner}@recurring.test`, role: 'owner', sid: 's' } as never);
     await next();
   });
   app.route('/', taskRoutes);
-  const res = await app.request(`/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return app.request(`/${path}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+async function patch(id: string, body: Record<string, unknown>) {
+  const res = await request(id, body);
   assert.equal(res.status, 200, await res.text());
 }
 async function close(id: string) {
@@ -158,7 +164,7 @@ test('closing a task twice at the same moment makes one next copy', async () => 
     for (let tries = 0; tries < 200 && waiting < 3; tries += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       waiting = (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname=current_database() AND wait_event_type='Lock' AND (query ILIKE 'update "tasks"%' OR query ILIKE 'select %from "tasks"%for update%')`)).rows[0].n;
+        WHERE datname=current_database() AND wait_event_type='Lock' AND (query ILIKE 'update "tasks"%' OR query ILIKE 'select %from "tasks"%for no key update%')`)).rows[0].n;
     }
     assert.equal(waiting, 3, 'all three requests wait to close the open task');
   } finally {
@@ -230,3 +236,106 @@ test('when the next copy was deleted, closing the task again makes a new one', a
   await patch(source, { status: 'done' });
   assert.deepEqual((await copies(source)).map((row) => row.due), ['2027-01-12']);
 });
+
+test('when the next copy cannot be made, the task is not closed either, alone or among several', async () => {
+  const source = await repeating('2027-01-05', 'weekly');
+  const other = await repeating('2027-01-05', 'weekly');
+  const state = async (id: string) => (await c.query(
+    `SELECT status, (SELECT count(*)::int FROM task_activity WHERE task_id=tasks.id) AS lines FROM tasks WHERE id=$1`, [id])).rows[0];
+  // The database refuses exactly the next copy of these two.
+  const refuse = `refuse_next_${source.slice(0, 8)}`;
+  await c.query(`CREATE FUNCTION ${refuse}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+  await c.query(`CREATE TRIGGER ${refuse} BEFORE INSERT ON tasks FOR EACH ROW WHEN (NEW.recurrence_source_id IN ('${source}','${other}')) EXECUTE FUNCTION ${refuse}()`);
+  try {
+    assert.equal((await request(source, { status: 'done' })).status, 500);
+    assert.equal((await request('bulk', { task_ids: [source, other], updates: { status: 'done' } })).status, 500);
+    for (const id of [source, other]) assert.deepEqual(await state(id), { status: 'in_progress', lines: 0 });
+  } finally {
+    await c.query(`DROP TRIGGER ${refuse} ON tasks`);
+    await c.query(`DROP FUNCTION ${refuse}()`);
+  }
+  assert.equal((await request('bulk', { task_ids: [source, other], updates: { status: 'done' } })).status, 200);
+  for (const id of [source, other]) assert.deepEqual((await copies(id)).map((row) => row.due), ['2027-01-12']);
+});
+
+/** Adds a subtask, as adding a task does: the number first, then the task. `meanwhile` starts between the two. */
+async function whileSubtaskIsAdded(parent: string, meanwhile: () => Promise<unknown>) {
+  const adding = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await adding.connect();
+  try {
+    await adding.query('BEGIN');
+    await adding.query('UPDATE projects SET task_counter=task_counter+1 WHERE id=$1', [project]);
+    const closing = meanwhile();
+    closing.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await adding.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by,parent_task_id)
+      VALUES($1,$2,$3,(SELECT task_counter FROM projects WHERE id=$3),'Collect the numbers','todo',$4,$5)`, [randomUUID(), org, project, owner, parent]);
+    await adding.query('COMMIT');
+    await closing;
+  } finally {
+    await adding.end();
+  }
+}
+
+test('finishing a repeating task while a subtask is added to it does both', async () => {
+  const source = await repeating('2027-01-05', 'weekly');
+  await whileSubtaskIsAdded(source, () => patch(source, { status: 'done' }));
+  assert.equal((await copies(source)).length, 1);
+});
+
+test('dropping a repeating task on a place in Done while a subtask is added to it does both', async () => {
+  const last = await repeating('2027-01-05', 'weekly');
+  await c.query("UPDATE tasks SET recurrence=NULL, status='done' WHERE id=$1", [last]);
+  const source = await repeating('2027-01-05', 'weekly');
+  await whileSubtaskIsAdded(source, () => patch(source, { status: 'done', after_task_id: last }));
+  assert.equal((await copies(source)).length, 1);
+});
+
+test('one request that makes a task repeat and finishes it makes the next one, also while a subtask is added', async () => {
+  const once = async () => {
+    const id = await repeating('2027-01-05', 'weekly');
+    await c.query('UPDATE tasks SET recurrence=NULL WHERE id=$1', [id]);
+    return id;
+  };
+  const plain = await once();
+  await patch(plain, { recurrence: 'weekly', status: 'done' });
+  const busy = await once();
+  await whileSubtaskIsAdded(busy, () => patch(busy, { recurrence: 'weekly', status: 'done' }));
+  for (const id of [plain, busy]) {
+    assert.deepEqual((await copies(id)).map((row) => row.due), ['2027-01-12']);
+    assert.equal((await c.query('SELECT status FROM tasks WHERE id=$1', [id])).rows[0].status, 'done');
+  }
+});
+
+// Each way of finishing a task outside the app. It answers whether the task was finished.
+const personal = { org_id: org, user_id: owner, role: 'owner', scopes: ['write:tasks'], client_id: 'recurring-test' } as never;
+const employeeContext = { org_id: org, employee_id: employee, employee_slug: employee, trust_level: 'autonomous' } as never;
+const ways: Array<[string, (id: string) => Promise<boolean>]> = [
+  ['Defty', async (id) => (await executeActionDirect('update_task_status', { resolved_task_id: id, new_status: 'done' }, org, owner, null, 'auto')).success],
+  ['a person through MCP, with an update', async (id) => !(await humanTaskUpdate({ task_id: id, patch: { status: 'done' } }, personal)).isError],
+  ['a person through MCP, with a move', async (id) => !(await humanTaskTransition({ task_id: id, status: 'done' }, personal)).isError],
+  ['an agent employee', async (id) => !(await executeTaskUpdate({ task_id: id, patch: { status: 'done' } }, employeeContext, { skipReceipt: true })).isError],
+];
+for (const [way, finish] of ways) {
+  test(`${way} finishes a repeating task and makes the next one: both, or neither`, async () => {
+    const source = await repeating('2027-01-05', 'weekly');
+    const refuse = `refuse_way_${source.slice(0, 8)}`;
+    await c.query(`CREATE FUNCTION ${refuse}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+    await c.query(`CREATE TRIGGER ${refuse} BEFORE INSERT ON tasks FOR EACH ROW WHEN (NEW.recurrence_source_id = '${source}') EXECUTE FUNCTION ${refuse}()`);
+    try {
+      assert.equal(await finish(source).catch(() => false), false);
+      assert.deepEqual((await c.query(
+        `SELECT status, (SELECT count(*)::int FROM task_activity WHERE task_id=tasks.id) AS lines FROM tasks WHERE id=$1`, [source])).rows[0],
+      { status: 'in_progress', lines: 0 });
+    } finally {
+      await c.query(`DROP TRIGGER ${refuse} ON tasks`);
+      await c.query(`DROP FUNCTION ${refuse}()`);
+    }
+    assert.equal(await finish(source), true);
+    assert.deepEqual((await copies(source)).map((row) => row.due), ['2027-01-12']);
+
+    const busy = await repeating('2027-01-05', 'weekly');
+    await whileSubtaskIsAdded(busy, async () => assert.equal(await finish(busy), true));
+    assert.equal((await copies(busy)).length, 1);
+  });
+}

@@ -379,7 +379,8 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
   let driveNameRemoved = false;
   const withoutDriveName = <R extends Record<string, any>>(row: R, key: 'drive' | 'drive_name'): R => {
     if (row[key] !== null && row[key] !== undefined) driveNameRemoved = true;
-    return { ...row, [key]: null };
+    // Nor does it carry the drive's id.
+    return { ...row, [key]: null, ...('drive_id' in row ? { drive_id: null } : {}) };
   };
 
   let held: unknown = result;
@@ -667,7 +668,8 @@ function listOf(labels: string[]): string {
 }
 
 /** The notice's text: one message for everything left out of one reply. */
-export function withheldNoticeText(labels: string[], chatName: string): string {
+export function withheldNoticeText(labels: string[], chatName: string, more = 0): string {
+  if (more > 0) labels = [...labels, `${more} more`];
   return labels.length === 1
     ? `I didn't quote ${labels[0]} in #${chatName} because not everyone there can open it.`
     : `I didn't quote ${listOf(labels)} in #${chatName} because not everyone there can open them.`;
@@ -685,6 +687,8 @@ export function withheldNoticeText(labels: string[], chatName: string): string {
  */
 export async function sendWithheldDocumentNotice(input: {
   orgId: string; askerId: string; spaceId: string; withheld: readonly WithheldRef[]; replyKey: string;
+  /** How many were left out besides those. */
+  more?: number;
 }): Promise<string | null> {
   const { orgId, askerId, spaceId } = input;
   const unique = [...new Map(input.withheld.map((ref) => [`${ref.type}:${ref.id}`, ref])).values()];
@@ -721,7 +725,7 @@ export async function sendWithheldDocumentNotice(input: {
       org_id: orgId,
       space_id: dmId,
       user_id: deftyId,
-      content: withheldNoticeText(labels, chat.name),
+      content: withheldNoticeText(labels, chat.name, input.more),
       metadata: {
         defty_notice: 'documents_withheld',
         defty_notice_key: noticeKey,
@@ -751,10 +755,10 @@ export async function sendWithheldDocumentNotice(input: {
 
 /** The job that sends the notice once the reply is written (workers/handlers/defty-document-notice.ts). */
 export const DOCUMENT_NOTICE_JOB = 'defty-document-notice';
-/** The most items one notice names. */
+/** The most items one notice names; it says how many more there are. */
 const MAX_NOTICE_ITEMS = 50;
 
-export type DocumentNoticeJobData = { orgId: string; askerId: string; spaceId: string; withheld: DocumentRef[]; replyKey: string };
+export type DocumentNoticeJobData = { orgId: string; askerId: string; spaceId: string; withheld: DocumentRef[]; replyKey: string; more?: number };
 
 /**
  * Queues the asker's notice in the reply's own transaction (`executor`), so
@@ -765,11 +769,12 @@ export type DocumentNoticeJobData = { orgId: string; askerId: string; spaceId: s
  * for a second run (consult rule C1).
  */
 export async function enqueueWithheldDocumentNotice(executor: Executor, notice: DocumentNoticeJobData): Promise<void> {
-  const withheld = [...new Map(notice.withheld.map((ref) => [`${ref.type}:${ref.id}`, { type: ref.type, id: ref.id }])).values()]
-    .slice(0, MAX_NOTICE_ITEMS);
+  const all = [...new Map(notice.withheld.map((ref) => [`${ref.type}:${ref.id}`, { type: ref.type, id: ref.id }])).values()];
+  const withheld = all.slice(0, MAX_NOTICE_ITEMS);
+  const more = all.length - withheld.length;
   if (withheld.length === 0) return;
   const { enqueue, QUEUE_NAMES } = await import('./queues.js');
-  await enqueue(QUEUE_NAMES.AGENT_JOBS, DOCUMENT_NOTICE_JOB, { ...notice, withheld }, {
+  await enqueue(QUEUE_NAMES.AGENT_JOBS, DOCUMENT_NOTICE_JOB, { ...notice, withheld, ...(more > 0 ? { more } : {}) }, {
     executor, orgId: notice.orgId, dedupeKey: `${DOCUMENT_NOTICE_JOB}:${notice.orgId}:${notice.replyKey}`,
   });
 }
@@ -781,5 +786,6 @@ export function documentNoticeJobData(data: unknown): DocumentNoticeJobData | nu
   if (![orgId, askerId, spaceId, replyKey].every((value) => typeof value === 'string' && value.length > 0 && value.length <= 600)) return null;
   const withheld = rowsOf(data.withheld).flatMap((ref): DocumentRef[] => (isRecord(ref) && (ref.type === 'document' || ref.type === 'drive')
     && typeof ref.id === 'string' && ref.id.length > 0 && ref.id.length <= 255 ? [{ type: ref.type, id: ref.id }] : [])).slice(0, MAX_NOTICE_ITEMS);
-  return { orgId, askerId, spaceId, replyKey, withheld };
+  const more = storableCount(data.more);
+  return { orgId, askerId, spaceId, replyKey, withheld, ...(more > 0 ? { more } : {}) };
 }

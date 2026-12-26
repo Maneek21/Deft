@@ -9,6 +9,11 @@ import type { BreakpointLayoutEntry, DashboardLayout, WidgetPlacement } from './
 export const MY_WORK_STATUSES = ['backlog', 'todo', 'in_progress', 'in_review'] as const;
 export type MyWorkStatus = (typeof MY_WORK_STATUSES)[number];
 
+/** Home's own tasks, split into those My Tasks lists and the subtasks it does not, so a number and the page it opens agree. */
+export function splitSubtasks(tasks: readonly Task[]): { tasks: Task[]; subtasks: Task[] } {
+  return { tasks: tasks.filter((task) => !task.is_subtask), subtasks: tasks.filter((task) => task.is_subtask) };
+}
+
 export function isGuestRole(role?: string | null): boolean {
   return role === 'guest';
 }
@@ -354,17 +359,27 @@ export function buildDashboardNudges(
   opts: { isGuest: boolean },
 ): DashboardNudge[] {
   const nudges: DashboardNudge[] = [];
-  const overdueN = core.overdue.length;
+  const late = splitSubtasks(core.overdue);
   const unreadTotal = core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
-  const reviewN = core.my_work.filter((t) => t.status === 'in_review').length;
+  const reviewN = splitSubtasks(core.my_work.filter((t) => t.status === 'in_review')).tasks.length;
 
-  if (overdueN > 0) {
+  if (late.tasks.length > 0) {
     nudges.push({
       id: 'overdue',
-      label: `${overdueN} overdue task${overdueN === 1 ? '' : 's'}`,
-      detail: 'Open chat to follow up.',
+      label: `${late.tasks.length} overdue task${late.tasks.length === 1 ? '' : 's'}`,
+      detail: 'Open your overdue tasks.',
       kind: 'link',
-      href: '/chat',
+      href: '/tasks?view=my&dueDate=overdue',
+      accent: 'var(--status-red)',
+    });
+  } else if (late.subtasks[0]) {
+    const [first] = late.subtasks;
+    nudges.push({
+      id: 'overdue',
+      label: `${late.subtasks.length} overdue subtask${late.subtasks.length === 1 ? '' : 's'}`,
+      detail: `Open ${first.project_prefix}-${first.number}.`,
+      kind: 'link',
+      href: `/tasks?task=${first.project_prefix}-${first.number}`,
       accent: 'var(--status-red)',
     });
   }

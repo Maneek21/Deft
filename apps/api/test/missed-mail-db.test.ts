@@ -10,16 +10,18 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
 import { userMail } from '@deft/db/account-mail';
-import { attentionItems, DEFAULT_NOTIFICATION_PREFERENCES, messages, notifications, orgMembers, spaceMembers, spaces, threadReads, users } from '@deft/db/schema';
+import { attentionItems, DEFAULT_NOTIFICATION_PREFERENCES, messages, notifications, orgMembers, projects, spaceMembers, spaces, tasks, threadReads, users } from '@deft/db/schema';
 import { syncNotificationToAttention } from '../src/lib/attention.js';
 import { db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { forgetMailPauseForTest, hostedMailDeps, mailRequestId } from '../src/lib/hosted-mail.js';
+import { deliverNativeMention, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
 import { missedMailLimits, sendMissedMail } from '../src/lib/missed-mail.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { messageRoutes } from '../src/routes/messages.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
+import { taskRoutes } from '../src/routes/tasks.js';
 import { accountMailWorld, type Name } from './fixtures/account-mail.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -32,7 +34,7 @@ const dms = {} as Record<Name, string>;
 before(async () => {
   world = await accountMailWorld();
   // Where people read: with the sign-in the API asks for.
-  for (const [path, routes] of [['/api/spaces', spaceRoutes], ['/api/messages', messageRoutes], ['/api/attention', attentionRoutes]] as const) {
+  for (const [path, routes] of [['/api/spaces', spaceRoutes], ['/api/messages', messageRoutes], ['/api/attention', attentionRoutes], ['/api/tasks', taskRoutes]] as const) {
     world.app.use(`${path}/*`, authMiddleware);
     world.app.route(path, routes);
   }
@@ -101,6 +103,31 @@ test('one email: exactly the agreed request, numbers and no words', async () => 
   const left = Date.parse(mail.expires_at) - Date.now();
   assert.ok(left > 29 * 24 * HOUR && left <= 30 * 24 * HOUR);
 });
+
+for (const assigned of [true, false]) {
+  test(`a comment that names a person from the list and as plain text counts once, ${assigned ? 'with' : 'without'} the task`, async (t) => {
+    const native = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+    process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+    const projectId = crypto.randomUUID(), taskId = crypto.randomUUID();
+    t.after(async () => {
+      if (native === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = native;
+      await db.execute(sql`DELETE FROM native_reference_states WHERE org_id = ${world.orgId}`);
+      await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${world.orgId}`);
+      for (const table of ['task_activity', 'task_comments', 'tasks', 'projects']) await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE org_id = ${world.orgId}`);
+    });
+    await db.insert(projects).values({ id: projectId, org_id: world.orgId, name: 'Made-up', prefix: 'MUP', lead_id: world.id.owner });
+    await db.insert(tasks).values({ id: taskId, org_id: world.orgId, project_id: projectId, number: 1, title: 'Made-up task', created_by: world.id.owner, assignee_id: assigned ? world.id.member : null });
+    await away('member');
+    const answer = await world.call('POST', `/api/tasks/${taskId}/comments`, { as: await world.session('owner'), body: { content: `[[deft:person:${world.id.member}]] look, @Made-up member` } });
+    assert.equal(answer.status, 201);
+    const jobs = async (name: string) => (await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${world.orgId} AND name = ${name} RETURNING data`)).rows.map((row) => row.data as any);
+    for (const data of await jobs('native-mention-publish')) await handleNativeMentionPublication(data);
+    for (const data of await jobs('native-mention-deliver')) await deliverNativeMention(data.orgId, data.deliveryId);
+    await db.update(notifications).set({ created_at: ago(5) }).where(eq(notifications.org_id, world.orgId));
+    await sendMissedMail();
+    assert.deepEqual(sent().map((mail) => [mail.unread_count, mail.mention_count]), [[0, 1]]);
+  });
+}
 
 test('every person may get it, guests included; an agent, someone removed and an unconfirmed address never', async () => {
   for (const name of ['admin', 'member', 'guest', 'removed', 'agent'] as const) { await away(name); await dm(name, 5); }

@@ -171,6 +171,16 @@ test('owners and admins can choose a personal connection or connect a workspace 
     peopleOnly: true,
   });
   assert.equal(peopleOnlyModel.unboundAiHandle, null);
+
+  // A comment on a document offers no Defty, which answers none; the agents that do answer stay.
+  const defty = MEMBERS.find((member) => member.name === 'Defty')!;
+  const names = (withoutUserId: string | null) => buildMentionPickerModel({ query: '', members: MEMBERS, peopleOnly: true, withoutUserId }).allOptions.map((option) => option.name);
+  assert.ok(names(null).includes('Defty'));
+  assert.deepEqual(names(defty.id), names(null).filter((name) => name !== 'Defty'));
+  // Its name, written out, does not end the list for a person whose name begins with it.
+  const marsh: MentionMember = { id: 'u-marsh', name: 'Defty Marsh', avatar_url: null, kind: 'human' };
+  const written = buildMentionPickerModel({ query: 'defty ', members: [...MEMBERS, marsh], peopleOnly: true, withoutUserId: defty.id });
+  assert.deepEqual(written.allOptions.map((option) => option.name), ['Defty Marsh']);
 });
 
 for (const role of ['member', 'guest']) {

@@ -5,6 +5,7 @@ import { isComposingKey } from '@/lib/composing-key';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { LoadFailed } from '@/components/load-failed';
 import { useToast } from '@/components/toast';
 import { legacyNotesHref } from '@/lib/legacy-notes-redirect';
@@ -61,6 +62,7 @@ export default function TagsPage() {
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState(TAG_COLORS[0]);
   const [selectedTag, setSelectedTag] = useState<Tag | null>(null);
+  const [tagToDelete, setTagToDelete] = useState<Tag | null>(null);
   const [entities, setEntities] = useState<ResolvedEntity[]>([]);
   const [loadingEntities, setLoadingEntities] = useState(false);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
@@ -104,9 +106,17 @@ export default function TagsPage() {
     setCreating(false);
   };
 
+  /** Tags whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDelete = async (tagId: string) => {
+    setTagToDelete(null);
+    if (deleting.current.has(tagId)) return;
+    deleting.current.add(tagId);
     const deleted = await send(api.delete(`/api/tags/${tagId}`));
-    if (!deleted.ok) return failed('Could not delete the tag.', deleted.reason);
+    if (!deleted.ok) {
+      deleting.current.delete(tagId);
+      return failed('Could not delete the tag.', deleted.reason);
+    }
     setTags(prev => prev.filter(t => t.id !== tagId));
     if (selectedTag?.id === tagId) { setSelectedTag(null); setEntities([]); }
   };
@@ -241,7 +251,7 @@ export default function TagsPage() {
                         style={{ color: 'var(--muted)' }}>{tag.count}</span>
                     </button>
                     {canDeleteTags && (
-                      <button type="button" onClick={() => void handleDelete(tag.id)}
+                      <button type="button" onClick={() => { if (!deleting.current.has(tag.id)) setTagToDelete(tag); }}
                         aria-label={`Delete tag ${tag.name}`}
                         className="deft-icon-button flex-shrink-0"
                         style={{ color: 'var(--muted)' }}>
@@ -320,6 +330,16 @@ export default function TagsPage() {
           </>
         )}
       </div>
+      {tagToDelete && (
+        <ConfirmDialog
+          title="Delete this tag?"
+          message={`#${tagToDelete.name} will be deleted for everyone${tagToDelete.count > 0 ? ` and taken off the ${tagToDelete.count === 1 ? 'item' : `${tagToDelete.count} items`} that ${tagToDelete.count === 1 ? 'has' : 'have'} it` : ''}. This cannot be undone.`}
+          confirmLabel="Delete tag"
+          danger
+          onConfirm={() => void handleDelete(tagToDelete.id)}
+          onCancel={() => setTagToDelete(null)}
+        />
+      )}
     </div>
   );
 }

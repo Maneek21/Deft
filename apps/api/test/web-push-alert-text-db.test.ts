@@ -202,6 +202,33 @@ test('the push status tells the settings screen whether this workspace shows mes
   env.PUSH_MESSAGE_PREVIEWS_ENABLED = true;
 });
 
+test('the push status says whether new mail can alert this person: only where an app may tell them', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { pushRoutes } = await import('../src/routes/push.js');
+  const mailAlerts = async (user: string, org = orgId) => {
+    const hono = new Hono();
+    hono.use('*', async (c, next) => { c.set('user', { id: user, org_id: org, role: 'member' } as any); await next(); });
+    hono.route('/api/push', pushRoutes);
+    return (await (await hono.request('/api/push/status')).json() as { mail_alerts: boolean }).mail_alerts;
+  };
+  assert.equal(await mailAlerts(ids.ben), false);
+  const { db } = await import('../src/lib/db.js');
+  const { eq } = await import('drizzle-orm');
+  const { appIntegrationNotificationPolicies: policies } = await import('@deft/db/schema');
+  const [policy] = await db.insert(policies).values({
+    id: randomUUID(), org_id: orgId, owner_user_id: ids.ben, installation_id: 'app', account_ref: 'inbox', store_key: 'mail', enabled: false,
+  }).returning();
+  try {
+    assert.equal(await mailAlerts(ids.ben), false, 'turned off');
+    await db.update(policies).set({ enabled: true }).where(eq(policies.id, policy!.id));
+    assert.equal(await mailAlerts(ids.ben), true);
+    assert.equal(await mailAlerts(ids.ana), false, 'another person');
+    assert.equal(await mailAlerts(ids.ben, randomUUID()), false, 'another workspace');
+  } finally {
+    await db.delete(policies).where(eq(policies.id, policy!.id));
+  }
+});
+
 test('message text turned off while the alert is on its way is honoured: the alert leaves without the text', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await setBenText(null);

@@ -1,7 +1,8 @@
 'use client';
 import {AppRequestNotice} from './app-request-notice';
 import {useEffect,useRef,useState} from 'react';
-import {api,isSameWebSession} from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import {canonicalAppDataJson} from '../../../../../packages/app-kit/src/app-data';
 import type {AppConnectionContext,AppConnectionTarget,createAppConnectionSessionFlow} from '@/lib/app-connection-session-flow';
 import type {ConnectionRepairReview} from '@/lib/app-connection-repair';
@@ -10,7 +11,7 @@ export function ExperienceCredentialRepair({target,client,disabled,onBusy,onCont
  onBusy:(busy:boolean)=>void;onContext:(context:AppConnectionContext)=>void;onNavigate:(url:string)=>void}){
  const [review,setReview]=useState<ConnectionRepairReview|null>(null),[pending,setPending]=useState(false),[working,setWorking]=useState(false),[notice,setNotice]=useState('');
  const alive=useRef(false),busy=useRef(false),token=useRef(api.getAccessToken());
- const current=()=>alive.current&&!document.hidden&&isSameWebSession(token.current,api.getAccessToken());
+ const current=()=>alive.current&&!document.hidden&&isSignedInStill(token.current);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  useEffect(()=>{try{setReview(client.repairReview(target.target_key));setPending(client.repairPending(target.target_key));}catch{setReview(null);setPending(true);setNotice('Check reconnection status before continuing.');}},[client,target]);
  async function act(operation:'review'|'begin'|'status'|'cancel'|'close_uncertain'){

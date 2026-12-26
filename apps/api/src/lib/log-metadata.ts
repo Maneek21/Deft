@@ -15,7 +15,7 @@ export function logId(value: unknown): string {
 const JOB_NAMES = new Set([
   'agent-reply', 'defty-document-notice', 'observe-chat-message', 'task-extract', 'cross-reference',
   'native-mention-reconcile', 'native-mention-publish', 'native-mention-deliver',
-  'embed-content', 'document-attachments-reconcile', 'picture-preview', 'memory-extract', 'memory-capture', 'chat-knowledge-batch',
+  'wiki-page-notices', 'embed-content', 'document-attachments-reconcile', 'picture-preview', 'memory-extract', 'memory-capture', 'chat-knowledge-batch',
   'blocked-alert', 'duplicate-detect', 'clip-process', 'agent-employee-message', 'agent-delivery-line',
   'agent-employee-task', 'plan-executor', 'agent-employee-trigger', 'employee-trigger',
   'workflow-execute', 'task-status-effects', 'task-rule-web-send', 'app-run-attempt', 'app-run-attention', 'app-public-ingress',
@@ -27,7 +27,7 @@ const JOB_NAMES = new Set([
   'trigger-dispatch', 'ics-sync', 'github-sync-scan', 'github-sync-connection',
   'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention', 'old-records-retention',
   'app-integration-notification',
-  'attention-delivery', 'notification-attention-sync', 'message-alerts', 'missed-mail',
+  'attention-delivery', 'attention-wake', 'notification-attention-sync', 'message-alerts', 'missed-mail',
 ]);
 
 export function logJobName(value: unknown): string {

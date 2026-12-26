@@ -1,3 +1,4 @@
+import { onProjectChange } from './project-changes';
 import { getActiveSessionCacheScope } from './session-cache';
 import { onSessionEnd } from './session-local-data';
 
@@ -6,14 +7,22 @@ import { onSessionEnd } from './session-local-data';
 // or change of a session empties it, and under another scope there is nothing to read.
 
 export const KEPT_BOARDS_MAX = 5;
-/** My Tasks has no project of its own. */
+/** My Tasks has no project of its own, and neither has the list of another person. */
 export const MY_TASKS_BOARD = 'my';
+const PERSON = 'person:';
+export const personBoard = (personId: string) => `${PERSON}${personId}`;
 
 type Memory = { scope: string; projects: unknown[]; boards: Map<string, unknown[]> };
 let memory: Memory | null = null;
 let generation = 0;
 const forgotten = new Set<() => void>();
 onSessionEnd(() => { memory = null; });
+// Archived or deleted here, also while no Tasks page is open: the next one does not begin with it.
+onProjectChange(({ id, action }) => {
+  if (!memory || action === 'updated') return;
+  memory.projects = memory.projects.filter((project) => (project as { id: string }).id !== id);
+  for (const board of memory.boards.keys()) if (board === id || board === MY_TASKS_BOARD || board.startsWith(PERSON)) memory.boards.delete(board);
+});
 
 /** Taken when a read begins: what was read before everything was forgotten is not kept afterwards. */
 export const boardsGeneration = () => generation;

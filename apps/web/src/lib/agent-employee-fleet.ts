@@ -1,4 +1,4 @@
-import { agentEmployeeLifecycle, type AgentEmployeeHealth } from './agent-employee-status';
+import { agentEmployeeLifecycle, NEEDS_KEY, type AgentEmployeeHealth } from './agent-employee-status';
 
 export type AgentEmployeeFleetFilter = 'all' | 'attention' | 'active' | 'offline' | 'setup' | 'paused';
 
@@ -22,6 +22,7 @@ export type AgentEmployeeFleetBucket = Exclude<AgentEmployeeFleetFilter, 'all'>;
 
 const SORT_RANK: Record<string, number> = {
   'Needs attention': 0,
+  [NEEDS_KEY]: 0,
   Stopped: 0,
   'Daily limit reached': 0,
   'Signed out': 0,
@@ -50,7 +51,7 @@ export function agentEmployeeFleetBucket(
   const lifecycle = agentEmployeeLifecycle(employee, now);
   if (['stopped', 'daily_limit', 'signed_out', 'not_installed', 'backlogged'].includes(employee.program_status?.state ?? '')) return 'attention';
   if (employee.program_status?.state === 'restricted' || lifecycle.label === 'Post messages only') return 'active';
-  if (lifecycle.label === 'Needs attention' || lifecycle.label === 'Approval waiting') return 'attention';
+  if (lifecycle.label === 'Needs attention' || lifecycle.label === NEEDS_KEY || lifecycle.label === 'Approval waiting') return 'attention';
   if (lifecycle.label === 'Working' || lifecycle.label === 'Online' || lifecycle.label === 'Idle') return 'active';
   if (lifecycle.label === 'Offline') return 'offline';
   if (lifecycle.label === 'Paused') return 'paused';

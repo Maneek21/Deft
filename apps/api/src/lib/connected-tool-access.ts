@@ -2,6 +2,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { agentActions, orgMembers } from '@deft/db/schema';
 import { db } from './db.js';
 import { loadActionRequesterId, requesterActionColumns } from './agent-action-requester.js';
+import { TERMINAL_REFUSAL_RESULT } from './wiki-proposal-target.js';
 
 /**
  * Connected (MCP) tools are available to workspace members, admins and
@@ -43,7 +44,7 @@ export async function connectedCallRequesterId(
 export async function settleRefusedConnectedAction(orgId: string, actionId: string): Promise<void> {
   await db
     .update(agentActions)
-    .set({ error: CONNECTED_TOOL_UNAVAILABLE_ERROR, executed_at: new Date(), updated_at: new Date() })
+    .set({ result: TERMINAL_REFUSAL_RESULT, error: CONNECTED_TOOL_UNAVAILABLE_ERROR, executed_at: new Date(), updated_at: new Date() })
     .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), isNull(agentActions.executed_at)));
 }
 

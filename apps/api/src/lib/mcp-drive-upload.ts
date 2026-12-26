@@ -121,8 +121,8 @@ export type McpDriveUploadDeps = {
   driveFileProcessing: typeof driveFileProcessing;
   processAttachmentHead: typeof processAttachmentHead;
   writeDriveFileStream: typeof writeDriveFileStream;
-  /** With `orgId`, only bytes that no record of that workspace names. */
-  discardDriveFile: (key: string, orgId?: string) => Promise<void>;
+  /** With `orgId`, only bytes that no record of that workspace names, or may after `failure`. */
+  discardDriveFile: (key: string, orgId?: string, failure?: unknown) => Promise<void>;
   now: () => number;
   signingSecret: () => string;
   apiBaseUrl: () => string;
@@ -164,7 +164,7 @@ function defaultDeps(): McpDriveUploadDeps {
     driveFileProcessing,
     processAttachmentHead,
     writeDriveFileStream,
-    discardDriveFile: (key, orgId) => (orgId === undefined ? discardDriveFile(key) : discardUnrecordedFile(orgId, key)),
+    discardDriveFile: (key, orgId, failure) => (orgId === undefined ? discardDriveFile(key) : discardUnrecordedFile(orgId, key, failure)),
     now: () => Date.now(),
     signingSecret: () => env.ENCRYPTION_KEY,
     apiBaseUrl: publicApiBase,
@@ -695,7 +695,7 @@ export function createMcpDriveUploadService(
       } catch (error) {
         ticket.stagedUpload = null;
         ticket.state = 'failed';
-        await deps.discardDriveFile(staged.storageKey, ticket.orgId).catch(() => undefined);
+        await deps.discardDriveFile(staged.storageKey, ticket.orgId, error).catch(() => undefined);
         throw error;
       }
     },

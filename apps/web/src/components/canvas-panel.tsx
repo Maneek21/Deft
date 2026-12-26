@@ -55,9 +55,12 @@ export function CanvasPanel({ spaceId, onClose }: Props) {
       clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(async () => {
         setSaving(true);
-        await api.patch(`/api/spaces/${spaceId}/canvas`, { content: editor.getJSON() });
-        setSaving(false);
-        setLastEdited('Just now');
+        try {
+          await api.patch(`/api/spaces/${spaceId}/canvas`, { content: editor.getJSON() });
+          setLastEdited('Just now');
+        } finally {
+          setSaving(false);
+        }
       }, 1000);
     },
   });

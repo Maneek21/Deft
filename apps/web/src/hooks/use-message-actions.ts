@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
+import { copyOrShow } from '@/lib/copy-text';
 import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { messageTaskText } from '@/lib/message-task-text';
 import { resolveNativeReference } from '@/lib/native-mentions';
+import { onSavedReadAgain, readSavedMessages } from '@/lib/saved-messages';
+import { getSocket } from '@/lib/socket';
 
 /** The title and description a task made from this message starts with. */
 export async function messageTaskDraft(content: string, { isDm, spaceName }: { isDm: boolean; spaceName: string }) {
@@ -19,27 +23,39 @@ export async function messageTaskDraft(content: string, { isDm, spaceName }: { i
 export function useMessageActions(spaceId: string, threadId?: string) {
   const toast = useToast();
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
+  const showSaved = useCallback((saved: Array<{ message_id: string }>) => setSavedMessageIds(new Set(saved.map((one) => one.message_id))), []);
+  useEffect(() => { void readSavedMessages().then((saved) => { if (saved) showSaved(saved); }); }, [showSaved]);
+  // Saved, or taken out of Saved, anywhere else: the list of saved messages, the thread beside it, another window. After a lost
+  // connection they are read again.
   useEffect(() => {
-    api.get('/api/bookmarks').then(async (res) => {
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data)) setSavedMessageIds(new Set(data.map((b: { message_id: string }) => b.message_id)));
-    }).catch(() => undefined);
-  }, []);
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const onChanged = ({ message_id: id, saved }: { message_id: string; saved: boolean }) => setSavedMessageIds((now) => {
+      if (now.has(id) === saved) return now;
+      const next = new Set(now);
+      if (saved) next.add(id); else next.delete(id);
+      return next;
+    });
+    socket.on('bookmark:changed', onChanged);
+    const stop = onSavedReadAgain(socket, showSaved);
+    return () => { socket.off('bookmark:changed', onChanged); stop(); };
+  }, [showSaved]);
 
   const toggleBookmark = async (messageId: string) => {
     const isSaved = savedMessageIds.has(messageId);
-    if (isSaved) {
-      const res = await api.delete(`/api/bookmarks/${messageId}`);
-      if (res.ok) {
-        setSavedMessageIds(prev => { const next = new Set(prev); next.delete(messageId); return next; });
-      }
-    } else {
-      const res = await api.post('/api/bookmarks', { message_id: messageId, space_id: spaceId });
-      if (res.ok || res.status === 409) {
-        setSavedMessageIds(prev => new Set(prev).add(messageId));
-      }
+    const { done } = isSaved
+      ? await tryChatWrite(() => api.delete(`/api/bookmarks/${messageId}`), [404])
+      : await tryChatWrite(() => api.post('/api/bookmarks', { message_id: messageId, space_id: spaceId }), [409]);
+    if (!done) {
+      toast({ message: isSaved ? "Couldn't remove the message from Saved. Try again." : "Couldn't save the message for later. Try again.", tone: 'error', once: 'bookmark' });
+      return;
     }
+    setSavedMessageIds((prev) => {
+      const next = new Set(prev);
+      if (isSaved) next.delete(messageId); else next.add(messageId);
+      return next;
+    });
   };
 
   // Remind me: the same call and the same confirmation from every menu.
@@ -61,13 +77,9 @@ export function useMessageActions(spaceId: string, threadId?: string) {
   };
 
   const copyMessageLink = async (msg: { id: string }) => {
-    try {
-      const thread = threadId ? `&thread=${threadId}` : '';
-      await navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}${thread}`);
-      toast({ message: 'Message link copied' });
-    } catch {
-      toast({ message: "Couldn't copy the link. Try again.", tone: 'error' });
-    }
+    const thread = threadId ? `&thread=${threadId}` : '';
+    const copied = await copyOrShow(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}${thread}`);
+    if (copied) toast({ message: 'Message link copied' });
   };
 
   return { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink };

@@ -25,7 +25,7 @@ async function failedCatalog(request){
  const ctx={globalThis:{},AbortController,Error,TypeError,setTimeout,clearTimeout,encodeURIComponent,AppRequestError,appRequestFailureMessage,
   api:{getAccessToken:()=> 'same-session',fetch:request},
   json:async response=>{if(!response.ok)throw await readAppRequestError(response,'Runtime setup is unavailable.');return response.json();},
-  parseRuntimeSetupTargets:()=>null,isSameWebSession:(before,after)=>before===after,
+  parseRuntimeSetupTargets:()=>null,isSignedInStill:session=>session==='same-session',
   useState:initial=>{const i=index++;values[i]=initial;return [initial,value=>{values[i]=typeof value==='function'?value(values[i]):value;}];},
   useEffect:effect=>effects.push(effect),React:{Fragment:'fragment',createElement:()=>null}};
  vm.runInNewContext(code,ctx);ctx.globalThis.render({app:{id:'app',version_id:'version'},operatorId:'owner'});

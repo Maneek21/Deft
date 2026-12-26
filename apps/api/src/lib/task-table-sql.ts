@@ -4,7 +4,7 @@ import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskLabels, tasks, users } from '@deft/db/schema';
 import { assignedToUserSql, liveProjectSql } from './my-tasks.js';
 import { nameOrderSql } from './name-order.js';
-import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, dueDaySql, openTaskSql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import type { parseTaskTableQuery, TaskTableSort, TaskTableSortField } from './task-table-query.js';
 import { visibleTaskCondition } from './task-visibility.js';
 
@@ -35,12 +35,13 @@ export async function tableDays(requestedTz: string | undefined, user: { id: str
 
 export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
+    // Earlier, Overdue, Today, Next 7 days, Later, No due date: by date, as the table shows them.
     return sql`case
-      when ${tasks.due_date} is null then 'No due date'
-      when ${overdueSql(days.today)} then 'Overdue'
-      when ${dueDaySql} < ${days.tomorrow}::date then 'Today'
-      when ${dueDaySql} < ${days.weekEnd}::date then 'Next 7 days'
-      else 'Later'
+      when ${tasks.due_date} is null then 5
+      when ${overdueSql(days.today)} then case when ${openTaskSql} then 1 else 0 end
+      when ${dueDaySql} < ${days.tomorrow}::date then 2
+      when ${dueDaySql} < ${days.weekEnd}::date then 3
+      else 4
     end`;
   }
   switch (key.field) {
@@ -91,7 +92,8 @@ export function tableFilterConditions(query: TaskTableQuery, user: { id: string;
     where ${taskLabels.task_id} = ${tasks.id}
       and ${inArray(taskLabels.label_id, query.labelIds)}
   )`);
-  if (query.due === 'overdue') conditions.push(overdueSql(days.today));
+  // As on Home, a finished or cancelled task is not overdue.
+  if (query.due === 'overdue') conditions.push(overdueSql(days.today), openTaskSql);
   if (query.due === 'today') conditions.push(sql`${dueDaySql} = ${days.today}::date`);
   if (query.due === 'this_week') conditions.push(sql`${dueDaySql} >= ${days.today}::date and ${dueDaySql} < ${days.weekEnd}::date`);
   if (query.dateFrom) conditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);

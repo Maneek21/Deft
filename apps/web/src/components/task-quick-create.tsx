@@ -8,7 +8,7 @@ import { askForAccess, personFieldOption } from '@/lib/agent-access';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { X } from 'lucide-react';
-import { statusLabel } from '@/lib/task-status-labels';
+import { startsTask, statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { TemplatePickerModal } from './template-picker-modal';
@@ -80,7 +80,7 @@ export function TaskQuickCreate({ projectId: firstProjectId, projects, defaultSt
   const [metadata, setMetadata] = useState<Record<string, any>>({});
   const STATUS_OPTIONS = !onReview && resolvedConfig?.statuses && resolvedConfig.statuses.length > 0
     ? [...resolvedConfig.statuses]
-        .filter((s) => s.id !== 'done' && s.id !== 'cancelled' && s.id !== 'won' && s.id !== 'lost')
+        .filter((s) => startsTask(s.id))
         .sort((a, b) => a.order - b.order)
         .map((s) => ({ value: s.id, label: s.label }))
     : DEFAULT_STATUS_OPTIONS;

@@ -25,9 +25,9 @@
 //       DIRECT_EDIT_PHRASES (askerRequestedDirect): straight in
 //       (`request_direct`). The asker's words are the request; the model
 //       needn't ask as well;
-//     - the model asks 'direct' without the phrase: a suggestion
-//       (`request_suggest`: a direct request nobody confirmed counts as a
-//       request to suggest), whatever the setting;
+//     - the model asks 'direct' without the phrase: straight in when that is
+//       the asker's own setting (rule 6), else a suggestion (`request_suggest`:
+//       a direct request nobody confirmed counts as a request to suggest);
 //     - neither: rule 6 decides.
 //     The message is the asker's own words, passed by the caller: never
 //     document text, a tool result or the model's arguments, so nothing the
@@ -103,7 +103,7 @@ export type EditLandingInput = {
 };
 
 /** The words in the asker's own message that put an edit straight in (owner, 25 Nov), unless the model lowers it. */
-export const DIRECT_EDIT_PHRASES = ['just do it', 'go ahead and edit', 'apply it', 'apply directly', 'make the change', 'edit it directly', "don't suggest"];
+export const DIRECT_EDIT_PHRASES = ['just do it', 'go ahead and edit', 'apply it', 'apply directly', 'apply straight in', 'make the change', 'edit it directly', "don't suggest"];
 
 /**
  * A letter, combining mark, digit or underscore in any script. The patterns
@@ -323,7 +323,7 @@ export function decideEditLanding(i: EditLandingInput): EditLanding {
   // Consult O-F1: the asker's own words asking for a suggestion or a review lower it too.
   if (askerRequestedSuggest(i.askerMessageText ?? '')) return { landing: 'suggest', reason: 'request_suggest' };
   if (askerRequestedDirect(i.askerMessageText ?? '')) return { landing: 'direct', reason: 'request_direct' };
-  if (i.requestOverride !== null && i.requestOverride !== undefined) return { landing: 'suggest', reason: 'request_suggest' };
+  if (i.requestOverride !== null && i.requestOverride !== undefined && i.mode !== 'direct') return { landing: 'suggest', reason: 'request_suggest' };
   switch (i.mode) {
     case 'direct':
       return { landing: 'direct', reason: 'mode_direct' };

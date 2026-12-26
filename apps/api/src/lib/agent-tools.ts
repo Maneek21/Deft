@@ -75,7 +75,7 @@ export const APP_TOOL_NAMES: ReadonlySet<string> = new Set([
  */
 export const ASK_IN_DIRECT_MESSAGE_TOOL: Anthropic.Tool = {
   name: 'ask_in_direct_message',
-  description: 'Call this when the request needs a lookup of people, channels, workload, activity, workspace stats, decisions, saved memories, spreadsheet cells, the calendar or App records.',
+  description: 'Call this when the request needs a lookup of people, channels, workload, what a person did, workspace stats, decisions, saved memories, spreadsheet cells, the calendar or App records. Not for what was written in this conversation: search_messages reads that.',
   input_schema: { type: 'object', properties: {}, additionalProperties: false },
 };
 

@@ -5,6 +5,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api,isSameWebSession } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { PageHeader } from '@/components/page-header';
 import { SavedResourceUnavailable } from './app-management-summary';
@@ -83,7 +84,7 @@ function OwnerView({bindingId,projectionId,compact}:{bindingId:string;projection
           <button className={button} disabled={busy||a.state!=='available'} onClick={()=>void download(a)}>Download attachment</button></div>):<p>No attachments are retained for this record.</p>}</section>
         <section aria-label="Reference this saved resource" className="space-y-3 border-t border-[var(--ghost-border)] py-4"><h3 className="font-semibold">Follow up in Deft</h3><p className="text-sm">A Task or knowledge reference can link here without copying private content. Opening the link still requires current owner access.</p>
           <div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={()=>void chooseProject()}>Create Task with source link</button>
-            <button className={button} onClick={()=>{void navigator.clipboard.writeText(location.origin+sourcePath).then(()=>setNotice('Source link copied. It gives no permission to read this resource.')).catch(()=>setError('Source link could not be copied.'));}}>Copy source link for knowledge</button><Link className={button} href="/knowledge">Open knowledge</Link></div>
+            <button className={button} onClick={()=>{void copyOrShow(location.origin+sourcePath).then(copied=>{if(copied)setNotice('Source link copied. It gives no permission to read this resource.');});}}>Copy source link for knowledge</button><Link className={button} href="/knowledge">Open knowledge</Link></div>
           {projects&&<><label className="block text-sm">Task project<select className="deft-input mt-1 block" value={project} onChange={e=>setProject(e.target.value)}><option value="">Choose a project</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
             <button className={button} disabled={!project||busy} onClick={()=>setTask(true)}>Open normal Task form</button></>}
         </section>

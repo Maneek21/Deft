@@ -33,6 +33,13 @@
 // when that neighbour isn't there or coming); a chosen block the proposal
 // deletes is deleted, or counts as applied when it is already gone.
 //
+// A list the edit changes in several points can be taken point by point
+// (@deft/doc-schema/list-points, the same rules in the review): the asker then
+// names points in place of the list's block id, while the list hasn't changed
+// since: the write checks that on the document as it is then (REVISION_CHANGED
+// otherwise, and nothing is written), also when every point is named. The proposal applied holds the list with those
+// points only, and `applied_block_ids` keeps the points, so the outcome is partial; every point is the list itself.
+//
 // Applying, from the document (POST /api/documents/:id/suggestions/:sid/apply
 // { block_ids, revision }) or from the chat card, the Inbox or MCP, goes
 // through the approval resolver's approveAction (lib/agent-approval-
@@ -107,6 +114,7 @@ import * as Y from 'yjs';
 import { agentActions, agentEmployees, notifications, users } from '@deft/db/schema';
 import { documents, documentSuggestions, documentVersions, type DocumentSuggestionStatus } from '@deft/db/documents';
 import { blockHash, topLevelBlocks } from '@deft/doc-schema';
+import { blockOfChange, listPointChanges, listWithPoints } from '@deft/doc-schema/list-points';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import type { ApprovalResolverResult } from './agent-approval-resolver.js';
@@ -147,6 +155,7 @@ import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { storableAppName } from './person-app-name.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -292,9 +301,60 @@ function checkedOps(ops: unknown): DocumentEditOp[] {
   });
 }
 
+/**
+ * The asker's choice as claimed: a list named itself is the whole block,
+ * whatever points stand beside it. Null when it names something this
+ * suggestion doesn't change.
+ */
+function chosenChanges(s: { changed_block_ids: string[]; base_json: unknown; proposed_json: unknown }, chosen: ReadonlySet<string>): string[] | null {
+  const points = [...chosen].filter((id) => blockOfChange(id) !== id);
+  if ([...chosen].some((id) => !s.changed_block_ids.includes(blockOfChange(id)))) return null;
+  if (points.length === 0) return s.changed_block_ids.filter((id) => chosen.has(id));
+  const base = blocksById(s.base_json);
+  const proposed = blocksById(s.proposed_json);
+  const out: string[] = [];
+  for (const id of s.changed_block_ids) {
+    const mine = points.filter((point) => blockOfChange(point) === id);
+    const all = mine.length > 0 ? listPointChanges(id, base.get(id), proposed.get(id))?.map((change) => change.id) ?? [] : [];
+    if (mine.some((point) => !all.includes(point))) return null;
+    if (chosen.has(id)) out.push(id);
+    else out.push(...mine);
+  }
+  return out;
+}
+
+/** What was applied, as it is stored: a list whose every point was chosen by its own id. */
+function appliedChanges(s: { base_json: unknown; proposed_json: unknown }, selected: readonly string[]): string[] {
+  const base = blocksById(s.base_json);
+  const proposed = blocksById(s.proposed_json);
+  const whole = new Set([...listsInPart(selected)].filter((id) =>
+    listPointChanges(id, base.get(id), proposed.get(id))?.every((change) => selected.includes(change.id))));
+  return [...new Set(selected.map((id) => (whole.has(blockOfChange(id)) ? blockOfChange(id) : id)))];
+}
+
+/** The lists chosen point by point. */
+const listsInPart = (selected: readonly string[]) => new Set(selected.filter((id) => blockOfChange(id) !== id).map(blockOfChange));
+
+/** The proposal with each list that was chosen point by point holding only its chosen points. */
+function proposalWithPoints(s: { base_json: unknown; proposed_json: unknown }, selected: readonly string[]): JSONContent {
+  const proposed = s.proposed_json as JSONContent;
+  const inPart = listsInPart(selected);
+  if (inPart.size === 0) return proposed;
+  const base = blocksById(s.base_json);
+  const chosen = new Set(selected);
+  return { ...proposed, content: (proposed.content ?? []).map((node) => {
+    const id = node.attrs?.id as string | undefined;
+    const was = id === undefined ? undefined : base.get(id);
+    return id !== undefined && was && inPart.has(id) ? listWithPoints(id, was, node, chosen) ?? was : node;
+  }) };
+}
+
 function summaryOf(params: unknown): string {
   return isRecord(params) && typeof params.summary === 'string' ? params.summary.trim() : '';
 }
+
+/** The app a person's own edit came through, or null. */
+const appNameOf = (params: unknown) => (isRecord(params) ? storableAppName(params.app_name) : null);
 
 // ---------------------------------------------------------------------------
 // Proposing
@@ -564,7 +624,8 @@ export async function prepareSuggestionForApproval(orgId: string, actionId: stri
       return { claimToken: null, refusal: suggestionRetryRefusal('FEATURE_DISABLED', request?.fromReview === true) };
     }
   }
-  const selected = request ? s.changed.filter((id) => request.selectedBlockIds.includes(id)) : s.changed;
+  const selected = request ? [...new Set(request.selectedBlockIds)].filter((id) => s.changed.includes(blockOfChange(id)))
+    .sort((a, b) => s.changed.indexOf(blockOfChange(a)) - s.changed.indexOf(blockOfChange(b))) : s.changed;
   if (request && (selected.length === 0 || selected.length !== new Set(request.selectedBlockIds).size)) {
     return { claimToken: null, refusal: { code: 'NOTHING_TO_APPLY', message: NOTHING_TO_APPLY_MESSAGE } };
   }
@@ -696,6 +757,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
             documentId: s.document_id,
             agentUserId: s.agent_user_id,
             askerId: s.asker_user_id,
+            appName: appNameOf(action.params),
             actionId: i.actionId,
             summary: summaryOf(action.params),
             payload: s.proposed_json as SheetSuggestionPayloadV1,
@@ -720,13 +782,15 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
           return { changedBlockIds: res.changedKeys, versionId: res.versionId };
         })()
       : await applyDocumentEditDirect({
-          orgId: i.orgId, documentId: s.document_id, agentUserId: s.agent_user_id, askerId: s.asker_user_id, actionId: i.actionId,
-          ops: checkedOps(s.ops), summary: summaryOf(action.params), selectedBlockIds: s.selected_block_ids,
+          orgId: i.orgId, documentId: s.document_id, agentUserId: s.agent_user_id, askerId: s.asker_user_id, appName: appNameOf(action.params), actionId: i.actionId,
+          ops: checkedOps(s.ops), summary: summaryOf(action.params), selectedBlockIds: [...new Set(s.selected_block_ids.map(blockOfChange))],
         }, {
           reason: 'suggestion',
           expectedRevision: s.reviewed_revision,
           // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
-          fromProposal: s.proposed_json as JSONContent,
+          fromProposal: proposalWithPoints(s, s.selected_block_ids),
+          // A list by its points is made from the base, so it goes in only while the document's list is still that.
+          unchangedBlocks: new Map([...blocksById(s.base_json)].filter(([id]) => listsInPart(s.selected_block_ids!).has(id))),
           ...(action.agent_employee_id ? {
             beforeWrite: async (tx: Tx) => {
               if (suggestionApplyInWriteHookForTest) await suggestionApplyInWriteHookForTest(i.actionId);
@@ -737,7 +801,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
           // The outcome commits with the content, or neither does, and only under this request's claim.
           inTransaction: async (tx, edit) => {
             const [claimed] = await tx.update(documentSuggestions)
-              .set({ applied_block_ids: edit.changedBlockIds, updated_at: new Date() })
+              .set({ applied_block_ids: appliedChanges(s, s.selected_block_ids!).filter((id) => edit.changedBlockIds.includes(blockOfChange(id))), updated_at: new Date() })
               .where(and(eq(documentSuggestions.id, s.id), eq(documentSuggestions.status, 'applying'), eq(documentSuggestions.claim_token, token)))
               .returning({ id: documentSuggestions.id });
             if (!claimed) throw new SuggestionNoLongerClaimed();
@@ -1048,6 +1112,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
             documentId,
             agentUserId,
             askerId: action.user_id,
+            appName: appNameOf(params),
             actionId,
             ops: parseSheetEditOps(direct.sheetOps),
             summary: summaryOf(params),
@@ -1060,7 +1125,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
           return { changedBlockIds: res.changedKeys, versionId: res.versionId };
         })()
       : await applyDocumentEditDirect({
-          orgId, documentId, agentUserId, askerId: action.user_id, actionId, ops: checkedOps(ops), summary: summaryOf(params),
+          orgId, documentId, agentUserId, askerId: action.user_id, appName: appNameOf(params), actionId, ops: checkedOps(ops), summary: summaryOf(params),
         }, {
           beforeAppliedCheck: async (tx) => {
             if (!(await lockOwned(tx))) throw new NoLongerOwned();
@@ -1204,6 +1269,8 @@ export type SuggestionSummary = {
   id: string; status: DocumentSuggestionStatus; summary: string; created_at: Date; expires_at: Date; block_count: number;
   /** The agent that made it, by id only (M9): the asker's page names it through their own members list. */
   agent_user_id: string;
+  /** On a suggestion made through the asker's own app: that app's name, or null when it has none. Absent on an agent's. */
+  app_name?: string | null;
 };
 export type SuggestionList = {
   /** The caller's own pending suggestions on the document, oldest first. */
@@ -1238,6 +1305,7 @@ export async function listDocumentSuggestions(i: { orgId: string; documentId: st
   const mine = rows.filter((row) => row.asker === i.userId).map((row) => ({
     id: row.id, status: 'pending' as const, summary: summaryOf(row.params), created_at: row.created_at,
     expires_at: new Date(row.created_at.getTime() + SUGGESTION_TTL_MS), block_count: row.changed.length, agent_user_id: row.agent,
+    ...(row.agent === row.asker ? { app_name: appNameOf(row.params) } : {}),
   }));
   const theirs = rows.filter((row) => row.asker !== i.userId);
   const names = await namesFor(i.orgId, i.userId, theirs.map((row) => row.asker));
@@ -1486,7 +1554,7 @@ async function refusalOf(result: ApprovalResolverResult, row: SuggestionRow): Pr
 }
 
 /**
- * Applies the blocks `blockIds` (each one the suggestion changes, or 'all')
+ * Applies the changes `blockIds` (each a block the suggestion changes, or a point of a list it changes, or 'all')
  * of the asker's suggestion, as reviewed at `revision` (the review's; when
  * left out, the revision the suggestion was made on, as the card does),
  * through approveAction (the header): the resolver claims the suggestion with
@@ -1503,10 +1571,10 @@ export async function applySuggestion(i: { orgId: string; suggestionId: string; 
   // 'applying' goes on to the lease, which tells a live claim (409) from one a request left behind.
   if (row.status !== 'pending' && row.status !== 'applying') throw resolving();
   const chosen = i.blockIds === 'all' ? new Set(row.changed_block_ids) : new Set(i.blockIds);
-  if (chosen.size === 0 || [...chosen].some((id) => !row.changed_block_ids.includes(id))) throw invalidBlocks();
-  const selected = isSheetSuggestionPayload(row.proposed_json)
-    ? expandSheetSelectionClosure(row.proposed_json, [...chosen])
-    : row.changed_block_ids.filter((id) => chosen.has(id));
+  const sheet = isSheetSuggestionPayload(row.proposed_json) ? row.proposed_json : null;
+  if (chosen.size === 0 || (sheet && [...chosen].some((id) => !row.changed_block_ids.includes(id)))) throw invalidBlocks();
+  const selected = sheet ? expandSheetSelectionClosure(sheet, [...chosen]) : chosenChanges(row, chosen);
+  if (!selected) throw invalidBlocks();
 
   const { approveAction } = await import('./agent-approval-resolver.js');
   const result = await approveAction(row.action_id, i.userId, {

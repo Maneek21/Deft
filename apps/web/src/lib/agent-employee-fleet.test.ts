@@ -105,3 +105,9 @@ test('filters by bucket and searches lifecycle, runtime, role, and health text',
   assert.deepEqual(filterAndSortAgentEmployeeFleet(employees, 'setup', 'hermes', NOW).map((item) => item.name), ['Violet']);
   assert.deepEqual(filterAndSortAgentEmployeeFleet(employees, 'all', 'needs attention', NOW).map((item) => item.name), ['Amber']);
 });
+
+test('an agent that needs a new key is under Needs attention', () => {
+  const agent = { name: 'Robin', runtime_kind: 'custom_mcp', certification_status: 'verified', required_workspace_skill_installed: true, has_key: false };
+  assert.equal(agentEmployeeFleetBucket(agent), 'attention');
+  assert.deepEqual(filterAndSortAgentEmployeeFleet([{ ...agent, name: 'Ada', certification_status: 'draft' }, agent], 'all', '').map(({ name }) => name), ['Robin', 'Ada']);
+});

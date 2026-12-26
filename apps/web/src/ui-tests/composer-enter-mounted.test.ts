@@ -167,9 +167,17 @@ test('after Escape on the / menu Enter sends the text', async (t) => {
 });
 
 test('Enter sends when the @ list has nothing to offer', async (t) => {
-  const { page, keys, sent } = await composer.open(t, LAPTOP, { '/api/native-mentions/search': { items: [] } });
+  const { page, keys, sent } = await composer.open(t, LAPTOP, { '/api/native-mentions/search': { items: [] }, '/api/groups': [] });
   await keys.type('ask @nobody');
   await page.getByText('No matching references').waitFor();
+  await keys.press('Enter');
+  assert.deepEqual((await sent()).map(({ text }) => text), ['ask @nobody']);
+});
+
+test('groups that could not be read say so in the @ list, and Enter still sends', async (t) => {
+  const { page, keys, sent } = await composer.open(t, LAPTOP, { '/api/native-mentions/search': { items: [] } });
+  await keys.type('ask @nobody');
+  await page.getByRole('alert').getByText('Could not load references').waitFor();
   await keys.press('Enter');
   assert.deepEqual((await sent()).map(({ text }) => text), ['ask @nobody']);
 });

@@ -96,7 +96,7 @@ test.before(async () => {
 });
 test.after(async () => { await browser?.close(); });
 
-async function open(props: { draft?: unknown; threads?: unknown[]; chat?: boolean }) {
+async function open(props: { draft?: unknown; threads?: unknown[]; chat?: boolean; people?: string[] }) {
   const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: false });
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
@@ -115,7 +115,7 @@ async function open(props: { draft?: unknown; threads?: unknown[]; chat?: boolea
       posts.push({ path: url.pathname, body: request.postDataJSON() });
       return send(201, { id: `new-${posts.length}` });
     }
-    if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
+    if (url.pathname === '/api/members' && method === 'GET') return send(200, props.people?.map((name) => ({ id: `u-${name}`, name, kind: 'human', avatar_url: null })) ?? PEOPLE);
     if (url.pathname === '/api/groups' && method === 'GET') return send(200, []);
     if (url.pathname === '/api/native-mentions/capabilities') return send(200, { enabled: false });
     if (url.pathname === '/api/native-mentions/resolve' && method === 'POST') return send(200, { items: [] });
@@ -253,6 +253,43 @@ test('F5: chat\'s @ list keeps opening above its composer (the default), even ne
     const box = await rectOf(tab.getByRole('textbox', { name: 'Message' }));
     const shown = await rectOf(list(tab));
     assert.ok(shown.bottom <= box.top + 0.5, `chat's list opens above (list ${shown.top}–${shown.bottom}, box ${box.top})`);
+    assert.deepEqual(errors, []);
+  } finally {
+    await tab.close();
+  }
+});
+
+test('a comment finds names with other letters and signs, and its @ list stays closed once a name was picked or Escape pressed', async () => {
+  const { tab, errors } = await open({ draft: DRAFT, people: ['José Braga', "Rhys O'Neil", 'Dr. Patel', 'Ann Lee', 'Ann Lee Marsh'] });
+  try {
+    const field = tab.getByRole('textbox', { name: 'Add a comment' });
+    const option = (name: string) => tab.getByRole('button', { name, exact: true });
+    const closed = async () => {
+      await tab.waitForTimeout(150);
+      assert.equal(await tab.locator('.deft-menu-item').count(), 0, await field.inputValue());
+    };
+    await field.focus();
+    for (const [words, name] of [['José B', 'José Braga'], ["O'N", "Rhys O'Neil"], ['Dr. P', 'Dr. Patel'], ['Ann', 'Ann Lee']] as const) {
+      await tab.keyboard.type(`@${words}`);
+      await option(name).waitFor();
+      await tab.keyboard.press('Enter');
+      await option(name).waitFor({ state: 'detached' });
+    }
+    assert.equal(await field.inputValue(), "@José Braga @Rhys O'Neil @Dr. Patel @Ann Lee ");
+    await tab.keyboard.type('M');
+    await closed();
+    await tab.keyboard.type(' @Ann');
+    await option('Ann Lee').waitFor();
+    await tab.keyboard.press('Escape');
+    await tab.keyboard.type(' L');
+    await closed();
+    await tab.keyboard.press('Home');
+    await tab.keyboard.type('Hi ');
+    await tab.keyboard.press('End');
+    await tab.keyboard.type('e');
+    await closed();
+    await tab.keyboard.type(' @Ann L');
+    await option('Ann Lee Marsh').waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await tab.close();

@@ -1,9 +1,15 @@
+import { sendTaskChange } from './task-change';
+
 export async function saveSubtaskStatus(
   request: () => Promise<Response>,
+  wanted?: string,
 ): Promise<string> {
-  const response = await request();
-  if (!response.ok) throw new Error('Subtask status was not saved. Choose an allowed status and try again.');
-  const saved: unknown = await response.json();
+  const answer = await sendTaskChange(request);
+  if (!answer.ok) {
+    if (answer.unchanged && wanted) return wanted;
+    throw new Error(answer.code === 'PROJECT_DELETED' ? answer.reason : `Subtask status was not saved. ${answer.reason}`);
+  }
+  const saved: unknown = answer.data;
   if (!saved || typeof saved !== 'object' || !('status' in saved) || typeof saved.status !== 'string') {
     throw new Error('Subtask status could not be confirmed. Refresh before trying again.');
   }
@@ -11,7 +17,9 @@ export async function saveSubtaskStatus(
 }
 
 export function taskActivitySummary(action: string | undefined, field: string | null | undefined): string | null {
-  if (field) return null;
+  // An agent's comment names the comment, and a task made from a template the template: by id.
+  if (field && action !== 'commented' && action !== 'created') return null;
+  if (action === 'parent_deleted') return 'deleted the task this was a subtask of';
   return action === 'created' ? 'created this task' : (action ?? 'updated this task').replaceAll('_', ' ');
 }
 

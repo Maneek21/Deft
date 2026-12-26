@@ -34,6 +34,7 @@ import { mappedTargetId } from '../../lib/legacy-notes.js';
 import { visibleTaskCondition } from '../../lib/task-visibility.js';
 import { toPlainText } from '../../lib/plain-text.js';
 import { taskKeyMatch, taskKeysIn } from '../../lib/task-key.js';
+import { emitOrgTaskEvent } from '../../socket.js';
 
 interface CrossReferenceJobData {
   // Message-sourced (legacy shape)
@@ -216,6 +217,7 @@ export async function handleCrossReference(job: JobData): Promise<void> {
         user_id: userId,
         content: 'Referenced from a public-space message',
       });
+      emitOrgTaskEvent(orgId, 'task:updated', { id: task.id, changed_fields: ['comments'] });
 
       console.log(`[cross-reference] Linked <redacted> ${logId(sourceId)} -> task <redacted> (${logId(task.id)})`);
     } catch (err) {

@@ -485,18 +485,18 @@ const olderKeyIsOn = () => and(
   ))),
 );
 
-/** Whether the agent has a key that is on, by the rules of the sign-in. */
+/** For a query on `agent_employees`: whether the agent has a key that is on, by the rules of the sign-in. */
+export const employeeHasKeySql = () => sql<boolean>`(${or(olderKeyIsOn(), exists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+  eq(mcpTokens.org_id, agentEmployees.org_id),
+  eq(mcpTokens.agent_employee_id, agentEmployees.id),
+  eq(mcpTokens.principal_kind, 'agent'),
+  isNull(mcpTokens.revoked_at),
+))))})`;
+
+/** Whether the agent has a key that is on. */
 export async function employeeHasKey(orgId: string, employeeId: string): Promise<boolean> {
-  const [row] = await db.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
-    eq(agentEmployees.org_id, orgId),
-    eq(agentEmployees.id, employeeId),
-    or(olderKeyIsOn(), exists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
-      eq(mcpTokens.org_id, agentEmployees.org_id),
-      eq(mcpTokens.agent_employee_id, agentEmployees.id),
-      eq(mcpTokens.principal_kind, 'agent'),
-      isNull(mcpTokens.revoked_at),
-    )))),
-  )).limit(1);
+  const [row] = await db.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), employeeHasKeySql())).limit(1);
   return row !== undefined;
 }
 

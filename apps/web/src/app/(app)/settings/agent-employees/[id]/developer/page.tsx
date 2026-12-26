@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
@@ -140,6 +141,7 @@ type DeveloperPayload = {
       id: string;
       kind: 'delivery' | 'action' | 'tool_call' | 'session' | 'record';
       label: string;
+      subject?: string;
       status: 'queued' | 'running' | 'approval_pending' | 'completed' | 'failed' | 'cancelled';
       detail?: string | null;
       occurred_at: string;
@@ -498,14 +500,9 @@ export default function DeveloperPage() {
 
   const copy = async (label: string, value: string | null | undefined) => {
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopyHint(`Copied ${label}`);
-      setTimeout(() => setCopyHint(null), 1500);
-    } catch {
-      setCopyHint('Copy failed — select manually');
-      setTimeout(() => setCopyHint(null), 2000);
-    }
+    if (!(await copyOrShow(value))) return;
+    setCopyHint(`Copied ${label}`);
+    setTimeout(() => setCopyHint(null), 1500);
   };
 
   if (accessEnded) return <AgentAccessEnded />;
@@ -1044,7 +1041,7 @@ export default function DeveloperPage() {
             empty="No employee activity recorded yet."
             rows={data.diagnostics.activity.map((row) => ({
               id: row.id,
-              main: `${row.status.replaceAll('_', ' ')} · ${row.label}`,
+              main: `${row.status.replaceAll('_', ' ')} · ${row.label}${row.subject ? `: ${row.subject}` : ''}`,
               sub: `${new Date(row.occurred_at).toLocaleString()}${row.error_code ? ` · ${row.error_code}` : ''}${row.detail ? ` · ${row.detail}` : ''}${row.error ? ` · ${row.error}` : ''}${row.details_hidden ? ` · ${HIDDEN_DETAILS_TEXT}` : ''}`,
             }))}
           />

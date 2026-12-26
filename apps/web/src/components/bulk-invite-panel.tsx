@@ -12,12 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import {
   BULK_INVITE_MAX_ADDRESSES,
   buildInviteMailtoHref,
   didPreflightChange,
   emailedFrom,
   evaluateBulkInviteSeats,
+  openInviteTo,
   parseBulkInviteInput,
   reconcileUncertainInvites,
   runBulkInvite,
@@ -40,6 +42,8 @@ function rowTone(status: BulkInviteRowResult['status']): { label: string; color:
       return { label: 'Invited', color: 'var(--success)', bg: 'var(--status-done-bg)' };
     case 'already_member':
       return { label: 'Already a member', color: 'var(--foreground-secondary)', bg: 'var(--surface)' };
+    case 'already_invited':
+      return { label: 'Already invited', color: 'var(--warning)', bg: 'var(--status-review-bg)' };
     case 'seat_limit':
       return { label: 'Out of seats', color: 'var(--error)', bg: 'var(--danger-subtle)' };
     case 'seat_frozen':
@@ -84,6 +88,10 @@ export type BulkInvitePreflight = {
 
 type BulkInvitePanelProps = {
   existingActiveEmails: string[];
+  /** The invitations of the workspace, newest first: whoever has an open one is no member yet. */
+  invites?: readonly PendingInviteRef[];
+  /** An owner can send every invitation again, others not one of somebody who is or was an admin. */
+  viewerIsOwner?: boolean;
   seatStatus: BulkInviteSeatStatus | null;
   onRefreshPreflight: () => Promise<BulkInvitePreflight | null>;
   onRefreshDirectory: () => Promise<PendingInviteRef[]>;
@@ -97,6 +105,8 @@ type BulkInvitePanelProps = {
 
 export function BulkInvitePanel({
   existingActiveEmails,
+  invites = [],
+  viewerIsOwner = false,
   seatStatus,
   onRefreshPreflight,
   onRefreshDirectory,
@@ -116,7 +126,6 @@ export function BulkInvitePanel({
   const [sending, setSending] = useState(false);
   const [results, setResults] = useState<BulkInviteRowResult[]>([]);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
-  const [copyErrorEmail, setCopyErrorEmail] = useState<string | null>(null);
   const [reissuingEmail, setReissuingEmail] = useState<string | null>(null);
   const [reissueError, setReissueError] = useState('');
 
@@ -210,7 +219,6 @@ export function BulkInvitePanel({
     setSending(true);
     setResults([]);
     setCopiedEmail(null);
-    setCopyErrorEmail(null);
     setReissueError('');
     setStep('results');
 
@@ -229,7 +237,7 @@ export function BulkInvitePanel({
       );
       try {
         const latestPending = await onRefreshDirectory();
-        const reconciled = reconcileUncertainInvites(sentResults, latestPending);
+        const reconciled = reconcileUncertainInvites(sentResults, latestPending, viewerIsOwner);
         setResults(reconciled);
         onEmailed?.(reconciled.flatMap((row) => (row.status === 'invited' && row.pendingInviteId ? [{ id: row.pendingInviteId, emailed: row.emailed }] : [])));
       } catch {
@@ -242,16 +250,11 @@ export function BulkInvitePanel({
   };
 
   const handleCopyRowLink = async (email: string, url: string) => {
-    setCopyErrorEmail(null);
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedEmail(email);
-      setTimeout(() => {
-        setCopiedEmail((current) => (current === email ? null : current));
-      }, 1500);
-    } catch {
-      setCopyErrorEmail(email);
-    }
+    if (!(await copyOrShow(url))) return;
+    setCopiedEmail(email);
+    setTimeout(() => {
+      setCopiedEmail((current) => (current === email ? null : current));
+    }, 1500);
   };
 
   const handleRecoverLink = async (row: BulkInviteRowResult) => {
@@ -303,7 +306,6 @@ export function BulkInvitePanel({
     setConfirmedPlan(null);
     setResults([]);
     setCopiedEmail(null);
-    setCopyErrorEmail(null);
     setReissueError('');
     setStep('input');
   };
@@ -504,7 +506,7 @@ export function BulkInvitePanel({
                           className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                           style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}
                         >
-                          Already a member · 0 seats
+                          {openInviteTo(r.email, invites) ? 'Already invited' : 'Already a member'} · 0 seats
                         </span>
                       ) : (
                         <span
@@ -679,13 +681,7 @@ export function BulkInvitePanel({
                     </div>
                   )}
 
-                  {copyErrorEmail === row.email && (
-                    <p className="mt-1 text-[11px]" style={{ color: 'var(--warning)' }}>
-                      Clipboard blocked — select the link field above to copy it.
-                    </p>
-                  )}
-
-                  {row.status === 'created_link_recoverable' && row.pendingInviteId && (
+                  {(row.status === 'created_link_recoverable' || row.status === 'already_invited') && row.pendingInviteId && (
                     <div className="mt-2">
                       <button
                         type="button"

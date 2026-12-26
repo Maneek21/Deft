@@ -11,6 +11,7 @@ import * as presets from '../lib/oauth-access-preset';
 import * as redirect from '../lib/oauth-redirect-target';
 import * as returnAddress from '../lib/return-address';
 import { serverScopes } from './server-scopes';
+import * as copyTextLib from '../lib/copy-text';
 
 const { act, createElement } = React;
 const { Window } = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url))('happy-dom');
@@ -44,6 +45,7 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     react: React,
     'react/jsx-runtime': jsxRuntime,
     'lucide-react': icons,
+    '@/lib/copy-text': copyTextLib,
     './page.module.css': { default: {} },
     'next/link': { __esModule: true, default: 'a' },
     '@/lib/oauth-access-preset': presets,

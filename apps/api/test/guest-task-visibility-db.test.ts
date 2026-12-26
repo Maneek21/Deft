@@ -30,7 +30,9 @@ import { projectRoutes } from '../src/routes/projects.js';
 import { searchRoutes } from '../src/routes/search.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
+import { executeAction } from '../src/lib/agent-actions.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { handleWorkflowExecute } from '../src/workers/handlers/workflow-execute.js';
 import {
   humanFetch,
   humanInboxList,
@@ -631,6 +633,11 @@ test('an attention item about a hidden task is not shown to a guest; members unc
       VALUES ($1, $2, $3, 'task_update', 'needs_you', $1, 'task', $4, $5)`, [id, org, userId, taskIds[key], `item ${titleOf(key)}`]);
     return id;
   };
+  const visible = async (userId: string) => sorted((await db.select({ id: attentionItems.id }).from(attentionItems)
+    .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, userId), visibleAttentionCondition(userId, 'all'))))
+    .map((row) => row.id));
+  // Among them a notice of a mention in a task the member sees, from an earlier test.
+  const before = await visible(member);
   const hidden = await item(guest, 'outOrg');
   const hiddenUnassigned = await item(guest, 'looseOrg');
   const shown = await item(guest, 'inOrg');
@@ -640,15 +647,12 @@ test('an attention item about a hidden task is not shown to a guest; members unc
   await c.query(`INSERT INTO attention_items (id, org_id, user_id, kind, lane, dedupe_key, source_type, source_id, title, metadata)
     VALUES ($1, $2, $3, 'agent_assistance', 'needs_you', $1, 'agent_channel_event', $4, 'needs help', $5)`,
   [helpItem, org, guest, randomUUID(), JSON.stringify({ task_id: taskIds.looseOrg })]);
-  const visible = async (userId: string) => sorted((await db.select({ id: attentionItems.id }).from(attentionItems)
-    .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, userId), visibleAttentionCondition(userId, 'all'))))
-    .map((row) => row.id));
   const forGuest = await visible(guest);
   assert.equal(forGuest.includes(hidden), false);
   assert.equal(forGuest.includes(hiddenUnassigned), false, 'an unassigned hidden task');
   assert.equal(forGuest.includes(helpItem), false, 'a help request about a hidden task');
   assert.equal(forGuest.includes(shown), true);
-  assert.deepEqual(await visible(member), [memberItem]);
+  assert.deepEqual(await visible(member), sorted([...before, memberItem]));
   const narrowed = sorted((await db.select({ id: attentionItems.id }).from(attentionItems)
     .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, guest), visibleAttentionCondition(guest, ['task']))))
     .map((row) => row.id));
@@ -659,7 +663,8 @@ test('an attention item about a hidden task is not shown to a guest; members unc
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 
-test('live task events: a guest gets them only for tasks they see; members get every one, as before', async () => {
+/** Real sockets of these people, with the role each has in the workspace. */
+async function liveSockets() {
   const roleOf = (id: string) => people.find(([pid]) => pid === id)![2] ?? 'member';
   const server = createServer();
   const sockets = setupSocket(server, {
@@ -682,6 +687,15 @@ test('live task events: a guest gets them only for tasks they see; members get e
     });
     return events;
   };
+  const close = async () => {
+    for (const client of clients) client.close();
+    await new Promise<void>((resolve) => sockets.close(() => resolve()));
+  };
+  return { open, close };
+}
+
+test('live task events: a guest gets them only for tasks they see; members get every one, as before', async () => {
+  const { open, close } = await liveSockets();
   try {
     const guestEvents = await open(guest);
     const memberEvents = await open(member);
@@ -712,7 +726,80 @@ test('live task events: a guest gets them only for tasks they see; members get e
     const progress = memberEvents.find((e) => e.event === 'task:agent_progress' && e.data?.task_id === taskIds.outOrg);
     assert.equal(progress!.data.step_description, `step ${titleOf('outOrg')}`, 'member progress payload unchanged');
   } finally {
-    for (const client of clients) client.close();
-    await new Promise<void>((resolve) => sockets.close(() => resolve()));
+    await close();
+  }
+});
+
+test('live task events: a guest hears of a link only when they see both of its tasks; members hear of every one', async () => {
+  const { open, close } = await liveSockets();
+  const act = async (action: 'add_dependency' | 'remove_dependency', source: TaskKey, target: TaskKey, type: string) => {
+    const id = randomUUID();
+    const params = { source_task_identifier: taskIds[source], target_task_identifier: taskIds[target], type };
+    await c.query(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status, approved_at)
+      VALUES ($1, $2, $3, $4, $5, 'full', 'approved', now())`, [id, org, member, action, JSON.stringify(params)]);
+    const done = await executeAction(id, action, params, org, member);
+    assert.equal(done.success, true, done.error);
+  };
+  const event = (key: TaskKey, field: string) => ({ id: taskIds[key], project_id: shapes[key].project, changed_fields: [field] });
+  try {
+    const guestEvents = await open(guest);
+    const memberEvents = await open(member);
+    const links = (events: typeof guestEvents) => events.filter((e) => e.event === 'task:updated').map((e) => e.data);
+    const expected: Array<ReturnType<typeof event>> = [];
+    // The one the guest does not see blocks, waits, and is only related; the last pair they see both of.
+    for (const [source, target] of [['outOrg', 'inOrg'], ['inOrg', 'outOrg'], ['inOrg', 'outAssigned']] as const) {
+      const made = await call(member, `/api/tasks/${taskIds[source]}/dependencies`, { method: 'POST', body: { target_task_id: taskIds[target], type: 'blocks' } });
+      assert.equal(made.status, 201, made.text);
+      assert.equal((await call(member, `/api/tasks/${taskIds[source]}/dependencies/${made.body.id}`, { method: 'DELETE' })).status, 200);
+      await act('add_dependency', source, target, 'blocks');
+      await act('remove_dependency', source, target, 'blocks');
+      await act('add_dependency', source, target, 'relates_to');
+      await act('remove_dependency', source, target, 'relates_to');
+      expected.push(event(target, 'blockers'), event(target, 'blockers'),
+        event(source, 'dependency_added'), event(target, 'blockers'), event(source, 'dependency_removed'), event(target, 'blockers'),
+        event(source, 'dependency_added'), event(source, 'dependency_removed'));
+    }
+    const forGuest = expected.slice(-8);
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && (links(memberEvents).length < expected.length || links(guestEvents).length < forGuest.length)) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(links(memberEvents), expected, 'members: every event, with the one task it is about');
+    const lines = (list: unknown[]) => list.map((data) => JSON.stringify(data)).sort();
+    assert.deepEqual(lines(links(guestEvents)), lines(forGuest), 'the guest: those of the link they see whole');
+    assert.equal(JSON.stringify(guestEvents).includes(taskIds.outOrg), false);
+  } finally {
+    await close();
+    await c.query(`DELETE FROM agent_actions WHERE org_id = $1`, [org]);
+  }
+});
+
+test('a finished task tells a guest who waited for it only when they see it; a member is told without its name', async () => {
+  const blocker = randomUUID(), forGuest = randomUUID(), forMember = randomUUID(), rule = randomUUID();
+  await insertTask(blocker, 'hidden-blocker', { project: pIn, restricted: true, createdBy: owner }, 9001);
+  await insertTask(forGuest, 'guest-waits', { project: pIn, assignee: guest }, 9002);
+  await insertTask(forMember, 'member-waits', { project: pIn, assignee: member }, 9003);
+  for (const waiting of [forGuest, forMember]) {
+    await c.query(`INSERT INTO task_relationships (id, source_task_id, target_task_id, type) VALUES (gen_random_uuid()::text, $1, $2, 'blocks')`, [blocker, waiting]);
+  }
+  await c.query(`INSERT INTO workflow_rules (id, org_id, name, trigger_type, trigger_config, action_type, action_config, is_active, created_by)
+    VALUES ($1, $2, 'gtv unblock', 'task.status_changed', '{"to_status":"done"}', 'unblock_dependents', '{"actions":[{"kind":"unblock_dependents"}]}', true, $3)`, [rule, org, owner]);
+  const told = async () => {
+    await handleWorkflowExecute({ id: randomUUID(), name: 'workflow-execute', data: { workflow_id: rule, task_id: blocker, actor_user_id: owner, org_id: org } } as any);
+    const { rows } = await c.query(`DELETE FROM notifications WHERE org_id = $1 AND metadata->>'subtype' = 'unblocked' RETURNING user_id, body, metadata`, [org]);
+    return new Map(rows.map((row) => [row.user_id as string, row]));
+  };
+  try {
+    const hidden = await told();
+    assert.deepEqual([...hidden.keys()], [member]);
+    assert.equal(JSON.stringify([...hidden.values()]).includes(blocker), false);
+    await c.query(`UPDATE tasks SET metadata = NULL WHERE id = $1`, [blocker]);
+    const seen = await told();
+    assert.deepEqual(sorted(seen.keys()), sorted([guest, member]));
+    assert.equal(seen.get(guest)!.metadata.unblocker_task_id, blocker);
+  } finally {
+    await c.query(`DELETE FROM workflow_runs WHERE rule_id = $1`, [rule]);
+    await c.query(`DELETE FROM task_relationships WHERE source_task_id = $1`, [blocker]);
   }
 });

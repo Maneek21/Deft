@@ -221,8 +221,8 @@ The empty `DEFT_APP_BIND_HOST` lets other devices reach ports 3000 and 3001. Kee
 it at `127.0.0.1` if a reverse proxy on the same server handles visitors. See
 [Who can reach the web and API ports](#who-can-reach-the-web-and-api-ports).
 
-Copy buttons, the microphone, calls and browser notifications work only over
-`https` (or on `localhost`), so we recommend `https` with a
+The microphone, calls and browser notifications work only over `https` (or on
+`localhost`), so we recommend `https` with a
 [reverse proxy](./self-hosting-vps-domain-https.md#3-reverse-proxy).
 
 Official images default this source offer to the exact upstream release. If
@@ -1190,7 +1190,8 @@ Messages, tasks and their history, documents, files, Knowledge pages, approvals,
 the record of what each agent did are never deleted by this.
 
 The 12 months are fixed: no setting changes them. A backup made earlier still holds the older rows,
-so make one before you upgrade if you want to keep them.
+so make one before you upgrade if you want to keep them. Restored on 173 or later, it loses the
+older rows again at the next daily run (05:00 UTC).
 
 ## Backups
 

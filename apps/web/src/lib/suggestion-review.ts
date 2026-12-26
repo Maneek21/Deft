@@ -13,23 +13,29 @@
 // the viewer's own members list (lib/collab-people.ts).
 
 import { embedPlainLink } from '@deft/doc-schema/embeds';
+import { blockOfChange, listPointChanges, listWithPoints } from '@deft/doc-schema/list-points';
+import { ownAppName } from '@/lib/collab-people';
 import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 
 /** A TipTap block, as the review route sends it. */
 export type ReviewNode = { type?: string; text?: string; attrs?: Record<string, unknown> | null; content?: ReviewNode[] | null };
 
+export type ReviewBlock = {
+  block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean;
+  /**
+   * The block just before it in the proposed document, by id only (null when it is first, or for a removed block):
+   * where the preview puts a new block, through proposalOrder. Absent from older servers.
+   */
+  previous_block_id?: string | null;
+  /** Set on a point of a list (pointByPoint): the whole list's change, as the server sent it. */
+  list?: ReviewBlock;
+};
+
 export type SuggestionReview = {
   id: string;
   status: string;
   asker: { id: string; name: string };
-  blocks: Array<{
-    block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean;
-    /**
-     * The block just before it in the proposed document, by id only (null when it is first, or for a removed block):
-     * where the preview puts a new block, through proposalOrder. Absent from older servers.
-     */
-    previous_block_id?: string | null;
-  }>;
+  blocks: ReviewBlock[];
   revision: number;
   summary: string;
   created_at: string;
@@ -40,7 +46,13 @@ export type SuggestionSummary = {
   id: string; status: string; summary: string; created_at: string; expires_at: string; block_count: number;
   /** The agent that made it, by id only (named through the viewer's members list). Absent from older servers. */
   agent_user_id?: string;
+  /** Set, or null, when the person's own app made it: `agent_user_id` is then their own id. Absent on an agent's. */
+  app_name?: string | null;
 };
+
+/** Who made a suggestion, as the asker reads it: their own app by its name, an agent by their members list, null when that doesn't name it. */
+export const suggestionMaker = (s: Pick<SuggestionSummary, 'agent_user_id' | 'app_name'>, names: ReadonlyMap<string, string>): string | null =>
+  (s.app_name !== undefined ? ownAppName(s.app_name) : (s.agent_user_id && names.get(s.agent_user_id)) || null);
 
 export type SuggestionList = { mine: SuggestionSummary[]; others: Array<{ pending: number; asker_name: string }> };
 
@@ -54,6 +66,30 @@ export function inDisplayOrder<T extends { block_id: string }>(blocks: readonly 
   return blocks.map((block, at) => ({ block, at }))
     .sort((p, q) => (rank.get(p.block.block_id) ?? order.length + p.at) - (rank.get(q.block.block_id) ?? order.length + q.at))
     .map(({ block }) => block);
+}
+
+/**
+ * The review with each point of a changed list as a change of its own, named by an id the apply route takes. A list
+ * that changed since stays one change: its points as they were are not what is there now.
+ */
+export function pointByPoint(review: SuggestionReview): SuggestionReview {
+  return { ...review, blocks: review.blocks.flatMap((block) => {
+    const points = block.conflict ? null : listPointChanges(block.block_id, block.before, block.after);
+    return points?.map((point) => ({
+      block_id: point.id, conflict: false, previous_block_id: null, list: block,
+      before: point.before && { ...block.before, content: [point.before] },
+      after: point.after && { ...block.after, content: [point.after] },
+    })) ?? [block];
+  }) };
+}
+
+/** The review's blocks as the document has them: a list once, however many of its points are changes. */
+const documentBlocks = (blocks: readonly ReviewBlock[]) => [...new Set(blocks.map((block) => block.list ?? block))];
+
+/** The number the editor's marker has for the review's change number `index` (both 1..m): a list has one marker. */
+export function markerIndexOf(blocks: readonly ReviewBlock[], index: number): number {
+  const block = blocks[index - 1];
+  return block ? documentBlocks(blocks).indexOf(block.list ?? block) + 1 : index;
 }
 
 export type ReviewRow = { blockId: string; state: 'added' | 'removed' | 'changed'; conflict: boolean; selected: boolean };
@@ -75,7 +111,19 @@ export function reviewModel(r: SuggestionReview, selected: Set<string>): ReviewR
  */
 export function suggestionPreviewModel(review: SuggestionReview | null | undefined, selected: ReadonlySet<string>, activeIndex: number | null): SuggestionPreviewModel | null {
   if (!review || review.status !== 'pending') return null;
-  return { blocks: review.blocks, selected, activeIndex };
+  if (!review.blocks.some((block) => block.list)) return { blocks: review.blocks, selected, activeIndex };
+  const chosen = new Set<string>();
+  const blocks = documentBlocks(review.blocks).map((block) => {
+    const changes = review.blocks.filter((point) => point.list === block).map((point) => point.block_id);
+    if (changes.length === 0) {
+      if (selected.has(block.block_id)) chosen.add(block.block_id);
+      return block;
+    }
+    if (!changes.some((id) => selected.has(id))) return { ...block, changes };
+    chosen.add(block.block_id);
+    return { ...block, changes, after: listWithPoints(block.block_id, block.before!, block.after!, selected) };
+  });
+  return { blocks, selected: chosen, activeIndex: activeIndex === null ? null : markerIndexOf(review.blocks, activeIndex) };
 }
 
 /** A block as plain text, for the tracked-changes view: lines for list items and rows, an image's alt, an embed's name and address. */
@@ -138,7 +186,9 @@ export async function applySuggestionBlocks(client: Poster, i: { documentId: str
     const status = body?.status === 'partially_accepted' ? 'partially_accepted' : 'accepted';
     const ids = body?.applied_block_ids;
     const applied = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
-    return { kind: 'applied', status, appliedBlockIds: applied };
+    // A list whose every point was chosen is answered by its own id: counted by the changes that were chosen.
+    const chosen = i.blockIds === 'all' ? applied : i.blockIds.filter((id) => applied.includes(id) || applied.includes(blockOfChange(id)));
+    return { kind: 'applied', status, appliedBlockIds: chosen };
   }
   const refusal = await refusalOf(res, 'Could not apply the changes.');
   if (res.status === 409 && (refusal.code === 'REVISION_CHANGED' || refusal.code === 'REVIEW_IN_DOCUMENT')) {

@@ -7,12 +7,14 @@ import { useAuth } from '@/lib/auth-context';
 export type ToastInput = {
   message: string;
   tone?: 'info' | 'error';
-  /** One thing to do about it. When it fails, the toast says so and stays, to try again. */
-  action?: { label: string; run: () => Promise<void> };
+  /** One thing to do about it. When it fails, the toast says so and stays, to try again; when it answers `'stay'`, it stays as it was. */
+  action?: { label: string; run: () => Promise<void | 'stay'> };
   /** Another way out, beside `action`. */
   second?: { label: string; run: () => void };
   /** Takes the place of a toast already on screen with the same name, so that pressing a button again does not stack them. */
   once?: string;
+  /** What it is about, for `dismissToastsAbout`. */
+  about?: string;
 };
 type Toast = ToastInput & { id: number; /** The keyboard is or was on it, or its action is running, or failed and can be tried again. */ kept?: boolean; /** The pointer is on it. */ pointed?: boolean };
 
@@ -33,7 +35,17 @@ function set(next: readonly Toast[]) {
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const dismiss = (id: number) => set(toasts.filter((toast) => toast.id !== id));
+/** Takes away what is on screen about something the person may not see any more. */
+export const dismissToastsAbout = (about: string) => set(toasts.filter((toast) => toast.about !== about));
 const mark = (id: number, how: Pick<Toast, 'kept' | 'pointed'>) => set(toasts.map((toast) => (toast.id === id ? { ...toast, ...how } : toast)));
+/** Whether the message of this `once` name is on the screen. */
+export const isToastShown = (once: string): boolean => toasts.some((toast) => toast.once === once);
+/** Takes a message away that something newer has made pointless, by its `once` name. Whether there was one. */
+export function withdrawToast(once: string): boolean {
+  const there = isToastShown(once);
+  if (there) set(toasts.filter((toast) => toast.once !== once));
+  return there;
+}
 function show(person: string | undefined, toast: ToastInput) {
   // Something that ends after its person has signed out is nobody else's business.
   if (!person || person !== reader) return;
@@ -108,8 +120,8 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
     setState('running');
     mark(id, { kept: true });
     try {
-      await action.run();
-      close(byKeyboard);
+      if ((await action.run()) === 'stay') setState('ready');
+      else close(byKeyboard);
     } catch (error) {
       const said = (error as { message?: unknown } | null)?.message;
       setReason(typeof said === 'string' ? said : '');

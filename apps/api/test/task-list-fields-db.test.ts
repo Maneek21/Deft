@@ -115,3 +115,49 @@ test('ids that name no task, or more than 50, are refused', { skip }, async () =
     assert.deepEqual([res.status, (await res.json() as Row).code], [400, 'VALIDATION_ERROR']);
   }
 });
+
+test('the lists say what a task waits for, as far as the reader sees it, and whether it repeats', { skip }, async () => {
+  const { client, people: { member, member2 } } = fx;
+  const links = [[T.away, T.open], [T.secret, T.open], [T.other, T.open]].map(([from, to]) => ({ id: randomUUID(), from, to }));
+  for (const { id, from, to } of links) await client.query("INSERT INTO task_relationships(id, source_task_id, target_task_id, type) VALUES ($1,$2,$3,'blocks')", [id, from, to]);
+  links.push({ id: randomUUID(), from: T.other, to: T.away });
+  await client.query("INSERT INTO task_relationships(id, source_task_id, target_task_id, type) VALUES ($1,$2,$3,'relates_to')", [links[3]!.id, T.other, T.away]);
+  try {
+    await client.query("UPDATE tasks SET recurrence = 'weekly' WHERE id = $1", [T.open]);
+    await client.query("UPDATE tasks SET status = 'done' WHERE id = $1", [T.other]);
+    const byKey = (row: Row) => [...row.blockers as Array<{ key: string }>].sort((a, b) => a.key.localeCompare(b.key));
+    const seen = [{ id: T.away, key: 'AWY-6', open: true }, { id: T.other, key: 'LST-2', open: false }];
+    for (const path of LISTS.slice(0, 2)) {
+      const rows = new Map((await read(member, path)).map((row) => [row.id, row]));
+      assert.deepEqual([rows.get(T.open)!.recurrence, byKey(rows.get(T.open)!)], ['weekly', seen], path);
+      assert.deepEqual([rows.get(T.other)!.recurrence, rows.get(T.other)!.blockers], [null, []], path);
+    }
+    const author = (await read(member2, LISTS[0]!)).find((row) => row.id === T.open)!;
+    assert.deepEqual(byKey(author).map((task) => task.key), ['AWY-6', 'LST-2', 'LST-3'], 'who sees the restricted task is told of it');
+  } finally {
+    await client.query('DELETE FROM task_relationships WHERE id = ANY($1::text[])', [links.map((link) => link.id)]);
+    await client.query("UPDATE tasks SET recurrence = NULL, status = 'todo' WHERE id = ANY($1::text[])", [[T.open, T.other]]);
+  }
+});
+
+test('a guest is told nothing of a task another one waits for in a project they do not see', { skip }, async () => {
+  const { client, people: { guest, member } } = fx;
+  const link = randomUUID();
+  await client.query("INSERT INTO task_relationships(id, source_task_id, target_task_id, type) VALUES ($1,$2,$3,'blocks')", [link, T.away, T.open]);
+  try {
+    const row = async (user: string) => (await read(user, LISTS[0]!)).find((task) => task.id === T.open)!;
+    assert.deepEqual((await row(member)).blockers, [{ id: T.away, key: 'AWY-6', open: true }]);
+    assert.deepEqual((await row(guest)).blockers, [], 'nor that there is one');
+    const paths = [LISTS[0]!, ask(LISTS[0]!, `ids=${T.open}`), LISTS[2]!, `/api/tasks/${T.open}`, `/api/tasks/${T.open}/dependencies`];
+    for (const path of paths) {
+      const res = await fx.request(guest, 'GET', path);
+      assert.equal(res.status, 200, path);
+      const said = await res.text();
+      for (const secret of ['AWY', 'Away', T.away, link]) assert.ok(!said.includes(secret), `${path}: ${secret}`);
+    }
+    const links = await (await fx.request(guest, 'GET', paths[4]!)).json();
+    assert.deepEqual(links, { blocks: [], blocked_by: [], relates_to: [] });
+  } finally {
+    await client.query('DELETE FROM task_relationships WHERE id = $1', [link]);
+  }
+});

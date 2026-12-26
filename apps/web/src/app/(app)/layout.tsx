@@ -4,11 +4,14 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } fr
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
 import { signedInUserId, useAuth } from '@/lib/auth-context';
-import { useOwnStatus } from '@/hooks/use-own-status';
+import { NO_STATUS, useOwnStatus, useOwnStatusEnd, type OwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext, type OrgMember } from '@/lib/chat-context';
+import { onConnectionReturn } from '@/lib/connection-return';
+import { announceProjectsAgain } from '@/lib/project-changes';
+import { readByTheFrame } from '@/lib/shared-lists';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { Sidebar } from '@/components/sidebar';
 import { CommandPalette } from '@/components/command-palette';
@@ -20,19 +23,21 @@ import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
-import { onUncaughtUnsentWrite, UNSENT_WRITE_MESSAGE } from '@/lib/unsent-write';
+import { onSlowWrite, onUncaughtUnsentWrite, SLOW_WRITE_MESSAGE, UNSENT_WRITE_MESSAGE } from '@/lib/unsent-write';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
 import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/space-sections';
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined, publicSpaceDetailsPath } from '@/lib/public-spaces';
 import {
+  addressAfterLeaving,
   dropActiveSpace,
   dropSpaceCount,
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
   isScopedSpaceListKey,
+  leavingRoom,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -40,7 +45,7 @@ import {
   onSpaceAccessLost,
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
-import useSWR, { mutate as swrMutate } from 'swr';
+import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
@@ -60,12 +65,15 @@ import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { callParts } from '@/lib/call-parts';
 import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toast';
+import { answerCallWorker } from '@/lib/call-ring';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
+import { dropCopyByHand } from '@/lib/copy-text';
 import { NotificationToasts } from '@/components/notification-toasts';
-import { Toasts, useToast } from '@/components/toast';
+import { isToastShown, Toasts, useToast, withdrawToast } from '@/components/toast';
+import { LostChangesNotice } from '@/components/documents/lost-changes-notice';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -95,6 +103,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
   const { pageContext } = useAppHeaderContext();
   return <AppHeader onMenuClick={onMenuClick} pageContext={pageContext} />;
 }
+
+const FRAME_LISTS = { use: [readByTheFrame] };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
@@ -126,9 +136,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
   const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
+  // After a lost connection they are read again below (onConnectionReturn), the one way.
   const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
-    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson);
+    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnReconnect: false });
   const orgMembers = members ?? [];
+  const showMemberStatus = useCallback((id: string, { status_emoji, status_text }: OwnStatus) => {
+    void refreshOrgMembers(prev => prev?.map(m => m.id === id ? { ...m, status_emoji, status_text } : m), { revalidate: members => !members });
+  }, [refreshOrgMembers]);
+  useOwnStatusEnd(() => { if (user) showMemberStatus(user.id, NO_STATUS); });
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pendingChord = useRef<string | null>(null);
@@ -139,14 +154,19 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Read by the realtime handlers below without re-subscribing on every change.
   const spacesRef = useRef<Space[]>([]);
   spacesRef.current = spaces;
-  const liveUnread = useLiveUnread({
-    spaces: spacesRef, versions: unreadMutationVersions, unread: unreadCounts, mentions: mentionCounts, setUnread: setUnreadCounts, setMentions: setMentionCounts,
-  });
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
   const pathnameRef = useRef(pathname);
   // Written when the page change is on screen: React can render the next page long before it shows it.
   useLayoutEffect(() => { pathnameRef.current = pathname; }, [pathname]);
+  // Seen only when the address and the page on screen both say chat: on a browser Back the address goes first. A message
+  // counted in between is cleared when its room opens.
+  const roomOnScreen = useCallback((spaceId: string) => spaceId === activeSpaceIdRef.current
+    && window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat'), []);
+  const liveUnread = useLiveUnread({
+    onScreen: roomOnScreen,
+    spaces: spacesRef, versions: unreadMutationVersions, unread: unreadCounts, mentions: mentionCounts, setUnread: setUnreadCounts, setMentions: setMentionCounts,
+  });
   // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render. The
   // chat page announces the channel it shows (its URL first), so a channel plays once, when its own messages are there.
   const screenRef = useRef<HTMLDivElement>(null);
@@ -202,9 +222,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
+  useEffect(answerCallWorker, []);
   const showToast = useToast();
   // A change that did not reach the server never passes in silence, on any screen.
-  useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' })), [showToast]);
+  useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' }), { shown: () => isToastShown('unsent-write'), over: () => withdrawToast('unsent-write') }), [showToast]);
+  // Nor one that has no answer yet: said until it comes.
+  useEffect(() => onSlowWrite((waits) => { if (waits) showToast({ message: SLOW_WRITE_MESSAGE, tone: 'error', once: 'slow-write' }); else withdrawToast('slow-write'); }), [showToast]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -316,12 +339,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {
-    loadSpaces();
+    // Without a connection: read again once it is back.
+    void loadSpaces().catch(() => undefined);
   }, [loadSpaces]);
 
   const markSpaceRead = useCallback(
     // `through`: the newest message the person's screen showed; the server reads up to it and no further.
-    async (spaceId: string, through?: string) => {
+    async (spaceId: string, through?: string): Promise<string | null> => {
       const mutationVersion = (unreadMutationVersions.current.get(spaceId) ?? 0) + 1;
       unreadMutationVersions.current.set(spaceId, mutationVersion);
       pendingReadRequests.current.set(spaceId, mutationVersion);
@@ -339,8 +363,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       try {
         const response = await api.post(`/api/spaces/${spaceId}/read`, through === undefined ? undefined : { through });
         shouldReload = !response.ok;
+        const body = response.ok && through === undefined ? await response.json().catch(() => null) : null;
+        return typeof body?.read_before === 'string' ? body.read_before : null;
       } catch {
         shouldReload = true;
+        return null;
       } finally {
         if (pendingReadRequests.current.get(spaceId) === mutationVersion) {
           pendingReadRequests.current.delete(spaceId);
@@ -389,11 +416,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (data.parent_id) return; // thread replies don't count as unread for the space
       // Sent before its notifications (api routes/messages.ts), so the pop-up for it can tell it is on screen.
       rememberRecent(topLevelMessageIds.current, data.id);
-      // Seen only when the address and the page on screen both say chat: on a browser Back the address goes first. A message
-      // counted in between is cleared when its room opens.
-      const inChat = window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat');
-
-      liveUnread.arrived(data, data.space_id === activeSpaceIdRef.current && inChat);
+      liveUnread.arrived(data, roomOnScreen(data.space_id));
     };
 
     socket.on('presence:init', handlePresenceInit);
@@ -423,16 +446,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const stopSignals = liveUnread.listen(socket, handleNewMessage);
 
     // Update org members when someone changes their status
-    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
+    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null; status_expires_at?: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
       // The side menu and the phone's bar follow too.
       if (data.user_id === user?.id) {
         doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
-        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text, status_expires_at: data.status_expires_at });
       }
-      void refreshOrgMembers(prev => prev?.map(m =>
-        m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
-      ), { revalidate: members => !members });
+      showMemberStatus(data.user_id, data);
     };
     socket.on('user:status_changed', handleStatusChanged);
     // A new workspace name or logo (Settings, Workspace) shows for everybody at once.
@@ -472,7 +493,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread, shownReceipts]);
+  }, [user?.id, confirmStatus, showMemberStatus, liveUnread, roomOnScreen, shownReceipts]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -518,6 +539,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, markSpaceRead]);
 
+  // The connection is back after a loss. The rooms are read again by liveUnread; the members here, and the
+  // projects by whoever shows them.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    return onConnectionReturn(getSocket(token), () => {
+      void refreshOrgMembers().catch(() => undefined);
+      announceProjectsAgain();
+    });
+  }, [user?.id, refreshOrgMembers]);
+
   // Their channel sections, changed on another page or device.
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
@@ -532,6 +564,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
       lostSpaces.current.regain(event.space_id);
+      leavingRoom.end(event.space_id);
       if (accessLostSpaceIdRef.current === event.space_id) reopenAfterReadd.current = event.space_id;
       // Whichever list read brings the room back (this one, or a later one
       // that supersedes it) triggers the reopen in the effect below.
@@ -600,10 +633,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         .catch(() => undefined);
       void swrMutate(isSpaceSectionsKey, (current: SpaceSection[] | undefined) => current && withChannelIn(current, spaceId, null)).catch(() => undefined);
       const leave = () => {
+        dropCopyByHand();
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
       };
-      if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) leave();
+      if (open && leavingRoom.has(spaceId)) {
+        dropCopyByHand();
+        router.replace(addressAfterLeaving(spacesRef.current, spaceId));
+      }
+      else if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) leave();
       // Made a guest, they lost the public room too, and this page may still hold their old role: the server says.
       else if (open) void api.get(publicSpaceDetailsPath(spaceId)).then((res) => {
         if ((res.status !== 403 && res.status !== 404) || !lostSpaces.current.isLost(spaceId)) return;
@@ -748,10 +786,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // gate syncActiveSpaceIdFromUrl on this ref to ignore intermediate URL
   // states until the URL catches up to our intended target.
   const pendingSpaceIdRef = useRef<string | null>(null);
+  // Back and Forward end it too: from there on the address says which room is open.
+  useEffect(() => {
+    const onTraverse = () => { pendingSpaceIdRef.current = null; };
+    window.addEventListener('popstate', onTraverse);
+    return () => window.removeEventListener('popstate', onTraverse);
+  }, []);
 
   const handleSelectSpace = useCallback(
     (id: string, options?: { navigate?: boolean }) => {
-      pendingSpaceIdRef.current = id;
+      // An address that names this room already does not change, so there is nothing to wait for.
+      pendingSpaceIdRef.current = isSpaceOpen(window.location.pathname, window.location.search, null, id) ? null : id;
       setActiveSpaceId(id);
       setAccessLostSpaceId(null);
       setThreadMessage(null);
@@ -829,6 +874,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const HuddleOverlay = callParts()?.Screen;
 
   return (
+    <SWRConfig value={FRAME_LISTS}>
     <ChatContext.Provider
       value={{
         spaces,
@@ -923,6 +969,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
             )}
             <Toasts key={user.id} />
+            <LostChangesNotice />
             <NotificationToasts
               stack={notificationToasts}
               onOpen={openNotificationToast}
@@ -935,5 +982,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </ExperienceNavigationProvider>
       </AppHeaderProvider>
     </ChatContext.Provider>
+    </SWRConfig>
   );
 }

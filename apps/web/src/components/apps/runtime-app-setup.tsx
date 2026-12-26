@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { api, isSameWebSession } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { useAuth } from '@/lib/auth-context';
 import { type AppInstallation } from '@/lib/apps';
 import { AppRequestError, readAppRequestError, appRequestFailureMessage } from '@/lib/app-request-error';
@@ -26,10 +27,10 @@ function TargetWorkspace({app,operatorId}:{app:AppInstallation;operatorId:string
   useEffect(()=>{let active=true;const controller=new AbortController(),token=api.getAccessToken();setCatalogLoading(true);setCatalogError(null);
     const timer=setTimeout(()=>controller.abort(),15_000);
     void api.fetch(`/api/apps/blob/composition/${encodeURIComponent(app.id)}/runtime/targets?app_version_id=${encodeURIComponent(app.version_id)}`,{signal:controller.signal,cache:'no-store'})
-      .then(json).then(value=>{const catalog=parseRuntimeSetupTargets(value);if(!catalog||catalog.installation_id!==app.id||catalog.app_version_id!==app.version_id)throw new AppRequestError('Account target list changed. Reload targets.','APP_TARGET_CATALOG_CHANGED');if(active&&!controller.signal.aborted&&isSameWebSession(token,api.getAccessToken()))setTargets(catalog.targets);}).catch(error=>{
-        if(!active||!isSameWebSession(token,api.getAccessToken()))return;
+      .then(json).then(value=>{const catalog=parseRuntimeSetupTargets(value);if(!catalog||catalog.installation_id!==app.id||catalog.app_version_id!==app.version_id)throw new AppRequestError('Account target list changed. Reload targets.','APP_TARGET_CATALOG_CHANGED');if(active&&!controller.signal.aborted&&isSignedInStill(token))setTargets(catalog.targets);}).catch(error=>{
+        if(!active||!isSignedInStill(token))return;
         setCatalogError(appRequestFailureMessage(error,'Account targets could not be checked. Reload targets.'));
-      }).finally(()=>{clearTimeout(timer);if(active&&isSameWebSession(token,api.getAccessToken()))setCatalogLoading(false);});
+      }).finally(()=>{clearTimeout(timer);if(active&&isSignedInStill(token))setCatalogLoading(false);});
     return()=>{active=false;clearTimeout(timer);controller.abort();};
   },[app.id,app.version_id,catalogReload]);
   return <>{catalogLoading?<p role="status">Checking available accounts…</p>:catalogError?<p role="alert">{catalogError} <button type="button" className="deft-btn deft-btn-secondary" onClick={()=>setCatalogReload(n=>n+1)}>Check accounts again</button></p>:targets.length===0?<p className="text-xs">No additional accounts are available for these actions.</p>:null}<label className="mt-3 block text-sm">Account for these actions<select aria-label="Account for these actions" disabled={catalogLoading||!!catalogError} className="deft-input mt-2 block min-w-0 max-w-full sm:max-w-lg" value={target?.resource_binding_id??''} onChange={event=>setTarget(targets.find(row=>row.resource_binding_id===event.target.value)??null)}>
@@ -82,7 +83,7 @@ function Workspace({app,operatorId,target}:{app:AppInstallation;operatorId:strin
       const deadline=Math.min(Date.parse(value.expires_at),runtimeSetupWebDeadline(localStorage.getItem('deft-access-token')));
       if(current(s)&&deadline>Date.now()){credentialDeadline.current=deadline;setCredential(value);setNotice('Shown once in this page. Keep it private in your provider configuration.');}
     }catch{if(current(s))setError('Credential delivery could not be confirmed. No automatic reissue. Any created credential remains subject to its expiry.');}finally{if(current(s))setBusy(false);}};
-  const showCredential=isSameWebSession(sessionAnchor.current,api.getAccessToken())&&credential&&credentialDeadline.current>Date.now()&&runtimeSetupWebDeadline(api.getAccessToken())>Date.now();
+  const showCredential=isSignedInStill(sessionAnchor.current)&&credential&&credentialDeadline.current>Date.now()&&runtimeSetupWebDeadline(api.getAccessToken())>Date.now();
   return <section aria-label="Runtime action setup" className="mt-4 min-w-0 space-y-3 border-t border-[var(--ghost-border)] pt-3 text-sm">
     <h3 className="break-words font-semibold">Action access{target?` — ${target.target_key.replaceAll('_',' ')} / ${target.resource_key}`:''}</h3><p>Review each action you want to manage. Each use still needs its own approval in Deft. Approving an action here does not connect its account.</p>
     {busy&&<p role="status">Checking action access…</p>}{error&&<p role="alert" className="break-words">{error}</p>}{notice&&<p role="status" className="break-words">{notice}</p>}

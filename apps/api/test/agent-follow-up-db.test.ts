@@ -421,6 +421,22 @@ test('under a task comment, a reply reaches the agent that answered it, once', o
   assert.deepEqual(await handed(await comment(dana, assigned, 'And for Monday?')), ['Ember'], 'whose task it is hears every comment, once');
 });
 
+test('a task comment sent again reaches the same agent, once, whoever wrote since', options, async () => {
+  const task = (await call(dana, 'POST', '/api/tasks', { title: 'Book the hall', project_id: project })).id;
+  await call(dana, 'POST', `/api/tasks/${task}/comments`, { content: `${at(ember)} can you?` });
+  const send = async (): Promise<string> =>
+    (await (await fx.request(dana, 'POST', `/api/tasks/${task}/comments`, { content: 'For Friday.' }, { 'Idempotency-Key': 'for-friday' })).json() as { id: string }).id;
+  const id = await send();
+  assert.deepEqual(await handed(id), ['Ember (follow-up)']);
+  await call(dana, 'POST', `/api/tasks/${task}/comments`, { content: `${at(robin)} or you?` });
+  assert.equal(await send(), id);
+  assert.deepEqual(await handed(id), ['Ember (follow-up)']);
+  // As it is when the server stops before the agent is told.
+  await q("DELETE FROM agent_channel_events WHERE org_id = $1 AND payload->>'comment_id' = $2", [fx.orgId, id]);
+  assert.equal(await send(), id);
+  assert.deepEqual(await handed(id), ['Ember (follow-up)']);
+});
+
 test('a typed task mention keeps its original recipient before the answer', options, async () => {
   const task = (await call(dana, 'POST', '/api/tasks', { title: 'Can you help?', project_id: project })).id;
   const comment = async (content: string) => handed((await call(dana, 'POST', `/api/tasks/${task}/comments`, { content })).id);

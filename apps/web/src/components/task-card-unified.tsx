@@ -31,6 +31,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { useToast } from './toast';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { taskDue, type TaskDue } from '@/lib/task-due';
 import { Checkbox } from '@/components/controls/checkbox';
 import { FocusFirst } from '@/components/focus-first';
@@ -251,7 +252,7 @@ function BoardVariant({
   const due = taskDue(task.due_date, task.status);
   const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
 
-  const copyLink = () => navigator.clipboard.writeText(`${window.location.origin}/tasks?task=${task.project_prefix}-${task.number}`);
+  const copyLink = () => { void copyOrShow(`${window.location.origin}/tasks?task=${task.project_prefix}-${task.number}`); };
 
   const handleCardClick = () => {
     if (selectionMode && onToggleSelect) {
@@ -649,6 +650,7 @@ export function TaskReactionBar({
   }, [taskId]);
 
   const toggle = async (emoji: string) => {
+    let said = false;
     const existing = reactions.find((r) => r.emoji === emoji);
     const mine = existing?.mine ?? false;
     // Optimistic update
@@ -669,9 +671,11 @@ export function TaskReactionBar({
       if (!res.ok) {
         const notice = await deletedProjectText(res);
         if (notice) toast({ message: notice, tone: 'error' });
+        said = notice !== null;
         throw new Error('reaction failed');
       }
     } catch {
+      if (!said) toast({ message: mine ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.", tone: 'error', once: 'task-reaction' });
       // Rollback by re-fetching the canonical list.
       const res = await api.get(`/api/tasks/${taskId}/reactions`).catch(() => null);
       setReactions(res?.ok ? await res.json() : reactions);

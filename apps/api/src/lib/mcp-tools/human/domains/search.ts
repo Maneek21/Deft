@@ -1,9 +1,10 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
-import { withWebhookMatch } from '../../../message-search-match.js';
+import { messageSearchMatch } from '../../../message-search-match.js';
 import { events, messages, tasks, wikiPages } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
+import { decisionState } from '../../../wiki-low-confidence.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
@@ -39,6 +40,7 @@ function retrievalResultToSearchResult(row: ContextResult): Record<string, unkno
       title: row.title,
       snippet,
       url: `/knowledge?slug=${encodeURIComponent(slug)}`,
+      ...(row.source_type === 'decision' ? { is_reversed: row.metadata?.is_reversed === true } : {}),
       score: row.score,
       updated_at: null,
     };
@@ -113,7 +115,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
         AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-        AND ${withWebhookMatch(query, sql`lower(m.content) LIKE ${pattern}`, sql`m.content`, sql`m.metadata`)}
+        AND ${messageSearchMatch(query, sql`m.content`)}
       ORDER BY m.created_at DESC
       LIMIT ${limit}
     `);
@@ -175,6 +177,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         summary: wikiPages.summary,
         content: wikiPages.content,
         type: wikiPages.type,
+        tags: wikiPages.tags,
         updated_at: wikiPages.updated_at,
       })
       .from(wikiPages)
@@ -185,7 +188,9 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         visibleWikiPageCondition(ctx.user_id),
       ))
       .limit(1);
-    return row ? textResult(row) : errorResult('fetch: wiki page not found');
+    if (!row) return errorResult('fetch: wiki page not found');
+    const { tags, ...page } = row;
+    return textResult({ ...page, ...decisionState({ type: page.type, tags }) });
   }
 
   if (kind === 'task') {

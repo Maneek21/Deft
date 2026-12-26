@@ -260,7 +260,7 @@ test('seen, acknowledged, snoozed, reopened, and resolved are distinct states', 
   assert.equal(snoozed?.state, 'snoozed');
   const reopened = await transitionAttentionItem({ orgId, userId: recipientId, itemId: item.id, state: 'open_unseen' });
   assert.equal(reopened?.state, 'open_unseen');
-  assert.ok(reopened?.seen_at, 'snooze wake preserves the original seen timestamp');
+  assert.equal(reopened?.seen_at, null, 'back from "Later" it is new again');
   const resolved = await transitionAttentionItem({
     orgId,
     userId: recipientId,

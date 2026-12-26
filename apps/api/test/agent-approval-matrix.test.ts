@@ -393,7 +393,8 @@ const LANDINGS: Array<{ name: string; input: Partial<EditLandingInput>; direct: 
   { name: 'setting suggest', input: { mode: 'suggest' }, direct: false },
   { name: 'suggest_when_open, someone else in', input: { mode: 'suggest_when_open', otherHumansOpen: true }, direct: false },
   { name: 'the model asked to suggest', input: { mode: 'direct', requestOverride: 'suggest' }, direct: false },
-  { name: 'the model asked direct without the phrase', input: { mode: 'direct', requestOverride: 'direct' }, direct: false },
+  { name: 'the model asked direct, as the asker set it', input: { mode: 'direct', requestOverride: 'direct' }, direct: true },
+  { name: 'the model asked direct without the phrase', input: { mode: 'suggest_when_open', requestOverride: 'direct' }, direct: false },
   { name: 'a drive that takes suggestions only', input: { mode: 'direct', drive: { kind: 'open', ownerUserId: null, agentSuggestOnly: true } }, direct: false },
   { name: 'a document a guest can open', input: { mode: 'direct', askerMessageText: 'just do it', guestCanOpen: true }, direct: false },
   { name: 'the asker\'s own My drive, setting direct', input: { mode: 'direct', drive: { kind: 'personal', ownerUserId: 'asker', agentSuggestOnly: false } }, direct: true },
@@ -420,9 +421,9 @@ test('matrix: edit_document in chat mode is direct only for standard/autonomous 
           });
           const got = chatEditLanding(input, call.params);
           const label = `${trust} / ${role} / ${landing.name} / ${JSON.stringify(call.params)}`;
-          // A mode the model sends that isn't "suggest" lowers a landing that only the setting made direct (M5 rule 5).
+          // A mode the model sends lowers a landing, but for "direct" where the asker's own setting is direct (M5 rule 5).
           // M5–M7 consult O-F7: any mode other than exactly "direct" lowers, before the asker's phrase is read.
-          const lowered = call.requestOverride !== undefined;
+          const lowered = call.requestOverride !== undefined && !(call.requestOverride === 'direct' && input.mode === 'direct');
           const expected = trust !== 'conservative' && canEdit(role) && landing.direct && !call.destructive && !lowered;
           assert.equal(got.landing === 'direct', expected, label);
           if (got.landing === 'direct') directs += 1;

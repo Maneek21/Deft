@@ -24,6 +24,7 @@ import { db } from './db.js';
 import { localFileStore } from './file-store.js';
 import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
+import { newTaskPlaces } from './task-place.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { assertStillAssignable, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -701,7 +702,7 @@ export async function executeWorkspacePlanImport(params: {
       const currentProjects = await tx.select({ id: projects.id, name: projects.name, prefix: projects.prefix })
         .from(projects).where(and(eq(projects.org_id, params.orgId), inArray(projects.id, input.projects.map((project) => project.id))));
       if (currentProjects.length !== input.projects.length) throw new Error('Workspace-plan project replay is incomplete');
-      return {
+      const result = {
         replayed: true,
         projects: input.projects.map((project) => ({ id: project.id, name: project.name, prefix: project.prefix, created: project.create_project })),
         tasks: existingTasks.map((task) => ({
@@ -711,6 +712,9 @@ export async function executeWorkspacePlanImport(params: {
           title: task.title,
         })),
       };
+      await tx.update(agentActions).set({ result, executed_at: new Date(), error: null })
+        .where(and(eq(agentActions.id, params.actionId), eq(agentActions.org_id, params.orgId)));
+      return result;
     }
 
     const current = await tx.select({
@@ -757,11 +761,13 @@ export async function executeWorkspacePlanImport(params: {
         count: project.tasks.length,
         executor: tx as any,
       });
+      const places = await newTaskPlaces(tx, params.orgId, project.id, project.tasks.length);
       const taskRows = project.tasks.map((task, index) => ({
         id: task.id,
         org_id: params.orgId,
         project_id: project.id,
         number: range.firstNumber + index,
+        sort_order: places[index]!,
         title: task.title,
         description: task.description,
         status: 'backlog' as const,

@@ -6,9 +6,11 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { directChatPersonNameSql } from '../lib/direct-chat-people.js';
+import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, emitToRoomReaders, evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { emitSpaceMemberAdded, emitToRoomReaders, emitToUser, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
@@ -120,6 +122,11 @@ const updateSpaceSchema = z.object({
   topic: z.string().optional(),
 });
 
+/** A room is in the lists of the people in it only, so only they are told that it is there: its id, nothing else. */
+function tellRoomIsThere(orgId: string, userIds: Iterable<string>, spaceId: string): void {
+  for (const id of new Set(userIds)) emitToUser(orgId, id, 'space:created', { id: spaceId });
+}
+
 // POST /api/spaces — create space
 spaceRoutes.post('/', async (c) => {
   try {
@@ -204,6 +211,7 @@ spaceRoutes.post('/', async (c) => {
           if (!restoredSpace) {
             return c.json({ error: 'Space not found', code: 'NOT_FOUND' }, 404);
           }
+          tellRoomIsThere(user.org_id, targetSet, restoredSpace.id);
           return c.json(restoredSpace, 200);
         }
       }
@@ -241,9 +249,8 @@ spaceRoutes.post('/', async (c) => {
       return space;
     });
 
-    // Who can open the new space receives its id only; clients read names,
-    // types and members through the membership-checked GET /api/spaces.
-    emitToRoomReaders(user.org_id, space!.id, 'space:created', { id: space!.id });
+    // Clients read names, types and members through the membership-checked GET /api/spaces.
+    tellRoomIsThere(user.org_id, [user.id, ...((type === 'dm' || type === 'group_dm') && user_ids ? user_ids : [])], space!.id);
 
     return c.json(space, 201);
   } catch (err) {
@@ -288,23 +295,28 @@ spaceRoutes.get('/', async (c) => {
     // them without name string-matching. Single bulk query.
     const dmSpaceIds = orgSpaces.filter((s) => s.type === 'dm' || s.type === 'group_dm').map((s) => s.id);
     let memberIdsBySpace = new Map<string, string[]>();
+    // The people in them that member_ids leaves out: they left the workspace, or are a paused agent.
+    const pastMembersBySpace = new Map<string, Array<{ id: string; name: string }>>();
     if (dmSpaceIds.length > 0) {
       const memberRows = await db.select({
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
+        name: directChatPersonNameSql(user),
+        present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
       })
         .from(spaceMembers)
+        .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
         .innerJoin(users, eq(spaceMembers.user_id, users.id))
-        .innerJoin(orgMembers, and(
+        .leftJoin(orgMembers, and(
           eq(orgMembers.user_id, users.id),
           eq(orgMembers.org_id, user.org_id),
         ))
-        .where(and(
-          inArray(spaceMembers.space_id, dmSpaceIds),
-          eq(orgMembers.is_active, true),
-          visibleLiveSpaceMemberForOrg(user.org_id),
-        ));
+        .where(inArray(spaceMembers.space_id, dmSpaceIds));
       for (const row of memberRows) {
+        if (!row.present) {
+          pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name }]);
+          continue;
+        }
         const existing = memberIdsBySpace.get(row.space_id) ?? [];
         existing.push(row.user_id);
         memberIdsBySpace.set(row.space_id, existing);
@@ -317,6 +329,7 @@ spaceRoutes.get('/', async (c) => {
       // Not for a direct message of two: it would leave a conversation with nobody.
       can_remove_members: (s.type === 'public' || s.type === 'private' || s.type === 'group_dm') && created_by === user.id,
       member_ids: memberIdsBySpace.get(s.id),
+      past_members: pastMembersBySpace.get(s.id),
     }));
 
     return c.json(enriched);
@@ -645,6 +658,10 @@ spaceRoutes.patch('/:id', async (c) => {
       .where(eq(spaces.id, spaceId))
       .returning();
 
+    // Whoever can open the room reads its new name; the event holds the id only.
+    if (Object.entries(updateData).some(([field, value]) => existing[field as keyof typeof existing] !== value)) {
+      emitToRoomReaders(user.org_id, spaceId, 'space:updated', { id: spaceId });
+    }
     return c.json(updated);
   } catch (err) {
     console.error('Failed to update space:');
@@ -674,6 +691,7 @@ spaceRoutes.get('/:id/members', async (c) => {
       last_seen_at: users.last_seen_at,
       status_emoji: users.status_emoji,
       status_text: users.status_text,
+      status_expires_at: users.status_expires_at,
       joined_at: spaceMembers.joined_at,
       is_muted: spaceMembers.is_muted,
     })
@@ -687,7 +705,7 @@ spaceRoutes.get('/:id/members', async (c) => {
     // Everyone listed shares this space with the caller; a guest still sees
     // no email address but their own (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
-    return c.json(withoutHiddenEmails(viewer, members, (member) => member.id));
+    return c.json(withoutHiddenEmails(viewer, members.map((member) => withoutEndedStatus(member)), (member) => member.id));
   } catch (err) {
     console.error('Failed to fetch space members:');
     return c.json({ error: 'Failed to fetch space members', code: 'INTERNAL_ERROR' }, 500);
@@ -826,6 +844,13 @@ spaceRoutes.post('/:id/read', async (c) => {
       eq(spaces.id, spaceMembers.space_id),
       eq(spaces.org_id, user.org_id),
     );
+    // Where the marker was: a subquery of RETURNING still reads the row as it was before the update.
+    const readBefore = sql`COALESCE((SELECT max(before.last_read_at) FROM ${spaceMembers} before
+      WHERE before.space_id = ${spaceId} AND before.user_id = ${user.id}), 'epoch'::timestamp)`;
+    // Their other windows and devices count again, when there was something new to read.
+    const tellRead = (moved: Array<{ advanced: boolean }>) => {
+      if (moved.some((row) => row.advanced)) emitToUser(user.org_id, user.id, 'space:read', { space_id: spaceId });
+    };
 
     // A chat read as messages arrive says how far: the newest message its screen
     // showed. Read up to that message, never past it (one still on its way to the
@@ -846,16 +871,19 @@ spaceRoutes.post('/:id/read', async (c) => {
           isNull(messages.parent_id),
         ))
         .where(ownRow)
-        .returning({ id: spaceMembers.id });
-      if (typeof through !== 'string' || (await moveTo(through)).length === 0) {
+        .returning({ advanced: sql<boolean>`${messages.created_at} > ${readBefore}` });
+      let moved = typeof through === 'string' ? await moveTo(through) : [];
+      if (moved.length === 0) {
         // Nothing moved: say why, to a member only.
         if (!await requireSpaceMembership(spaceId, user.id, user.org_id)) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
         if (typeof through !== 'string') return c.json({ error: 'through must be a message id', code: 'VALIDATION_ERROR' }, 400);
         // Someone added to the room since the update is a member only now, so it is tried once more.
-        if ((await moveTo(through)).length === 0) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+        moved = await moveTo(through);
+        if (moved.length === 0) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
       }
       // A mention read here is seen in the Inbox too (168 M1), and the room's entry closes; never fails the read.
       await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
+      tellRead(moved);
       return c.json({ success: true });
     }
 
@@ -879,11 +907,16 @@ spaceRoutes.post('/:id/read', async (c) => {
       })
       .from(spaces)
       .where(ownRow)
-      .returning({ id: spaceMembers.id });
+      .returning({
+        advanced: sql<boolean>`COALESCE((${latestAt}) > ${readBefore}, false)`,
+        // How far it was read until now, where the screen draws its "New messages" line: a query in RETURNING still sees the row as it was.
+        read_before: sql<string | null>`(SELECT to_char(was.last_read_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM space_members AS was WHERE was.id = space_members.id)`,
+      });
     if (moved.length === 0) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
+    tellRead(moved);
 
-    return c.json({ success: true });
+    return c.json({ success: true, read_before: moved[0]!.read_before });
   } catch (err) {
     console.error('Failed to mark space as read:');
     return c.json({ error: 'Failed to mark space as read', code: 'INTERNAL_ERROR' }, 500);

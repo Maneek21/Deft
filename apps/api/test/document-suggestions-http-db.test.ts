@@ -37,7 +37,7 @@ import {
 } from '../src/workers/handlers/document-suggestion-expiry.js';
 import { APPROVAL_INTERRUPTED_ERROR } from '../src/lib/agent-action-execution-lease.js';
 import * as suggestionsModule from '../src/lib/document-suggestions.js';
-import { pollUntil, startCollabTestServer, type CollabTestServer } from './fixtures/collab-client.js';
+import { connectCollab, pollUntil, startCollabTestServer, tokenFor, type CollabTestClient, type CollabTestServer } from './fixtures/collab-client.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -1179,4 +1179,164 @@ test('fix round 3 (I1): a request that loses its lease inside preparation never 
   assert.equal(answer!.body.code, 'SUGGESTION_ALREADY_RESOLVING');
   assert.equal((await action(s.actionId)).approval_status, 'pending');
   assert.deepEqual(await blocks(d.id), before);
+});
+
+test('a list the edit changes in several points is applied point by point, and undone', { skip: !url && SKIP }, async () => {
+  const id = randomUUID();
+  const point = (text: string): JSONContent => ({ type: 'listItem', content: [{ type: 'paragraph', attrs: { id: randomUUID() }, content: [{ type: 'text', text }] }] });
+  const before = ['Order the paper', 'Call the printer', 'Fold the maps', 'Pack the boxes'];
+  const make = async () => {
+    const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Packing list',
+      json: docOf({ type: 'bulletList', attrs: { id }, content: before.map(point) }) });
+    const d: Doc = { id: documentId, a: id, b: '', c: '' };
+    return { d, s: await suggest(d, { ops: [{ op: 'replace', block_id: id, markdown: '- Order the paper\n- Call the printer today\n- Fold the maps twice\n- Pack the boxes\n- Lock the door' }] }) };
+  };
+  const items = async (documentId: string) => ((await liveJson(documentId)).content![0]!.content ?? []).map((item) => jsonToText({ type: 'doc', content: item.content }).trim());
+
+  const { d, s } = await make();
+  const apply = (blockIds: string[], to = { d, s }) => call(fx!.people.member, 'POST', applyPath(to.d, to.s), { block_ids: blockIds });
+  // A point the list hasn't got, and one of a block the suggestion doesn't change.
+  for (const wrong of [[`${id}.p9`], ['other.p0'], [`${id}.p0`, 'other']]) assert.equal((await apply(wrong)).status, 400, wrong.join());
+  const applied = await apply([`${id}.p2`, `${id}.p0`]);
+  assert.equal(applied.status, 200, JSON.stringify(applied.body));
+  assert.equal(applied.body.status, 'partially_accepted');
+  assert.deepEqual([...applied.body.applied_block_ids].sort(), [`${id}.p0`, `${id}.p2`]);
+  assert.deepEqual(await items(d.id), ['Order the paper', 'Call the printer today', 'Fold the maps', 'Pack the boxes', 'Lock the door']);
+  assert.equal((await suggestion(s.suggestionId)).status, 'partially_accepted');
+  const undone = await call(fx!.people.member, 'POST', `/api/documents/agent-edits/${s.actionId}/undo`);
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.deepEqual(await items(d.id), before);
+
+  // Every point is the whole list.
+  const whole = await make();
+  const all = await apply([`${id}.p0`, `${id}.p1`, `${id}.p2`], whole);
+  assert.equal(all.body.status, 'accepted', JSON.stringify(all.body));
+  assert.deepEqual(all.body.applied_block_ids, [id]);
+  assert.deepEqual(await items(whole.d.id), ['Order the paper', 'Call the printer today', 'Fold the maps twice', 'Pack the boxes', 'Lock the door']);
+});
+
+/** A packing list with a line of text after it, and a suggestion that changes three of its points. */
+async function pointsSuggested(): Promise<{ d: Doc; s: Suggested }> {
+  const [id, note] = [randomUUID(), randomUUID()];
+  const item = (text: string, ...more: JSONContent[]): JSONContent => ({ type: 'listItem', content: [paragraph(randomUUID(), text), ...more] });
+  const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Packing list', json: docOf(
+    { type: 'bulletList', attrs: { id }, content: [
+      item('Order the paper'), item('Call the printer', { type: 'bulletList', attrs: { id: randomUUID() }, content: [item('Ask for a proof')] }), item('Fold the maps'), item('Pack the boxes'),
+    ] },
+    paragraph(note, 'Note'),
+  ) });
+  const d: Doc = { id: documentId, a: id, b: note, c: '' };
+  return { d, s: await suggest(d, { ops: [{ op: 'replace', block_id: id, markdown: '- Order the paper today\n- Call the printer\n  - Ask for two proofs\n- Fold the maps\n- Pack the boxes twice' }] }) };
+}
+
+/** Types `text` at the end of the first run of text that holds `at`, wherever it stands. */
+function typeAfter(doc: Y.Doc, at: string, text: string): void {
+  const find = (node: Y.XmlFragment | Y.XmlElement): Y.XmlText | null => {
+    for (const child of node.toArray()) {
+      if (child instanceof Y.XmlText) { if (child.toString().includes(at)) return child; continue; }
+      const found = child instanceof Y.XmlElement ? find(child) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  const run = find(doc.getXmlFragment('default'));
+  assert.ok(run, `"${at}" is in the document`);
+  doc.transact(() => run.insert(run.length, text));
+}
+
+/** What someone does to the document after the suggestion, and whether single points can still be applied. */
+const SINCE: Array<{ what: string; fits: boolean; change: (doc: Y.Doc) => void }> = [
+  { what: 'words in a point of the list', fits: false, change: (doc) => typeAfter(doc, 'Fold the maps', ' neatly') },
+  { what: 'words in a point under a point', fits: false, change: (doc) => typeAfter(doc, 'Ask for a proof', ' on paper') },
+  { what: 'the points in another order', fits: false, change: (doc) => doc.transact(() => {
+    const list = doc.getXmlFragment('default').get(0) as Y.XmlElement;
+    const last = (list.get(3) as Y.XmlElement).clone();
+    list.delete(3, 1);
+    list.insert(0, [last]);
+  }) },
+  { what: 'the list deleted', fits: false, change: (doc) => doc.transact(() => doc.getXmlFragment('default').delete(0, 1)) },
+  { what: 'words in another block', fits: true, change: (doc) => typeAfter(doc, 'Note', ' to all') },
+];
+
+for (const how of ['not stored yet', 'stored'] as const) {
+  test(`single points go into the list as it was reviewed, and never over what somebody wrote in it since (${how})`, { skip: !url && SKIP }, async () => {
+    for (const { what, fits, change } of SINCE) {
+      const { d, s } = await pointsSuggested();
+      let client: CollabTestClient | null = null;
+      try {
+        const reviewedAt = await revision(d.id);
+        if (how === 'stored') {
+          await writeDocument({ orgId: fx!.orgId, documentId: d.id, actor: { kind: 'user', userId: fx!.people.member2 }, reason: 'restore', mutate: change });
+        } else {
+          client = connectCollab({ url: srv!.url, documentId: d.id, token: await tokenFor(fx!.people.member2, fx!.orgId) });
+          await client.waitSynced();
+          const before = JSON.stringify(await liveJson(d.id));
+          change(client.ydoc);
+          await pollUntil(async () => JSON.stringify(await liveJson(d.id)) !== before, 'the server has the change');
+        }
+        const now = await blocks(d.id);
+        // As read at the revision now, or, not stored yet, at the one the review showed.
+        const revisionNow = how === 'stored' ? await revision(d.id) : reviewedAt;
+        const apply = (at: number) => call(fx!.people.member, 'POST', applyPath(d, s), { block_ids: [`${d.a}.p0`], revision: at });
+        let applied = await apply(revisionNow);
+        if (how === 'not stored yet') {
+          // The write stores the change first, so the review is read again.
+          assert.equal(applied.body.code, 'REVISION_CHANGED', what);
+          assert.deepEqual(await blocks(d.id), now, `${what}: nothing is written`);
+          applied = await apply(await revision(d.id));
+        }
+        if (fits && applied.status === 200) {
+          assert.match((await blocks(d.id))[0]![1], /Order the paper today/, what);
+          assert.deepEqual((await blocks(d.id)).slice(1), now.slice(1), what);
+          assert.equal((await suggestion(s.suggestionId)).status, 'partially_accepted');
+          continue;
+        }
+        assert.ok(!fits, `${what}: ${JSON.stringify(applied.body)}`);
+        assert.equal(applied.status, 409, `${what}: ${JSON.stringify(applied.body)}`);
+        assert.equal(applied.body.code, 'REVISION_CHANGED', what);
+        assert.deepEqual(await blocks(d.id), now, `${what}: nothing is written`);
+        assert.equal((await suggestion(s.suggestionId)).status, 'pending', what);
+        assert.equal((await action(s.actionId)).approval_status, 'pending', what);
+      } finally {
+        client?.destroy();
+      }
+    }
+  });
+}
+
+test('a point of a changed list is taken alone, one it has not got is refused, also beside the whole list', { skip: !url && SKIP }, async () => {
+  const { d, s } = await pointsSuggested();
+  const before = await blocks(d.id);
+  for (const wrong of [[d.a, `${d.a}.p9`], [`${d.a}.p9`], [d.a, `${d.a}.p0`, `${d.a}.p7`]]) {
+    assert.equal((await call(fx!.people.member, 'POST', applyPath(d, s), { block_ids: wrong })).status, 400, wrong.join());
+  }
+  assert.deepEqual(await blocks(d.id), before);
+  const whole = await call(fx!.people.member, 'POST', applyPath(d, s), { block_ids: [d.a, `${d.a}.p0`] });
+  assert.equal(whole.body.status, 'accepted', JSON.stringify(whole.body));
+  assert.deepEqual(whole.body.applied_block_ids, [d.a]);
+});
+
+test('every point of a list goes in only while the list is as it was reviewed, and then the whole change is in', { skip: !url && SKIP }, async () => {
+  for (const changed of [true, false]) {
+    const { d, s } = await pointsSuggested();
+    // A point the suggestion leaves alone, or another block.
+    await writeDocument({ orgId: fx!.orgId, documentId: d.id, actor: { kind: 'user', userId: fx!.people.member2 }, reason: 'restore',
+      mutate: (doc) => (changed ? typeAfter(doc, 'Fold the maps', ' neatly') : typeAfter(doc, 'Note', ' to all')) });
+    const now = await blocks(d.id);
+    const applied = await call(fx!.people.member, 'POST', applyPath(d, s), { block_ids: [0, 1, 2].map((at) => `${d.a}.p${at}`), revision: await revision(d.id) });
+    if (changed) {
+      assert.equal(applied.status, 409, JSON.stringify(applied.body));
+      assert.equal(applied.body.code, 'REVISION_CHANGED');
+      assert.deepEqual(await blocks(d.id), now, 'nothing is written');
+      assert.equal((await suggestion(s.suggestionId)).status, 'pending');
+      assert.equal((await action(s.actionId)).approval_status, 'pending');
+      continue;
+    }
+    assert.equal(applied.body.status, 'accepted', JSON.stringify(applied.body));
+    assert.deepEqual(applied.body.applied_block_ids, [d.a]);
+    assert.equal((await suggestion(s.suggestionId)).status, 'accepted');
+    const text = (await blocks(d.id))[0]![1];
+    for (const point of ['Order the paper today', 'Ask for two proofs', 'Fold the maps', 'Pack the boxes twice']) assert.match(text, new RegExp(point));
+    assert.deepEqual((await blocks(d.id)).slice(1), now.slice(1));
+  }
 });

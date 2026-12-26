@@ -17,6 +17,7 @@
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import pg from 'pg';
 import * as Y from 'yjs';
 import {
   a1ToCanonical,
@@ -511,19 +512,72 @@ test('an open sheet is stored in the time zone the workspace has now', async (t)
 
     // The zone can't be read: the sheet is stored all the same, in the zone it has.
     await setZone(first);
-    const select = db.select.bind(db) as (...args: unknown[]) => unknown;
+    const transaction = db.transaction.bind(db) as (work: (tx: object) => Promise<unknown>, ...rest: unknown[]) => Promise<unknown>;
+    /** Answers the read of the time zone with `answer`, inside its own transaction; everything else runs as it is. */
+    const answerZone = (answer: () => unknown) => t.mock.method(db, 'transaction', (work: (tx: object) => Promise<unknown>, ...rest: unknown[]) => transaction((tx) => work(new Proxy(tx, {
+      get: (target, key) => {
+        const value = Reflect.get(target, key, target) as unknown;
+        if (typeof value !== 'function') return value;
+        if (key !== 'select') return value.bind(target);
+        return (...args: unknown[]) => (Object.keys(args[0] ?? {}).join() === 'workspaceTimeZone' ? answer() : value.apply(target, args));
+      },
+    })), ...rest));
     let refused = 0;
-    const mocked = t.mock.method(db, 'select', (...args: unknown[]) => {
-      if (Object.keys(args[0] ?? {}).join() === 'workspaceTimeZone') {
-        refused += 1;
-        throw new Error('no connection');
-      }
-      return select(...args);
-    });
+    const mocked = answerZone(() => { refused += 1; throw new Error('no connection'); });
     const kept = await edit('kept');
     mocked.mock.restore();
     assert.ok(refused > 0);
     if (date === dateIn(second)) assert.equal(kept.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
+
+    // The read does not answer: the sheet waits for it for a moment only.
+    let release = () => {};
+    const held = new Promise<unknown[]>((_, reject) => { release = () => reject(new Error('refused late')); });
+    held.catch(() => undefined);
+    t.after(() => release());
+    let asked = 0;
+    const holding = answerZone(() => {
+      asked += 1;
+      const query = { from: () => query, where: () => query, limit: () => held };
+      return query;
+    });
+    const waited = await edit('waited');
+    assert.ok(asked > 0);
+    if (date === dateIn(second)) assert.equal(waited.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
+    holding.mock.restore();
+    release();
+    const again = dateIn(first);
+    const answered = await edit('answered');
+    if (again === dateIn(first)) assert.equal(answered.computed_json.values[sheet.a1]?.d, again, 'the zone read once it answers');
+  });
+});
+
+test('a time zone that cannot be read keeps neither the sheet nor a connection waiting', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const sheet = await openSheetFor(t, 'Held zone');
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', note);
+    t.after(() => { process.off('unhandledRejection', note); });
+    const holder = new pg.Client({ connectionString: url! });
+    await holder.connect();
+    t.after(() => holder.end());
+    const waiting = async () => (await fx!.client.query(
+      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%timezone%'",
+    )).rows[0].n as number;
+    await holder.query('BEGIN');
+    // A reader waits for this lock only; one row locked for a change would not stop it.
+    await holder.query('LOCK TABLE orgs IN ACCESS EXCLUSIVE MODE');
+    sheet.cells.set(sheet.b1, 'held');
+    await pollUntil(async () => (await waiting()) > 0, 'the time zone is asked for', 5_000);
+    await pollUntil(async () => (await fx!.client.query('SELECT snapshot_json FROM document_spreadsheets WHERE document_id = $1', [sheet.id]))
+      .rows[0].snapshot_json.cells[sheet.b1] === 'held', 'the sheet is stored', 6_000);
+    await pollUntil(async () => (await waiting()) === 0, 'no connection waits for the time zone', 1_500);
+    await holder.query('ROLLBACK');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
   });
 });
 

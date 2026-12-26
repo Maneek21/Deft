@@ -14,7 +14,7 @@ const diagnostics = [
   'trust_level', 'last_verified_at', 'last_heartbeat_at', 'connection_notes',
   'max_daily_actions', 'daily_action_count', 'daily_action_reset_at', 'daily_budget_cents', 'daily_cost_cents',
   'recent_turn_count_24h', 'last_turn_at', 'avg_latency_ms_24h', 'channel_status', 'channel_last_seen_at',
-  'channel_last_error', 'channel_has_error',
+  'channel_last_error', 'channel_has_error', 'has_key',
 ] as const;
 
 // Apply after computing the access notice and any expanded statistics.

@@ -6,6 +6,17 @@ export type ConfirmedAction = {
   error?: string | null;
 };
 
+/** What writes a Knowledge page. */
+const KNOWLEDGE_PAGES = new Set(['wiki_write', 'add_knowledge', 'note_to_wiki']);
+
+/** Where the line is read. */
+export type ConfirmationReader = {
+  /** The time zone of the person a reminder is for. */
+  timezone?: string;
+  /** Their own chat with the agent, which nobody else reads: a Knowledge page is said by its title. */
+  ownChat?: boolean;
+};
+
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, any>
@@ -18,6 +29,15 @@ function titleFrom(params: Record<string, any>, result: Record<string, any>) {
 
 function humanize(value: unknown) {
   return typeof value === 'string' ? value.replace(/_/g, ' ') : String(value ?? '');
+}
+
+/** "Wed, Dec 23, 2026, 6:03 PM GMT+5:30", or the words as given when they are no date. */
+function momentText(value: unknown, timezone = 'UTC'): string {
+  const at = new Date(String(value));
+  if (Number.isNaN(at.getTime())) return String(value);
+  return new Intl.DateTimeFormat('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short', timeZone: timezone,
+  }).format(at).replace(/\u202f/g, ' ');
 }
 
 /** ` [Open it](/d/<id>)` for the document a result names, else nothing: the page checks access. */
@@ -40,10 +60,11 @@ const UNNAMED_FAILURES: Readonly<Record<string, string>> = {
   note_to_wiki: 'Note to wiki did not complete.',
 };
 
-export function summarizeConfirmedAction(action: ConfirmedAction) {
+export function summarizeConfirmedAction(action: ConfirmedAction, reader: ConfirmationReader = {}) {
   const params = record(action.params);
   const result = record(action.result);
   const title = titleFrom(params, result);
+  const page = reader.ownChat && title.trim() ? ` "${title.trim()}"` : '';
 
   switch (action.action) {
     case 'create_task':
@@ -72,13 +93,13 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
       return `Posted the message in #${String(result.space ?? params.space_name ?? 'the selected space').replace(/^#/, '')}.`;
     case 'post_thread_reply':
       return 'Posted the reply in the selected thread.';
-    // A page is said without its title, and without its slug, which is the title.
+    // In a room a page is said without its title, and without its slug, which is the title.
     case 'wiki_write':
-      return `${result.action === 'updated' ? 'Updated' : 'Created'} a wiki page.`;
+      return `${result.action === 'updated' ? 'Updated' : 'Created'} ${page ? `the wiki page${page}` : 'a wiki page'}.`;
     case 'add_knowledge':
-      return 'Saved the item to knowledge.';
+      return page ? `Saved${page} to knowledge.` : 'Saved the item to knowledge.';
     case 'note_to_wiki':
-      return 'Published the document to Knowledge for the whole workspace.';
+      return `Published ${page.trim() || 'the document'} to Knowledge for the whole workspace.`;
     // M7: posted in the chat, so none of these names the document (rule C4,
     // fix round 5 for the note and canvas aliases): the link opens it only for
     // the people who can, and its title is theirs to read there.
@@ -89,11 +110,11 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
     case 'comment_on_document':
       return `Added the comment.${documentLink(result)}`;
     case 'edit_document':
-      return result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.';
+      return `${result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.'}${documentLink({ ...params, ...result })}`;
     case 'write_canvas':
       return `Updated the canvas.${documentLink(result)}`;
     case 'create_reminder':
-      return `Set the reminder${params.remind_at ? ` for ${params.remind_at}` : ''}.`;
+      return `Set the reminder${params.remind_at ? ` for ${momentText(params.remind_at, reader.timezone)}` : ''}.`;
     case 'link_decision_to_tasks': {
       const count = Array.isArray(params.task_ids) ? params.task_ids.length : Number(result.linked_count ?? 0);
       return `Linked the decision to ${count || 'the selected'} task${count === 1 ? '' : 's'}.`;
@@ -108,10 +129,10 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
 }
 
 /** Plain label for an approved action that did not complete. */
-export function summarizeFailedAction(action: ConfirmedAction) {
+export function summarizeFailedAction(action: ConfirmedAction, reader: ConfirmationReader = {}) {
   const params = record(action.params);
   // M7: a document's title is never posted in the chat (rule C4; the note and canvas aliases since fix round 5).
-  if (Object.hasOwn(UNNAMED_FAILURES, action.action)) return UNNAMED_FAILURES[action.action]!;
+  if (Object.hasOwn(UNNAMED_FAILURES, action.action) && !(reader.ownChat && KNOWLEDGE_PAGES.has(action.action))) return UNNAMED_FAILURES[action.action]!;
   if (action.action === 'edit_document') return 'Edit document did not complete.';
   const target = typeof params.title === 'string' && params.title.trim()
     ? params.title.trim()
@@ -122,9 +143,9 @@ export function summarizeFailedAction(action: ConfirmedAction) {
   return `${label.charAt(0).toUpperCase()}${label.slice(1)}${target ? ` "${target}"` : ''} did not complete.`;
 }
 
-export function formatApprovalConfirmation(actions: ConfirmedAction[]) {
-  const succeeded = actions.filter((action) => !action.error).map(summarizeConfirmedAction);
-  const failed = actions.filter((action) => action.error).map(summarizeFailedAction);
+export function formatApprovalConfirmation(actions: ConfirmedAction[], reader: ConfirmationReader = {}) {
+  const succeeded = actions.filter((action) => !action.error).map((action) => summarizeConfirmedAction(action, reader));
+  const failed = actions.filter((action) => action.error).map((action) => summarizeFailedAction(action, reader));
   const lines: string[] = [];
   if (succeeded.length === 1) {
     lines.push(`Done - ${succeeded[0]}`);

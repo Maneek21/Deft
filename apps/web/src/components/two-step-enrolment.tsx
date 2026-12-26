@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { clearEnrolToken, takeEnrolToken, TwoStepError, twoStepApi } from '@/lib/two-step';
 import { oauthMarkerQuery } from '@/lib/oauth-popup-marker';
@@ -17,12 +18,7 @@ export function RecoveryCodesOnce({ codes, onSaved, doneLabel = 'Continue' }: { 
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(codes.join('\n'));
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    setCopied(await copyOrShow(codes.join('\n')));
   };
   return (
     <div className="flex flex-col gap-4">

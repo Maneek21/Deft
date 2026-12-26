@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { collabStatusFromClose, collabUrl, createDocumentProvider, type CollabStatus } from './collab-provider';
+import { collabStatusFromClose, collabUrl, createDocumentProvider, QUIET_GONE_MS, SHORT_GAP_MS, type CollabStatus } from './collab-provider';
 
 // The live-editing client (plan Task F12): how each /collab close code
 // (F7's COLLAB_CLOSE) turns into what the document page shows, and what the
@@ -77,6 +77,11 @@ class FakeSocket {
     this.dispatch('open', {});
   }
 
+  /** A frame of the server. */
+  receive(bytes: Uint8Array) {
+    this.dispatch('message', { data: bytes.slice().buffer });
+  }
+
   /** The server closing the socket with its code. */
   serverClose(code: number, reason: string) {
     this.closed(code, reason);
@@ -129,7 +134,7 @@ function fakeServer() {
 function session(
   server: ReturnType<typeof fakeServer>,
   token: { current: string },
-  options: { readOnlyRetryMs?: number; tokenSyncMs?: number; refresh?: () => Promise<string | null> } = {},
+  options: { page?: Window; readOnlyRetryMs?: number; tokenSyncMs?: number; refresh?: () => Promise<string | null> } = {},
 ) {
   const statuses: CollabStatus[] = [];
   const created = createDocumentProvider({
@@ -143,9 +148,10 @@ function session(
       reconnectDelayMs: 5,
       readOnlyRetryMs: options.readOnlyRetryMs ?? 60_000,
       tokenSyncMs: options.tokenSyncMs,
+      page: options.page,
     },
   });
-  return { statuses, provider: created.provider, destroy: () => created.destroy() };
+  return { statuses, ydoc: created.ydoc, provider: created.provider, destroy: () => created.destroy() };
 }
 
 test('collabStatusFromClose maps 4403→no_access, 4409→connecting, 4413→too_large, 4429→busy, 4430→crowded, 4503→live_off', () => {
@@ -307,4 +313,94 @@ test('collabUrl opens live editing at /api/collab, keeping the host and choosing
   for (const base of ['https://a.example', 'http://a.example:8080', 'ws://a.example', 'wss://a.example/x']) {
     assert.ok(new URL(collabUrl(base)).pathname.startsWith('/api/'), base);
   }
+});
+
+const DOC = new TextEncoder().encode('doc:doc-1');
+const frame = (...rest: number[]) => Uint8Array.of(DOC.length, ...DOC, ...rest);
+/** The server's part of a first sync: the token is good, and it holds nothing yet. */
+const SYNCED = [frame(2, 2, 10, ...new TextEncoder().encode('read-write')), frame(0, 1, 2, 0, 0)];
+/** Who is here, as the server passes it on. */
+const HERE = frame(1, 1, 0);
+const isQuestion = (bytes: Uint8Array) => bytes[DOC.length + 1] === 1;
+
+/** A live document with the clock stopped. `questions` are how often it asked for a sign of life. */
+async function liveDocument(t: test.TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const server = fakeServer();
+  const page = new EventTarget() as unknown as Window;
+  const s = session(server, { current: 'token' }, { page });
+  t.after(() => s.destroy());
+  const turns = async () => { for (let n = 0; n < 20; n += 1) await Promise.resolve(); };
+  const pass = async (ms: number) => { for (let at = 0; at < ms; at += 500) { t.mock.timers.tick(500); await turns(); } };
+  const opens = async (at: number) => {
+    server.sockets[at]!.open();
+    await turns();
+    for (const bytes of SYNCED) server.sockets[at]!.receive(bytes);
+    await turns();
+  };
+  await turns();
+  await opens(0);
+  assert.deepEqual(s.statuses, ['live']);
+  return { ...s, server, pass, opens, says: (name: string) => page.dispatchEvent(new Event(name)), questions: () => server.sockets.flatMap((one) => one.sent.filter(isQuestion)).length };
+}
+
+test('the browser says that it is offline: the document says so within five seconds, not for a short gap, and live again when the server answers', async (t) => {
+  const { statuses, server, pass, says } = await liveDocument(t);
+  says('offline');
+  await pass(SHORT_GAP_MS - 1000);
+  says('online');
+  server.sockets[0]!.receive(HERE);
+  await pass(3000);
+  assert.deepEqual(statuses.filter((one) => one !== 'live'), [], 'a short gap');
+  server.sockets[0]!.receive(HERE);
+  says('offline');
+  await pass(5000);
+  assert.equal(statuses.at(-1), 'offline');
+  says('online');
+  assert.equal(statuses.at(-1), 'offline', 'not before the server answers');
+  server.sockets[0]!.receive(HERE);
+  assert.equal(statuses.at(-1), 'live');
+});
+
+test('a server that stops answering is offline within 15 seconds, one that is only quiet is not', async (t) => {
+  const { statuses, server, pass, questions } = await liveDocument(t);
+  for (let n = 0; n < 8; n += 1) {
+    const asked = questions();
+    await pass(8000);
+    assert.ok(questions() > asked, 'it asks after a while of quiet');
+    server.sockets[0]!.receive(HERE);
+  }
+  assert.deepEqual(statuses, ['live']);
+  await pass(QUIET_GONE_MS - 1000);
+  assert.equal(statuses.at(-1), 'live');
+  await pass(4000);
+  assert.equal(statuses.at(-1), 'offline');
+  server.sockets[0]!.receive(HERE);
+  assert.equal(statuses.at(-1), 'live');
+});
+
+test('a page that slept is not offline when it wakes', async (t) => {
+  const { statuses, server, pass } = await liveDocument(t);
+  t.mock.timers.setTime(1_000_000 + 3_600_000);
+  await pass(3000);
+  server.sockets[0]!.receive(HERE);
+  assert.deepEqual(statuses, ['live']);
+});
+
+test('a connection that drops and is back at once shows no gap, a longer one does, and what was written is sent', async (t) => {
+  const { statuses, server, pass, opens, ydoc } = await liveDocument(t);
+  server.sockets[0]!.serverClose(1006, '');
+  await pass(1000);
+  assert.equal(server.sockets.length, 2);
+  await opens(1);
+  await pass(5000);
+  assert.deepEqual(statuses, ['live', 'live']);
+  server.sockets[1]!.receive(HERE);
+  server.sockets[1]!.serverClose(1006, '');
+  ydoc.getText('t').insert(0, 'Written meanwhile');
+  await pass(4000);
+  assert.equal(statuses.at(-1), 'offline');
+  await opens(server.sockets.length - 1);
+  assert.equal(statuses.at(-1), 'live');
+  assert.equal(ydoc.getText('t').toString(), 'Written meanwhile');
 });

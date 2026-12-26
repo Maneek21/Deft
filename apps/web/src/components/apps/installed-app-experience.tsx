@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import { api, isSameWebSession, refreshAccessToken, SessionRefreshUnavailableError } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { settleDispatchedExperienceWrites } from '@/lib/app-experience-renewal';
 import { createExperienceLease, normalizeExperienceLeaseRefresh } from '@/lib/app-experience-lease';
 import { createExperienceConnection, experienceAuthorityResponse, ExperienceAuthorityUnavailable, isExperienceAuthorityUnavailable } from '@/lib/app-experience-connection';
@@ -225,8 +226,8 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
       if (viewHost.current) flushExperienceInputs(viewHost.current);
       if(flushRecordWrites.current&&!await flushRecordWrites.current())throw Error('Save the draft or reopen its saved version before leaving.');
       if (!await settleDispatchedExperienceWrites(dispatchedWrites.current)) throw new Error('A draft save is not confirmed. Check the save status before opening settings.');
-      if (!token || document.hidden || generation !== reviewGeneration.current || !isSameWebSession(token, api.getAccessToken())) return;
-      if (document.hidden || generation !== reviewGeneration.current || !isSameWebSession(token, api.getAccessToken())) return;
+      if (!token || document.hidden || generation !== reviewGeneration.current || !isSignedInStill(token)) return;
+      if (document.hidden || generation !== reviewGeneration.current || !isSignedInStill(token)) return;
       settingsOpenRef.current = open; setSettingsSection(section); setSettingsOpen(open); setSource(null);
       sourceReturn.current = null; setRenewalNotice(null); refreshNavigation.current?.();
     } catch (cause) { if (generation === reviewGeneration.current) setRenewalNotice(cause instanceof Error ? cause.message : 'Settings are unavailable.'); }
@@ -251,7 +252,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
       if (!await settleDispatchedExperienceWrites(dispatchedWrites.current)) {
         throw new Error('A draft save is not confirmed. Check the save status before switching accounts.');
       }
-      if (ticket !== renewalGeneration.current || document.hidden || !token || !isSameWebSession(token, api.getAccessToken())) return;
+      if (ticket !== renewalGeneration.current || document.hidden || !token || !isSignedInStill(token)) return;
       const scope=targetPreferenceScope&&experienceTargetPreferenceKey(targetPreferenceScope);
       if(scope)targetNomination.current={scope,target};
       setResourceTarget(target);
@@ -267,7 +268,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
     if (!token) { setRenewalNotice('Sign in again before renewing private access.'); return; }
     setRenewalBusy(true); setRenewalNotice(null);
     const current = () => ticket === renewalGeneration.current && !document.hidden
-      && isSameWebSession(token, api.getAccessToken());
+      && isSignedInStill(token);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (viewHost.current) flushExperienceInputs(viewHost.current);
@@ -301,7 +302,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let openingRequest = false, openingComplete = false;
     const openingToken = api.getAccessToken();
-    const openingCurrent = () => !cancelled && !!openingToken && isSameWebSession(openingToken, api.getAccessToken());
+    const openingCurrent = () => !cancelled && !!openingToken && isSignedInStill(openingToken);
     let ownedSessionId: string | null = null;
     const retireOwnedSession = (navigation = false) => {
       if (!ownedSessionId) return;
@@ -414,7 +415,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
     if (!session || !exposure || recoveryReady || !session.bundle.state_keys?.length) return;
     let active = true, pending = false;
     const token = api.getAccessToken();
-    const current = () => active && !!token && isSameWebSession(token, api.getAccessToken());
+    const current = () => active && !!token && isSignedInStill(token);
     const lease = createExperienceLease({ initial: { session_expires_at: session.expires_at, exposure }, current,
       refresh: async () => {
         try { if (!await refreshAccessToken() || !current()) throw new Error('Private access ended.'); }
@@ -509,7 +510,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
   const readRunReview = useCallback(async (runId: string, signal?: AbortSignal) => {
     const generation = reviewGeneration.current, token = api.getAccessToken();
     const live = () => !!session && !!token && !document.hidden && !signal?.aborted
-      && generation === reviewGeneration.current && isSameWebSession(token, api.getAccessToken())
+      && generation === reviewGeneration.current && isSignedInStill(token)
       && (leaseCurrent.current?.valid() ?? experienceLifetimeIsCurrent(session.expires_at, exposure?.expires_at));
     if (!live() || session?.protocol_version !== '7') throw new Error('Request unavailable');
     const response = await api.fetch(`${root}/sessions/${encodeURIComponent(session.pin.session_id)}/runs/${encodeURIComponent(runId)}/review-target`, { signal });
@@ -527,7 +528,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
     let stopped = false;
     const generation = reviewGeneration.current, sessionToken = api.getAccessToken();
     const identityCurrent = () => !stopped && generation === reviewGeneration.current
-      && isSameWebSession(sessionToken, api.getAccessToken());
+      && isSignedInStill(sessionToken);
     const lease = exposure ? createExperienceLease({ initial: { session_expires_at: session.expires_at, exposure },
       current: identityCurrent,
       refresh: async () => {

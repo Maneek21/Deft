@@ -176,6 +176,9 @@ test('2d + 2e: dashboard links land on working routes, nudges are honest, and gu
   const reviewNudge = memberNudges.find((n) => n.id === 'review');
   assert.ok(reviewNudge && reviewNudge.kind === 'link');
   assert.equal(reviewNudge.href, '/tasks?view=my&status=in_review');
+  const lateNudge = memberNudges.find((n) => n.id === 'overdue');
+  assert.ok(lateNudge && lateNudge.kind === 'link');
+  assert.deepEqual([lateNudge.label, lateNudge.href], ['1 overdue task', '/tasks?view=my&dueDate=overdue']);
   for (const nudge of memberNudges) {
     if (nudge.kind === 'link' && nudge.href === '/chat') {
       assert.match(nudge.detail, /Open chat/, `chat nudge ${nudge.id} must honestly say Open chat`);
@@ -205,6 +208,16 @@ test('2d + 2e: dashboard links land on working routes, nudges are honest, and gu
   const agentSrc = readDashboardFile('widgets/agent.tsx');
   assert.doesNotMatch(agentSrc, /<a\s+href="\/inbox"/, 'Agent widget must use Next Link instead of raw <a> for /inbox');
   assert.match(agentSrc, /<Link\s+href="\/inbox/, 'Agent widget must link to /inbox via Next Link');
+});
+
+test('nudges count the tasks the opened list holds, and a late subtask opens itself', () => {
+  const part = { ...makeTask({ id: 't-part', number: 8 }), is_subtask: true };
+  const review = { ...makeTask({ id: 't-review', status: 'in_review' }), is_subtask: true };
+  const late = (core: Partial<DashboardCore>) => buildDashboardNudges(makeCore(core), { isGuest: true })
+    .map((nudge) => (nudge.kind === 'link' ? [nudge.label, nudge.href] : [nudge.label]));
+  assert.deepEqual(late({ overdue: [makeTask({ id: 'a' }), part] }), [['1 overdue task', '/tasks?view=my&dueDate=overdue']]);
+  assert.deepEqual(late({ overdue: [part] }), [['1 overdue subtask', '/tasks?task=ENG-8']]);
+  assert.deepEqual(late({ my_work: [review] }), []);
 });
 
 test('2g: My work includes backlog alongside todo, in_progress, and in_review', () => {

@@ -1,8 +1,8 @@
 /**
  * The daily wiki-lint looks and notes. It never changes or removes a page.
  *
- * Reversing a decision via PATCH /api/decisions/:id sets confidence=0.2 and
- * appends 'reversed' to wiki_pages.tags. That confidence is low on purpose,
+ * Reversing a decision via PATCH /api/decisions/:id leaves its confidence and
+ * appends 'reversed' to wiki_pages.tags. Nobody relies on it any more,
  * so a reversed decision is not noted as low confidence; other pages are.
  * Each kind of note about a page is written once in 90 days.
  *
@@ -174,7 +174,7 @@ test('reversing a decision and running wiki-lint keeps the decision visible and 
     assert.equal(patchRes.status, 200);
     const patched = await patchRes.json();
     assert.equal(patched.is_reversed, true);
-    assert.ok(Math.abs(patched.confidence - 0.2) < 1e-6);
+    assert.ok(Math.abs(patched.confidence - 0.9) < 1e-6);
     assert.ok(patched.tags.includes('reversed'));
 
     await runWikiLintForOrg(f.orgId);
@@ -184,7 +184,7 @@ test('reversing a decision and running wiki-lint keeps the decision visible and 
       [decisionId],
     )).rows[0];
     assert.equal(row.is_deleted, false, 'reversed decision must NOT be soft-deleted by wiki-lint');
-    assert.ok(Math.abs(Number(row.confidence) - 0.2) < 1e-6, 'confidence rule itself stays 0.2');
+    assert.ok(Math.abs(Number(row.confidence) - 0.9) < 1e-6, 'its confidence stays as it was');
     assert.ok(row.tags.includes('reversed'), 'reversed tag remains intact');
 
     const notes = await lintNotes(f, decisionId);

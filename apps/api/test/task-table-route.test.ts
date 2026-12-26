@@ -105,11 +105,11 @@ test('table cursor is rejected when the query order changes', async () => {
 test('table route keeps database-computed due-date groups stable across pages', async () => {
   const first = await app.request(`/api/tasks/table?project_id=${PROJECT_ID}&group=due_date:asc&page_size=3`);
   const firstBody = await first.json() as { data: Array<{ id: string; number: number }>; next_cursor: string };
-  assert.deepEqual(firstBody.data.map((task) => task.number), [4, 3, 5]);
+  assert.deepEqual(firstBody.data.map((task) => task.number), [6, 1, 2]);
 
   const second = await app.request(`/api/tasks/table?project_id=${PROJECT_ID}&group=due_date:asc&page_size=3&cursor=${encodeURIComponent(firstBody.next_cursor)}`);
   const secondBody = await second.json() as { data: Array<{ id: string; number: number }> };
-  assert.deepEqual(secondBody.data.map((task) => task.number), [6, 1, 2]);
+  assert.deepEqual(secondBody.data.map((task) => task.number), [3, 4, 5]);
   assert.equal(new Set([...firstBody.data, ...secondBody.data].map((task) => task.id)).size, 6);
 });
 

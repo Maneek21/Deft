@@ -178,6 +178,7 @@ async function createSuggestionForSam(robin: { id: string; userId: string }, sam
     WHERE org_id = ${ws.orgId} AND agent_employee_id = ${robin.id} AND action = 'chat_mention' AND message_id = ${ask}
   `);
   assert.ok(workItem, 'chat_mention work item created');
+  await callMcp(mcpKey, 'document_get', { document_id: docId });
   const res = await callMcp(mcpKey, 'document_edit', {
     document_id: docId,
     work_item_id: workItem.id,

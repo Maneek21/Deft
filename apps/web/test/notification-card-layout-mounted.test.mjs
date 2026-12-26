@@ -199,3 +199,27 @@ test('Browser notifications card: one height, one text size per kind, the page\'
     }
   } finally { await browser.close(); }
 });
+
+test('Email is among the kinds only where new mail can alert this person, and its choice is kept while hidden', async () => {
+  const { js, css } = await assets();
+  const browser = await chromium.launch({ headless: true,
+    ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    for (const [mailAlerts, kinds] of [[true, CHIPS], [false, CHIPS.slice(1)]]) {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' }));
+      await page.goto('http://127.0.0.1/settings/profile');
+      await page.evaluate((card) => { window.__card = card; },
+        { configured: true, push: { ...PUSH_ON, email: true }, devices: [DEVICE], currentDeviceId: 'd1', mailAlerts });
+      await page.addStyleTag({ content: css });
+      await page.addScriptTag({ content: js });
+      await page.getByRole('button', { name: 'Remove device' }).waitFor();
+      assert.deepEqual(await page.locator('button[aria-pressed]').allInnerTexts(), kinds);
+      await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+      await page.getByText('Preferences saved').waitFor();
+      const { push } = await page.evaluate(() => window.__saved.notification_preferences);
+      assert.deepEqual([push.tasks, push.email], [false, true]);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

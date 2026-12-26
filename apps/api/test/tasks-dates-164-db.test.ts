@@ -395,15 +395,17 @@ test('021: "today" in the task table is the viewer\'s day in their timezone', as
 
 test('021: grouping the task table by due date uses the viewer\'s day', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-10T23:30:00Z') });
-  // Groups sort by label ('Next 7 days' < 'Overdue' < 'Today'), then by number (A=1, B=2, C=3).
+  // Groups stand from the most pressing on (Overdue, Today, Next 7 days, Later, none), then by number (A=1, B=2, C=3).
   const res = await tasksApi(IST_USER, `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:asc&sort=number:desc:last`);
   assert.equal(res.status, 200, res.text);
   // India: Overdue (A), then Today (C, B).
   assert.deepEqual(ids(res.json().data), [TZ_A, TZ_C, TZ_B]);
   const la = await tasksApi(LA_USER, `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:asc&sort=number:asc:last`);
   assert.equal(la.status, 200, la.text);
-  // Los Angeles: Next 7 days (B, C: due 11 Dec), then Today (A: due 10 Dec).
-  assert.deepEqual(ids(la.json().data), [TZ_B, TZ_C, TZ_A]);
+  // Los Angeles: Today (A: due 10 Dec), then Next 7 days (B, C: due 11 Dec).
+  assert.deepEqual(ids(la.json().data), [TZ_A, TZ_B, TZ_C]);
+  const down = await tasksApi(LA_USER, `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:desc&sort=number:asc:last`);
+  assert.deepEqual(ids(down.json().data), [TZ_B, TZ_C, TZ_A], 'and downwards the least pressing first');
   // Paging one row at a time walks the same order.
   const walked: string[] = [];
   let cursor: string | null = null;
@@ -545,8 +547,8 @@ test('a task due 10 Dec is due 10 Dec for a viewer in every timezone: Today, not
       assert.deepEqual((await table('&due=today')).sort(), [MX_MIDNIGHT, MX_TIMED].sort(), `${zone}: both tasks due 10 Dec are today`);
       assert.deepEqual(await table('&due=overdue'), [MX_PREV], `${zone}: only the one due 9 Dec is overdue`);
       assert.deepEqual((await table('&due=this_week')).sort(), [MX_MIDNIGHT, MX_TIMED, MX_NEXT].sort(), `${zone}: this week starts today`);
-      // Groups sort by label ('Next 7 days' < 'Overdue' < 'Today'), then by number.
-      assert.deepEqual(await table('&group=due_date:asc&sort=number:asc:last'), [MX_NEXT, MX_PREV, MX_MIDNIGHT, MX_TIMED], `${zone}: grouping`);
+      // Overdue, then Today, then Next 7 days; in each by number.
+      assert.deepEqual(await table('&group=due_date:asc&sort=number:asc:last'), [MX_PREV, MX_MIDNIGHT, MX_TIMED, MX_NEXT], `${zone}: grouping`);
     });
   }
 });

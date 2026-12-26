@@ -267,6 +267,37 @@ for (const pinned of [false, true]) {
   }
 }
 
+for (const saved of [false, true]) {
+  const key = saved ? 'DELETE /api/bookmarks/m2' : 'POST /api/bookmarks';
+  const before = saved ? 'Remove from saved' : 'Save for later';
+  const after = saved ? 'Save for later' : 'Remove from saved';
+  const says = saved ? "Couldn't remove the message from Saved. Try again." : "Couldn't save the message for later. Try again.";
+  const press = async (page, name) => { await row(page).hover(); await row(page).getByTitle(name, { exact: true }).click(); };
+  const answers = saved ? { 'GET /api/bookmarks': { body: [{ message_id: 'm2' }] } } : {};
+  for (const answer of [REFUSED, 'network-error']) {
+    test(`"${before}" that was not saved says so, once (${answer === REFUSED ? 'refused' : 'lost on the way'})`, async () => {
+      const { page, errors } = await open({ answers: { ...answers, [key]: answer } });
+      try {
+        await press(page, before);
+        await page.getByText(says, { exact: true }).waitFor();
+        await press(page, before);
+        await settle(page);
+        assert.equal(await page.locator('[data-toast]').count(), 1, 'one message');
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+  }
+  test(`"${before}" for what is so already is no failure`, async () => {
+    const { page, errors } = await open({ answers: { ...answers, [key]: { status: saved ? 404 : 409, body: { error: 'So already' } } } });
+    try {
+      await press(page, before);
+      await row(page).getByTitle(after, { exact: true }).waitFor();
+      assert.equal(await page.locator('[data-toast]').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
 test('the pinned list keeps a message it could not unpin and says so', async () => {
   const { page, errors } = await open({ pinned: true, answers: { 'DELETE /api/spaces/s1/pins/m2': REFUSED } });
   try {

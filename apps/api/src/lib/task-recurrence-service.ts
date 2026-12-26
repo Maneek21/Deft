@@ -1,10 +1,12 @@
 import { mayAssign, type AssigneeOptions } from './resolve-assignee.js';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
+import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
+import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
 
@@ -19,15 +21,15 @@ export function isRecurrenceTerminalStatus(status: unknown): status is Recurrenc
  * watchers who may see it (whom the copy does not carry over), so the copy
  * reaches the same people and no one else. Undefined for unrestricted tasks.
  */
-export async function restrictionForCopy(task: { id: string; created_by: string | null; metadata: unknown }) {
+export async function restrictionForCopy(task: { id: string; created_by: string | null; metadata: unknown }, executor: Pick<typeof db, 'select'> = db) {
   if (!taskRestrictionMetadata(task.metadata)) return undefined;
   const [coAssignees, watchers] = await Promise.all([
-    db.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(eq(taskAssignees.task_id, task.id)),
-    db.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(eq(taskWatchers.task_id, task.id)),
+    executor.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(eq(taskAssignees.task_id, task.id)),
+    executor.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(eq(taskWatchers.task_id, task.id)),
   ]);
   const seeingWatchers: string[] = [];
   for (const { user_id: watcher } of watchers) {
-    const [seen] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, task.id), visibleTaskSql(watcher))).limit(1);
+    const [seen] = await executor.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, task.id), visibleTaskSql(watcher))).limit(1);
     if (seen) seeingWatchers.push(watcher);
   }
   return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id), ...seeingWatchers]);
@@ -62,9 +64,13 @@ export type SpawnNextRecurringTaskResult = {
  *
  * An agent assigned to it is not told: told now, it would start work that is
  * due later, and one that closes its own task would run through the series.
+ *
+ * With `executor`, the transaction that closes the task, both happen or
+ * neither. Without one it makes the next task in a transaction of its own.
  */
 export async function spawnNextRecurringTaskIfNeeded(
   params: SpawnNextRecurringTaskParams,
+  executor?: CoreDatabaseTransaction,
 ): Promise<SpawnNextRecurringTaskResult> {
   if (!isRecurrenceTerminalStatus(params.nextStatus) || !params.task.recurrence || params.task.is_deleted) {
     return { created: false, nextTaskId: null };
@@ -72,9 +78,9 @@ export async function spawnNextRecurringTaskIfNeeded(
 
   const taskId = params.task.id;
   // A restricted task's next occurrence is hidden from the same people.
-  const restriction = await restrictionForCopy(params.task);
+  const restriction = await restrictionForCopy(params.task, executor);
 
-  return db.transaction(async (tx) => {
+  const makeNext = async (tx: CoreDatabaseTransaction): Promise<SpawnNextRecurringTaskResult> => {
     // The updated task, locked: closing it twice at once, or closing it,
     // reopening it and closing it again, makes one next occurrence. Never
     // generate a next occurrence from a soft-deleted source task.
@@ -126,6 +132,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       title: recurringTask.title,
       description: recurringTask.description,
       status: 'todo',
+      sort_order: newTaskPlaceSql(recurringTask.org_id, recurringTask.project_id),
       priority: recurringTask.priority,
       assignee_id: stays ? assigneeId : null,
       due_date: nextDue,
@@ -151,5 +158,6 @@ export async function spawnNextRecurringTaskIfNeeded(
     }
 
     return { created: false, nextTaskId: null };
-  });
+  };
+  return executor ? makeNext(executor) : db.transaction(makeNext);
 }

@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "test": "tsx --test test/convert.test.ts test/html.test.ts test/markdown.test.ts test/templates.test.ts test/proposal-order.test.ts test/templates-data.test.ts test/embeds.test.ts",
+    "test": "tsx --test test/convert.test.ts test/html.test.ts test/markdown.test.ts test/templates.test.ts test/proposal-order.test.ts test/list-points.test.ts test/templates-data.test.ts test/embeds.test.ts",
     "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit",
     "typecheck:fast": "pnpm dlx tsc-rs@0.9.0 --noEmit"
   },
@@ -14,6 +14,7 @@
     "./extensions": "./src/extensions.ts",
     "./block-id-types": "./src/block-id-types.ts",
     "./proposal-order": "./src/proposal-order.ts",
+    "./list-points": "./src/list-points.ts",
     "./templates-data": "./src/templates-data.ts",
     "./embeds": "./src/embeds.ts",
     "./nodes/*": "./src/nodes/*.ts"

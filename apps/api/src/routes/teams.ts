@@ -21,6 +21,7 @@ import {
   wikiPages,
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
+import { unlessHandleTaken } from '../lib/handle-taken.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
@@ -756,7 +757,7 @@ teamRoutes.post('/', async (c) => {
     .limit(1);
   if (existing) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
 
-  const [team] = await db
+  const saved = await unlessHandleTaken(db
     .insert(teams)
     .values({
       org_id: user.org_id,
@@ -771,7 +772,9 @@ teamRoutes.post('/', async (c) => {
       default_space_id: parsed.data.default_space_id ?? null,
       created_by: user.id,
     })
-    .returning();
+    .returning());
+  if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  const [team] = saved;
 
   if (team && memberIds.length > 0) {
     await db
@@ -931,7 +934,9 @@ teamRoutes.patch('/:id', async (c) => {
     updates.default_space_id = spaceId;
   }
 
-  const updated = await updateTeam(user.org_id, manager.team.id, updates);
+  const saved = await unlessHandleTaken(updateTeam(user.org_id, manager.team.id, updates).then((team) => ({ team })));
+  if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  const updated = saved.team;
 
   if (updated?.lead_user_id) {
     await db

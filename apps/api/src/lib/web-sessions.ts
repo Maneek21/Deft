@@ -16,6 +16,7 @@ import {
 } from './two-step-policy.js';
 import { isProtectedMembership, linkMakerStillCounts } from './membership-guard.js';
 import { canSignIn } from './account-sign-in.js';
+import { closeOpenInvites } from './open-invites.js';
 
 const claimsSchema = z.object({
   id: z.string().min(1).max(256), email: z.string(), org_id: z.string().min(1).max(256),
@@ -118,6 +119,7 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
     // clock_timestamp(), not the transaction's start: a session must never
     // look older than an enrolment that committed while this waited for it.
     await tx.insert(webSessions).values({ id: sid, user_id: identity.id, org_id: identity.org_id, refresh_token_hash: hash(pair.refreshToken), expires_at: expiresAt, created_at: sql`clock_timestamp()` });
+    await closeOpenInvites(tx, identity.org_id, user);
   });
   return pair;
 }
@@ -193,7 +195,7 @@ export async function rotateWebSession(token: string) {
       return null;
     }
     // An account that is no longer a person's keeps no session: revoked, not rotated.
-    const [account] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, payload.id)).limit(1);
+    const [account] = await tx.select({ id: users.id, email: users.email, kind: users.kind }).from(users).where(eq(users.id, payload.id)).limit(1);
     if (!account || !canSignIn(account.kind)) {
       await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, session.id), eq(webSessions.org_id, session.org_id)));
       return null;
@@ -214,6 +216,8 @@ export async function rotateWebSession(token: string) {
     if (isCurrent) {
       await tx.update(webSessionRenewals).set({ refresh_token_hash: hash(replacement), refresh_rotated_at: new Date() })
         .where(and(eq(webSessionRenewals.id, session.id), eq(webSessionRenewals.org_id, session.org_id)));
+      // For someone who came in before signing in did this.
+      await closeOpenInvites(tx, session.org_id, account, { skipLocked: true });
     }
     return pair;
   });

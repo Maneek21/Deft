@@ -1,5 +1,6 @@
 import { describe, test, mock } from 'node:test';
 import { workflowRuleSettings } from '@deft/db/task-rules';
+import { holdAccount, tasksStillOpen } from '../src/lib/task-held.js';
 import assert from 'node:assert/strict';
 
 const ORG_ID = 'org-assign';
@@ -17,7 +18,9 @@ const insertedTaskActivities: Array<Record<string, unknown>> = [];
 /** The writers under test start the workspace's task rules (task-rules-start-db.test.ts); here there are none. */
 const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<string[]> => [], releaseTaskRules: async (..._args: unknown[]) => {},
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
-  WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null };
+  WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null,
+  // What the writers ask again once they hold the task, as it is.
+  holdAccount, tasksStillOpen };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 
@@ -34,7 +37,7 @@ function humanTaskToolSource(
   return [
     sourceFor(path, 'function validTaskStatus'),
     sourceFor(path, `export async function ${tool}`),
-  ].join('\n');
+  ].join('\n').replaceAll("await import('../../../../socket.js')", '({ emitOrgTaskEvent: () => {} })');
 }
 
 function extractPersistedRevisionFromPatch(metadataPatch: unknown): string | null {
@@ -950,6 +953,7 @@ describe('repeat task assignment vs job retry', () => {
         jobOrgId: (j: any) => j.data.org_id,
         logId: (v: unknown) => v,
         logNumber: (v: unknown) => v,
+        emitOrgTaskEvent: noop,
         unrestrictedTaskCondition: () => orm.sql.raw('true'),
         visibleTaskSql: () => orm.sql.raw('true'),
         visibleTaskCondition: () => orm.sql.raw('true'),
@@ -1055,7 +1059,7 @@ describe('repeat task assignment vs job retry', () => {
         personalWorkAllowedSql,
         writableTaskCondition,
         ...schema, ...revTools, ...orm, db: mockDb,
-        jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v,
+        jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v, emitOrgTaskEvent: noop,
         unrestrictedTaskCondition: () => orm.sql.raw('true'), visibleTaskSql: () => orm.sql.raw('true'),
         enqueue: noop, QUEUE_NAMES: {},
         isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',
@@ -1164,7 +1168,7 @@ describe('repeat task assignment vs job retry', () => {
 
     // 4. Dispatching writers (personal MCP, bulk update, native assign_task):
     //    When a concurrent human assigns AGENT_USER_ID between read and lock,
-    //    the writer locks the live row with FOR UPDATE, sees the same owner,
+    //    the writer locks the live row, sees the same owner,
     //    skips revision update and skips dispatch — preserving the original job!
     const humanUpdateCode = humanTaskToolSource(sourceFor, 'humanTaskUpdate');
     const bulkCode = `${sourceFor('lib/task-bulk-update.ts', 'function parseDate')}\n${sourceFor('lib/task-bulk-update.ts', 'export async function bulkUpdateTasks')}`;
@@ -1192,7 +1196,7 @@ describe('repeat task assignment vs job retry', () => {
       };
       let overlapRan = false;
       let secondDispatchCalled = false;
-      let forUpdateLockCalls = 0;
+      let rowLockCalls = 0;
 
       const triggerHumanAssign = async () => {
         if (overlapRan) return;
@@ -1227,10 +1231,11 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
             limit: async () => rows(),
             orderBy: () => q,
             for: async (mode: string) => {
-              if (mode === 'update') forUpdateLockCalls += 1;
+              if (mode === (dispatchPath === 'personal_mcp' ? 'no key update' : 'update')) rowLockCalls += 1;
               return rows();
             },
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
@@ -1310,7 +1315,7 @@ describe('repeat task assignment vs job retry', () => {
       }
 
       assert.equal(overlapRan, true, `${dispatchPath}: overlap hook must execute`);
-      assert.equal(forUpdateLockCalls, 1, `${dispatchPath}: must lock live row with FOR UPDATE`);
+      assert.equal(rowLockCalls, 1, `${dispatchPath}: must lock the live row`);
       assert.equal(secondDispatchCalled, false, `${dispatchPath}: must skip redundant dispatch on same-owner overlap`);
       assert.equal(liveRow.metadata?.[key], 'rev-human-queued', `${dispatchPath}: original revision must stay intact`);
       assert.equal(enqueuedJobs.length, 1, `${dispatchPath}: only the human's original job should exist`);
@@ -1437,6 +1442,7 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: (t: unknown) => { table = t; return q; },
             innerJoin: () => q,
+            leftJoin: () => q,
             where: () => q,
             orderBy: () => q,
             for: async () => (table === schema.tasks ? liveTasks() : []),
@@ -1548,8 +1554,11 @@ describe('repeat task assignment vs job retry', () => {
         assert.notEqual(rows.get('task-live-human')!.metadata[key], 'rev-live-human');
         assert.deepEqual(dispatchedTaskIds, ['task-live-human']);
         assert.deepEqual([...spawnedRecurrenceIds].sort(), ['task-already-agent', 'task-live-human']);
-        assert.equal(emittedEvents.length, 1);
-        assert.deepEqual([...emittedEvents[0]!.payload.task_ids].sort(), ['task-already-agent', 'task-live-human']);
+        // The change once, and each next task once.
+        const changes = emittedEvents.filter((one) => one.event !== 'task:created');
+        assert.equal(changes.length, 1);
+        assert.deepEqual([...changes[0]!.payload.task_ids].sort(), ['task-already-agent', 'task-live-human']);
+        assert.deepEqual(emittedEvents.filter((one) => one.event === 'task:created').map((one) => one.payload.id).sort(), ['next-task-already-agent', 'next-task-live-human']);
       }
     }
 
@@ -1654,6 +1663,7 @@ describe('repeat task assignment vs job retry', () => {
           const q: any = {
             from: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
             where: () => q,
             orderBy: () => q,
             for: async () => rows(),
@@ -1818,6 +1828,7 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            leftJoin: () => q,
             limit: async () => rows(),
             for: async () => rows(),
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
@@ -1866,6 +1877,8 @@ describe('repeat task assignment vs job retry', () => {
         isValidTransition,
         allowedNextStatuses,
         validateAssignableAssigneeId: async (id: string) => id,
+        // Who may see it under the lock: test/task-expected-values-db.test.ts asks the real database.
+        visibleTaskSql: () => undefined,
         resolveAttentionBySource: async () => undefined,
         nativeMentionsEnabled: () => true,
         spawnNextRecurringTaskIfNeeded: async (p: { nextStatus: unknown }) => {

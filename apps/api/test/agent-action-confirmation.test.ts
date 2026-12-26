@@ -74,6 +74,30 @@ test('compound confirmations remain concise but auditable', () => {
   ]), [
     'Done - completed 2 approved actions.',
     '- Updated a wiki page.',
-    '- Set the reminder for 2026-07-20T09:00:00Z.',
+    '- Set the reminder for Mon, Jul 20, 2026, 9:00 AM UTC.',
   ].join('\n'));
+});
+
+test('a reminder is confirmed at the day and time of the person it is for', () => {
+  const reminder = { action: 'create_reminder', params: { remind_at: '2026-12-23T19:33:53Z' } };
+  assert.equal(summarizeConfirmedAction(reminder, { timezone: 'Asia/Kolkata' }), 'Set the reminder for Thu, Dec 24, 2026, 1:03 AM GMT+5:30.');
+  assert.equal(summarizeConfirmedAction(reminder, { timezone: 'America/New_York' }), 'Set the reminder for Wed, Dec 23, 2026, 2:33 PM EST.');
+  assert.equal(summarizeConfirmedAction({ action: 'create_reminder', params: { remind_at: 'soon' } }), 'Set the reminder for soon.');
+});
+
+test('in a person\'s own chat a Knowledge page is said by its title', () => {
+  const say = (action: string, result: object) => summarizeConfirmedAction({ action, params: { title: 'Watering guide' }, result }, { ownChat: true });
+  assert.equal(say('wiki_write', { action: 'updated' }), 'Updated the wiki page "Watering guide".');
+  assert.equal(say('add_knowledge', {}), 'Saved "Watering guide" to knowledge.');
+  assert.equal(say('note_to_wiki', {}), 'Published "Watering guide" to Knowledge for the whole workspace.');
+  assert.equal(summarizeFailedAction({ action: 'wiki_write', params: { title: 'Watering guide' }, error: 'x' }, { ownChat: true }), 'Wiki write "Watering guide" did not complete.');
+  assert.equal(summarizeConfirmedAction({ action: 'create_document', params: { title: 'Plan' }, result: { document_id: 'd' } }, { ownChat: true }), 'Created a document. [Open it](/d/d)');
+});
+
+test('an applied document edit links to its document, and names nothing in it', () => {
+  const params = { document_id: 'doc-1', summary: 'Shorten the intro' };
+  assert.equal(summarizeConfirmedAction({ action: 'edit_document', params, result: { document_id: 'doc-1', status: 'accepted' } }),
+    'Applied the suggested edit. [Open it](/d/doc-1)');
+  assert.equal(summarizeConfirmedAction({ action: 'edit_document', params, result: { status: 'partially_accepted' } }),
+    'Applied part of the suggested edit. [Open it](/d/doc-1)');
 });

@@ -3,7 +3,8 @@
 import {appConsentDeadline,appConsentExpiryValid} from '../../../../../packages/app-kit/src/consent-lifetime';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { useAuth } from '@/lib/auth-context';
 import { PageHeader } from '@/components/page-header';
 
@@ -63,7 +64,7 @@ function McpReviewView(identity: Identity) {
     method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
   }), []);
   const current = useCallback((request: number, session: string | null) => !disposed.current && request === generation.current
-    && !document.hidden && expiry.current > Date.now() && isSameWebSession(session, api.getAccessToken()), []);
+    && !document.hidden && expiry.current > Date.now() && isSignedInStill(session), []);
   useLayoutEffect(() => {
     disposed.current = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,7 +79,7 @@ function McpReviewView(identity: Identity) {
         if (provider.provider_instance_id !== identity.registrationId || ref.resource_type !== identity.resourceType || ref.resource_id !== identity.projectionId
           || !appConsentExpiryValid(body.consent_expires_at as string|null,body.consent_lifetime)) throw new Error('Owner private access unavailable.');
         // A superseded load must not mutate the current authority deadline.
-        if (disposed.current || request !== generation.current || signal.aborted || document.hidden || !isSameWebSession(session, api.getAccessToken())) return;
+        if (disposed.current || request !== generation.current || signal.aborted || document.hidden || !isSignedInStill(session)) return;
         const deadline = appConsentDeadline(body.consent_expires_at as string|null,body.consent_lifetime);
         if (deadline <= Date.now()) throw new Error('Owner consent expired.');
         expiry.current = deadline;
@@ -171,7 +172,7 @@ function McpInventoryView({ appId }: { appId: string }) {
   const [items, setItems] = useState<InventoryItem[]>([]), [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const generation = useRef(0), disposed = useRef(false), inflight = useRef<AbortController | null>(null);
-  const current = useCallback((request: number, session: string | null) => !disposed.current && !document.hidden && request === generation.current && isSameWebSession(session, api.getAccessToken()), []);
+  const current = useCallback((request: number, session: string | null) => !disposed.current && !document.hidden && request === generation.current && isSignedInStill(session), []);
   const load = useCallback(async (continuation?: string) => {
     inflight.current?.abort(); const controller = new AbortController(); inflight.current = controller;
     const timer = setTimeout(() => controller.abort(), 15000), request = ++generation.current, session = api.getAccessToken();

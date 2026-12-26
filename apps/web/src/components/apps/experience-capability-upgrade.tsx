@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
-import {api,isSameWebSession} from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import {canonicalAppDataJson} from '../../../../../packages/app-kit/src/app-data';
 import type {AppConnectionContext,AppConnectionTarget,createAppConnectionSessionFlow} from '@/lib/app-connection-session-flow';
 import type {ConnectionUpgradeReview} from '@/lib/app-connection-upgrade';
@@ -37,7 +38,7 @@ export function ExperienceCapabilityUpgradeSettings({target,client,disabled,onBu
 }){
  const [review,setReview]=useState<ConnectionUpgradeReview|null>(null),[pending,setPending]=useState(false),[closed,setClosed]=useState(false),[working,setWorking]=useState<'review'|'begin'|'status'|null>(null),[notice,setNotice]=useState(''),[clock,setClock]=useState(Date.now());
  const alive=useRef(false),busy=useRef(false),token=useRef(api.getAccessToken()),visibility=useRef(0);
- const current=()=>alive.current&&!document.hidden&&isSameWebSession(token.current,api.getAccessToken());
+ const current=()=>alive.current&&!document.hidden&&isSignedInStill(token.current);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  useEffect(()=>{try{setReview(client.upgradeReview(target.target_key));setPending(client.upgradePending(target.target_key));setClock(Date.now());}catch{setReview(null);setPending(true);setNotice('Account update changed. Reload its status before continuing.');}},[client,target]);
  useEffect(()=>{if(!review)return;const timer=setTimeout(()=>setClock(Date.now()),Math.max(1,Date.parse(review.expires_at)-Date.now()+1));return()=>clearTimeout(timer);},[review]);

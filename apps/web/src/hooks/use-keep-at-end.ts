@@ -21,7 +21,9 @@ export function useKeepAtEnd(list: RefObject<HTMLElement | null>, content: RefOb
     const tell = (distance: number | null) => { if (distance !== null) hear.current?.(distance); };
     const onScroll = () => tell(keeper.scrolled());
     const onPress = () => keeper.pressed();
+    const onWheel = () => keeper.wheeled();
     scroller.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('wheel', onWheel, { passive: true });
     scroller.addEventListener('pointerdown', onPress, { passive: true });
     scroller.addEventListener('keydown', onPress);
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => tell(keeper.resized()));
@@ -30,6 +32,7 @@ export function useKeepAtEnd(list: RefObject<HTMLElement | null>, content: RefOb
     return () => {
       sizes?.disconnect();
       scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('wheel', onWheel);
       scroller.removeEventListener('pointerdown', onPress);
       scroller.removeEventListener('keydown', onPress);
     };

@@ -114,7 +114,9 @@ import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { storableAppName } from './person-app-name.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { nullCharacterRefusal } from './null-character.js';
 
 export type VersionKind = DocumentVersionKind;
 
@@ -483,10 +485,15 @@ const summaryColumns = {
 export type VersionSummary = {
   id: string; kind: VersionKind; name: string | null; title: string | null; created_by: string | null; agent_user_id: string | null;
   created_at: Date; size_bytes: number;
+  /** On an edit made through a person's own app: that app's name, or null when it has none. Absent on every other version. */
+  app_name?: string | null;
 };
 
 /** The name shown for a person the viewer may not see (the people-visibility rules). */
 export const HIDDEN_PERSON_NAME = 'A collaborator';
+
+/** What an edit made through a person's own app is credited to: "Claude (AI app)". Never a bare name, which could read as a person's. */
+export const appCredit = (appName: string | null) => (appName ? `${appName} (AI app)` : 'AI app');
 
 /** "Defty, at Sam's request: Tidy the intro": an agent version's credit, with the names a viewer may read (the header). */
 export function agentVersionCredit(agent: string, asker: string, summary: string): string {
@@ -497,9 +504,10 @@ export function agentVersionCredit(agent: string, asker: string, summary: string
 const creditColumns = {
   credit_agent_id: sql<string | null>`CASE WHEN ${documentVersions.kind} = 'agent' THEN ${documentVersions.edit_details}->>'agent_user_id' END`,
   credit_asker_id: sql<string | null>`CASE WHEN ${documentVersions.kind} = 'agent' THEN ${documentVersions.edit_details}->>'asker_user_id' END`,
+  credit_app: sql<string | null>`CASE WHEN ${documentVersions.kind} = 'agent' THEN ${documentVersions.edit_details}->>'app_name' END`,
   credit_summary: sql<string | null>`CASE WHEN ${documentVersions.kind} = 'agent' THEN ${documentVersions.edit_details}->>'summary' END`,
 };
-type CreditColumns = { credit_agent_id: string | null; credit_asker_id: string | null; credit_summary: string | null };
+type CreditColumns = { credit_agent_id: string | null; credit_asker_id: string | null; credit_app: string | null; credit_summary: string | null };
 
 /**
  * The rows as `userId` reads them (the header): an agent version is named by
@@ -527,9 +535,13 @@ async function creditedFor<T extends { name: string | null }>(tx: Tx, orgId: str
       return canSeePerson(visible, id) ? names.get(id) ?? HIDDEN_PERSON_NAME : HIDDEN_PERSON_NAME;
     };
   }
-  return rows.map(({ credit_agent_id: agentId, credit_asker_id: askerId, credit_summary: summary, ...rest }) => {
+  return rows.map(({ credit_agent_id: agentId, credit_asker_id: askerId, credit_app: app, credit_summary: summary, ...rest }) => {
     const row = rest as unknown as T;
-    return agentId && askerId ? { ...row, name: agentVersionCredit(display(agentId), display(askerId), summary ?? '') } : row;
+    if (!agentId || !askerId) return row;
+    // A person's own app has no user of its own: both ids are theirs.
+    const own = agentId === askerId;
+    const maker = own ? appCredit(storableAppName(app)) : display(agentId);
+    return { ...row, name: agentVersionCredit(maker, display(askerId), summary ?? ''), ...(own ? { app_name: storableAppName(app) } : {}) };
   });
 }
 
@@ -617,6 +629,8 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
 
 /** Saves the current content as a named version, by `userId`. Needs edit; a guest with edit may name one (G2). */
 export async function nameVersion(i: { orgId: string; userId: string; documentId: string; name: string }): Promise<VersionSummary> {
+  const refused = nullCharacterRefusal(i.name);
+  if (refused) throw new DocumentRefusal(400, refused.code, refused.error);
   return db.transaction(async (tx) => {
     await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
     const { id } = await insertVersion(tx, { orgId: i.orgId, documentId: i.documentId, kind: 'named', name: i.name, createdBy: i.userId });

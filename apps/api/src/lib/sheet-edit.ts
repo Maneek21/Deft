@@ -193,10 +193,13 @@ export function sheetEditOpsJsonSchema(): Record<string, unknown> {
   };
 }
 
+/** What an operation of no known shape answers: it names no reason. */
+export const INVALID_SHEET_OPS_COPY = 'One or more spreadsheet operations are invalid';
+
 export function parseSheetEditOps(value: unknown): SheetEditOp[] {
   const parsed = sheetEditOpsSchema.safeParse(value);
   if (!parsed.success) {
-    throw new SheetEditRefused('INVALID_OPS', 'One or more spreadsheet operations are invalid');
+    throw new SheetEditRefused('INVALID_OPS', INVALID_SHEET_OPS_COPY);
   }
   if (holdsNullCharacter(parsed.data)) {
     throw new SheetEditRefused('INVALID_OPS', 'Text in a spreadsheet can\'t hold the character U+0000');
@@ -803,7 +806,7 @@ export function expandSheetSelectionClosure(
 // ---------------------------------------------------------------------------
 // Live Y.Doc helpers (highlights, atomic apply, undo)
 
-function appendSheetHighlights(doc: Y.Doc, keys: readonly string[], agentUserId: string, askerUserId: string): void {
+function appendSheetHighlights(doc: Y.Doc, keys: readonly string[], agentUserId: string, askerUserId: string, appName?: string | null): void {
   if (keys.length === 0) return;
   const now = Date.now();
   const meta = doc.getMap(HIGHLIGHT_MAP);
@@ -820,6 +823,7 @@ function appendSheetHighlights(doc: Y.Doc, keys: readonly string[], agentUserId:
     agentUserId,
     askerUserId,
     until: new Date(now + AGENT_HIGHLIGHT_MS).toISOString(),
+    ...(appName ? { appName } : {}),
   });
   meta.set(HIGHLIGHT_KEY, kept);
 }
@@ -903,6 +907,8 @@ export async function applySheetEditDirect(i: {
   documentId: string;
   agentUserId: string;
   askerId: string;
+  /** The app a person's own edit came through (person-app-name.ts). */
+  appName?: string | null;
   actionId: string;
   ops: readonly SheetEditOp[];
   summary: string;
@@ -940,7 +946,7 @@ export async function applySheetEditDirect(i: {
             applied.editDetails.deleted_rows.map((r) => r.rowId),
             applied.editDetails.deleted_cols.map((c) => c.colId),
           );
-          appendSheetHighlights(ydoc, applied.cellKeysTouched, i.agentUserId, i.askerId);
+          appendSheetHighlights(ydoc, applied.cellKeysTouched, i.agentUserId, i.askerId, i.appName);
         });
         outcome.changedKeys = applied.changedKeys;
         capturedDetails = {
@@ -948,6 +954,7 @@ export async function applySheetEditDirect(i: {
           action_id: i.actionId,
           agent_user_id: i.agentUserId,
           asker_user_id: i.askerId,
+          ...(i.appName ? { app_name: i.appName } : {}),
           summary: i.summary,
         };
       },
@@ -996,6 +1003,8 @@ export async function applySheetSuggestionProposal(i: {
   documentId: string;
   agentUserId: string;
   askerId: string;
+  /** The app a person's own edit came through (person-app-name.ts). */
+  appName?: string | null;
   actionId: string;
   summary: string;
   payload: SheetSuggestionPayloadV1;
@@ -1196,7 +1205,7 @@ export async function applySheetSuggestionProposal(i: {
 
         ydoc.transact(() => {
           applySnapshotDiffToYDoc(ydoc, next, [...deletedRowIds], [...deletedColIds]);
-          appendSheetHighlights(ydoc, cellKeysTouched, i.agentUserId, i.askerId);
+          appendSheetHighlights(ydoc, cellKeysTouched, i.agentUserId, i.askerId, i.appName);
         });
 
         outcome.changedKeys = appliedKeys;
@@ -1205,6 +1214,7 @@ export async function applySheetSuggestionProposal(i: {
           action_id: i.actionId,
           agent_user_id: i.agentUserId,
           asker_user_id: i.askerId,
+          ...(i.appName ? { app_name: i.appName } : {}),
           summary: i.summary,
           changed_keys: appliedKeys,
           before_cells,

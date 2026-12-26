@@ -1,8 +1,8 @@
 /**
  * What a person needs to run their own @claude or @codex: one setup code to paste and one command to start it.
  * The command runs the agent bridge this workspace serves (apps/web/scripts/agent-bridge/build.mjs); the code is read
- * by packages/agent-bridge/src/setup.ts. The code holds the agent's keys, so it is only ever copied, never shown in a
- * command.
+ * by packages/agent-bridge/src/setup.ts. The code holds the agent's keys, so it has its own field to copy from and is
+ * never part of a command.
  */
 export type OwnAgentKind = 'claude_code' | 'codex';
 

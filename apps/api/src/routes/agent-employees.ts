@@ -10,6 +10,7 @@ import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
 import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx, type ManagedAgent } from '../lib/agent-management.js';
 import {
+  TEAM_LOSES_IT,
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
   describeAgentOperatorProfile,
@@ -34,6 +35,7 @@ import {
   EMPLOYEE_MCP_APP_SCOPES,
   EMPLOYEE_MCP_RESOURCE_SCOPES,
   employeeHasKey,
+  employeeHasKeySql,
   issueScopedEmployeeMcpToken,
   recordOlderKeysEndedInTx,
   type EmployeeMcpAppScope,
@@ -85,6 +87,7 @@ import { markWorkIntentsExpiredForActions } from '../lib/work-intents.js';
 import { terminalizePendingModuleActions } from '../lib/module-action-terminalization.js';
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
+import { accessAudienceChange } from '../lib/agent-access-audience.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
@@ -231,6 +234,9 @@ agentEmployeeRoutes.get('/templates', async (c) => {
   // prompt: only owners and admins see it. Built-in templates are public.
   const seesOrgPrompts = user.role === 'owner' || user.role === 'admin';
   const mapped = rows.map((t) => ({
+    id: t.id,
+    saved: t.org_id !== null,
+    ...(t.org_id !== null && seesOrgPrompts ? { trust_level: t.default_trust_level } : {}),
     role: t.role,
     name: t.name,
     ...(t.org_id === null || seesOrgPrompts ? { system_prompt: t.soul_md } : {}),
@@ -290,7 +296,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const rows = await db
-      .select(employeeReadFields(user))
+      .select({ ...employeeReadFields(user), ...(wantsStats && { has_key: employeeHasKeySql() }) })
       .from(agentEmployees)
       .where(
         and(
@@ -812,6 +818,7 @@ const AGENT_EMPLOYEE_ROLES = [
   'customer_success',
   'community_manager',
   'cfo',
+  'superintendent',
   'custom',
 ] as const;
 
@@ -3109,8 +3116,31 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
         ))
         .orderBy(desc(agentEmployees.is_active), asc(agentEmployees.created_at), asc(agentEmployees.id))
         .limit(1);
+      const endEmployee = async (account: string | null) => {
+        const removedAt = new Date();
+        await tx.select({ id: agentEmployees.id }).from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
+        await recordOlderKeysEndedInTx(tx, { orgId: user.org_id, employeeIds: [id], at: removedAt });
+        await tx
+          .update(agentEmployees)
+          .set({ is_active: false, is_deleted: true, deleted_at: removedAt, mcp_token_hash: null })
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
+        // Every credential tied to the employee ends with it: its service API
+        // keys, MCP tokens, Agent Channel tokens and webhooks. When its
+        // `account` goes too, so does any key or token that holds. Its key then
+        // answers 401 everywhere, like any revoked key. (Web sessions and
+        // OAuth tokens need an active membership, which ends with the account.)
+        await tx.update(apiKeys).set({ is_active: false, updated_at: removedAt })
+          .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), account ? eq(apiKeys.created_by, account) : undefined), eq(apiKeys.is_active, true)));
+        await tx.update(mcpTokens).set({ revoked_at: removedAt, updated_at: removedAt })
+          .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), account ? eq(mcpTokens.user_id, account) : undefined), isNull(mcpTokens.revoked_at)));
+        await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: removedAt })
+          .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
+        await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
+          .where(and(eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, id)));
+      };
       if (heir) {
-        await tx.update(agentEmployees).set({ is_active: false, is_deleted: true, deleted_at: new Date() }).where(eq(agentEmployees.id, id));
+        await endEmployee(null);
         const [shared] = await tx.select({ agent_employee_id: users.agent_employee_id }).from(users).where(eq(users.id, agent.userId)).limit(1);
         if (shared?.agent_employee_id !== id) return [];
         await tx.update(users).set({ agent_employee_id: heir.id }).where(eq(users.id, agent.userId));
@@ -3118,26 +3148,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       }
       const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: agent.userId });
       await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: agent.userId, locked, change: { isActive: false } });
-      const removedAt = new Date();
-      await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(eq(agentEmployees.id, id)).for('update');
-      await recordOlderKeysEndedInTx(tx, { orgId: user.org_id, employeeIds: [id], at: removedAt });
-      await tx
-        .update(agentEmployees)
-        .set({ is_active: false, is_deleted: true, deleted_at: removedAt, mcp_token_hash: null })
-        .where(eq(agentEmployees.id, id));
-      // Every credential tied to the employee ends with it: its service API
-      // keys, MCP tokens, Agent Channel tokens and webhooks, and any key or
-      // token its own account holds. Its key then answers 401 everywhere,
-      // like any revoked key. (Web sessions and OAuth tokens need an active
-      // membership, which ends above.)
-      await tx.update(apiKeys).set({ is_active: false, updated_at: removedAt })
-        .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), eq(apiKeys.created_by, agent.userId)), eq(apiKeys.is_active, true)));
-      await tx.update(mcpTokens).set({ revoked_at: removedAt, updated_at: removedAt })
-        .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), eq(mcpTokens.user_id, agent.userId)), isNull(mcpTokens.revoked_at)));
-      await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: removedAt })
-        .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
-      await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
-        .where(and(eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, id)));
+      await endEmployee(agent.userId);
       // Every personal agent starts with a direct message. One never used goes with it.
       if (agent.personalAgent) {
         await tx.update(spaces).set({ is_archived: true }).where(and(
@@ -3434,6 +3445,8 @@ async function loadAgentOnboardingPreflight(
   orgId: string,
   employee: typeof agentEmployees.$inferSelect,
   requirements: OnboardingPreflightRequirements,
+  /** Whether it has a key, when the caller asked that already. */
+  hasKey?: boolean,
 ) {
   const [[connection], [channelToken]] = await Promise.all([
     db.select().from(agentChannelConnections)
@@ -3467,7 +3480,7 @@ async function loadAgentOnboardingPreflight(
     employee: {
       active: employee.is_active && !employee.is_deleted,
       unhealthy: employee.unhealthy,
-      has_mcp_token: await employeeHasKey(orgId, employee.id),
+      has_mcp_token: hasKey ?? await employeeHasKey(orgId, employee.id),
       has_channel_token: Boolean(channelToken),
       trust_level: employee.trust_level,
       max_daily_actions: employee.max_daily_actions,
@@ -3655,13 +3668,14 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
           challenge: latestChallenge,
         })
       : null;
+    const hasKey = await employeeHasKey(user.org_id, employee.id);
     const onboardingPreflight = runtimeKindOf(employee) === 'hermes'
       ? await loadAgentOnboardingPreflight(user.org_id, employee, {
           modules: [],
           hermes_toolsets: [],
           min_action_headroom: 10,
           require_skills_api: true,
-        })
+        }, hasKey)
       : null;
 
     const ownerLeft = (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id);
@@ -3741,7 +3755,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         activity,
       },
       mcp_endpoint_url: mcpEndpointUrl(),
-      mcp_token_masked: await employeeHasKey(user.org_id, employee.id) ? '********' : null,
+      mcp_token_masked: hasKey ? '********' : null,
       mcp_token: null,
       // What its live MCP tokens let it do with workspace documents (VID-Q5; lib/agent-document-access.ts).
       document_access: await readDocumentAccess(db, user.org_id, employee.id),
@@ -4684,30 +4698,37 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     };
 
     if (data.dry_run) {
-      const [existing] = await db
-        .select()
-        .from(agentEmployees)
-        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-        .limit(1);
-      if (!existing) {
-        return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-      }
-      const invalidReference = await validateAccessPresetReferences({
-        orgId: user.org_id,
-        allowedUserIds: data.allowed_user_ids,
-        allowedTeamIds: data.allowed_team_ids,
-        projectIds: data.project_ids,
-        executor: db,
+      // Who may not save it is told the same here, and nothing of who has the agent.
+      const may = await manageAgent({ userId: user.id, changes: { accessPreset: true }, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+        const [existing] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+          .limit(1);
+        if (!existing) {
+          refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        }
+        const invalidReference = await validateAccessPresetReferences({
+          orgId: user.org_id,
+          allowedUserIds: data.allowed_user_ids,
+          allowedTeamIds: data.allowed_team_ids,
+          projectIds: data.project_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
+        checkPersonalAccess(existing, nextPolicy, agent.ownerLeft);
+        const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
+        const requestsStopped = await countRequestsStoppedBy(
+          tx, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
+        );
+        const audience = await accessAudienceChange(user.org_id, user.id, existing, nextPolicy, tx);
+        const losesNobody = audience.loses.names.length + audience.loses.more === 0;
+        return {
+          ...preview, warnings: preview.warnings.filter((warning) => !losesNobody || warning !== TEAM_LOSES_IT), requests_stopped: requestsStopped, audience,
+        };
       });
-      if (invalidReference) {
-        return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
-      }
-      checkPersonalAccess(existing, nextPolicy);
-      const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
-      const requestsStopped = await countRequestsStoppedBy(
-        db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
-      );
-      return c.json({ dry_run: true, preview: { ...preview, requests_stopped: requestsStopped } });
+      if (!may.ok) return managementRefused(c, may);
+      return c.json({ dry_run: true, preview: may.value });
     }
 
     let managed: Awaited<ReturnType<typeof manageAgent<{
@@ -4780,7 +4801,6 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       if (err instanceof PersonalProgramRunning) {
         return c.json({ error: 'Close the program running this agent before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
       }
-      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
     }
 
@@ -4796,6 +4816,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {
+    if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
     if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to update agent access preset:');
     return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);

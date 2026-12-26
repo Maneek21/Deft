@@ -7,7 +7,7 @@ import { EditorState, type Transaction } from '@tiptap/pm/state';
 import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema';
 import { proposalOrder } from '@deft/doc-schema/proposal-order';
 import {
-  NEW_PLACED_AT_END, SuggestionPreview, setSuggestionPreview, suggestionDisplayOrder, suggestionPreviewKey, suggestionPreviewPlan,
+  NEW_PLACED_AT_END, suggestedChangeOf, SuggestionPreview, setSuggestionPreview, suggestionDisplayOrder, suggestionPreviewKey, suggestionPreviewPlan,
   type SuggestionPreviewModel,
 } from './suggestion-preview';
 import { inDisplayOrder } from '@/lib/suggestion-review';
@@ -324,4 +324,12 @@ test('polish2 P1: the changes are numbered by document position; the review orde
   } finally {
     editor.destroy();
   }
+});
+test('the points of a list are numbered where the list stands, in its own order', () => {
+  const doc = docOf(paragraph('a', 'Alpha'), paragraph('b', 'Bravo'), paragraph('c', 'Charlie'));
+  const changed = (id: string, changes?: string[]) => ({ block_id: id, before: paragraph(id, 'x'), after: paragraph(id, 'y'), conflict: false, ...(changes ? { changes } : {}) });
+  // The review lists c first; b holds two changes.
+  assert.deepEqual(suggestionDisplayOrder(doc, model([changed('c'), changed('b', ['b.p0', 'b.p1']), changed('a')], [])), ['a', 'b.p0', 'b.p1', 'c']);
+  assert.equal(suggestedChangeOf(2, 4, 3), 'Suggested changes 2 to 3 of 4');
+  assert.equal(suggestedChangeOf(4, 4), 'Suggested change 4 of 4');
 });

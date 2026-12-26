@@ -129,6 +129,11 @@ test('"Edited {time} by {name}" names the editor only when the viewer may see th
   assert.match(hidden, /Edited 2m ago/);
   assert.doesNotMatch(hidden, / by /);
   assert.equal(renderToStaticMarkup(createElement(EditedLine, { at: null, by: 'Ana' })), '');
+  // Offline nobody knows what was edited just now; what was known before stays.
+  const now = new Date().toISOString();
+  assert.match(renderToStaticMarkup(createElement(EditedLine, { at: now, by: 'Ana' })), /Edited just now by Ana/);
+  assert.equal(renderToStaticMarkup(createElement(EditedLine, { at: now, by: 'Ana', offline: true })), '');
+  assert.match(renderToStaticMarkup(createElement(EditedLine, { at: recent, by: 'Ana', offline: true })), /Edited 2m ago by Ana/);
 });
 
 test('presence (DOCS-UI U13): two-letter initials, each avatar named, the ring in the caret colour, at most 4 and then "+n"', () => {

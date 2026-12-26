@@ -120,6 +120,28 @@ test('an ended key is refused at the next call, also when it was checked a momen
   assert.equal(await use(key.raw), 401, 'ending it twice changes nothing');
 });
 
+test('deleting an agent whose account a copy shares ends its own keys, and none of the copy\'s', async () => {
+  const agent = await ws.agent('Wren', maya), copy = await ws.agent('Wren two', maya);
+  await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${copy.id}`);
+  const [key, kept] = [await newKey(maya, agent), await newKey(maya, copy)];
+  assert.deepEqual([await use(key.raw), await use(kept.raw)], [200, 200]);
+  await ok(as(maya, 'DELETE', `/api/agent-employees/${agent.id}`));
+  assert.deepEqual([await use(key.raw), await use(kept.raw)], [401, 200]);
+  assert.equal((await shown(kept.id))?.is_active, true);
+  assert.notEqual((await shown(key.id))?.is_active, true, 'the list does not show it as on');
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM mcp_tokens WHERE agent_employee_id = ${agent.id} AND revoked_at IS NULL`), []);
+});
+
+test('a key someone made for another person\'s agent ends when they are removed', async () => {
+  const pia = await ws.person('Pia', 'admin');
+  const agent = await ws.agent('Lark', maya);
+  const key = await newKey(pia, agent);
+  assert.equal(await use(key.raw), 200);
+  await ok(as(owner, 'DELETE', `/api/members/${pia}`));
+  assert.equal(await use(key.raw), 401);
+  assert.equal((await shown(key.id))?.is_active, false);
+});
+
 test('a deleted key is refused, and the agent shows no key', async () => {
   const lena = await ws.person('Lena', 'admin');
   const agent = await ws.agent('Kite', lena);
@@ -291,6 +313,22 @@ test('the list says whether a key works, and a working key can be ended', async 
   assert.equal(await use(key.raw), 401);
   assert.deepEqual([before.is_active, before.agent_key, 'key_hash' in before], [true, true, false]);
   assert.equal((await shown(key.id))!.is_active, false);
+});
+
+test('the list of agents says which of them have a key that works, to those who may use them', async () => {
+  const [robin, wren, lark] = [await ws.agent('Robin list', maya), await ws.agent('Wren list', maya), await ws.agent('Lark list', maya)];
+  const [first, older] = [await newKey(maya, robin), await olderKey(wren)];
+  const has = async (viewer: string, expand = '?expand=stats') => {
+    const agents = (await ok(as(viewer, 'GET', `/api/agent-employees${expand}`))) as unknown as Array<Record<string, any>>;
+    return [robin, wren, lark].map(({ id }) => agents.find((agent) => agent.id === id)?.has_key);
+  };
+  assert.deepEqual(await has(maya), [true, true, false]);
+  await ok(end(first.id));
+  await ok(end(older.id));
+  assert.deepEqual(await has(maya), [false, false, false]);
+  await newKey(maya, robin);
+  assert.deepEqual(await has(maya), [true, false, false]);
+  assert.deepEqual(await has(maya, ''), [undefined, undefined, undefined]);
 });
 
 test('a service key that signs no agent in keeps its switch and its limits', async () => {

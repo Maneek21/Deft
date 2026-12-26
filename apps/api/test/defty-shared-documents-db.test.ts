@@ -32,6 +32,8 @@ const providerCalls: string[] = [];
 let nextResponses: Array<{ content: any[]; stop_reason: string }> = [];
 
 const actualLlm = await import('../src/lib/agent-llm.js');
+const { readDocumentForAgent } = await import('../src/lib/agent-document-tools.js');
+const { deftyReader } = await import('../src/lib/document-agent-reads.js');
 mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExports: {
   ...actualLlm,
   createAgentMessage: async (params: { messages: unknown }) => {
@@ -169,6 +171,10 @@ async function askDefty(i: { asker: string; spaceId: string; content: string; ca
   await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
     [triggerId, fx.orgId, i.spaceId, i.asker, i.content]);
   providerCalls.length = 0;
+  // Read earlier in the conversation: an edit that replaces words nobody read is refused.
+  for (const { name, input } of i.calls) {
+    if (name === 'edit_document') await readDocumentForAgent(fx.orgId, i.asker, String(input.document_id), undefined, deftyReader(i.asker, i.spaceId));
+  }
   nextResponses = [
     { content: i.calls.map((call) => ({ type: 'tool_use', id: call.id, name: call.name, input: call.input })), stop_reason: 'tool_use' },
     { content: [{ type: 'text', text: i.answer ?? 'Here is what I found.' }], stop_reason: 'end_turn' },
@@ -624,6 +630,73 @@ test('a list in a shared room says that something was left out, not what or how 
   }
 });
 
+test('a list in a shared room is filled with what everyone there can open, whatever else the asker has', { skip }, async () => {
+  const { member, guest } = fx.people;
+  const phrase = token('filled');
+  const room = await insertChat([member, guest], 'private');
+  const roomDrive = await fx.insertDrive({ kind: 'private', name: `Room ${token('fd')}` });
+  await fx.addDriveMember(roomDrive, { space: room }, 'view');
+  const openIds = new Set<string>();
+  for (let i = 0; i < 4; i += 1) openIds.add((await twoBlocks(roomDrive, token(`fo${i}`), `Open ${i}`, phrase)).id);
+  const kept = await fx.insertDrive({ kind: 'private', name: `Kept ${token('fk')}` });
+  await fx.addDriveMember(kept, { user: member }, 'full');
+  const hidden: string[] = [];
+  const read = async () => Promise.all([
+    executeToolCall('search_documents', { query: phrase, limit: 3 }, fx.orgId, member, room),
+    executeToolCall('search_notes', { query: phrase, limit: 3 }, fx.orgId, member, room),
+    executeToolCall('list_drive', { drive_id: roomDrive }, fx.orgId, member, room),
+  ]);
+  const given: string[] = [];
+  for (const count of [0, 1, 7]) {
+    // Named after the words searched for and changed last: ahead of every open one in both searches.
+    while (hidden.length < count) hidden.push((await twoBlocks(kept, token(`fh${hidden.length}`), `${phrase} ${phrase} ${phrase}`, `${phrase} ${phrase}`)).id);
+    const [documents, notes, drive] = await read();
+    for (const [answer, list] of [[documents, 'documents'], [notes, 'notes']] as const) {
+      const rows = (answer.result as any)[list] as Array<{ id: string }>;
+      assert.equal(rows.length, 3, `${list}: the page is full with ${count} others`);
+      assert.ok(rows.every((row) => openIds.has(row.id)));
+      const left = answer.withheldDocuments ?? [];
+      assert.equal(left.length, Math.min(count, 3), 'the asker hears of what their own page had');
+      assert.ok(left.every((ref) => ref.type === 'drive' || hidden.includes(ref.id)));
+      assert.equal(answer.withheld, count > 0 ? true : undefined);
+    }
+    assert.deepEqual([(drive.result as any).documents.length, (drive.result as any).truncated], [4, false]);
+    given.push(text([documents.result, notes.result, drive.result]));
+  }
+  assert.equal(new Set(given).size, 1, 'the model is given the same each time');
+});
+
+test('a list in a shared room says there are more when more can be shown there', { skip }, async () => {
+  const { member, guest } = fx.people;
+  const room = await insertChat([member, guest], 'private');
+  const roomDrive = await fx.insertDrive({ kind: 'private', name: `Room ${token('tr')}` });
+  await fx.addDriveMember(roomDrive, { space: room }, 'view');
+  // 100 fit on a page.
+  const insert = (count: number, position: number, driveId: string) => fx.client.query(`INSERT INTO documents
+      (id, org_id, drive_id, title, content_json, content_text, position, created_by)
+    SELECT gen_random_uuid()::text, $1, $2, 'Page ' || n, '{"type":"doc","content":[]}'::jsonb, '', $3, $4 FROM generate_series(1, $5) n`,
+  [fx.orgId, driveId, position, member, count]);
+  await insert(100, 5, roomDrive);
+  const list = async () => (await executeToolCall('list_drive', { drive_id: roomDrive }, fx.orgId, member, room)).result as any;
+  assert.deepEqual([(await list()).documents.length, (await list()).truncated], [100, false]);
+  await insert(1, 6, roomDrive);
+  assert.deepEqual([(await list()).documents.length, (await list()).truncated], [100, true]);
+});
+
+test('the asker\'s notice names fifty items and says how many more there are', { skip }, async () => {
+  const { documentNoticeJobData, enqueueWithheldDocumentNotice, withheldNoticeText } = await import('../src/lib/document-audience.js');
+  const { db } = await import('../src/lib/db.js');
+  const replyKey = token('more');
+  const withheld = Array.from({ length: 62 }, (_, i) => ({ type: 'document' as const, id: `${replyKey}-${i}` }));
+  await enqueueWithheldDocumentNotice(db, { orgId: fx.orgId, askerId: fx.people.member, spaceId: fx.spaces.team, withheld: [...withheld, withheld[0]!], replyKey });
+  const { rows } = await fx.client.query("SELECT data FROM job_queue WHERE org_id = $1 AND data->>'replyKey' = $2", [fx.orgId, replyKey]);
+  const job = documentNoticeJobData(rows[0].data)!;
+  assert.deepEqual([job.withheld.length, job.more], [50, 12]);
+  assert.equal(withheldNoticeText(['Plan', 'Budget'], 'team', 12), "I didn't quote Plan, Budget and 12 more in #team because not everyone there can open them.");
+  assert.equal(withheldNoticeText(['Plan'], 'team', 0), "I didn't quote Plan in #team because not everyone there can open it.");
+  await fx.client.query("DELETE FROM job_queue WHERE org_id = $1 AND data->>'replyKey' = $2", [fx.orgId, replyKey]);
+});
+
 test('a list in a shared room says there are more only from the rows it shows', { skip }, async () => {
   const { holdDocumentToolResponse } = await import('../src/lib/document-audience.js');
   const { member, guest } = fx.people;
@@ -700,6 +773,7 @@ test('review C1: a drive name not every reader can see is removed from a shown d
   const rows = (found.result as any).documents as any[];
   assert.deepEqual(rows.map((row) => [row.id, row.drive_name]), [[doc.id, null]], text(found.result));
   assert.ok(!text(found).includes(driveName));
+  assert.ok(!text(found.result).includes(drive), 'nor its id');
   assert.equal(found.withheld, true);
 
   const call: Call = { id: `toolu_m629_drive_${run}`, name: 'read_document', input: { document_id: doc.id } };

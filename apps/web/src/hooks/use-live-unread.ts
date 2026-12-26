@@ -1,4 +1,5 @@
-import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { spreadDelay } from '@/lib/connection-return';
 import { rememberRecent } from '@/lib/notification-toast';
 
 /**
@@ -28,6 +29,10 @@ type SocketLike = { on(event: string, listener: Listener): unknown; off(event: s
 
 type Target = {
   knows: (spaceId: string) => boolean;
+  /** The number shown at a room. */
+  shown: (spaceId: string) => number;
+  /** Whether its room is the one being looked at. */
+  onScreen: (spaceId: string) => boolean;
   /** Counts made here are newer than a server answer asked for before them. */
   bump: (spaceId: string) => void;
   setUnread: Dispatch<SetStateAction<Counts>>;
@@ -38,6 +43,8 @@ const REMEMBERED_MESSAGES = 1_000;
 /** A message told of this soon after an answer may be in that answer already. */
 const ANSWER_OVERLAP_MS = 500;
 const RECOUNT_FIRST_MS = 1_000;
+/** Rooms read elsewhere, made or renamed: those that come together are read once. */
+const ROOMS_CHANGED_MS = 200;
 const RECOUNT_MAX_MS = 60_000;
 
 const plusOne = (spaceId: string) => (counts: Counts) => new Map(counts).set(spaceId, (counts.get(spaceId) ?? 0) + 1);
@@ -120,12 +127,19 @@ export function createLiveUnread(target: Target) {
     listen(socket: SocketLike, onMessage: (message: ArrivedMessage) => void) {
       const onSignal = ({ message_id, ...rest }: UnreadSignal) => onMessage({ ...rest, id: message_id });
       // Sent once the server has put this connection on its channels: from here on nothing is missed.
-      const onReady = () => readAgain(0);
-      socket.on('message:unread', onSignal);
-      socket.on('presence:init', onReady);
+      // After a loss every window comes back at about the same time.
+      let again = false;
+      const onLost = () => { again = true; };
+      const onReady = () => readAgain(again ? spreadDelay() : 0);
+      // Read in another window or on another device. Where it was read the number is gone already.
+      const onRead = ({ space_id: spaceId }: { space_id?: string }) => { if (spaceId && target.shown(spaceId) > 0) readAgain(ROOMS_CHANGED_MS); };
+      const onCreated = ({ id }: { id?: string }) => { if (id && !target.knows(id)) readAgain(ROOMS_CHANGED_MS); };
+      // Everybody in the room hears it. Where it is on screen the new name shows soon.
+      const onUpdated = ({ id }: { id?: string }) => { if (id && target.knows(id)) readAgain(ROOMS_CHANGED_MS + (target.onScreen(id) ? 0 : spreadDelay())); };
+      const listeners: Array<[string, Listener]> = [['message:unread', onSignal], ['presence:init', onReady], ['disconnect', onLost], ['connect_error', onLost], ['space:read', onRead], ['space:created', onCreated], ['space:updated', onUpdated]];
+      for (const [event, listener] of listeners) socket.on(event, listener);
       return () => {
-        socket.off('message:unread', onSignal);
-        socket.off('presence:init', onReady);
+        for (const [event, listener] of listeners) socket.off(event, listener);
       };
     },
     dispose() {
@@ -144,16 +158,22 @@ export function withinUnread(mentions: Counts, unread: Counts): Counts {
   }));
 }
 
-export function useLiveUnread({ spaces, versions, unread, mentions, setUnread, setMentions }: {
+export function useLiveUnread({ spaces, versions, unread, mentions, onScreen, setUnread, setMentions }: {
   spaces: RefObject<ReadonlyArray<{ id: string }>>;
   versions: RefObject<Counts>;
   unread: Counts;
   mentions: Counts;
+  /** Asks refs only: the first one given stays. */
+  onScreen: Target['onScreen'];
   setUnread: Target['setUnread'];
   setMentions: Target['setMentions'];
 }) {
+  const shown = useRef(unread);
+  useEffect(() => { shown.current = unread; }, [unread]);
   const [live] = useState(() => createLiveUnread({
     knows: (spaceId) => spaces.current.some((space) => space.id === spaceId),
+    shown: (spaceId) => shown.current.get(spaceId) ?? 0,
+    onScreen,
     bump: (spaceId) => { versions.current.set(spaceId, (versions.current.get(spaceId) ?? 0) + 1); },
     setUnread,
     setMentions,

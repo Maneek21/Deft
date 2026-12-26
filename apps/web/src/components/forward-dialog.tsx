@@ -33,8 +33,10 @@ function Faces({ people, deftyUserId }: { people: PlacePerson[]; deftyUserId: st
 }
 
 /** Sends one message on to another chat. It closes once the server has the message; until then the choice stays. */
-export function ForwardDialog({ messageId, spaces, onClose }: {
+export function ForwardDialog({ messageId, fileCount = 0, spaces, onClose }: {
   messageId: string;
+  /** How many files the message has. They stay where they are: a forward carries its words. */
+  fileCount?: number;
   spaces: Target[];
   onClose: () => void;
 }) {
@@ -43,6 +45,7 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
   const { orgMembers } = useChatContext();
   const deftyUserId = org?.defty_user_id ?? null;
   const said = (target: Target) => chatPlace(target, user, orgMembers).said;
+  const files = fileCount === 1 ? 'its file' : `its ${fileCount} files`;
   const [chosen, setChosen] = useState<Target | null>(null);
   const [state, setState] = useState<'idle' | 'sending' | 'failed'>('idle');
   // State is a render late: this stops a second click of the same moment.
@@ -65,7 +68,7 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
       accepted = (await api.post('/api/messages/forward', { message_id: messageId, target_space_id: target.id })).ok;
     } catch { /* no answer: told below, like a refusal */ }
     sending.current = false;
-    if (accepted) toast({ message: `Forwarded to ${said(target)}` });
+    if (accepted) toast({ message: `Forwarded to ${said(target)}${fileCount > 0 ? `, without ${files}` : ''}` });
     else if (!open.current) toast({ tone: 'error', message: `The message was not forwarded to ${said(target)}.` });
     if (!open.current) return;
     if (accepted) onClose();
@@ -85,6 +88,11 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
       )}
     >
       <div className="-mx-2">
+        {fileCount > 0 && (
+          <p className="px-3 pb-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+            Only the words are forwarded. {fileCount === 1 ? 'The file stays' : `The ${fileCount} files stay`} in this chat.
+          </p>
+        )}
         {state !== 'idle' && chosen && (state === 'failed'
           ? <ChatLoadError message={`The message was not forwarded to ${said(chosen)}.`} onRetry={() => { void forward(chosen); }} />
           : <p role="status" className="px-3 pb-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Forwarding to {said(chosen)}…</p>)}

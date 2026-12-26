@@ -54,6 +54,14 @@ test('carry-forward 1: highlight names come from the ids, per viewer, never from
   assert.equal(highlightLabel(forged, (id) => collaboratorName(guestNames, id)), 'Defty · for A collaborator');
 });
 
+test('an edit through a person\'s own app names the app, not the person twice', () => {
+  const own = { blockIds: ['blk-b'], agentUserId: 'u-sam', askerUserId: 'u-sam', until: LATER, appName: 'Claude' };
+  assert.equal(highlightLabel(own, nameFor), 'Claude (AI app) · for Sam');
+  assert.equal(highlightLabel({ ...own, appName: undefined }, nameFor, 2), 'AI app · for Sam · 2 edits');
+  // An agent's own entry never takes a name from the stored one.
+  assert.equal(highlightLabel({ ...own, agentUserId: 'u-defty' }, nameFor), 'Defty · for Sam');
+});
+
 test('a highlight fades once its time has passed; malformed entries are ignored', () => {
   const stored = [
     { blockIds: ['blk-a'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: PAST },

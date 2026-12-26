@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
@@ -25,6 +26,7 @@ type Webhook = {
   agent_employee_id: string;
   slug: string;
   label: string | null;
+  /** False once it has ended: it never takes calls again. */
   enabled: boolean;
   last_fired_at: string | null;
   fire_count: number;
@@ -55,6 +57,8 @@ export default function WebhooksPage() {
   const locked = !canManageAgent(agent?.management);
   const personalNote = agent && othersPersonalAgentNote(agent, user?.id);
   const startNote = useSetupCodeNote(agent);
+  const active = webhooks.filter((webhook) => webhook.enabled !== false);
+  const ended = webhooks.filter((webhook) => webhook.enabled === false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -105,14 +109,9 @@ export default function WebhooksPage() {
   };
 
   const copy = async (label: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopyHint(`Copied ${label}`);
-      setTimeout(() => setCopyHint(null), 1500);
-    } catch {
-      setCopyHint('Copy failed — select manually');
-      setTimeout(() => setCopyHint(null), 2000);
-    }
+    if (!(await copyOrShow(value))) return;
+    setCopyHint(`Copied ${label}`);
+    setTimeout(() => setCopyHint(null), 1500);
   };
 
   return (
@@ -201,7 +200,7 @@ export default function WebhooksPage() {
         </section>
       )}
 
-      <section className="mt-5">
+      <section aria-label="Active webhooks" className="mt-5">
         <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">Active webhooks</div>
         {loading ? (
           <div className="flex items-center gap-2 deft-soft-card p-3 text-sm text-[var(--on-surface-variant)]">
@@ -212,13 +211,13 @@ export default function WebhooksPage() {
             Could not load the webhooks.
             <button type="button" onClick={() => void load()} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
           </div>
-        ) : webhooks.length === 0 ? (
+        ) : active.length === 0 ? (
           <div className="rounded border border-dashed border-[var(--ghost-border)] p-5 text-center text-sm text-[var(--on-surface-variant)]">
-            No webhooks yet.{!agent?.owner_left && !personalNote && ' Create one above.'}
+            {ended.length > 0 ? 'No active webhooks.' : 'No webhooks yet.'}{!agent?.owner_left && !personalNote && ' Create one above.'}
           </div>
         ) : (
           <div className="space-y-2">
-            {webhooks.map((w) => (
+            {active.map((w) => (
               <div key={w.id} className="deft-soft-card p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -234,10 +233,7 @@ export default function WebhooksPage() {
                         <Copy className="size-3" />
                       </button>
                     </div>
-                    <div className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
-                      {w.fire_count} fires{w.last_fired_at ? ` · last ${new Date(w.last_fired_at).toLocaleString()}` : ' · never fired'} ·
-                      created {new Date(w.created_at).toLocaleDateString()}
-                    </div>
+                    <WebhookFacts webhook={w} />
                     {w.schedules && (
                       <p className="mt-1 text-xs text-[var(--on-surface)]">
                         {w.schedules === 'on' ? 'Calls start a schedule.' : 'Calls start nothing now: its schedule is not on.'}
@@ -261,6 +257,21 @@ export default function WebhooksPage() {
           </div>
         )}
       </section>
+      {!loading && ended.length > 0 && (
+        <section aria-label="Ended webhooks" className="mt-5">
+          <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">Ended webhooks</div>
+          <div className="space-y-2">
+            {ended.map((w) => (
+              <div key={w.id} className="deft-soft-card p-3">
+                <div className="text-sm font-medium text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{w.label ?? '(unlabeled)'}</div>
+                <div className="mt-1 break-all font-mono text-[11px] text-[var(--on-surface-variant)]">{w.slug}</div>
+                <WebhookFacts webhook={w} />
+                <p className="mt-1 text-xs text-[var(--on-surface)]">It has ended. Its calls are refused.</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       </>)}
       {webhookToRevoke && (
         <ConfirmDialog
@@ -273,6 +284,15 @@ export default function WebhooksPage() {
         />
       )}
     </div>
+    </div>
+  );
+}
+
+function WebhookFacts({ webhook }: { webhook: Webhook }) {
+  return (
+    <div className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
+      {webhook.fire_count} fires{webhook.last_fired_at ? ` · last ${new Date(webhook.last_fired_at).toLocaleString()}` : ' · never fired'} ·
+      created {new Date(webhook.created_at).toLocaleDateString()}
     </div>
   );
 }

@@ -10,6 +10,7 @@ import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { employeeProjectAccessAllows, loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
 import { retrieveContext, startContextEmbedding } from './retrieve-context.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
+import { decisionState, wikiWeightSql } from './wiki-low-confidence.js';
 import { wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { decorateEmailKnowledgeCitations } from './email-knowledge-citations.js';
 
@@ -174,15 +175,15 @@ export async function searchNativeWiki(reader: NativeWikiReader, input: {
   const rows = await db.select({
     id: wikiPages.id, title: wikiPages.title, slug: wikiPages.slug,
     summary: wikiPages.summary, type: wikiPages.type, scope: wikiPages.scope,
-    confidence: wikiPages.confidence, updated_at: wikiPages.updated_at,
+    confidence: wikiWeightSql, tags: wikiPages.tags, updated_at: wikiPages.updated_at,
   }).from(wikiPages).where(and(eq(wikiPages.org_id, reader.orgId),
     eq(wikiPages.is_deleted, false), inArray(wikiPages.id, ids), visiblePage(reader),
     ...(typeof input.type === 'string' ? [eq(wikiPages.type, input.type as typeof wikiPages.$inferSelect.type)] : []),
     ...(typeof input.scope === 'string' ? [eq(wikiPages.scope, input.scope as typeof wikiPages.$inferSelect.scope)] : [])));
   const byId = new Map(rows.map((row) => [row.id, row]));
   const ordered = ids.map((id) => byId.get(id)).filter((row): row is NonNullable<typeof row> => Boolean(row));
-  const enriched = await Promise.all(ordered.map(async (page) => ({
-    ...page, linked_pages: (await linkedPages(reader, page.id, 'out', 5))
+  const enriched = await Promise.all(ordered.map(async ({ tags, ...page }) => ({
+    ...page, ...decisionState({ type: page.type, tags }), linked_pages: (await linkedPages(reader, page.id, 'out', 5))
       .map(({ slug, title }) => ({ slug, title })),
   })));
   if (!await resolveNativeWikiReader({ orgId: reader.orgId, userId: reader.subjectUserId,

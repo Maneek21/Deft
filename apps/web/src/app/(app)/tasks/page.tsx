@@ -4,8 +4,9 @@ import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } fro
 import useSWR from 'swr';
 import { useAuth } from '@/lib/auth-context';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
-import { api, isSameWebSession } from '@/lib/api';
-import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
+import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref, taskViewPatch } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
@@ -14,17 +15,18 @@ import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePaste
 import { onProjectChange } from '@/lib/project-changes';
 import { readProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
-import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
-import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
+import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten, personBoard } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
 import { TaskFilters, type Filters } from '@/components/task-filters';
 import { TaskExportButton } from '@/components/task-export-button';
-import { taskTableParams } from '@/lib/task-table-query';
+import { sortInProjects, taskTableParams } from '@/lib/task-table-query';
 import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
+import { placeTask, type PlacedTask } from '@deft/shared/task-place';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
@@ -75,9 +77,12 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
-import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
-import { dueDateKey, dueDateMatches } from '@/lib/due-date';
+import { deletedProjectText } from '@/lib/deleted-project';
+import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
+import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
+import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
 import type { SignOffMark } from '@/lib/task-sign-offs';
 
 type Task = {
@@ -113,6 +118,9 @@ type Task = {
   subtask_done_count: number;
   estimation?: string | null;
   sign_off?: SignOffMark | null;
+  recurrence?: 'daily' | 'weekly' | 'biweekly' | 'monthly' | null;
+  /** What it waits for, finished or not (lib/task-blockers.ts). */
+  blockers?: TaskBlocker[];
   created_at: string;
   updated_at: string;
 };
@@ -122,6 +130,8 @@ const NO_MEMBERS: Member[] = [];
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
+  /** Puts the task after this one, where the two there leave no place between them. */
+  after_task_id?: string;
 };
 
 /** What the read of one task answers, as a row of the list. */
@@ -138,6 +148,14 @@ function taskFromDetail(detail: any, projects: Project[]): Task {
     subtask_count: subtasks.length,
     subtask_done_count: subtasks.filter((task) => task.status === 'done').length,
   };
+}
+
+/** What happens to the subtasks of a task that is deleted, after "Its" or "Their": some of their titles, or how many there are. */
+function keptSubtasks(subtasks: string[] | number): string {
+  const count = typeof subtasks === 'number' ? subtasks : subtasks.length;
+  const titles = typeof subtasks === 'number' ? [] : subtasks.slice(0, 5).map((title) => `"${title}"`);
+  const names = titles.length ? `: ${titles.join(', ')}${count > titles.length ? ` and ${count - titles.length} more` : ''}` : '';
+  return `${count === 1 ? 'subtask stays and becomes a task' : `${count} subtasks stay and become tasks`} of ${count === 1 ? 'its' : 'their'} own${names}.`;
 }
 
 /** The order My Tasks comes in from the server; a project's is byPlace. */
@@ -174,13 +192,16 @@ type ShownList = {
 };
 
 /** What a board opens with: what it showed last in this session, or nothing yet. A page of the table is the server's. */
-function openBoard(scope: string | null, board: string | null, view: TaskSurfaceView): ShownList {
-  const kept = board === null || view === 'table' ? null : keptBoard<Task>(scope, board);
+function openBoard(scope: string | null, board: string | null, paged: boolean): ShownList {
+  const kept = board === null || paged ? null : keptBoard<Task>(scope, board);
   return { scope, board, tasks: kept ?? [], whole: kept !== null, readIn: boardsGeneration(), remembered: kept !== null, load: kept ? 'ready' : 'loading' };
 }
 
 /** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
-type OwnChanges = { row: Task; adds: Array<Partial<Task>>; last: Promise<unknown> };
+type OwnChanges = { row: Task; adds: Array<Partial<Task>> };
+
+/** Where the marks and the moves stood when a read began. */
+type ReadBegan = { mark: number; sent: number };
 
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
@@ -227,23 +248,25 @@ export default function TasksPage() {
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
   const requestedView = searchParams.get('view');
-  const view: View = parseTaskSurfaceView(requestedView) ?? 'board';
+  const isMyTasksView = requestedView === 'my';
+  const view: View = parseTaskSurfaceView(isMyTasksView ? searchParams.get('layout') : requestedView) ?? 'board';
+  /** A project's table is read page by page. My Tasks is read whole, whatever shows it. */
+  const paged = view === 'table' && !isMyTasksView;
 
   // The address alone says which project is open, and the list on the screen is that board's or none: when the address
   // changes, the new board is taken before anything is drawn.
   const currentProjectId = searchParams.get('project');
-  const isMyTasksView = requestedView === 'my';
   /** The list across projects is this person's, not the reader's own: a number on Home's Team card opens it. */
   const personId = isMyTasksView ? searchParams.get('person') || null : null;
   const selectedProject = useMemo(
     () => (isMyTasksView ? null : projectOfAddress(projects, searchParams) ?? null),
     [isMyTasksView, projects, searchParams],
   );
-  const board = personId ? `person:${personId}` : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
-  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, view));
+  const board = personId ? personBoard(personId) : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
+  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, paged));
   let list = storedList;
   if (list.board !== board || list.scope !== sessionCacheScope) {
-    list = openBoard(sessionCacheScope, board, view);
+    list = openBoard(sessionCacheScope, board, paged);
     setList(list);
   }
   const { tasks, load: taskLoad } = list;
@@ -298,7 +321,11 @@ export default function TasksPage() {
   }, [requestedView, setQuery]);
 
   // Reload and browser history reconstruct the same filters shown in the URL.
-  const filters = useMemo(() => taskFiltersFromSearch(searchParams), [searchParams]);
+  const filters = useMemo(() => {
+    const asked = taskFiltersFromSearch(searchParams);
+    // Which project is a question of the list across projects only: an open one holds its own tasks.
+    return isMyTasksView || asked.projectId === null ? asked : { ...asked, projectId: null };
+  }, [searchParams, isMyTasksView]);
   const [layoutConfig, setLayoutConfig] = useState<TaskViewConfigV1>(() => ({
     ...DEFAULT_TASK_VIEW_CONFIG,
     view: 'table',
@@ -325,7 +352,7 @@ export default function TasksPage() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
-  const [pendingDelete, setPendingDelete] = useState<Pick<Task, 'id' | 'title'> | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<(Pick<Task, 'id' | 'title'> & { /** Their titles, or how many there are. */ subtasks: string[] | number }) | null>(null);
   const [pendingBulkAction, setPendingBulkAction] = useState<{
     title: string;
     message: string;
@@ -335,7 +362,7 @@ export default function TasksPage() {
     success: string;
   } | null>(null);
   // The list the app around this page reads too, so it is asked for once.
-  const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
+  const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false, revalidateOnReconnect: false });
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
@@ -438,7 +465,7 @@ export default function TasksPage() {
         // The side menu may have read the list a moment ago.
         data = await readProjectList(sessionCacheScope, projectsAttempt === 0);
       } catch { /* refused, or no connection: shown as the same error */ }
-      if (!active || !isSameWebSession(session, api.getAccessToken())) return;
+      if (!active || !isSignedInStill(session)) return;
       if (data) {
         keepProjects(sessionCacheScope, data, readIn);
         setProjects(data);
@@ -520,12 +547,36 @@ export default function TasksPage() {
   const ownChanges = useRef(new Map<string, OwnChanges>());
   /** Tasks whose answer was left aside for a change of this person that is still on its way. */
   const asideRef = useRef(new Set<string>());
+  /**
+   * Moves of this person that are under way. `places`: by task, the place the server gave last, and the number of the
+   * move it came with. The board shows the cards where they were put until the last of these moves ends.
+   */
+  const moves = useRef({ open: 0, sent: 0, overlapped: false, places: new Map<string, { place: number; from: number }>() });
+  const placeKnown = useCallback((id: string, place: number, from: number) => {
+    const { places } = moves.current;
+    if ((places.get(id)?.from ?? 0) <= from) places.set(id, { place, from });
+  }, []);
+  const readAllRef = useRef(() => {});
   const readAgainRef = useRef<(ids: string[]) => void>(() => {});
   const readAgain = useCallback((ids: string[]) => {
     for (const id of ids) if (marks.isChanging(id)) asideRef.current.add(id);
     const now = ids.filter((id) => !marks.isChanging(id));
     if (now.length > 0) readAgainRef.current(now);
   }, [marks]);
+  /** Taken when a read begins: what was changed, and which moves were sent, before it. */
+  const beginRead = useCallback((): ReadBegan => ({ mark: marks.begin(), sent: moves.current.sent }), [marks]);
+  /** The rows of a read as they may be shown over `shown`: while moves are under way, their cards keep their places. */
+  const rowsOver = useCallback((began: ReadBegan, shown: readonly Task[], rows: readonly Task[]) => {
+    const { places } = moves.current;
+    const put = new Map(shown.filter((task) => places.has(task.id)).map((task) => [task.id, task.sort_order]));
+    return marks.rows(began.mark, shown, rows).map((row) => (put.has(row.id) ? { ...row, sort_order: put.get(row.id)! } : row));
+  }, [marks]);
+  /** The rows of a read were shown, except those this person changed since it began. */
+  const rowsShown = useCallback((began: ReadBegan, rows: readonly Task[]) => {
+    const again = marks.again(began.mark, rows);
+    for (const row of rows) if (moves.current.places.has(row.id) && !again.includes(row.id)) placeKnown(row.id, row.sort_order, began.sent);
+    readAgain(again);
+  }, [marks, placeKnown, readAgain]);
   /** What changed since the last read was told to nobody here: there was no connection. */
   const lostRef = useRef(false);
   // An address without a project waits for the list of projects. When that cannot be read, the remembered board is read.
@@ -540,19 +591,21 @@ export default function TasksPage() {
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
     requestedTablePageRef.current = at;
-    const began = marks.begin();
+    const began = beginRead();
     const readIn = boardsGeneration();
+    const place = taskChangeSent();
     const token = localStorage.getItem('deft-access-token');
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
-      changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
-      readAgain(marks.again(began, rows));
+      changeList((now) => ({ tasks: rowsOver(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
+      tasksRead(rows.map((row) => row.id), place);
+      rowsShown(began, rows);
     };
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
-      && isSameWebSession(session, api.getAccessToken());
-    if (view === 'table') {
-      const params = taskTableParams({ mine: isMyTasksView, personId, projectId: isMyTasksView ? filters.projectId : board, filters, layout: layoutConfig });
+      && isSignedInStill(session);
+    if (paged) {
+      const params = taskTableParams({ mine: false, projectId: board, filters, layout: layoutConfig });
       if (at.cursor) params.set('cursor', at.cursor);
       params.set('page_size', isMobile ? '50' : '200');
       params.set('without', 'description');
@@ -597,7 +650,7 @@ export default function TasksPage() {
     if (!current()) return null;
     show(data, true);
     return true;
-  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
+  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, beginRead, rowsOver, rowsShown]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
@@ -626,12 +679,13 @@ export default function TasksPage() {
       // A whole read under way may be older than these changes: they come after it.
       const brought = await listReadRef.current;
       const { board: onScreen, whole } = listRef.current;
-      if (view === 'table' || board === null || (brought !== board && !(whole && onScreen === board))) return false;
+      if (paged || board === null || (brought !== board && !(whole && onScreen === board))) return false;
       const wholeRead = taskLoadSeqRef.current;
       const session = api.getAccessToken();
-      const began = marks.begin();
+      const began = beginRead();
+      const place = taskChangeSent();
       // A whole read that began meanwhile has the changes too.
-      const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
+      const current = () => wholeRead === taskLoadSeqRef.current && isSignedInStill(session);
       const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
       try {
         const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}${personQuery}`);
@@ -640,10 +694,11 @@ export default function TasksPage() {
         const rows = await res.json() as Task[];
         if (!current()) return true;
         changeList((now) => {
-          const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
+          const next = withChangedTasks(now.tasks, ids, rowsOver(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
           return next === now.tasks ? null : { tasks: next };
         });
-        readAgain(marks.again(began, rows));
+        tasksRead(rows.map((row) => row.id), place);
+        rowsShown(began, rows);
         return true;
       } catch {
         return !current();
@@ -654,7 +709,7 @@ export default function TasksPage() {
     const reading = before.then(read);
     changedReadRef.current = { board, last: reading };
     return reading;
-  }, [board, isMyTasksView, personQuery, view, changeList, marks, readAgain]);
+  }, [board, isMyTasksView, personQuery, paged, changeList, beginRead, rowsOver, rowsShown]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
@@ -667,7 +722,9 @@ export default function TasksPage() {
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   const countsSubtasksRef = useRef(false);
   const signedTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const shownTasksRef = useRef(tasks);
   useEffect(() => {
+    shownTasksRef.current = tasks;
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
     countsSubtasksRef.current = tasks.some((task) => task.subtask_count > 0);
     signedTaskIdsRef.current = new Set(tasks.filter((task) => task.sign_off).map((task) => task.id));
@@ -681,12 +738,13 @@ export default function TasksPage() {
     const changes = createTaskListChanges({
       readChanged: readChangedTasks,
       readAll: () => {
-        if (view !== 'table') return loadTasks();
+        if (!paged) return loadTasks();
         const asked = requestedTablePageRef.current;
         return loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
       },
-    }, view === 'table' ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
-    readAgainRef.current = (ids) => { if (view === 'table') changes.everything(); else changes.changed(ids); };
+    }, paged ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
+    readAllRef.current = changes.everything;
+    readAgainRef.current = (ids) => { if (paged) changes.everything(); else changes.changed(ids); };
     const stopForgotten = onBoardsForgotten(() => changes.everything());
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
@@ -694,11 +752,17 @@ export default function TasksPage() {
       shownIds: shownTaskIdsRef.current,
       countsSubtasks: countsSubtasksRef.current,
     });
+    /** The shown tasks that wait for one of these: the event of a task does not name them. */
+    const readWaiting = (payload: TaskEventPayload) => {
+      const waiting = paged ? [] : tasksWaitingFor(shownTasksRef.current, taskEventIds(payload));
+      if (waiting.length > 0) changes.changed(waiting);
+    };
     const onTaskEvent = (payload: TaskEventPayload) => {
+      if (taskEventTouches(payload, ['status'])) readWaiting(payload);
       if (!taskEventConcernsList(payload, scope())) return;
       // The table does not show the place on the board.
-      if (view === 'table' && taskOnlyMoved(payload)) return;
-      if (view === 'table' || taskEventNeedsWholeList(payload, scope())) changes.everything();
+      if (paged && taskOnlyMoved(payload)) return;
+      if (paged || taskEventNeedsWholeList(payload, scope())) changes.everything();
       else changes.changed(taskEventIds(payload));
     };
     // No list shows a description, but the mark of a sign-off says whether it changed.
@@ -709,10 +773,11 @@ export default function TasksPage() {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
       marks.deleted(ids);
+      readWaiting(payload);
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
       changes.deleted(ids);
       // TaskDetail handles the same event and stays open when there is a draft to copy.
-      if (view === 'table') changes.everything();
+      if (paged) changes.everything();
     };
     // What changed while the connection was lost was told to nobody here. The server says `presence:init` once this
     // connection hears the workspace again.
@@ -733,6 +798,7 @@ export default function TasksPage() {
 
     return () => {
       changes.cancel();
+      readAllRef.current = () => {};
       readAgainRef.current = () => {};
       stopForgotten();
       socket.off('disconnect', onLost);
@@ -743,7 +809,7 @@ export default function TasksPage() {
       socket.off('task:description_changed', onDescription);
       socket.off('task:deleted', onDeleted);
     };
-  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
+  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, paged, marks, setTasks]);
 
   const readLabels = useCallback(async () => {
     const res = await api.get('/api/tasks/labels');
@@ -796,9 +862,22 @@ export default function TasksPage() {
     bulkRunning.current = true;
     try {
       const ids = Array.from(selectedTaskIds);
-      const res = await (pendingBulkAction.danger
-        ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
-        : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+      const { add_label_ids: added = [], remove_label_ids: removed = [], ...fields } = (pendingBulkAction.updates ?? {}) as Record<string, unknown> & { add_label_ids?: string[]; remove_label_ids?: string[] };
+      const things = [...thingsOf(fields), ...[...added, ...removed].map((id) => `label.${id}`)];
+      const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
+      const session = api.getAccessToken();
+      let res: Response | null = null;
+      try {
+        await Promise.all(made.map((change) => change.turn));
+        if (!isSignedInStill(session)) return;
+        res = await (pendingBulkAction.danger
+          ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
+          : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+        if (res?.ok) for (const change of made) change.saved();
+      } finally {
+        // However it ends, the next change of these tasks does not wait for it. After `saved` this does nothing.
+        for (const change of made) change.failed(!res || res.status >= 500);
+      }
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
@@ -819,8 +898,8 @@ export default function TasksPage() {
           toast({ message: pendingBulkAction.success });
         }
       } else {
-        const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
-        toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+        const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
+        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error' });
       }
     } finally {
       bulkRunning.current = false;
@@ -843,10 +922,17 @@ export default function TasksPage() {
 
   const handleBulkDelete = () => {
     const count = selectedTaskIds.size;
+    const chosen = tasks.filter((task) => selectedTaskIds.has(task.id));
+    // A subtask that is selected itself goes too, and is not one that stays.
+    const subtasks = chosen.reduce((sum, task) => sum + task.subtask_count - (task.parent_task_id && selectedTaskIds.has(task.parent_task_id) ? 1 : 0), 0);
     setPendingBulkAction({
-      title: 'Delete selected tasks?',
-      message: `Soft-delete ${count} selected task${count === 1 ? '' : 's'}? Their history will be preserved.`,
-      confirmLabel: 'Delete tasks',
+      title: count === 1 ? 'Delete the selected task?' : `Delete ${count} tasks?`,
+      message: [
+        count === 1 ? 'It will be deleted for everyone.' : 'They will be deleted for everyone.',
+        ...(subtasks > 0 ? [`${count === 1 ? 'Its' : 'Their'} ${keptSubtasks(subtasks)}`] : []),
+        'This cannot be undone.',
+      ].join(' '),
+      confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
       success: `${count} task${count === 1 ? '' : 's'} deleted`,
     });
@@ -931,7 +1017,7 @@ export default function TasksPage() {
     const requestedRoute = searchParams.toString();
     const session = api.getAccessToken();
     const current = () => active && isCurrentTaskRoute(requestedRoute, routeRef.current)
-      && isSameWebSession(session, api.getAccessToken());
+      && isSignedInStill(session);
     const selectTask = (task: Task) => {
       if (!current()) return;
       setLinkNotice(null);
@@ -996,8 +1082,8 @@ export default function TasksPage() {
         // A due date is a calendar date, compared with the viewer's local today (lib/due-date.ts).
         const dueKey = dueDateKey(task.due_date);
         if (!dueKey) return false;
-        // The same rule as the server's table: this week is today through the next 7 days.
-        if (filters.dueDate && !dueDateMatches(task.due_date, filters.dueDate as 'overdue' | 'today' | 'this_week')) return false;
+        // The same rule as the server's table.
+        if (filters.dueDate && !taskMatchesDue(task, filters.dueDate)) return false;
         if (filters.dateFrom && dueKey < filters.dateFrom.slice(0, 10)) return false;
         if (filters.dateTo && dueKey > filters.dateTo.slice(0, 10)) return false;
       }
@@ -1007,12 +1093,19 @@ export default function TasksPage() {
       const isDefty = (id: string | null) => deftyUserId !== null && id === deftyUserId;
       return {
         ...task,
+        ...blockedMark(task),
         assignee_kind: task.assignee_kind ?? kind(task.assignee_id),
         assignee_is_defty: isDefty(task.assignee_id),
         additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
       };
     });
   }, [tasks, filters, orgMembers, deftyUserId]);
+
+  /** The list across projects names the assignee by id alone. */
+  const withAssignee = useCallback((task: Task): Task => {
+    const member = task.assignee_name ? undefined : orgMembers.find((candidate) => candidate.id === task.assignee_id);
+    return member ? { ...task, assignee_name: member.name, assignee_avatar: member.avatar_url } : task;
+  }, [orgMembers]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -1026,20 +1119,32 @@ export default function TasksPage() {
           tasks: [],
         });
       }
-      map.get(task.project_id)!.tasks.push(task);
+      map.get(task.project_id)!.tasks.push(withAssignee(task));
     });
     return Array.from(map.values());
-  }, [filteredTasks, projects]);
+  }, [filteredTasks, projects, withAssignee]);
 
-  const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
+  const givePlaces = (places: ReadonlyMap<string, number>) => {
+    if (places.size > 0) setTasks((prev) => prev.map((row) => (places.has(row.id) ? { ...row, sort_order: places.get(row.id)! } : row)));
+  };
+
+  /** `tryAgain`: from the message about it, which goes when this is saved. `replaces`: the title that the message named, and the only one that may go. */
+  const handleTaskPatch = async (taskId: string, patch: TaskPatch, tryAgain = false, replaces?: string): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
     if (!previousTask) return false;
 
     const member = patch.assignee_id !== undefined
       ? orgMembers.find((candidate) => candidate.id === patch.assignee_id)
       : null;
+    const { after_task_id: afterId, ...fields } = patch;
+    // The tasks that move on to make room for this one: shown at once, as the server will do it.
+    const column = afterId === undefined ? []
+      : tasks.filter((task) => task.id !== taskId && task.project_id === previousTask.project_id && task.status === (patch.status ?? previousTask.status)).sort(byPlace);
+    const after = column.findIndex((task) => task.id === afterId);
+    const placed = after < 0 ? null : placeTask(column, after + 1);
     const add: Partial<Task> = {
-      ...patch,
+      ...fields,
+      ...(placed ? { sort_order: placed.place } : {}),
       ...(patch.assignee_id !== undefined ? {
         assignee_name: member?.name ?? null,
         assignee_avatar: member?.avatar_url ?? null,
@@ -1047,57 +1152,106 @@ export default function TasksPage() {
       } : {}),
       ...(patch.label_ids ? { labels: orgLabels.filter((label) => patch.label_ids!.includes(label.id)) } : {}),
     };
-    // Changes of one task go one after the other, each on the version the one before it left. Until the last is
-    // answered the row shows all of them, and no read puts an older one in its place.
-    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [], last: Promise.resolve() };
+    // Changes of one task go one after the other (lib/task-saves.ts), each on the version the one before it left.
+    // Until the last is answered the row shows all of them, and no read puts an older one in its place.
+    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [] };
     ownChanges.current.set(taskId, own);
     own.adds.push(add);
     const arrived = marks.changing(taskId);
+    const { label_ids: labelIds, ...values } = fields;
+    const before = previousTask.labels.map((label) => label.id);
+    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])], { change: values });
     const show = () => {
-      const row: Task = Object.assign({}, own.row, ...own.adds);
-      setTasks((prev) => prev.map((task) => (task.id === taskId ? row : task)));
-      setSelectedTask((open) => (open?.id === taskId ? row : open));
+      const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
+      setTasks((prev) => prev.map((task) => (task.id === taskId ? { ...row, sort_order: put ?? task.sort_order } : task)));
+      setSelectedTask((open) => (open?.id === taskId ? { ...row, sort_order: put ?? open.sort_order } : open));
     };
+    // The table shows no places, and reads its page after every change.
+    const move = !paged && (patch.status !== undefined || add.sort_order !== undefined);
+    if (move) {
+      const now = moves.current;
+      now.open += 1;
+      if (now.open > 1) now.overlapped = true;
+      const shifted = new Set([taskId, ...(placed?.moved ?? []).map((task) => task.id)]);
+      for (const task of tasks) if (shifted.has(task.id) && !now.places.has(task.id)) placeKnown(task.id, task.sort_order, 0);
+    }
     show();
+    if (placed) givePlaces(new Map(placed.moved.map((task) => [task.id, task.sort_order])));
     const session = api.getAccessToken();
-    const change = async (before: Promise<unknown>) => {
-      await before;
-      const res = isSameWebSession(session, api.getAccessToken())
-        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
+    let sent = 0;
+    const answer = await made.send(async () => {
+      if (move) sent = ++moves.current.sent;
+      const res = isSignedInStill(session)
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(replaces === undefined ? { expected_updated_at: own.row.updated_at } : { expected: { title: [replaces] } }) }, { keepalive: true }).catch(() => null)
         : null;
-      const updated = res?.ok ? await res.json().catch(() => ({})) : null;
-      if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
-      own.adds.splice(own.adds.indexOf(add), 1);
-      return { res, updated };
-    };
-    const answer = change(own.last);
-    own.last = answer;
-    const { res, updated } = await answer;
+      const body = await res?.json().catch(() => null) as any;
+      // The title is this one already.
+      const same = replaces !== undefined && body?.code === 'NO_CHANGE';
+      return { res, body, same, updated: res?.ok ? body ?? {} : same ? {} : null };
+    });
+    const { res, updated, same } = answer ?? { res: null, updated: null, same: false };
+    if (updated) {
+      const { moved: _moved, ...row } = updated;
+      own.row = { ...own.row, ...add, ...listRow(row) };
+    }
+    own.adds.splice(own.adds.indexOf(add), 1);
     show();
+    const overlapped = move && moves.current.overlapped;
+    if (move && updated) {
+      const moved: PlacedTask[] = updated.moved ?? [];
+      for (const { id } of moved) marks.changed(id);
+      for (const { id, sort_order } of [{ id: taskId, sort_order: own.row.sort_order }, ...moved]) placeKnown(id, sort_order, sent);
+    }
     arrived();
     if (own.adds.length === 0) {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
+    if (updated) made.saved(undefined, tryAgain);
+    else made.failed(!res || res.status >= 500);
+    if (move && (moves.current.open -= 1) === 0) {
+      givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
+      moves.current = { ...moves.current, overlapped: false, places: new Map() };
+      // Each answer knows only its own move: the order after all of them is the server's to say.
+      if (overlapped) readAllRef.current();
+    }
+    // Not sent: a later change of the same counts.
+    if (!answer) return true;
     if (updated) {
       showAgentDispatchNotice(updated);
+      if (same) void loadTask(taskId);
       return true;
     }
 
-    let projectDeleted: string | null = null;
-    let code = '';
-    try {
-      const body = await res?.json();
-      code = typeof body?.code === 'string' ? body.code : '';
-      projectDeleted = projectDeletedText(body);
-    } catch {}
-
-    toast(code === 'TASK_STALE'
+    const body = answer.body as { code?: unknown; current?: { title?: unknown }; current_task?: { title?: unknown } | null } | null | undefined;
+    const code = body?.code;
+    if (patch.title !== undefined) {
+      // The box keeps the words, so nothing was put back; the message goes once a title was saved.
+      const now = code === 'FIELD_CHANGED' ? body?.current?.title : code === 'TASK_STALE' ? body?.current_task?.title : undefined;
+      const newer = typeof now === 'string' && (code === 'FIELD_CHANGED' || now !== previousTask.title) ? now : null;
+      const say = () => toast({
+        message: newer !== null ? `The title was changed to “${newer}” meanwhile, so “${patch.title}” was not saved.`
+          : `The title “${patch.title}” was not saved. ${res ? taskRefusalText(res.status, body) : 'Check your connection and try again.'}`,
+        tone: 'error',
+        once: unsavedNotice(taskId, 'title'),
+        ...(code !== 'PROJECT_DELETED' && { action: {
+          label: newer !== null ? 'Use mine' : 'Try again',
+          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? now : replaces); return null; }),
+        } }),
+      });
+      // Once the message that asked has gone.
+      if (tryAgain) setTimeout(say); else say();
+    } else toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
-    if (code === 'TASK_STALE') await loadTask(taskId);
+      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
+        : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
+    if ((code === 'TASK_STALE' || code === 'FIELD_CHANGED') && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
+
+  /** As it is now, for a message that sends a change again much later. */
+  const handleTaskPatchRef = useRef(handleTaskPatch);
+  handleTaskPatchRef.current = handleTaskPatch;
 
   const handleTaskClick = (task: Task) => {
     const focused = document.activeElement;
@@ -1108,13 +1262,27 @@ export default function TasksPage() {
     router.push('/tasks?' + params.toString(), { scroll: false });
   };
 
-  const handleTaskUpdated = (updatedTask: any) => {
-    marks.changed(updatedTask.id);
-    setTasks((prev) => prev.map((t) => (t.id === updatedTask.id ? { ...t, ...listRow(updatedTask) } : t)));
-    if (selectedTask?.id === updatedTask.id) {
-      setSelectedTask(updatedTask);
-    }
+  /** Shows what is saved of a task. The changes of it made in the list that are on their way stay on top. */
+  const showSaved = (id: string, parts: (task: Task) => any) => {
+    marks.changed(id);
+    const own = ownChanges.current.get(id);
+    const adds: Partial<Task> = Object.assign({}, ...(own?.adds ?? []));
+    if (own) own.row = { ...own.row, ...listRow(parts(own.row)) };
+    // While cards are being moved, each stays where it was put.
+    const moving = moves.current.places.has(id);
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...listRow(parts(t)), ...(moving ? { sort_order: t.sort_order } : {}), ...adds } : t)));
+    // As it is now: the answer may come after another task was opened, or this one closed.
+    setSelectedTask((open) => (open?.id === id ? { ...open, ...parts(open), ...adds } : open));
   };
+  const handleTaskUpdated = (updatedTask: any) => showSaved(updatedTask.id, () => updatedTask);
+  // What an open task saved, also one that is closed by now.
+  const showSave = (save: TaskSave) => {
+    showSaved(save.id, (task) => savedParts(task, save));
+    if (save.again) readAgain([save.id]);
+  };
+  const showSaveRef = useRef(showSave);
+  showSaveRef.current = showSave;
+  useEffect(() => onTaskSaved((save) => showSaveRef.current(save)), []);
 
   // Fix 1: sync filter changes to URL
   const handleFiltersChange = useCallback((next: Filters) => {
@@ -1152,7 +1320,8 @@ export default function TasksPage() {
     setLayoutConfig(config);
     setUserSelectedView(true);
     setQuery({
-      view: config.view,
+      // One that names no project shows My Tasks its way, and does not leave it.
+      ...taskViewPatch(isMyTasksView && config.projectId === null, config.view),
       project: config.projectId,
       assignee: config.filters.assigneeIds.length ? config.filters.assigneeIds.join(',') : null,
       priority: config.filters.priorities.length ? config.filters.priorities.join(',') : null,
@@ -1163,7 +1332,7 @@ export default function TasksPage() {
       dateTo: config.filters.dateTo,
       filterProject: config.filters.projectId,
     });
-  }, [setQuery]);
+  }, [setQuery, isMyTasksView]);
 
   const showAgentDispatchNotice = (createdData?: Record<string, unknown> | null, explicitNotice?: { message: string } | null) => {
     const rawNotice = explicitNotice ?? (createdData?.agent_dispatch_notice as { queued?: unknown; message?: unknown } | null | undefined);
@@ -1207,7 +1376,7 @@ export default function TasksPage() {
     const intent = inlineCreateIntentRef.current.intent;
     const intentKey = await intent.keyFor(body);
     const res = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!res.ok) return await deletedProjectText(res) ?? false;
+    if (!res.ok) return `Task was not created. ${taskRefusalText(res.status, await res.json().catch(() => null))}`;
     const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
     intent.acknowledgeSuccess(intentKey);
     await loadTasks();
@@ -1216,28 +1385,43 @@ export default function TasksPage() {
   };
 
   const handleDuplicate = async (taskId: string) => {
-    const res = await api.post(`/api/tasks/${taskId}/duplicate`);
-    if (res.ok) {
-      const copy = await res.json().catch(() => null) as Record<string, unknown> | null;
+    const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/duplicate`));
+    if (answer.ok) {
+      const copy = answer.data as Record<string, unknown> | null;
       await loadTask(copy?.id);
       showAgentDispatchNotice(copy);
       return;
     }
-    const projectDeleted = await deletedProjectText(res);
-    if (projectDeleted) toast({ message: projectDeleted, tone: 'error' });
+    toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error' });
   };
 
-  const handleDeleteTask = (taskId: string) => {
+  /** Tasks whose question before deleting is on its way. */
+  const asking = useRef(new Set<string>());
+  /** Tasks whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
+  const handleDeleteTask = async (taskId: string) => {
+    if (asking.current.has(taskId) || deleting.current.has(taskId)) return;
+    asking.current.add(taskId);
     const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
-    setPendingDelete({ id: taskId, title: task?.title ?? '' });
+    // Read now: someone may have added one since the list was read.
+    const detail = await api.fetch(`/api/tasks/${taskId}`, { once: true }).then((res) => (res.ok ? res.json() : null)).catch(() => null) as { subtasks?: Array<{ title: string }> } | null;
+    asking.current.delete(taskId);
+    setPendingDelete({ id: taskId, title: task?.title ?? '', subtasks: detail?.subtasks?.map((subtask) => subtask.title) ?? task?.subtask_count ?? 0 });
   };
 
   const runPendingDelete = async () => {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;
     setPendingDelete(null);
+    if (deleting.current.has(taskId)) return;
+    deleting.current.add(taskId);
     const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
-    if (!res?.ok) { toast({ message: await deletedProjectText(res) ?? 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    if (!res?.ok) {
+      deleting.current.delete(taskId);
+      const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
+      toast({ message: `The task was not deleted. ${reason}`, tone: 'error' });
+      return;
+    }
     marks.deleted([taskId]);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
@@ -1342,7 +1526,7 @@ export default function TasksPage() {
 
   const personName = personId && orgMembers.find((member) => member.id === personId)?.name;
   const personTitle = personName ? `${personName}’s tasks` : 'Tasks of one person';
-  const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
+  const total = paged && tablePage.serverBacked ? tablePage.total : filteredTasks.length;
   const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
     || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
   // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
@@ -1500,7 +1684,7 @@ export default function TasksPage() {
         <TaskFilters
           filters={filters}
           onChange={handleFiltersChange}
-          projects={projects}
+          projects={isMyTasksView ? projects : undefined}
           statuses={resolvedConfig?.statuses}
           priorityVocab={resolvedConfig?.priority_vocab}
           viewConfig={currentViewConfig}
@@ -1508,7 +1692,7 @@ export default function TasksPage() {
           viewSwitcher={
             <div className="flex min-w-0 items-center gap-1.5">
               <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+                onSelect={(value) => { setQuery(taskViewPatch(isMyTasksView, value)); setUserSelectedView(true); }} />
               <HoursLink />
             </div>
           }
@@ -1536,7 +1720,7 @@ export default function TasksPage() {
                   label: option.label,
                   icon: option.icon,
                   onSelect: () => {
-                    setQuery({ view: option.value });
+                    setQuery(taskViewPatch(isMyTasksView, option.value));
                     setUserSelectedView(true);
                   },
                 })), ...(docsTabOffered ? [{
@@ -1561,8 +1745,8 @@ export default function TasksPage() {
               personId,
               projectId: isMyTasksView ? filters.projectId : selectedProject?.id ?? null,
               filters,
-              // My Tasks is shown by project and has no sort of its own, and so is its file.
-              layout: isMyTasksView ? { sort: [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
+              // My Tasks is shown by project, and so is its file. In each, its table has an order; the other views have none.
+              layout: isMyTasksView ? { sort: view === 'table' ? sortInProjects(layoutConfig) : [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
             })} />
           )}
           tools={
@@ -1632,8 +1816,8 @@ export default function TasksPage() {
           ) : listWaits || (taskLoad === 'loading' && tasks.length === 0) ? (
             // Before the first answer there is nothing to count: no column says 0, and no list says it is empty.
             <div className="h-full" aria-busy="true"><TasksLoading board={view === 'board'} /></div>
-          ) : isMyTasksView ? (
-            /* My Tasks: grouped by project */
+          ) : isMyTasksView && (view === 'board' || view === 'table' || groupedByProject.length === 0) ? (
+            /* My Tasks: grouped by project, but for its timeline and calendar, which are one for all */
             <div className="h-full overflow-y-auto">
               {groupedByProject.length === 0 && taskLoad === 'ready' && (
                 <EmptyState
@@ -1685,7 +1869,7 @@ export default function TasksPage() {
               ))}
             </div>
           ) : (
-            /* Project view: one canonical renderer per task view */
+            /* One canonical renderer per task view */
             <div className="flex flex-col h-full">
               <div className="min-h-0 flex-1 overflow-hidden">
             {view === 'board' ? (
@@ -1737,11 +1921,11 @@ export default function TasksPage() {
               />
             ) : view === 'calendar' ? (
               <TaskCalendarView
-                tasks={filteredTasks}
+                tasks={isMyTasksView ? filteredTasks.map(withAssignee) : filteredTasks}
                 projectPrefix={selectedProject?.prefix || ''}
                 hidePrefixIds={resolvedConfig?.hide_prefix_ids}
                 onTaskClick={handleTaskClick}
-                onAddOnDate={canAddTasks ? (iso) => {
+                onAddOnDate={selectedProject && canAddTasks ? (iso) => {
                   setQuickCreateStatus(undefined);
                   setQuickCreateDueDate(iso);
                   setQuickCreateOpen(true);
@@ -1749,7 +1933,7 @@ export default function TasksPage() {
                 onTaskReschedule={(taskId, dueDate) => handleTaskPatch(taskId, { due_date: dueDate })}
               />
             ) : (
-              view === 'timeline' && selectedProject && (
+              view === 'timeline' && (selectedProject || isMyTasksView) && (
                 <Suspense fallback={<div role="status" aria-label="Loading the timeline" className="flex items-center justify-center py-12 text-[var(--outline)]"><Loader2 size={20} className="animate-spin" aria-hidden="true" /></div>}>
                   <TaskTimeline
                     tasks={filteredTasks}
@@ -1758,7 +1942,7 @@ export default function TasksPage() {
                       if (task) handleTaskClick(task);
                     }}
                     onTaskPatch={handleTaskPatch}
-                    projectPrefix={selectedProject.prefix}
+                    projectPrefix={selectedProject?.prefix || ''}
                   />
                 </Suspense>
               )
@@ -1902,7 +2086,11 @@ export default function TasksPage() {
       {pendingDelete && (
         <ConfirmDialog
           title="Delete this task?"
-          message={`${pendingDelete.title ? `"${pendingDelete.title}" will be deleted. ` : ''}This cannot be undone.`}
+          message={[
+            ...(pendingDelete.title ? [`"${pendingDelete.title}" will be deleted for everyone.`] : []),
+            ...((typeof pendingDelete.subtasks === 'number' ? pendingDelete.subtasks : pendingDelete.subtasks.length) > 0 ? [`Its ${keptSubtasks(pendingDelete.subtasks)}`] : []),
+            'This cannot be undone.',
+          ].join(' ')}
           confirmLabel="Delete task"
           danger
           onConfirm={() => void runPendingDelete()}
