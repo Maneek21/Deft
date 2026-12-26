@@ -4,7 +4,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, messages, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
-import { askedPlace, requestOfAction, textRoom } from './mcp-tools/request-space.js';
+import { askedPlace, placesOfAction, requestOfAction, textRoom } from './mcp-tools/request-space.js';
 import type { RequestPlace } from './mcp-tools/types.js';
 import { toPlainText } from './plain-text.js';
 import { readFrozenTarget } from './wiki-proposal-target.js';
@@ -28,8 +28,8 @@ function bringsText(action: string, written: Record<string, unknown>, page: Page
   if (typeof title === 'string' && title !== page.title) return true;
   if (typeof content === 'string' && content !== page.content) return true;
   if (action === 'memory_update') return false;
+  if (!patch) return typeof written.summary === 'string' && written.summary !== '' && written.summary !== page.summary;
   if (typeof written.summary === 'string' && (written.summary.trim() || null) !== (page.summary ?? null)) return true;
-  if (!patch) return false;
   if (written.summary === null && page.summary) return true;
   const tags = Array.isArray(written.tags) ? written.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0).map((tag) => tag.trim()).slice(0, 10) : null;
   return (tags !== null && JSON.stringify(tags) !== JSON.stringify(page.tags ?? [])) || Boolean(written.metadata && typeof written.metadata === 'object');
@@ -46,7 +46,9 @@ export async function guestReadersOfWaiting(orgId: string, actions: readonly Wai
   for (const row of waiting) {
     const params = record(row.params);
     const patch = record(params.patch);
-    const source = text(params.source_space_id) ?? cited.get(text(params.source_message_id) ?? '') ?? null;
+    const message = cited.get(text(params.source_message_id) ?? '') ?? null;
+    // What its writer takes for a source: `wiki_write` only a message, `memory_update` nothing.
+    const source = row.action === 'memory_update' ? null : row.action === 'wiki_write' ? message : text(params.source_space_id) ?? message;
     if (row.action === 'wiki_create') {
       const room = source ?? text(params.space_id);
       // Any scope the server does not know is the whole workspace (mcp-tools/wiki-create.ts).
@@ -100,5 +102,5 @@ async function roomsOfMessages(orgId: string, ids: Array<string | null>): Promis
 async function placesAskedIn(orgId: string, actionIds: string[]): Promise<Map<string, RequestPlace[]>> {
   const rows = await db.select({ id: agentActions.id, ...askedPlace }).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
     .where(and(eq(agentActions.org_id, orgId), inArray(agentActions.id, actionIds)));
-  return new Map(rows.map((row) => [row.id, [row]]));
+  return new Map(rows.map(({ id, ...place }) => [id, placesOfAction(place)]));
 }

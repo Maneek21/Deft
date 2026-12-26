@@ -26,7 +26,7 @@ import {
 } from '../agent-approval.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
-import { requestPlaces, textRoom } from './request-space.js';
+import { askedInValues, requestPlaces, textRoom } from './request-space.js';
 import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
@@ -535,7 +535,7 @@ async function queueAction(
   const [row] = await db
     .insert(agentActions)
     .values({
-      ...(frozen ? frozen.values : {}),
+      ...askedInValues(ctx, frozen?.values.before_state),
       org_id: ctx.org_id,
       user_id: shadowUserId,
       agent_employee_id: ctx.employee_id,
@@ -994,7 +994,7 @@ export async function executeWikiUpdate(
       sourceUserId = sourceUserId ?? shadowUserId;
       // The text is from where it was asked, and from the source it names: that one is the agent's word, so it can
       // close the page to its guests, never keep it open.
-      const pageRoom = wikiUpdateSourceSpaceId({}, existingPage);
+      const pageRoom = existingPage.space_id ?? existingPage.origin_space_id;
       const named = args.source_space_id || args.source_message_id?.trim() ? [{ space_id: sourceSpaceId }] : [];
       const textSpaceId = await textRoom(tx, ctx.org_id, [...named, ...await requestPlaces(tx, ctx, opts?.actionId)], pageRoom) ?? pageRoom;
 

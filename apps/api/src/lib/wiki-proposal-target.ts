@@ -30,7 +30,7 @@ import { db } from './db.js';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
-import { requestPlaces, textRoom } from './mcp-tools/request-space.js';
+import { askedInValues, requestPlaces, textRoom } from './mcp-tools/request-space.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
@@ -150,6 +150,8 @@ async function writtenFieldsRevision(
 /**
  * Values to merge into a new `wiki_write` agent_actions row: the target the
  * requester may write, frozen at proposal time. Empty for other actions.
+ * `callerEmployeeId`: an agent that called with its own key, which names no
+ * request, so the text may be from any it has in hand.
  */
 export async function wikiProposalTargetValues(
   action: string,
@@ -157,7 +159,8 @@ export async function wikiProposalTargetValues(
   orgId: string,
   userId: string,
   executor: Executor = db,
-): Promise<{ before_state?: { [TARGET_KEY]: FrozenWikiTarget } }> {
+  callerEmployeeId?: string | null,
+): Promise<{ before_state?: Record<string, unknown> }> {
   if (action !== 'wiki_write' || !params || typeof params !== 'object' || Array.isArray(params) || (params.slug != null && typeof params.slug !== 'string')) return {};
   const slug = existingSlugOf(params);
   if (!slug) {
@@ -179,13 +182,12 @@ export async function wikiProposalTargetValues(
       writableWikiPageCondition(userId, orgId),
     ))
     .limit(1);
-  return {
-    before_state: {
-      [TARGET_KEY]: page
-        ? { v: 1, mode: 'update', slug, page_id: page.id, revision: await writtenFieldsRevision(executor, page, params) }
-        : { v: 1, mode: 'update', slug, page_id: null, revision: null },
-    },
-  };
+  const target: FrozenWikiTarget = page
+    ? { v: 1, mode: 'update', slug, page_id: page.id, revision: await writtenFieldsRevision(executor, page, params) }
+    : { v: 1, mode: 'update', slug, page_id: null, revision: null };
+  const room = callerEmployeeId
+    ? await (await import('./mcp-tools/room-reads.js')).loadRoomReads({ org_id: orgId, employee_id: callerEmployeeId }) : undefined;
+  return askedInValues({ room }, { [TARGET_KEY]: target });
 }
 
 export function readFrozenTarget(beforeState: unknown): FrozenWikiTarget | null {

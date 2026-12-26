@@ -16,9 +16,10 @@ import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wik
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { closeDb } from '../src/lib/db.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
-import { executeMemoryUpdate } from '../src/lib/mcp-tools/memory-update.js';
+import { executeMemoryUpdate, memoryUpdate } from '../src/lib/mcp-tools/memory-update.js';
+import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
 import { loadRoomReads } from '../src/lib/mcp-tools/room-reads.js';
-import { executeWikiCreate, executeWikiUpdate, wikiCreate, wikiUpdateProposalTarget } from '../src/lib/mcp-tools/wiki-create.js';
+import { executeWikiCreate, executeWikiUpdate, wikiCreate, wikiUpdate, wikiUpdateProposalTarget } from '../src/lib/mcp-tools/wiki-create.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -216,6 +217,8 @@ test('with several requests in hand and none named, the text may be from any of 
       ['two of another room', [{ room: staff }, { room: staff }], null, staff],
       ['one of each', [{ room: fx.spaces.team }, { room: staff }], null, staff],
       ['one of the room, one of a task of members', [{ room: fx.spaces.team }, { task: await task(false) }], null, 'task'],
+      ['one of a room the guest is in too, one of members', [{ room: closed }, { room: staff }], null, 'several'],
+      ['one of a room the guest is in too, one of a task of members', [{ room: closed }, { task: await task(false) }], null, 'several'],
       ['two of the page\'s room', [{ room: fx.spaces.team }, { room: fx.spaces.team }], null, fx.spaces.team],
       ['one of each, the page\'s room named', [{ room: fx.spaces.team }, { room: staff }], 0, fx.spaces.team],
       ['one of each, the other named', [{ room: fx.spaces.team }, { room: staff }], 1, staff],
@@ -227,8 +230,45 @@ test('with several requests in hand and none named, the text may be from any of 
       const expected = place === 'task' ? (from[1] as { task: string }).task : place;
       assert.equal((await lastEntry(target.id)).source_space_id, expected, `${name}: ${label}`);
       assert.equal(await guestReads(target.slug), place === fx.spaces.team, `${name}: ${label}`);
+
+      // The same change through its tool, when it waits: on its card, and once it is approved, also when the requests are gone.
+      const caller = { ...await working(names === null ? undefined : events[names]), trust_level: 'conservative', employee_slug: 'agent' };
+      for (const [way, call] of [
+        ['its tool', (values: any) => (name === 'wiki_update' ? wikiUpdate : memoryUpdate)(values, caller)],
+        ['a proposal', (values: any) => requestHumanApproval({ action: name, params: values, summary: 'Change the page.' }, caller)],
+      ] as Array<[string, (values: any) => Promise<any>]>) {
+        const later = await page(fx.spaces.team);
+        const values = args(later) as any;
+        worked(await call(values));
+        const [row] = (await q("SELECT id, channel_event_id, params FROM agent_actions WHERE org_id = $1 AND approval_status = 'pending' ORDER BY created_at DESC LIMIT 1", [fx.orgId])).rows;
+        assert.equal(row.channel_event_id, null, 'the row names no request');
+        assert.equal((await guestReaders(row.id))?.reads, place === fx.spaces.team, `${name}, ${way}: ${label}: the card`);
+        worked(await change(row.params, asked(null), { skipReceipt: true, actionId: row.id }));
+        assert.equal(await guestReads(later.slug), place === fx.spaces.team, `${name}, ${way}: ${label}: approved`);
+        await q('DELETE FROM agent_action_approvers WHERE action_id = $1', [row.id]).catch(() => undefined);
+        await q("UPDATE agent_actions SET approval_status = 'approved' WHERE id = $1", [row.id]);
+      }
       await q('DELETE FROM agent_channel_events WHERE id = ANY($1)', [events]);
     }
+  }
+});
+
+test('a call with an agent\'s own key names no request: its text may be from any in hand', { skip }, async () => {
+  const [employee] = (await q('SELECT id FROM agent_employees WHERE user_id = $1', [fx.people.agentUser])).rows;
+  for (const [from, reads] of [[[], true], [[{ room: fx.spaces.team }], true], [[{ room: fx.spaces.team }, { room: staff }], false]] as Array<[Asked[], boolean]>) {
+    const events: string[] = [];
+    for (const one of from) events.push(await inHand(one));
+    const target = await page(fx.spaces.team);
+    const params = { slug: target.slug, title: target.slug, content: 'New text.', type: 'concept' };
+    const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.agentUser, null, 'quick', { source: 'mcp_api', agentEmployeeId: employee.id });
+    const [row] = (await q("SELECT id, approval_status FROM agent_actions WHERE org_id = $1 AND action = 'wiki_write' ORDER BY created_at DESC LIMIT 1", [fx.orgId])).rows;
+    if (row.approval_status === 'pending') {
+      assert.equal((await guestReaders(row.id))?.reads, reads, `${from.length} in hand: the card`);
+      const approved = await executeWikiWriteAction({ employeeId: employee.id, actionId: row.id, params, orgId: fx.orgId, userId: fx.people.agentUser });
+      assert.ok(approved.success, JSON.stringify(approved));
+    } else assert.ok(written.success, JSON.stringify(written));
+    assert.equal(await guestReads(target.slug), reads, `${from.length} in hand`);
+    await q('DELETE FROM agent_channel_events WHERE id = ANY($1)', [events]);
   }
 });
 

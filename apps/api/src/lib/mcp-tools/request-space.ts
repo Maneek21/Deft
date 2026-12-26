@@ -19,27 +19,45 @@ export const requestTaskSql = sql<string | null>`coalesce(CASE WHEN ${agentChann
 export const askedSpaceSql = sql<string | null>`coalesce(CASE WHEN ${agentActions.plan_id} IS NOT NULL THEN ${agentActions.conversation_id} END, ${requestSpaceSql})`;
 export const requestOfAction = and(eq(agentChannelEvents.id, agentActions.channel_event_id), eq(agentChannelEvents.org_id, agentActions.org_id));
 
-export const askedPlace = { space_id: askedSpaceSql, document_id: requestDocumentSql, task_id: requestTaskSql };
+const askedIn = sql<unknown>`${agentActions.before_state}->'asked_in'`;
+/** On agent_actions, joined with its request: every place it was asked in (`placesOfAction`). */
+export const askedPlace = { space_id: askedSpaceSql, document_id: requestDocumentSql, task_id: requestTaskSql, asked_in: askedIn };
+
+/**
+ * For the row of a change to a page that waits: every request in hand, as one
+ * that runs at once counts them. The row's own request is empty when the agent
+ * had several, or took its work in another way than the bridge.
+ */
+export function askedInValues(ctx: Pick<ToolContext, 'room'>, state: Record<string, unknown> = {}): { before_state?: Record<string, unknown> } {
+  const places = (ctx.room?.requests ?? []).map(({ space_id, document_id = null, task_id = null }) => ({ space_id, document_id, task_id }));
+  const kept = places.length > 0 ? { ...state, asked_in: places } : state;
+  return Object.keys(kept).length > 0 ? { before_state: kept } : {};
+}
+
+export function placesOfAction({ asked_in: others, ...own }: RequestPlace & { asked_in: unknown }): RequestPlace[] {
+  return [own, ...(Array.isArray(others) ? others as RequestPlace[] : [])];
+}
 
 /**
  * Where an agent was asked: every request this call may be for, or, for a
- * proposal that runs once it is approved, the request it was made for.
+ * proposal that runs once it is approved, every request in hand when it was made.
  */
 export async function requestPlaces(
   executor: Pick<typeof db, 'select'>, ctx: Pick<ToolContext, 'org_id' | 'room'>, actionId?: string | null,
 ): Promise<readonly RequestPlace[]> {
   if (!actionId) return ctx.room?.requests ?? [];
-  return executor.select(askedPlace).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
-    .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, ctx.org_id))).limit(1);
+  return (await executor.select(askedPlace).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
+    .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, ctx.org_id))).limit(1)).flatMap(placesOfAction);
 }
 
 /**
  * The room that text asked for in `places` is from, for the log of a page whose
  * guests read it through `pageRoom` (wiki-visibility.ts). With several places it
- * may be from any of them, so one that is not the page's room is named first. A
- * task or a document is no room: it is named by its own id, which no guest is a
- * member of, unless every guest of the page's room can open it. Null when
- * nobody asked for it.
+ * may be from any of them, so one that is not the page's room is named. A task
+ * or a document is no room: it is named by its own id, which no guest is a
+ * member of, unless every guest of the page's room can open it. So are two
+ * places outside the page's room, by a word: a guest may be in one of them
+ * only. Null when nobody asked for it.
  */
 export async function textRoom(
   executor: Pick<typeof db, 'execute'>, orgId: string, places: readonly RequestPlace[], pageRoom: string | null,
@@ -48,17 +66,17 @@ export async function textRoom(
     const from = room ?? (document !== null ? document || 'document' : task);
     return from === null ? [] : [[from, { room, document, task }] as const];
   }));
-  for (const [from, { room }] of asked) if (from !== pageRoom && (room !== null || pageRoom === null)) return from;
   if (asked.size === 0) return null;
-  const elsewhere = [...asked].filter(([from]) => from !== pageRoom);
-  const guests = elsewhere.length > 0 ? await guestsOfRoom(executor, orgId, pageRoom!) : [];
-  for (const [from, { document, task }] of elsewhere) {
-    if (guests.length === 0) return from;
+  const outside = new Set([...asked].filter(([from, { room }]) => from !== pageRoom && (room !== null || pageRoom === null)).map(([from]) => from));
+  const open = [...asked].filter(([from]) => from !== pageRoom && !outside.has(from));
+  const guests = open.length > 0 && outside.size < 2 ? await guestsOfRoom(executor, orgId, pageRoom!) : [];
+  for (const [from, { document, task }] of open) {
+    if (outside.size > 1) break;
     // eslint-disable-next-line no-await-in-loop -- one executor, mostly one place
-    const { readerIds } = document !== null ? await documentCommentAudience(orgId, document, '', executor) : await taskAudience(orgId, task!, '', executor);
-    if (!guests.every((guest) => readerIds.includes(guest))) return from;
+    const readers = guests.length === 0 ? null : document !== null ? await documentCommentAudience(orgId, document, '', executor) : await taskAudience(orgId, task!, '', executor);
+    if (!readers || !guests.every((guest) => readers.readerIds.includes(guest))) outside.add(from);
   }
-  return pageRoom;
+  return outside.size > 1 ? 'several' : [...outside][0] ?? pageRoom;
 }
 
 /** Everyone who reads the workspace's pages only through a room, in this one. */
