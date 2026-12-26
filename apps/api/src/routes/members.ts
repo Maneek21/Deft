@@ -66,6 +66,7 @@ import {
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
 import { endMemberFileLinksInTx, fileLinksEnabled, stayingLinks, type StayingLink } from '../lib/drive-file-links.js';
+import { cancelPendingScheduledMessages } from '../lib/scheduled-message-cancel.js';
 import { endMemberExportsInTx, kickMemberExports } from '../lib/member-exports.js';
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
@@ -224,6 +225,8 @@ async function endWorkspaceAccess(
         WHERE ${spaces.org_id} = ${orgId}
       )
   `);
+  // Or an invitation back into a room would let them go out.
+  await cancelPendingScheduledMessages(tx, { orgId, userId: memberId });
   await tx.delete(teamMembers)
     .where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, memberId)));
   await tx.execute(sql`

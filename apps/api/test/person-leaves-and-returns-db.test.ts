@@ -1,0 +1,79 @@
+/**
+ * What a person set up to happen later ends when they are removed, and does not start again when they are invited back.
+ *
+ * Run: pnpm --filter @deft/api test test/person-leaves-and-returns-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { eq, sql } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { closeDb, db } from '../src/lib/db.js';
+import { memberRoutes } from '../src/routes/members.js';
+import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
+import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
+import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const options = { skip: !safeTestDatabaseUrl() };
+let ws: Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
+let owner: string;
+
+before(async () => {
+  if (options.skip) return;
+  ws = await createAgentAccessWorkspace('Leaving and returning');
+  owner = await ws.person('Olive', 'owner');
+});
+after(async () => {
+  if (ws) {
+    for (const table of ['scheduled_messages', 'ics_subscriptions', 'invites']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
+    await ws.drop();
+  }
+  await closeDb();
+});
+
+async function request(method: string, path: string, body: object = {}) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: owner, email: `${owner}@test.invalid`, sid: randomUUID(), org_id: ws.orgId, role: 'owner' });
+    await next();
+  });
+  app.route('/members', memberRoutes);
+  const res = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(method === 'GET' ? {} : { body: JSON.stringify(body) }) });
+  return { status: res.status, body: await res.json() as Record<string, any> };
+}
+const remove = async (id: string) => assert.equal((await request('DELETE', `/members/${id}`)).status, 200);
+const inviteBack = async (id: string) => {
+  const invited = await request('POST', '/members/invite', { email: `${id}@test.invalid`, role: 'member' });
+  assert.equal(invited.status, 201, JSON.stringify(invited.body));
+};
+
+test('messages a removed person had scheduled are cancelled and stay unsent when they are back', options, async () => {
+  const person = await ws.person('Mia');
+  const general = await ws.room('public', [owner, person]);
+  await db.update(spaces).set({ is_default: true }).where(eq(spaces.id, general));
+  const dm = await ws.room('dm', [owner, person]);
+  const fileId = randomUUID();
+  await db.insert(files).values({
+    id: fileId, org_id: ws.orgId, uploaded_by: person, filename: 'plan.txt', mime_type: 'text/plain', size_bytes: 4, storage_key: fileId,
+    staged_expires_at: new Date(Date.now() + 30 * 86_400_000),
+  } as typeof files.$inferInsert);
+  const later = new Date(Date.now() + 3 * 86_400_000);
+  const scheduled = await db.insert(scheduledMessages).values([
+    { org_id: ws.orgId, user_id: person, space_id: general, content: `see you [[file:${fileId}:plan.txt:text/plain:4]]`, scheduled_for: later },
+    { org_id: ws.orgId, user_id: person, space_id: dm, content: 'and you', scheduled_for: later },
+    { org_id: ws.orgId, user_id: owner, space_id: general, content: 'the owner stays', scheduled_for: later },
+  ]).returning({ id: scheduledMessages.id });
+
+  await remove(person);
+  const statuses = async () => (await db.select({ id: scheduledMessages.id, status: scheduledMessages.status }).from(scheduledMessages)
+    .where(eq(scheduledMessages.org_id, ws.orgId))).sort((a, b) => scheduled.findIndex((s) => s.id === a.id) - scheduled.findIndex((s) => s.id === b.id)).map((row) => row.status);
+  assert.deepEqual(await statuses(), ['cancelled', 'cancelled', 'pending']);
+  const [file] = await db.select().from(files).where(eq(files.id, fileId));
+  assert.ok(file!.staged_expires_at! < new Date(Date.now() + 2 * 86_400_000), 'its file is not kept for the message any more');
+
+  await inviteBack(person);
+  for (const { id } of scheduled.slice(0, 2)) assert.equal(await sendScheduledMessage(id), false);
+  assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
+});
