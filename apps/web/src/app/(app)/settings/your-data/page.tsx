@@ -8,7 +8,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import useSWR from 'swr';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { bringIntoView, read } from '@/lib/settings-request';
@@ -89,7 +90,7 @@ function YourDataCards({ data, reload }: { data: YourData; reload: () => Promise
     const answer = await read<{ pass: string }>(api.post(`${YOUR_DATA_PATH}/${file!.id}/pass`, {}));
     if (!answer.ok) return answer.reason;
     // Not for the next person who signs in here, and not after the page was left.
-    if (!here.current || !isSameWebSession(session, api.getAccessToken())) return null;
+    if (!here.current || !isSignedInStill(session)) return null;
     startYourDataDownload(answer.data.pass, () => { setStarted(false); setProblem(NOT_STARTED); void reload(); });
     setStarted(true);
     return null;

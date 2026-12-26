@@ -48,7 +48,7 @@ function mount() {
   const readSourceBinary = async () => new Uint8Array([1, 2, 3]);
   const fn = compile(component.getText(tree).replace(/^export\s+/u, ''), {
     React, useState, useRef, useEffect,
-    api, isSameWebSession: () => true, parseSourceView, readSourceBinary,
+    api, isSignedInStill: () => true, parseSourceView, readSourceBinary,
     withTimeout: (controller: AbortController) => AbortSignalMock.any([controller.signal, AbortSignalMock.timeout(45_000)]),
     isTimedOut: (error: unknown) => error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'),
     AbortSignal: AbortSignalMock, AbortController, document,
