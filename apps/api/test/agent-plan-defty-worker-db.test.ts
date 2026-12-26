@@ -22,6 +22,7 @@ import {
 } from '../src/lib/module-service.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { agentPlanRoutes } from '../src/routes/agent-plans.js';
+import { WIKI_PAGE_CHANGED_ERROR } from '../src/lib/wiki-proposal-target.js';
 import { handlePlanExecutor } from '../src/workers/handlers/plan-executor.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -218,6 +219,9 @@ after(async () => {
       [orgId],
     );
     await client.query('DELETE FROM audit_log WHERE org_id = $1', [orgId]);
+    await client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [orgId]);
+    await client.query('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)', [orgId]);
+    await client.query('DELETE FROM wiki_pages WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM tasks WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM projects WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM agent_employees WHERE org_id = ANY($1::text[])', [[orgId, otherOrgId]]);
@@ -780,6 +784,51 @@ test('a step that ran after its own approval is not run a second time when it ne
   assert.deepEqual(await failed.state(), { status: 'completed', error: null, actions: 2, tasks: 1 });
   await failed.runAlone();
   assert.deepEqual(await failed.state(), { status: 'completed', error: null, actions: 2, tasks: 1 });
+});
+
+test('a step whose approved change was refused because the page changed is not run again when it needs no approval', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const trust = {
+    employee: (await client.query('SELECT trust_level FROM agent_employees WHERE id = $1', [defty.employeeId])).rows[0].trust_level,
+    org: (await client.query('SELECT trust_level FROM orgs WHERE id = $1', [orgId])).rows[0].trust_level,
+  };
+  const setTrust = async (employee: string, org: string) => {
+    await client.query('UPDATE agent_employees SET trust_level = $2 WHERE id = $1', [defty.employeeId, employee]);
+    await client.query('UPDATE orgs SET trust_level = $2 WHERE id = $1', [orgId, org]);
+  };
+  for (const way of ['edited', 'trusted'] as const) {
+    const pageId = randomUUID();
+    const slug = `plan-page-${way}-${suffix}`;
+    await client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content) VALUES ($1, $2, 'org', 'concept', 'Plan page', $3, 'First text')`,
+      [pageId, orgId, slug]);
+    const steps = [
+      { id: 'write-page', description: 'Update the page', tool: 'wiki_write', params: { slug, content: 'Proposed text' } },
+      { id: 'list-after', description: 'List visible projects', tool: 'list_projects', params: {}, depends_on: ['write-page'] },
+    ];
+    const planId = await createApprovedPlan(defty.employeeId, steps);
+    await handlePlanExecutor(planJob(planId));
+    const actions = async () => (await client.query(
+      'SELECT id, approval_status, error, executed_at FROM agent_actions WHERE org_id = $1 AND plan_id = $2 ORDER BY created_at', [orgId, planId])).rows;
+    const [action] = await actions();
+    assert.equal(action?.approval_status, 'pending');
+    await client.query("UPDATE wiki_pages SET content = 'Text of a person' WHERE id = $1", [pageId]);
+    const approval = await app.request(`/api/agent/actions/${action.id}/approve`, { method: 'POST' });
+    await approval.text();
+    const settled = await actions();
+    assert.equal(settled[0].error, WIKI_PAGE_CHANGED_ERROR);
+    assert.ok(settled[0].executed_at);
+
+    // Nothing waits on the step any more, or the agent has more trust: the step needs no approval of its own.
+    await client.query(`UPDATE agent_plans SET status = 'approved', current_step = 0, context = '{}'::jsonb, steps = $2::jsonb WHERE id = $1`,
+      [planId, JSON.stringify(way === 'edited' ? [steps[0]] : steps)]);
+    if (way === 'trusted') await setTrust('autonomous', 'autonomous');
+    try { await handlePlanExecutor(planJob(planId)); } finally { await setTrust(trust.employee, trust.org); }
+
+    const page = (await client.query('SELECT content FROM wiki_pages WHERE id = $1', [pageId])).rows[0];
+    const plan = (await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId])).rows[0];
+    assert.deepEqual({ page: page.content, ...plan, actions: await actions() },
+      { page: 'Text of a person', status: 'failed', error: WIKI_PAGE_CHANGED_ERROR, actions: settled }, way);
+  }
 });
 
 test('membership revocation blocks approved-result replay before plan continuation', { skip: !canRun }, async () => {
