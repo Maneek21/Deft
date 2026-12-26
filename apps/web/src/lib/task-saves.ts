@@ -1,4 +1,5 @@
 import { withdrawToast } from '@/components/toast';
+import { changeOrder } from './change-order';
 import { getActiveSessionCacheScope } from './session-cache';
 import { onSessionEnd } from './session-local-data';
 
@@ -68,6 +69,12 @@ export function hasSaved(task: Shown, { fields, custom, label }: TaskSave): bool
 /** How long a change that is not answered holds the next one of its task. */
 const HOLDS_NEXT_MS = 15_000;
 
+/**
+ * What the last change that was saved left on the server: the value, and when the task was changed then. Nothing was
+ * written (0) when the server had the value already: a change sent before can still arrive, and take its place.
+ */
+type Last = { value: unknown; at: number; again?: (replaces: ExpectedValues) => void };
+
 type Changes = {
   /** How many are on their way. With none left the task is forgotten here. */
   running: number;
@@ -77,7 +84,7 @@ type Changes = {
   /** Two of them crossed, so the task is read again after the last one. */
   crossed: boolean;
   /** The last change of each thing that was made, and the last one that was saved. */
-  things: Map<string, { made: number; saved: number }>;
+  things: Map<string, { made: number; saved: number; last?: Last }>;
   /** Ends when no change made so far holds the next one any more. */
   free?: Promise<unknown>;
 };
@@ -91,7 +98,7 @@ type Known = {
   /** The values sent from here that are not answered, by when they were made. They can still arrive. */
   sent: Map<number, unknown>;
   /** The changes made here that are not over, each with the values it may replace. */
-  open: Set<{ made: number; replaces: unknown[] }>;
+  open: Set<{ made: number; value: unknown; replaces: unknown[] }>;
 };
 let fields = new Map<string, Map<string, Known>>();
 /** The fields with one value. The description has a version check of its own; labels and places are no values. */
@@ -100,6 +107,8 @@ const CUSTOM = 'metadata.';
 /** What `values` have for a thing of a task; null for nothing. */
 export const valueOf = (values: Values | null | undefined, thing: string): unknown =>
   (thing.startsWith(CUSTOM) ? (values?.metadata as Values | null | undefined)?.[thing.slice(CUSTOM.length)] : values?.[thing]) ?? null;
+const sameValue = (thing: string, one: unknown, other: unknown) => (thing.endsWith('_date') && one && other
+  ? Date.parse(String(one)) === Date.parse(String(other)) : JSON.stringify(one ?? null) === JSON.stringify(other ?? null));
 function knownOf(id: string, thing: string): Known {
   const task = fields.get(id) ?? new Map<string, Known>();
   fields.set(id, task);
@@ -116,6 +125,19 @@ function current(): Map<string, Changes> {
   return changes;
 }
 
+/** Whether a change of one thing of a task is on its way, or may still arrive. */
+export const onItsWay = (id: string, thing: string): boolean => {
+  current();
+  const known = fields.get(id)?.get(thing);
+  return Boolean(known && (known.open.size > 0 || known.sent.size > 0));
+};
+/** What was chosen last for one thing of a task, while that is on its way. */
+export function chosenNow(id: string, thing: string): { value: unknown } | undefined {
+  const saved = current().get(id)?.things.get(thing)?.saved ?? 0;
+  const newest = [...fields.get(id)?.get(thing)?.open ?? []].at(-1);
+  return newest && newest.made > saved ? { value: newest.value } : undefined;
+}
+
 /** For each field the values it may hold, as the server takes them. */
 export type ExpectedValues = { [field: string]: unknown[] | { [field: string]: unknown[] } | undefined; metadata?: { [field: string]: unknown[] } };
 
@@ -128,9 +150,10 @@ export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${th
 /**
  * Says that this person changes `things` of a task now, and sends it in its turn (`send`). It ends with `saved` or
  * `failed`; what is called after the first of them does nothing. `change` is what is sent, `shown` the task as the
- * person saw it, and `replaces` the values that it may replace when that was settled before (`expected`).
+ * person saw it, and `replaces` the values that it may replace when that was settled before (`expected`). `again` sends
+ * it once more, in place of the value that it is told: an older change arrived after it.
  */
-export function startTaskChange(id: string, things: string[], { change, shown, replaces }: { change?: Values; shown?: Values; replaces?: ExpectedValues } = {}) {
+export function startTaskChange(id: string, things: string[], { change, shown, replaces, again }: { change?: Values; shown?: Values; replaces?: ExpectedValues; again?: (replaces: ExpectedValues) => void } = {}) {
   const task: Changes = current().get(id) ?? { running: 0, answered: 0, read: 0, crossed: false, things: new Map() };
   current().set(id, task);
   const made = taskChangeSent();
@@ -146,9 +169,10 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
   const values = !change ? [] : things.filter((thing) => ONE_VALUE.has(thing) || thing.startsWith(CUSTOM)).map((thing) => {
     const known = knownOf(id, thing);
     const before = replaces ? valueOf(replaces, thing) as unknown[] | null : known.held ? [known.held.value] : shown ? [valueOf(shown, thing)] : null;
-    const mine = { made, replaces: before ?? [] };
+    const value = valueOf(change, thing);
+    const mine = { made, value, replaces: before ?? [] };
     known.open.add(mine);
-    return { thing, known, mine, value: valueOf(change, thing), says: before !== null };
+    return { thing, known, mine, value, says: before !== null };
   });
   /** `unsure`: it may have arrived, or arrive later. */
   const letGo = (unsure: boolean) => {
@@ -201,6 +225,8 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
     return own.every(({ one }) => one.made === made);
   };
   return {
+    /** Its place among this person's changes, for the server. */
+    order: change && changeOrder(),
     /** When the changes of this task made before are answered; undefined when there is none. */
     turn,
     /**
@@ -219,31 +245,42 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
     },
     /**
      * It is saved: shows what may be shown of it, and takes away the messages about these things, unless "Try again" in
-     * one of them did it, which closes its own. True when there was such a message.
+     * one of them did it, which closes its own. True when there was such a message. `held`: the row of the answer, or that
+     * the server had it already, for one that shows its answer itself.
      */
-    saved(answer?: Omit<TaskSave, 'id' | 'sent' | 'again'>, tryAgain = false): boolean {
+    saved(answer?: Omit<TaskSave, 'id' | 'sent' | 'again'>, tryAgain = false, held: Pick<TaskSave, 'row' | 'unchanged'> = answer ?? {}): boolean {
       letGo(false);
       if (!close()) return false;
       const alone = task.answered < sent;
       const newest = own.every(({ one }) => one.saved < made);
-      for (const { one } of own) one.saved = Math.max(one.saved, made);
+      for (const { one } of own) if (one.saved < made) { one.saved = made; one.last = undefined; }
       task.crossed ||= !alone;
       const { row, ...rest } = newest && answer ? answer : {};
       const whole = alone && task.read < sent;
       task.answered = taskChangeSent();
       // The whole row is on the screen now, and counts like a read.
       if (whole && row) for (const known of fields.get(id)?.values() ?? []) known.held = undefined;
+      const version = typeof held.row?.updated_at === 'string' ? held.row.updated_at : undefined;
+      const at = held.unchanged ? 0 : version ? Date.parse(version) : undefined;
+      const takenBack: (() => void)[] = [];
       for (const { thing, known, value } of values) {
-        const now = thing.startsWith(CUSTOM) ? answer?.custom : answer?.fields;
+        const now = thing.startsWith(CUSTOM) ? answer?.custom ?? held.row?.metadata as Values | null | undefined : answer?.fields ?? held.row;
         const name = thing.startsWith(CUSTOM) ? thing.slice(CUSTOM.length) : thing;
-        const held = now && name in now ? now[name] ?? null : value;
-        for (const earlier of [...known.sent.keys()]) if (earlier < made) known.sent.delete(earlier);
-        if (newest) known.held = { at: task.answered, value: held };
-        for (const later of known.open) if (later.made > made) later.replaces = [held];
+        const here = now && name in now ? now[name] ?? null : value;
+        const one = task.things.get(thing)!;
+        const { last } = one;
+        // Written after the last choice, which came first and found nothing to do.
+        const late = !newest && last !== undefined && at !== undefined && at > last.at && !sameValue(thing, here, last.value);
+        if (one.saved === made && at !== undefined) one.last = { value: here, at, again };
+        if (late && one.made === one.saved && last.again) takenBack.push(() => last.again!(thing.startsWith(CUSTOM) ? { metadata: { [name]: [here] } } : { [thing]: [here] }));
+        if (!held.unchanged) for (const earlier of [...known.sent.keys()]) if (earlier < made) known.sent.delete(earlier);
+        if (newest || late) known.held = { at: task.answered, value: here };
+        if (newest || late) for (const later of known.open) if (later.made > made) later.replaces = [here];
       }
-      const again = end();
-      const version = typeof answer?.row?.updated_at === 'string' ? answer.row.updated_at : undefined;
-      if (answer || again) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(version && { version }), ...(again && { again }) });
+      const readAgain = end();
+      const { updated_at } = answer?.row ?? {};
+      if (answer || readAgain) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(typeof updated_at === 'string' && { version: updated_at }), ...(readAgain && { again: readAgain }) });
+      for (const send of takenBack) send();
       return !tryAgain && own.filter(({ thing, one }) => one.made === made && withdrawToast(unsavedNotice(id, thing))).length > 0;
     },
     /**

@@ -64,7 +64,7 @@ export function unexpectedTaskValues(task: Values, expected: ExpectedTaskValues,
   return Object.keys(found).length > 0 ? found : null;
 }
 
-/** The fields of `expected` that `task` holds as `change` would write them. */
-export function alreadyHeldFields(task: Values, expected: ExpectedTaskValues, change: Values): string[] {
-  return Object.keys(expected).filter((field) => field !== 'metadata' && same(field, task[field], change[field]));
+/** The fields that `compared` names and `task` holds as `change` would write them. */
+export function alreadyHeldFields(task: Values, compared: Values, change: Values): string[] {
+  return Object.keys(compared).filter((field) => change[field] !== undefined && field !== 'metadata' && same(field, task[field], change[field]));
 }

@@ -11,6 +11,7 @@ import {
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
 import { startTaskRules, type TaskRuleChange } from './task-rules.js';
+import { changeOrderSchema, orderedThings, taskChangeOrder, type ChangeOrder } from './task-change-order.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { labelToAddSql } from './guest-names.js';
@@ -42,6 +43,9 @@ export const bulkTaskUpdateSchema = z.object({
   }),
 });
 
+/** The same from the web, which also says when the change was made. */
+export const orderedBulkTaskUpdateSchema = bulkTaskUpdateSchema.extend({ order: changeOrderSchema.optional() });
+
 export type BulkTaskUpdateInput = z.infer<typeof bulkTaskUpdateSchema>;
 
 export class BulkTaskUpdateError extends Error {
@@ -69,14 +73,14 @@ function parseDate(value: string | null | undefined): Date | null | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTaskActor) {
+export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTaskActor, order?: ChangeOrder) {
   const parsed = bulkTaskUpdateSchema.safeParse(input);
   if (!parsed.success) {
     throw new BulkTaskUpdateError(parsed.error.issues[0]?.message ?? 'Invalid bulk update', 'VALIDATION_ERROR');
   }
   const taskIds = [...new Set(parsed.data.task_ids)];
   const updates = parsed.data.updates;
-  const targetTasks = await db.select({
+  let targetTasks = await db.select({
     id: tasks.id,
     project_id: tasks.project_id,
     status: tasks.status,
@@ -102,6 +106,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
   }
   if (targetTasks.some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
+
+  const things = orderedThings(updates);
+  /** Whether this person made something later of everything that would change in a task. */
+  const outdated = (id: string) => order !== undefined && things.length > 0
+    && Object.values(updates).filter((value) => value !== undefined).length === things.length
+    && taskChangeOrder.later(actor, order, id, things).size === things.length;
+  targetTasks = targetTasks.filter((task) => !outdated(task.id));
 
   const by = { visibleTo: actor.userId, approvedIn: actor.agentActionId };
   let nextAssigneeId: string | null | undefined;
@@ -200,7 +211,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
 
   const updatedIds = [...changedIds];
-  if (!updatedIds.length) return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
+  // With its place in the order, what the tasks hold is asked with their rows locked.
+  if (!updatedIds.length && (!order || !targetTasks.length)) return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
 
   const updateData: Partial<typeof tasks.$inferInsert> = { updated_at: new Date() };
   if (updates.status !== undefined) updateData.status = updates.status;
@@ -230,6 +242,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const committedUpdatedIds = new Set<string>();
   const committedAssigneeChangedIds = new Set<string>();
 
+  let endTurn: (() => void) | undefined;
   await db.transaction(async (tx) => {
     await holdAccount(tx, actor.userId);
     // Lock and re-read all live batch rows inside the transaction so:
@@ -261,10 +274,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       ? await (lockQuery as { for: (mode: 'update' | 'no key update') => Promise<LockedBulkTaskRow[]> })
         .for(isRecurrenceTerminalStatus(updates.status) && targetTasks.some((task) => task.recurrence) ? 'no key update' : 'update')
       : await lockQuery;
+    if (order) endTurn = await taskChangeOrder.turn(lockedRows.map((row) => row.id));
     // One that was closed to this person meanwhile, or all of them once they are removed, is as one that is not there.
     const open = await tasksStillOpen(tx, actor.orgId, actor.userId, lockedRows.map((row) => row.id));
     if ([...open.values()].some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
-    liveById = new Map(lockedRows.filter((row) => open.has(row.id)).map((row) => [row.id, row]));
+    liveById = new Map(lockedRows.filter((row) => open.has(row.id) && !outdated(row.id)).map((row) => [row.id, row]));
 
     if (updates.status !== undefined) {
       for (const task of targetTasks) {
@@ -440,7 +454,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         }
       }
     }
-  });
+  }).then(() => {
+    if (order) for (const id of liveById.keys()) taskChangeOrder.note(actor, order, id, things);
+  }).finally(() => endTurn?.());
 
   for (const task of nextTasks) emitOrgTaskEvent(actor.orgId, 'task:created', task);
 
