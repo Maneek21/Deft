@@ -117,7 +117,7 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
           <span className="sr-only">Go to the pinned message: </span>
           <span className="font-medium" style={{ color: 'var(--on-surface)' }}>{latest.author_name}</span>
           {bar.text.length > 0 && <span className="mx-1" style={{ color: 'var(--outline)' }}>·</span>}
-          {bar.text.map((part, index) => (part.kind === 'text' ? part.text : <NativeReferenceName key={index} kind="person" id={part.id} />))}
+          {bar.text.map((part, index) => (part.kind === 'text' ? part.text : <NativeReferenceName key={index} kind={part.quoted ?? 'person'} id={part.id} quoted={Boolean(part.quoted)} />))}
         </a>
         {/* Where there is little room an address is cut before words are; a site a link names in brackets never is: such links go on a second line. */}
         {bar.links.length > 0 && (
@@ -199,7 +199,7 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
                   <p className={`text-[14px] leading-[21px] [overflow-wrap:anywhere] ${parts.some((part) => part.kind === 'link' || part.kind === 'ref') ? 'max-md:leading-[28px] pointer-coarse:leading-[28px]' : ''}`} style={{ color: 'var(--on-surface-variant)' }}>
                     {parts.map((part, index) => {
                       if (part.kind === 'text') return part.text;
-                      if (part.kind === 'person') return <NativeReferenceName key={index} kind="person" id={part.id} />;
+                      if (part.kind === 'person') return <NativeReferenceName key={index} kind={part.quoted ?? 'person'} id={part.id} quoted={Boolean(part.quoted)} />;
                       if (part.kind === 'ref') return <span key={index} className={`relative ${REF_REACH}`}><NativeReferenceChip kind={part.refKind} id={part.id} /></span>;
                       // The space above and below is for a finger; it moves no line, and the taller lines keep one link off the next.
                       return <MessageLink key={index} link={part} onFollow={close} className="relative underline max-md:py-3 pointer-coarse:py-3">{linkWords(part)}</MessageLink>;

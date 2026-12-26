@@ -12,7 +12,7 @@ import { sanitizeHtml } from './sanitize';
  */
 export type PinnedLink = { kind: 'link'; href: string; label: string; /** Where it goes, when its words name another site or a file. */ site?: string; /** Written as an address, without words of its own. */ bare: boolean; newTab: boolean };
 export type PinnedRef = { kind: 'ref'; refKind: Exclude<NativeMentionKind, 'person'>; id: string };
-export type PinnedText = { kind: 'text'; text: string } | { kind: 'person'; id: string };
+export type PinnedText = { kind: 'text'; text: string } | { kind: 'person'; id: string; /** In a quote: a name alone, of whatever kind this is. */ quoted?: NativeMentionKind };
 export type PinnedPart = PinnedText | PinnedLink | PinnedRef;
 
 export const BAR_LINKS = 3;
@@ -79,7 +79,7 @@ function fromMarkdown(content: string): PinnedPart[] {
 function fromHtml(content: string): PinnedPart[] {
   const native = content.includes('data-deft-ref-kind') || content.includes('[[deft:');
   const inert = document.implementation.createHTMLDocument('');
-  inert.body.innerHTML = sanitizeHtml(native ? nativeMentionTokensToHtml(content) : decorateSpaceChatHtml(content, false));
+  inert.body.innerHTML = sanitizeHtml(decorateSpaceChatHtml(native ? nativeMentionTokensToHtml(content) : content, false));
   let parts: PinnedPart[] = [];
   // The words of a link are a link. A reference among them stands by itself: its stored text is not read, and it is named by its own answer.
   const anchorParts = (anchor: HTMLElement, href: string): PinnedPart[] => {
@@ -98,9 +98,13 @@ function fromHtml(content: string): PinnedPart[] {
     if (node.nodeType === 3) { parts.push({ kind: 'text', text: node.nodeValue ?? '' }); return; }
     if (node.nodeType !== 1) return;
     const element = node as HTMLElement;
-    const reference = element.localName === 'span' && element.hasAttribute('data-deft-ref-kind') && !element.closest('pre, code, blockquote')
+    const reference = element.localName === 'span' && element.hasAttribute('data-deft-ref-kind') && !element.closest('pre, code')
       ? refPart(element.dataset.deftRefKind, element.dataset.deftRefId) : null;
-    if (reference) { parts.push(reference); return; }
+    if (reference) {
+      const named = 'id' in reference && element.closest('blockquote');
+      parts.push(named ? { kind: 'person', id: reference.id, quoted: reference.kind === 'ref' ? reference.refKind : 'person' } : reference);
+      return;
+    }
     const href = element.localName === 'a' ? element.getAttribute('href') : null;
     if (href !== null) { parts.push(...anchorParts(element, href)); return; }
     const block = BLOCKS.has(element.localName);
