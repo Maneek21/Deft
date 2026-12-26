@@ -99,7 +99,6 @@ export default function ChatPage() {
     const previous = previousUrlSpaceId.current;
     previousUrlSpaceId.current = urlSpaceId;
     if (accessLostSpaceId && urlSpaceId && urlSpaceId !== previous) clearAccessLost?.();
-    if (previous && previous !== urlSpaceId) leavingRoom.end(previous);
   }, [urlSpaceId, accessLostSpaceId, clearAccessLost]);
 
   // Sync layout's activeSpaceId state from the URL (back/forward, deep links).
@@ -181,6 +180,8 @@ export default function ChatPage() {
   }, [urlThreadId, urlSpaceId, searchKey, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
 
   const effectiveSpaceId = urlSpaceId || threadMessage?.space_id || activeSpaceId;
+  // The room shown until now, whether or not the address named it, is left once another one, or another page, is open.
+  useEffect(() => (effectiveSpaceId ? () => leavingRoom.end(effectiveSpaceId) : undefined), [effectiveSpaceId]);
   // The screen enters once per channel shown here (motion 170): a deep link, a reload, a preview or Back. A link that
   // names only a message has no channel yet (the lookup above replaces the URL with it), so it plays once, for that one.
   useAnnounceScreen(effectiveSpaceId && !(urlMessageId && !urlSpaceId) ? `/chat#${effectiveSpaceId}` : null);

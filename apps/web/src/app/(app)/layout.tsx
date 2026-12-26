@@ -537,6 +537,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
       lostSpaces.current.regain(event.space_id);
+      leavingRoom.end(event.space_id);
       if (accessLostSpaceIdRef.current === event.space_id) reopenAfterReadd.current = event.space_id;
       // Whichever list read brings the room back (this one, or a later one
       // that supersedes it) triggers the reopen in the effect below.

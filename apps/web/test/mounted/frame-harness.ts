@@ -38,8 +38,10 @@ function Page({ until }) {
   return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }
 const root = createRoot(document.getElementById('root'));
-const show = (until) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page, { until }))));
+const show = (until, elsewhere) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, elsewhere ? null : createElement(Page, { until }))));
 show();
+// Another page in place of this one, and this one again.
+window.__deftElsewhere = (elsewhere) => show(undefined, elsewhere);
 // As Next.js changes pages: React renders the next one, and the last one stays on screen until the promise is kept.
 window.__deftNextPage = (until) => startTransition(() => show(until));`;
 

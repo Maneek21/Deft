@@ -16,7 +16,6 @@ import { useRouter } from 'next/navigation';
 import { api, hasReadAhead } from '@/lib/api';
 import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
-import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
@@ -119,7 +118,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-outbox';
+import { postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -138,7 +137,8 @@ import {
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useArrivalMotion } from '@/lib/motion';
 
@@ -472,7 +472,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     </ForwardedAnswer>;
   }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? text : renderSimpleMarkdown(text), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -488,8 +488,6 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
 function getEmbeddedFiles(content: string): FileAttachment[] {
   return parseFileMarkers(content).files;
 }
-
-const plainMessageText = (content: string) => stripHtml(content);
 
 const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
@@ -650,8 +648,6 @@ export function SpaceChat({
     return list && row ? row.getBoundingClientRect()[edge] - list.getBoundingClientRect().top : null;
   }), [listEnd]);
   const previousSpaceIdRef = useRef(spaceId);
-  // One per room: a message can leave for a room after it was left.
-  const messageIntents = useRef(new Map<string, ReturnType<typeof createNativeCreateIntent>>());
   const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
   const [taskFormAwaited, setTaskFormAwaited] = useState(false);
@@ -997,21 +993,32 @@ export function SpaceChat({
   }, [listEnd]);
 
   // Where "New messages" stands on this visit: after what had been read when the room opened (a time or a message), or
-  // at the message the person marked unread. What comes after `until`, the newest message there was then, is not counted.
-  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; until?: number; from?: string } | null>(null);
-  const unreadVisit = useRef<string | null>(null);
+  // at the message the person marked unread.
+  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; from?: string } | null>(null);
+  // The newest message in the visit's first history answer. What comes after it is not counted.
+  const [unreadUntil, setUnreadUntil] = useState<number | null>(null);
+  const beganWith = useCallback((read: Message[]) => {
+    const newest = Date.parse(newestShown(read)?.createdAt ?? '') || 0;
+    setUnreadUntil((first) => first ?? newest);
+  }, []);
+  // Each opening has its own number: the same room may be opened again before the first answer.
+  const unreadVisit = useRef<{ spaceId: string | null; number: number }>({ spaceId: null, number: 0 });
 
   // Mark space as read when it becomes active. The first answer of a visit says how far it was read before.
   useEffect(() => {
-    const opening = unreadVisit.current !== spaceId;
-    unreadVisit.current = spaceId;
-    if (opening) setUnread(null);
+    const opening = unreadVisit.current.spaceId !== spaceId;
+    if (opening) {
+      unreadVisit.current = { spaceId, number: unreadVisit.current.number + 1 };
+      setUnread(null);
+      setUnreadUntil(null);
+    }
+    const { number } = unreadVisit.current;
     const listed = spaces.find((space) => space.id === spaceId)?.last_read_message_id;
     const reading = markSpaceRead(spaceId);
     if (!opening) return;
     if (!reading) { setUnread({ afterId: listed }); return; }
     void reading.then((before) => {
-      if (before && activeSpaceIdRef.current === spaceId) setUnread((marked) => marked ?? { after: Date.parse(before) });
+      if (before && unreadVisit.current.number === number) setUnread((marked) => marked ?? { after: Date.parse(before) });
     });
     // `spaces` is only read when the room opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1047,16 +1054,10 @@ export function SpaceChat({
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
-  // Fixed once: when the first messages and the answer of the read request are both there.
-  useEffect(() => {
-    if (historyStatus !== 'ready' || !unread || unread.from || unread.until !== undefined) return;
-    const until = Date.parse(newestShown(messages)?.createdAt ?? '') || 0;
-    setUnread((now) => (now === unread ? { ...now, until } : now));
-  }, [historyStatus, unread, messages]);
   const unreadFrom = useMemo(() => {
     if (!unread || unread.from) return unread?.from ?? null;
-    const { after, afterId, until } = unread;
-    if (until === undefined) return null;
+    const { after, afterId } = unread;
+    if (unreadUntil === null) return null;
     const first = after === undefined
       ? drawnMessages.findIndex((_, index) => index > 0 && !!afterId && drawnMessages[index - 1]!.id === afterId)
       : drawnMessages.findIndex((message) => Date.parse(message.created_at) > after);
@@ -1064,8 +1065,8 @@ export function SpaceChat({
     if (first < 0 || (first === 0 && hasEarlierHistory)) return null;
     // Their own words are not new to the person, except the message they marked unread: it was read to the millisecond before.
     const from = drawnMessages.slice(first).find((message) => message.user_id !== user?.id || Date.parse(message.created_at) - 1 === after);
-    return from && Date.parse(from.created_at) <= until ? from.id : null;
-  }, [unread, drawnMessages, hasEarlierHistory, user?.id]);
+    return from && Date.parse(from.created_at) <= unreadUntil ? from.id : null;
+  }, [unread, unreadUntil, drawnMessages, hasEarlierHistory, user?.id]);
   // The server's next_cursor for the page before the oldest page read, kept
   // apart from the shown list (whose millisecond timestamps can tie).
   const earlierCursorRef = useRef<string | null>(null);
@@ -1258,6 +1259,7 @@ export function SpaceChat({
       setMessages(previous => visit.isCurrent()
         ? replayMessageEvents(mergeMessagesById(withoutKept(previous), loaded), events)
         : previous);
+      beganWith(loaded);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
@@ -1287,7 +1289,7 @@ export function SpaceChat({
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, beganWith, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1313,6 +1315,7 @@ export function SpaceChat({
       const loaded: Message[] = data.messages || data || [];
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
+      beganWith(loaded);
       setCatchUps((count) => count + 1);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
@@ -1324,7 +1327,7 @@ export function SpaceChat({
       releaseRetry();
       setHistoryRetrying(false);
     }
-  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, beganWith, takeKept, dropKept]);
 
   useEffect(() => {
     if (!sessionCacheScope) return;
@@ -1448,6 +1451,7 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
           : prev);
+        beganWith(read.messages);
         setCatchUps((count) => count + 1);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
@@ -1506,7 +1510,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, listEnd, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
+  }, [spaceId, sessionCacheScope, user?.id, listEnd, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, beganWith, takeKept, dropKept, outbox]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1516,7 +1520,7 @@ export function SpaceChat({
     '<@$2|$1>'
   );
 
-  const handleScheduleSend = async (scheduledFor: string, html: string, text: string, at: number) => {
+  const handleScheduleSend = async (scheduledFor: string, html: string, text: string, turn: SendTurn) => {
     // Scheduled messages don't carry documents yet (the composer also turns scheduling off while any are attached).
     if (pendingDocuments.length > 0) throw new Error(SCHEDULE_WITH_DOCUMENTS);
     const requestSpaceId = spaceId;
@@ -1530,25 +1534,33 @@ export function SpaceChat({
       );
       content = content + '\n' + fileLines.join('\n');
     }
-    // They leave the box with the text, and come back with it.
-    outbox.change(() => ({ files: [] }));
+    const path = '/api/scheduled-messages';
+    const post = { space_id: requestSpaceId, content: content || '(attached files)', scheduled_for: scheduledFor };
+    const id = `sending:${turn.at}`;
+    // They leave the box with the text, and come back with it. Another time does not make it another message.
+    const before = outbox.schedule(id, JSON.stringify(['scheduled', post.content]), { quote: null, files, documents: [] }, turn.at, { ...turn, path, post });
+    const { key, kept } = outbox.leave(id, []);
+    let scheduled: { scheduled_for?: string };
     try {
-      const response = await api.post('/api/scheduled-messages', {
-        space_id: requestSpaceId,
-        content: content || '(attached files)',
-        scheduled_for: scheduledFor,
-      }, { requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS });
+      const response = await postMessage(path, post, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
       }
-      toast({
-        message: `Your message will be sent ${formatDateTime(scheduledFor)}.`,
-        action: { label: 'See scheduled', run: async () => { setShowScheduled(true); } },
-      });
+      scheduled = await response.json() as { scheduled_for?: string };
     } catch (error) {
-      outbox.change(filesBack(files, at));
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(id, null);
+      outbox.fail(id, deleted ? null : key);
       throw error;
     }
+    outbox.accept(id, null);
+    // Scheduled already the first time, it goes at the time chosen then.
+    const at = scheduled.scheduled_for ?? scheduledFor;
+    const already = before && Date.parse(at) !== Date.parse(scheduledFor);
+    toast({
+      message: already ? `This message is already scheduled for ${formatDateTime(at)}` : `Your message will be sent ${formatDateTime(at)}.`,
+      action: { label: 'See scheduled', run: async () => { setShowScheduled(true); } },
+    });
   };
 
   // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
@@ -1583,8 +1595,6 @@ export function SpaceChat({
       file_ids: files.map((file) => file.id),
       ...(documents.length > 0 ? { document_ids: documents.map((doc) => doc.id) } : {}),
     };
-    const intent = messageIntents.current.get(requestSpaceId) ?? createNativeCreateIntent(`message:${requestSpaceId}`);
-    messageIntents.current.set(requestSpaceId, intent);
     const sentAs = `sending:${turn.at}`;
     const row = normalizeLiveMessage({
       id: sentAs, space_id: spaceId, parent_id: null, content: body.content,
@@ -1594,30 +1604,32 @@ export function SpaceChat({
       metadata: documents.length > 0 ? { documents: documents.map((doc) => ({ id: doc.id })) } : null,
     });
     noteArrival(sentAs);
-    let intentKey = outbox.begin(row, JSON.stringify(body), { quote, files, documents }, shown(), turn.at);
+    const path = `/api/messages/${requestSpaceId}`;
+    const before = outbox.begin(row, JSON.stringify(body), { quote, files, documents }, shown(), turn.at, { ...turn, path, post: body });
+    let postedUnder = before;
     setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
     let createdMessage: Message;
     try {
       // One post per room at a time, in the order they were sent.
       await turn.come();
-      intentKey = await outbox.leave(sentAs, shown(), intentKey, () => intent.keyFor(body));
-      const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
-        headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS,
-      });
+      const { key, kept } = outbox.leave(sentAs, shown());
+      postedUnder = key;
+      const response = await postMessage(path, body, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send message'));
       }
       createdMessage = await response.json() as Message;
     } catch (error) {
       // Not sent: the row goes, and the room's box has the words and attachments again.
-      outbox.fail(sentAs, intentKey, rowSavedAs(sentAs));
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(sentAs, null);
+      outbox.fail(sentAs, deleted ? null : postedUnder, rowSavedAs(sentAs));
       goOnAs(sentAs, rowSavedAs(sentAs));
       throw error;
     }
     if (onScreen() && !rowSavedAs(sentAs) && !shownRowIds.current.has(createdMessage.id)) rowKeys.current.set(createdMessage.id, sentAs);
     outbox.accept(sentAs, createdMessage);
     goOnAs(sentAs, rowSavedAs(sentAs) ?? createdMessage.id);
-    intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
     void sayAgentsNotInRoom(createdMessage, requestSpaceId, toast, { text, html, members: orgMembers });
@@ -1963,7 +1975,6 @@ export function SpaceChat({
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-            const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
             const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
@@ -2079,7 +2090,7 @@ export function SpaceChat({
             style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
@@ -2098,6 +2109,7 @@ export function SpaceChat({
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
+          onEmptied={outbox.emptied}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
@@ -2311,7 +2323,7 @@ export function SpaceChat({
               icon={<Quote size={18} strokeWidth={1.7} />}
               label="Quote"
               onClick={() => {
-                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: quoteText(mobileActionMsg.content) });
                 setMobileActionMsg(null);
               }}
             />
@@ -2746,8 +2758,7 @@ const MessageRow = memo(function MessageRow({
                     <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
                   </button>
                   <button type="button" role="menuitem" onClick={() => {
-                    const plain = plainMessageText(msg.content).slice(0, 200);
-                    setQuotedMessage({ userName: msg.user_name, content: plain });
+                    setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) });
                     setMoreMenuId(null);
                   }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                     <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote

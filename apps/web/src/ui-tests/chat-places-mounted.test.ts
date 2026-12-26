@@ -82,8 +82,8 @@ const CHAT = `(() => {
   };
 })()`;
 
-type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50 }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number; spaces?: typeof SPACES };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50, spaces = SPACES }: Options = {}) {
   const session = await browser.newContext({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -106,7 +106,7 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
     const w = window as any;
     Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __pageSize: data.pageSize, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine, pageSize });
+  }, { data: { spaces, people: PEOPLE }, pictures, mine, pageSize });
   await page.evaluate(CHAT);
   await page.addScriptTag({ content: js });
   // A link of the app goes through its router (the frame's stand-in for next/link only calls onClick).
@@ -293,6 +293,55 @@ test('"New messages" stays where the visit began when more messages come', async
   await arrive(page, 'new3', 172);
   await row(page, 'new3').waitFor();
   await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), ['new2']);
+});
+
+/** From now on the answers to opening a room are held; the function lets the oldest one still held in. */
+const holdReads = async (page: any) => {
+  await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__heldReads = [];
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      const said = answer(method, bare, full);
+      return method === 'POST' && bare === '/api/spaces/space-a/read' && !(w.__deftLastPost || {}).through ? new Promise((done) => w.__heldReads.push(() => done(said))) : said;
+    };
+  });
+  return async (index = 0) => {
+    await page.evaluate((index: number) => (window as any).__heldReads.splice(index, 1)[0](), index);
+    await page.waitForTimeout(200);
+  };
+};
+for (const unread of [false, true]) test(`a message that comes before the server says what was read is not counted; ${unread ? 'the line stands at the first unread one' : 'all was read, so there is no line'}`, async (t) => {
+  const page = await open(t);
+  await visit(page, 'design', 'b0');
+  if (unread) for (const [id, minute] of [['new1', 170], ['new2', 171]] as const) await arrive(page, id, minute);
+  const letIn = await holdReads(page);
+  await visit(page, 'general', unread ? 'new2' : 'a159');
+  await arrive(page, 'live1', 172);
+  await row(page, 'live1').waitFor();
+  assert.deepEqual(await line(page), []);
+  await letIn();
+  assert.deepEqual(await line(page), unread ? ['new1'] : []);
+});
+
+for (const late of [false, true]) test(`a room opened again quickly takes only the answer of its second opening, which comes ${late ? 'after' : 'before'} the first one's`, async (t) => {
+  const page = await open(t);
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'new1', 170);
+  const letIn = await holdReads(page);
+  await visit(page, 'general', 'new1');
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'new2', 171);
+  await visit(page, 'general', 'new2');
+  // The account is read again: the room is marked read once more, in the same visit.
+  await page.evaluate(() => (window as any).__deftChangeUser({}));
+  await page.waitForFunction(() => (window as any).__heldReads.length === 3);
+  await letIn(late ? 0 : 1);
+  assert.deepEqual(await line(page), late ? [] : ['new2']);
+  await letIn();
+  assert.deepEqual(await line(page), ['new2']);
+  await letIn();
   assert.deepEqual(await line(page), ['new2']);
 });
 
@@ -520,6 +569,44 @@ test('sending later: times are the person’s own, a past one is refused beside 
   await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
 });
 
+test('a message scheduled again after a lost answer is one message, and the notice says when it goes', async (t) => {
+  const page = await open(t);
+  const asked: { key: string; at: string }[] = [];
+  await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__scheduledPosts = [];
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (method !== 'POST' || bare !== '/api/scheduled-messages') return answer(method, bare, full);
+      w.__scheduledPosts.push({ key: w.__deftLastPostKey, at: w.__deftLastPost.scheduled_for });
+      // The first one is saved, and its answer is lost.
+      return w.__scheduledPosts.length === 1 ? 'network-error' : { status: 201, body: { id: 'later', scheduled_for: w.__scheduledPosts[0].at } };
+    };
+  });
+  await page.locator('.deft-composer-editor, [contenteditable="true"]').first().click();
+  await page.keyboard.type('Doors open at nine');
+  const send = async (days: number) => {
+    const popup = page.getByRole('dialog', { name: 'Schedule send' });
+    if (!await popup.count()) await page.getByRole('button', { name: 'Schedule send' }).click();
+    await popup.getByLabel('Custom time').fill(CLOCK(new Date(Date.now() + days * 86_400_000), 'UTC'));
+    await popup.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.waitForFunction((count: number) => (window as any).__scheduledPosts.length === count, asked.length + 1);
+    asked.push((await page.evaluate(() => (window as any).__scheduledPosts)).at(-1));
+  };
+  await send(2);
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByText(/^Your message will be sent /).count(), 0, 'nothing is said without an answer');
+  await send(3);
+  assert.equal(asked[1]!.key, asked[0]!.key);
+  assert.notEqual(asked[1]!.at, asked[0]!.at);
+  const time = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(asked[0]!.at));
+  const said = page.getByText(/^This message is already scheduled for /);
+  await said.waitFor();
+  assert.ok((await said.innerText()).replace(/\s/g, ' ').includes(time.replace(/\s/g, ' ')));
+  await page.getByRole('button', { name: 'See scheduled' }).click();
+  await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
+});
+
 test('an hour that a clock change skips is refused beside the field', async (t) => {
   const zone = 'America/New_York';
   const page = await open(t, { zone });
@@ -560,6 +647,50 @@ for (const first of ['the word that it is lost', 'the answer']) test(`leaving a 
   assert.equal(await page.evaluate(() => (window as any).__asked.includes('GET /api/spaces/space-b')), false, 'the room is not asked for again');
   assert.equal(await room(page, 'design').count(), 0);
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
+});
+
+for (const elsewhere of [false, true]) test(`somebody who left a room ${elsewhere ? 'while going to another page' : 'with no room in the address'}, is in it again and is then removed is told so`, async (t) => {
+  const page = await open(t, { at: elsewhere ? '/chat?space=space-b' : '/chat', spaces: [SPACES[1]!, SPACES[0]!, ...SPACES.slice(2)] });
+  await row(page, 'b0').waitFor();
+  const notice = page.getByText('You no longer have access to this room');
+  if (elsewhere) await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__deftApiOverride = async (method: string, bare: string, full: string) => {
+      if (method === 'DELETE') await new Promise<void>((done) => { w.__letLeave = done; });
+      return answer(method, bare, full);
+    };
+  });
+  await page.getByTitle('View members').click();
+  await page.getByRole('button', { name: 'Leave space' }).click();
+  await page.getByRole('dialog', { name: 'Leave #design?' }).getByRole('button', { name: 'Leave' }).click();
+  if (elsewhere) {
+    await page.waitForFunction(() => (window as any).__letLeave);
+    await page.evaluate(() => { const w = window as any; w.__deftElsewhere(true); w.__deftRouter.push('/inbox'); });
+    await row(page, 'b0').waitFor({ state: 'detached' });
+    await page.evaluate(() => (window as any).__letLeave());
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { const w = window as any; w.__deftElsewhere(false); w.__deftRouter.push('/chat?space=space-a'); });
+  }
+  await row(page, 'a159').waitFor();
+  await room(page, 'design').waitFor({ state: 'detached' });
+  assert.equal(await notice.count(), 0);
+  // In it again: the server says so, or the list does when it is read next.
+  await page.evaluate(([spaces, listOnly]: any[]) => {
+    const w = window as any;
+    w.__deftTestData.spaces = spaces;
+    if (listOnly) w.__deftChangeUser({});
+    else w.__deftDeliver('space:member_joined', { space_id: 'space-b', user_id: 'u-priya' });
+  }, [SPACES, elsewhere]);
+  await room(page, 'design').click();
+  await row(page, 'b0').waitFor();
+  await page.waitForTimeout(200);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__deftTestData.spaces = w.__deftTestData.spaces.filter((one: any) => one.id !== 'space-b');
+    w.__deftDeliver('space:access_lost', { space_id: 'space-b' });
+  });
+  await notice.waitFor();
 });
 
 test('the last person in a room is told that nobody can add them again, also when agents are left; without the list nothing is asked', async (t) => {
