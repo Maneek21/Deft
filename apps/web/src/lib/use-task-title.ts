@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ExpectedValues } from './task-saves';
 
 const SAVE_AFTER_MS = 500;
+
+/** Why a title was not saved. `unsure`: no answer came, so it may be saved. `newer`: the title that somebody else gave it. */
+export type TitleRefusal = { reason: string; unsure: boolean; newer?: string; /** What the server may hold now, for another try. */ expected?: ExpectedValues };
 
 type Options = {
   taskId: string;
   /** The title the server holds, as last read. */
   saved: string;
-  /** Saves one title of one task. Answers why not, or null once it is saved. `unsure`: no answer came, so it may be saved. `leaving`: the page goes away. */
-  save: (taskId: string, title: string, leaving?: boolean) => Promise<{ reason: string; unsure: boolean } | null>;
+  /** Saves one title of one task in place of `from`. Answers why not, or null once it is saved. `leaving`: the page goes away. */
+  save: (taskId: string, title: string, from: string, leaving?: boolean) => Promise<TitleRefusal | null>;
   /** A title that was not saved, of a task that is not open any more. */
-  onLeftUnsaved: (taskId: string, title: string, reason: string) => void;
+  onLeftUnsaved: (taskId: string, title: string, refusal: TitleRefusal) => void;
 };
 
 /** One task's title as it is being written. It outlives the open task until its last save is answered. */
@@ -24,8 +28,10 @@ type Writing = {
   changed: boolean;
   /** What the server holds, as far as this page knows. */
   saved: string;
+  /** The title that the words in the box take the place of: the one on the screen when the box opened, or saved from it since. */
+  from: string;
   /** The last title that was not saved, until it is, or is given up. */
-  failed: { title: string; reason: string } | null;
+  failed: (TitleRefusal & { title: string }) | null;
   /** The box was emptied since: a title that was not saved is given up. */
   emptied: boolean;
 };
@@ -41,10 +47,11 @@ export function useTaskTitle(options: Options) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<TitleRefusal | null>(null);
+  const problem = refusal?.reason ?? null;
   const writing = useRef<Writing>(null!);
   if (!writing.current || writing.current.taskId !== taskId) {
-    writing.current = { taskId, waiting: null, timer: undefined, sending: false, before: null, changed: false, saved, failed: null, emptied: false };
+    writing.current = { taskId, waiting: null, timer: undefined, sending: false, before: null, changed: false, saved, from: saved, failed: null, emptied: false };
   }
   const now = writing.current;
   if (!now.sending) now.saved = saved;
@@ -54,25 +61,25 @@ export function useTaskTitle(options: Options) {
     if (one.sending || one.waiting === null) return;
     const open = () => writing.current === one && mounted.current;
     one.sending = true;
-    if (open()) { setSaving(true); setProblem(null); }
+    if (open()) { setSaving(true); setRefusal(null); }
     while (one.waiting !== null) {
       const title = one.waiting;
       one.waiting = null;
       one.failed = null;
       if (title === one.saved && !one.changed) continue;
-      const refusal = await latest.current.save(one.taskId, title);
-      if (refusal === null) one.saved = title;
-      else one.failed = { title, reason: refusal.reason };
+      const refusal = await latest.current.save(one.taskId, title, one.from);
+      if (refusal === null) one.saved = one.from = title;
+      else one.failed = { title, ...refusal };
       if (refusal === null || refusal.unsure) one.changed = title !== one.before;
     }
     one.sending = false;
     if (one.emptied) one.failed = null;
     if (!open()) return sayLeft(one);
     setSaving(false);
-    setProblem(one.failed?.reason ?? null);
+    setRefusal(one.failed);
   };
   const sayLeft = (one: Writing) => {
-    if (one.failed) latest.current.onLeftUnsaved(one.taskId, one.failed.title, one.failed.reason);
+    if (one.failed) latest.current.onLeftUnsaved(one.taskId, one.failed.title, one.failed);
   };
 
   const mounted = useRef(true);
@@ -80,7 +87,7 @@ export function useTaskTitle(options: Options) {
     mounted.current = true;
     setEditing(false);
     setSaving(false);
-    setProblem(null);
+    setRefusal(null);
     const one = writing.current;
     // A reload ends the page's timers: what waits goes out now, also beside a save that is on its way.
     const leave = () => {
@@ -88,7 +95,7 @@ export function useTaskTitle(options: Options) {
       clearTimeout(one.timer);
       const title = one.waiting;
       one.waiting = null;
-      if (title !== one.saved || one.sending) void latest.current.save(one.taskId, title, true);
+      if (title !== one.saved || one.sending) void latest.current.save(one.taskId, title, one.from, true);
     };
     window.addEventListener('pagehide', leave);
     return () => {
@@ -112,9 +119,11 @@ export function useTaskTitle(options: Options) {
     boxOpen: editing || saving || problem !== null,
     value,
     problem,
+    /** The title that somebody else gave it meanwhile, when that is the problem. */
+    newer: refusal?.newer,
     begin() {
       if (problem === null && !now.sending) {
-        now.before = now.saved;
+        now.before = now.from = now.saved;
         now.changed = false;
         now.emptied = false;
         setValue(now.saved);
@@ -131,7 +140,7 @@ export function useTaskTitle(options: Options) {
       if (now.waiting !== null) now.timer = setTimeout(() => void send(now), SAVE_AFTER_MS);
       else {
         now.failed = null;
-        setProblem(null);
+        setRefusal(null);
       }
     },
     finish() {
@@ -142,16 +151,19 @@ export function useTaskTitle(options: Options) {
     cancel() {
       clearTimeout(now.timer);
       // Asked for already, and not saved: the box closes all the same.
-      const gaveUp = problem !== null && value.trim() === now.before;
+      // Nor is the title that somebody else gave it taken back.
+      const gaveUp = refusal?.newer !== undefined || (problem !== null && value.trim() === now.before);
       now.waiting = !gaveUp && (now.changed || now.sending) ? now.before : null;
       now.failed = null;
       now.emptied = false;
       setValue(now.before ?? now.saved);
-      setProblem(null);
+      setRefusal(null);
       setEditing(false);
       void send(now);
     },
+    /** Sends the words in the box again, in place of the newer title when that was the problem. */
     retry() {
+      if (refusal?.newer !== undefined) now.from = refusal.newer;
       now.waiting = value.trim() || null;
       void send(now);
     },

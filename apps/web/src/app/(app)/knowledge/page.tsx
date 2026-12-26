@@ -444,7 +444,10 @@ export default function KnowledgePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [pagesError, setPagesError] = useState<string | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
+  /** The window for a new page that is open, by its number: an answer that comes late closes only its own. */
+  const [creating, setCreating] = useState<number | null>(null);
+  const createCount = useRef(0);
+  const openCreate = () => { createCount.current += 1; setCreating(createCount.current); };
   const [editing, setEditing] = useState(false);
   const [editForm, setEditForm] = useState<{ title: string; content: string; summary: string; type: string; confidence: number; tags: string }>({
     title: '', content: '', summary: '', type: 'concept', confidence: 1.0, tags: '',
@@ -1566,7 +1569,7 @@ export default function KnowledgePage() {
         note={<>What your workspace knows<span className="max-md:hidden">: decisions, facts and how things are done</span>.</>}
         actions={
           <>
-            <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-primary">
+            <button type="button" onClick={openCreate} className="deft-btn deft-btn-primary">
               <Plus size={14} aria-hidden="true" /> New
             </button>
             <OverflowMenu
@@ -2111,7 +2114,7 @@ export default function KnowledgePage() {
                 Clear filters
               </button>
             ) : (
-              <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-secondary mt-3">
+              <button type="button" onClick={openCreate} className="deft-btn deft-btn-secondary mt-3">
                 Create First Page
               </button>
             )}
@@ -2207,8 +2210,8 @@ export default function KnowledgePage() {
       </div>{/* /entries wrapper */}
 
       {/* Create Modal */}
-      {showCreate && (
-        <CreatePageModal onClose={() => setShowCreate(false)}
+      {creating !== null && (
+        <CreatePageModal key={creating} onClose={() => setCreating((now) => (now === creating ? null : now))}
           onCreated={() => { refreshPages(); if (shown.current.graph) refreshGraph(); }} />
       )}
       {reversing && (

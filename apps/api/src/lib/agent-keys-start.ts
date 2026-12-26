@@ -11,7 +11,8 @@
  * Each workspace is one transaction: all of it or none. A second server
  * starting at the same time waits and then finds nothing. If the check can't be
  * finished in a few tries and two minutes, this throws and the server does not
- * listen; what a finished workspace ended stays ended.
+ * listen; what a finished workspace ended stays ended. Once the time is over
+ * nothing more is ended, also by a transaction that is still open then.
  * A paused start writes nothing (lib/paused-start.ts).
  */
 import { sql } from 'drizzle-orm';
@@ -58,7 +59,7 @@ const bounded = <T>(lockWaitMs: number, work: (tx: AgentManagementTx) => Promise
 });
 
 /** Ends them in one workspace. Lock order as in a removal: the makers, then the agents, then the keys. */
-const endInWorkspace = (orgId: string, lockWaitMs: number) => bounded(lockWaitMs, async (tx) => {
+const endInWorkspace = (orgId: string, lockWaitMs: number, inTime: () => void) => bounded(lockWaitMs, async (tx) => {
   const makers = new Set((await keysLeftOver(tx, [orgId])).map((key) => key.maker_id));
   for (const maker of makers) await lockMembership(tx, { orgId, targetUserId: maker });
   // Under the locks: someone may have come back, or another server was first.
@@ -77,34 +78,44 @@ const endInWorkspace = (orgId: string, lockWaitMs: number) => bounded(lockWaitMs
     org_id: orgId, actor_type: 'system', actor_id: 'startup', action: 'agent_employee.keys_ended', entity_type: 'org', entity_id: orgId,
     metadata: { reason: 'maker_not_a_member', agent_employee_ids: agentIds, maker_user_ids: makerIds },
   });
+  inTime();
   return agentIds.length;
 });
 
 type Options = { orgIds?: readonly string[]; tries?: number; lockWaitMs?: number; limitMs?: number };
 
-async function endLeftOverKeys({ orgIds: only, tries = 4, lockWaitMs = 10_000 }: Options): Promise<number> {
+/** `inTime` throws once the time for the check is over. */
+async function endLeftOverKeys({ orgIds: only, tries = 4, lockWaitMs = 10_000 }: Options, inTime: () => void): Promise<number> {
   let agents = 0;
   for (let attempt = 1; ; attempt += 1) {
     try {
       const orgIds = [...new Set((await bounded(lockWaitMs, (tx) => keysLeftOver(tx, only))).map((key) => key.org_id))];
-      for (const orgId of orgIds) agents += await endInWorkspace(orgId, lockWaitMs);
+      for (const orgId of orgIds) {
+        inTime();
+        agents += await endInWorkspace(orgId, lockWaitMs, inTime);
+      }
       return agents;
     } catch (error) {
+      inTime();
       if (attempt >= tries) throw error;
       console.warn(`[startup] The check of agent keys failed (attempt ${logNumber(attempt)}); trying again`);
       await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+      inTime();
     }
   }
 }
 
 /** Every workspace by default (the options are for tests). Returns how many agents had a key end. */
 export async function endLeftOverAgentKeysBeforeListen(options: Options = {}): Promise<number> {
-  if (isPausedStart()) return 0;
+  if (isPausedStart() || options.orgIds?.length === 0) return 0;
+  const tooLong = new Error('The check took too long');
+  let over = false;
+  const inTime = () => { if (over) throw tooLong; };
   let timer: NodeJS.Timeout | undefined;
   try {
     // Also when the database takes the connection and then never answers.
-    const agents = await Promise.race([endLeftOverKeys(options), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('The check took too long')), options.limitMs ?? 120_000);
+    const agents = await Promise.race([endLeftOverKeys(options, inTime), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { over = true; reject(tooLong); }, options.limitMs ?? 120_000);
     })]);
     if (agents > 0) console.log(`[startup] Ended keys of ${logNumber(agents)} agent(s): the person who made them is no longer a member`);
     return agents;

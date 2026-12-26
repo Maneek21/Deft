@@ -47,7 +47,7 @@ import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { NoticeSlot } from '@/components/notification-toasts';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
@@ -389,7 +389,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
   const toast = useToast();
-  const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
+  /** `once`: the name by which the message goes away when the same thing worked later. */
+  const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
   const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id));
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
@@ -828,9 +829,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     mark(true);
     // 404: the reply is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done || deletedLive.current.has(id)) return;
+    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); return; }
     mark(false);
-    sayFailed("Couldn't delete the message. Try again.");
+    sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);
   };
 
   const openTaskFromReply = async (msg: Message) => {

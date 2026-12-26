@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { appStyles } from '../../test/mounted/app-styles';
 import { launch, openPage, pageScript, type Reply } from './real-page';
 
 // The welcome tour's "Make it yours" step: the time zone comes from a list, and a refusal is said there.
@@ -72,4 +73,21 @@ test('a save that works the second time goes on', async () => {
   await save.click();
   await tab.getByRole('heading', { name: 'How Deft is laid out' }).waitFor();
   assert.equal(saved().length, 2);
+});
+
+test('after a save that failed the two buttons of the step stand together, apart from the way out', async () => {
+  const { tab, save } = await profileStep(() => ({ status: 500, body: { error: 'Internal', code: 'INTERNAL' } }));
+  await tab.addStyleTag({ content: await appStyles(['src/app/welcome/page.tsx', 'src/components/auth-screen.tsx']) });
+  await save.click();
+  const on = tab.getByRole('button', { name: 'Continue without saving' });
+  await on.waitFor();
+  for (const width of [1440, 390]) {
+    await tab.setViewportSize({ width, height: 900 });
+    if (process.env.DEFT_TEST_SHOTS) await tab.screenshot({ path: `${process.env.DEFT_TEST_SHOTS}/welcome-${width}.png` });
+    const [skip, go, again] = await Promise.all([tab.getByRole('button', { name: 'Skip onboarding' }), on, save].map((one) => one.boundingBox()));
+    const beside = Math.abs(go!.y - again!.y) < 2;
+    assert.ok(beside ? again!.x - (go!.x + go!.width) <= 12 : again!.y - (go!.y + go!.height) <= 12 && Math.abs(go!.x + go!.width - again!.x - again!.width) < 2, `${width}: ${JSON.stringify([go, again])}`);
+    if (width === 1440) assert.ok(beside && go!.x - (skip!.x + skip!.width) > again!.x - (go!.x + go!.width), JSON.stringify([skip, go, again]));
+    assert.ok(again!.x + again!.width <= width && go!.x >= 0);
+  }
 });

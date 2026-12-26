@@ -43,7 +43,7 @@ import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.
 setActiveSessionCacheScope('mounted-session');
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
 window.__deftDeliver = deliver;
-window.__endSession = () => { api.getAccessToken = () => null; };
+window.__endSession = () => { const before = api.getAccessToken; api.getAccessToken = () => null; window.__sessionBack = () => { api.getAccessToken = before; }; };
 // The page drops an answer that is not for the session that asked, so the token has to name one.
 api.getAccessToken = () => ${JSON.stringify(TOKEN)};
 localStorage.setItem('deft-access-token', api.getAccessToken());
@@ -76,7 +76,16 @@ const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on 
 // `projectsLater` is what the projects are from the second read on, or null when that read fails. An answer named in
 // __deftHold waits for its promise. With `keeps` the server keeps what a change sends, and refuses one that names an older
 // version of the task, as the real one does.
-const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0;
+// Like the real one it also refuses a change of a field that holds neither a value the change names nor the new one.
+const EXPECTS = `const unexpected = (one, change, expected = {}) => {
+  const same = (field, a, b) => field.endsWith('_date') ? (a && Date.parse(a)) == (b && Date.parse(b)) : JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const differ = (held, next, lists) => Object.fromEntries(Object.entries(lists ?? {}).filter(([field, values]) => ![...values, next[field]].some((value) => same(field, held?.[field], value))).map(([field]) => [field, held?.[field] ?? null]));
+  const { metadata, ...lists } = expected;
+  const current = differ(one, change, lists), own = differ(one.metadata, change.metadata ?? {}, metadata);
+  if (Object.keys(own).length) current.metadata = own;
+  return Object.keys(current).length ? { status: 409, body: { error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current } } : null;
+};`;
+const SERVER = `(() => { ${EXPECTS} const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0;
   const asked = (rows, full) => {
     const query = new URLSearchParams(full.split('?')[1]);
     const ids = query.get('ids')?.split(',');
@@ -94,6 +103,8 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (one && data.keeps && method === 'PATCH') {
     const { expected_updated_at: version, ...change } = window.__deftLastPatch;
     if (version && version !== one.updated_at) return { status: 409, body: { error: 'Task changed after it was loaded', code: 'TASK_STALE', current_task: { ...one } } };
+    const other = unexpected(one, change, window.__deftLastExpected);
+    if (other) return other;
     const { after_task_id: afterId } = change;
     delete change.after_task_id;
     Object.assign(one, change, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
@@ -4568,9 +4579,10 @@ test('Delete pressed again while the task is being deleted asks the server nothi
 // stops the next request of a kind until `release`, answered with what the server held when it was asked ('asked') or
 // holds when it is let go ('released').
 const ORDERED_SERVER = `(() => {
+  ${EXPECTS}
   const data = window.__deftTestData, plain = window.__deftApiOverride, gates = [];
   const row = (id) => data.tasks.find((one) => one.id === id);
-  const serve = (method, bare, full, change) => {
+  const serve = (method, bare, full, change, expected) => {
     const [, id, labels, label] = /^\\/api\\/tasks\\/(t\\d+)(\\/labels)?(?:\\/(.+))?$/.exec(bare) ?? [];
     if (!id || method === 'GET' || method + ' ' + bare in data.refused) return structuredClone(plain(method, bare, full));
     const one = row(id);
@@ -4583,29 +4595,33 @@ const ORDERED_SERVER = `(() => {
     }
     const { expected_updated_at: version, metadata, ...fields } = change;
     if (version && version !== one.updated_at) return { status: 409, body: { error: 'Task changed after it was loaded', code: 'TASK_STALE', current_task: structuredClone(one) } };
+    const other = unexpected(one, change, expected);
+    if (other) return other;
     Object.assign(one, fields, metadata && { metadata: { ...one.metadata, ...metadata } }, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
     const { labels: _labels, project_prefix: _prefix, ...changed } = structuredClone(one);
     return { body: changed };
   };
   window.__deftApiOverride = (method, bare, full) => {
     const change = method === 'PATCH' ? window.__deftLastPatch : window.__deftLastPost;
+    const expected = method === 'PATCH' ? window.__deftLastExpected : undefined;
+    if (method === 'PATCH') (window.__patches ??= []).push({ change, expected });
     const gate = gates.find((one) => one.request === method + ' ' + bare && !one.answer);
-    if (!gate) return serve(method, bare, full, change);
-    const asked = gate.when === 'asked' && serve(method, bare, full, change);
-    return new Promise((resolve) => { gate.answer = () => resolve(asked || serve(method, bare, full, change)); });
+    if (!gate) return serve(method, bare, full, change, expected);
+    const asked = gate.when === 'asked' && serve(method, bare, full, change, expected);
+    return new Promise((resolve) => { gate.answer = () => resolve(asked || serve(method, bare, full, change, expected)); });
   };
   window.__catch = (request, when) => { gates.push({ request, when }); return gates.length - 1; };
   window.__caught = (gate) => Boolean(gates[gate].answer);
   window.__release = (gate) => gates[gate].answer();
 })()`;
-const orderedServer = async (t: any, extra: Options = {}) => {
+const orderedServer = async (t: any, extra: Options = {}, opensTask = true) => {
   const metadata = { paper: 'Coated', copies: '200' };
   const { page, errors } = await open(t, {
     at: AT_T4, keeps: true, customFields: [...PAPER, { id: 'copies', label: 'Copies', type: 'text' }], answers: { 'GET /api/tasks/labels': [URGENT] },
     tasks: [{ ...TASKS[0]!, metadata }, ...TASKS.slice(1)], ...extra,
   });
   await page.evaluate(ORDERED_SERVER);
-  await heading(page, 'Saddle stitch and trim').waitFor();
+  await (opensTask ? heading(page, 'Saddle stitch and trim') : page.getByText('Saddle stitch and trim').first()).waitFor();
   return { page, errors };
 };
 /** The writes of t4 that were sent, in order. */
@@ -5629,4 +5645,258 @@ test('the export of the table of My Tasks has the order on the screen', async (t
   await page.getByRole('button', { name: 'Exporting...' }).waitFor();
   const { tz: _tz, ...asked } = await exportQuery(page);
   assert.deepEqual(asked, { mine: 'true', group: 'project:asc', sort: 'status:asc:last,title:asc:last' });
+});
+
+// A change of a field is saved in place of what the page knows, and of nothing else.
+/** Somebody else changes the open task. Told to the page or not. */
+const colleague = (page: any, change: object, tell = false) => page.evaluate(([fields, told]: [any, boolean]) => {
+  const one = (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4');
+  Object.assign(one, fields, fields.metadata && { metadata: { ...one.metadata, ...fields.metadata } }, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+  if (told) (window as any).__deftDeliver('task:updated', { id: 't4', changed_fields: Object.keys(fields) });
+}, [change, tell]);
+const patches = (page: any): Promise<Array<{ change: any; expected: any }>> => page.evaluate(() => (window as any).__patches ?? []);
+const pressUseMine = (page: any) => messages(page).getByRole('button', { name: 'Use mine' });
+
+test('a change that arrives after a newer one of the same field changes nothing and says nothing', async (t) => {
+  for (const [kind, turn] of Object.entries(TURNS)) {
+    if (kind === 'label') continue;
+    const { page, errors } = await orderedServer(t, { offline: true });
+    const slow = await catchNext(page, PATCH_T4, 'released');
+    await turn.first(page);
+    await slow.caught();
+    await backToT4(page);
+    await turn.second(page);
+    // The page goes away: the second goes out beside the first, and arrives before it.
+    await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
+    await until(page, turn.secondShown);
+    await slow.release();
+    await until(page, turn.secondShown);
+    const held = await kept(page);
+    assert.equal({ title: held.title, status: held.status, 'custom field': held.metadata.paper }[kind], { title: 'Second', status: 'in_progress', 'custom field': 'Second' }[kind]);
+    assert.equal(await page.locator('[data-toast]').count(), 0, kind);
+    const [first, second] = (await patches(page)).map(({ expected }) => Object.values(expected.metadata ?? expected)[0]);
+    assert.deepEqual([first, second], { title: [['Saddle stitch and trim'], ['Saddle stitch and trim', 'First']], status: [['todo'], ['todo', 'done']], 'custom field': [['Coated'], ['Coated', 'First']] }[kind]);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a colleague who changed another field does not stand in the way', async (t) => {
+  const { page } = await orderedServer(t);
+  await colleague(page, { priority: 'p3', title: 'Trim first', metadata: { copies: '900' } });
+  await pick(page, 'Status', 'Done');
+  await until(page, TURNS.status!.firstShown);
+  await writeField('Paper', 'First')(page);
+  await until(page, TURNS['custom field']!.firstShown);
+  const held = await kept(page);
+  assert.deepEqual([held.status, held.priority, held.title, held.metadata], ['done', 'p3', 'Trim first', { paper: 'First', copies: '900' }]);
+  assert.equal(await page.locator('[data-toast]').count(), 0);
+});
+
+test('a field that a colleague changed keeps their value, the message names it, and Use mine puts the own one in its place', async (t) => {
+  for (const { theirs, make, message, then, asks, mine } of [
+    { theirs: { status: 'in_review' }, make: (page: any) => pick(page, 'Status', 'Done'), message: 'Status was changed to “In Review” meanwhile, so “Done” was not saved.',
+      then: { status: 'cancelled' }, asks: 'Status was changed to “Cancelled” meanwhile, so “Done” was not saved.', mine: { status: 'done' } },
+    { theirs: { metadata: { paper: null } }, make: writeField('Paper', 'First'), message: 'Paper was cleared meanwhile, so “First” was not saved.',
+      then: { metadata: { paper: 'Matt' } }, asks: 'Paper was changed to “Matt” meanwhile, so “First” was not saved.', mine: { metadata: { paper: 'First', copies: '200' } } },
+    { theirs: { recurrence: 'daily' }, make: (page: any) => pick(page, 'Repeats', 'None'), message: 'Repeats was changed to “Daily” meanwhile, so it was not cleared.',
+      then: { recurrence: 'monthly' }, asks: 'Repeats was changed to “Monthly” meanwhile, so it was not cleared.', mine: { recurrence: null } },
+  ]) {
+    const { page, errors } = await orderedServer(t, { tasks: [{ ...TASKS[0]!, recurrence: 'weekly', metadata: { paper: 'Coated', copies: '200' } }, ...TASKS.slice(1)] });
+    await colleague(page, theirs);
+    await make(page);
+    const said = messages(page).locator('[data-toast]');
+    await said.getByText(message).waitFor();
+    assert.equal(await said.getByRole('button').count(), 2, 'one button beside Dismiss');
+    // Changed once more: only the value that was named is replaced, so it is asked again.
+    await colleague(page, then);
+    await pressUseMine(page).click();
+    await said.getByText(asks).waitFor();
+    assert.equal(await said.count(), 1);
+    await pressUseMine(page).click();
+    await said.waitFor({ state: 'detached' });
+    const held = await kept(page);
+    for (const [field, value] of Object.entries(mine)) assert.deepEqual(held[field], value);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('Try again over a title that somebody changed meanwhile asks first', async (t) => {
+  const { page, errors } = await orderedServer(t, { refused: T4_LOST });
+  await writeTitle('First')(page);
+  await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+  await closeTask(page);
+  await messages(page).getByText('The title “First” was not saved.').waitFor();
+  await works(page);
+  await colleague(page, { title: 'Trim on Friday' }, true);
+  await again(page);
+  await messages(page).getByText('The title was changed to “Trim on Friday” meanwhile, so “First” was not saved.').waitFor();
+  assert.equal((await kept(page)).title, 'Trim on Friday');
+  assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 0);
+  await pressUseMine(page).click();
+  await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).title, 'First');
+  assert.deepEqual(errors, []);
+});
+
+test('a title that a colleague changed while it is being written is not replaced, also when the writing goes on', async (t) => {
+  const { page, errors } = await orderedServer(t);
+  await panelOf(page).getByRole('heading').first().click();
+  await colleague(page, { title: 'Trim on Friday' }, true);
+  await until(page, (shown) => shown.card.includes('Trim on Friday'));
+  const said = 'The title was changed to “Trim on Friday” meanwhile, so yours is not saved.';
+  await titleBox(page).fill('Trim by');
+  await panelOf(page).getByRole('alert').getByText(said).waitFor();
+  await titleBox(page).fill('Trim by noon');
+  await page.waitForFunction(() => (window as any).__patches.length === 2);
+  await panelOf(page).getByRole('alert').getByText(said).waitFor();
+  assert.equal((await kept(page)).title, 'Trim on Friday');
+  await panelOf(page).getByRole('button', { name: 'Use mine' }).click();
+  await heading(page, 'Trim by noon').waitFor();
+  assert.equal((await kept(page)).title, 'Trim by noon');
+  // Escape leaves theirs.
+  await panelOf(page).getByRole('heading').first().click();
+  await colleague(page, { title: 'Trim on Monday' });
+  await titleBox(page).fill('Trim later');
+  await panelOf(page).getByRole('button', { name: 'Use mine' }).waitFor();
+  await titleBox(page).press('Escape');
+  await heading(page, 'Trim on Monday').waitFor();
+  assert.equal((await kept(page)).title, 'Trim on Monday');
+  assert.deepEqual(errors, []);
+});
+
+test('changes made one after the other, or after an answer that was lost, are no surprise to each other', async (t) => {
+  const { page, errors } = await orderedServer(t);
+  for (const status of ['In Progress', 'In Review', 'Done']) { await pick(page, 'Status', status); await until(page, (s) => s.status.includes(status)); }
+  for (const words of ['One', 'Two']) { await writeTitle(words)(page); await heading(page, words).waitFor(); }
+  // Saved, but the answer is lost.
+  await refuse(page, T4_LOST);
+  await pick(page, 'Priority', 'P0 — Urgent');
+  await messages(page).getByText('was not saved').waitFor();
+  await colleague(page, { priority: 'p0' });
+  await works(page);
+  await pick(page, 'Priority', 'P3 — Low');
+  await until(page, (s) => s.priority.includes('P3'));
+  assert.deepEqual((await patches(page)).at(-1)!.expected, { priority: ['p1', 'p0'] });
+  assert.deepEqual([(await kept(page)).status, (await kept(page)).title, (await kept(page)).priority], ['done', 'Two', 'p3']);
+  assert.equal(await page.getByText('meanwhile').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('the message about a changed title fits a phone', async (t) => {
+  const { page } = await orderedServer(t, { width: 390 });
+  await colleague(page, { title: 'A title that somebody else made rather long, to see how it stands beside the button' });
+  await writeTitle('Mine')(page);
+  await panelOf(page).getByRole('button', { name: 'Use mine' }).waitFor();
+  if (process.env.DEFT_TEST_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_TEST_SHOTS, 'task-changed.png') });
+  const [alert, button] = [await box(panelOf(page).getByRole('alert')), await box(panelOf(page).getByRole('button', { name: 'Use mine' }))];
+  assert.ok(alert.x >= 0 && alert.x + alert.width <= 390 && button.x + button.width <= alert.x + alert.width);
+});
+
+/** The table with one title written over. */
+const retitleInTable = async (t: any, extra: Options, words = 'Trim by noon') => {
+  const { page, errors } = await orderedServer(t, { at: '/tasks?project=p1&view=table', ...extra }, false);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  const field = page.getByLabel('Title for FEST-4');
+  await field.fill(words);
+  await field.press('Enter');
+  return { page, errors, field };
+};
+
+test('a title of the table that is not saved is named with its reason, the box keeps the words, and Try again saves it', async (t) => {
+  for (const [refused, reason] of [['network-error', 'Check your connection and try again.'], [{ status: 500, body: { error: 'Failed to update task' } }, 'The server could not do it. Try again.']] as const) {
+    const { page, errors, field } = await retitleInTable(t, { refused: { 'PATCH /api/tasks/t4': refused } });
+    const said = messages(page).locator('[data-toast]');
+    await said.getByText(`The title “Trim by noon” was not saved. ${reason}`).waitFor();
+    assert.equal(await page.getByText('restored').count(), 0);
+    assert.equal(await field.inputValue(), 'Trim by noon');
+    await again(page);
+    await page.waitForFunction(() => document.querySelectorAll('[data-toast]').length === 1);
+    await said.getByText('was not saved').waitFor();
+    await works(page);
+    await again(page);
+    await said.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Trim by noon', exact: true }).waitFor();
+    assert.equal(await field.count(), 0, 'the box closes with it');
+    assert.equal((await kept(page)).title, 'Trim by noon');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('the message about a title of the table goes when a later title was saved', async (t) => {
+  const { page, field } = await retitleInTable(t, { refused: T4_LOST });
+  await messages(page).getByText('was not saved').waitFor();
+  await works(page);
+  await field.fill('Trim on Friday');
+  await field.press('Enter');
+  await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).title, 'Trim on Friday');
+});
+
+test('a title of the table that somebody else changed asks before it takes its place', async (t) => {
+  const { page } = await orderedServer(t, { at: '/tasks?project=p1&view=table' }, false);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await colleague(page, { title: 'Theirs' });
+  await page.getByLabel('Title for FEST-4').fill('Mine');
+  await page.getByLabel('Title for FEST-4').press('Enter');
+  await messages(page).getByText('The title was changed to “Theirs” meanwhile, so “Mine” was not saved.').waitFor();
+  assert.equal((await kept(page)).title, 'Theirs');
+  await page.waitForFunction(() => (window as any).__deftApiCalls.at(-1).method === 'GET');
+  await drawn(page);
+  await pressUseMine(page).click();
+  await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).title, 'Mine');
+});
+
+test('a change of several tasks that is not sent after all does not hold the next one of them', async (t) => {
+  const { page } = await orderedServer(t, { at: '/tasks?project=p1&view=table&task=FEST-4' });
+  const slow = await catchNext(page, PATCH_T4);
+  await pick(page, 'Status', 'Done');
+  await slow.caught();
+  await closeTask(page);
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Saddle stitch and trim' }).locator('xpath=..').click();
+  await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'Priority' }).click();
+  await page.getByRole('menuitem').first().click();
+  await page.getByRole('button', { name: 'Apply change' }).click();
+  await drawn(page);
+  // The sign-in ends while it waits for the change before it.
+  await page.evaluate(() => (window as any).__endSession());
+  await slow.release();
+  await page.getByRole('button', { name: 'Apply change' }).waitFor({ state: 'detached' });
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/bulk'), 0);
+  await page.evaluate(() => (window as any).__sessionBack());
+  await goTo(page, '/tasks?project=p1&view=table&task=FEST-4');
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await pick(page, 'Priority', 'P3 — Low');
+  await page.waitForFunction(() => (window as any).__patches.length === 2);
+  assert.equal((await kept(page)).priority, 'p3');
+});
+
+test('three quick steps of a status are all taken, also when the last is not allowed from the first', async (t) => {
+  const { page, errors } = await orderedServer(t);
+  // As the server has it: from Cancelled a task goes to Backlog only.
+  await page.evaluate(() => {
+    const plain = (window as any).__deftApiOverride, next: Record<string, string[]> = { todo: ['in_progress', 'done', 'backlog', 'cancelled'], cancelled: ['backlog'], backlog: ['todo', 'in_progress', 'done', 'cancelled'] };
+    (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
+      const change = (window as any).__deftLastPatch, expected = (window as any).__deftLastExpected;
+      if (method !== 'PATCH' || !change.status) return plain(method, bare, full);
+      return new Promise<void>((resolve) => { ((window as any).__steps ??= []).push(resolve); }).then(() => {
+        const from = (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').status;
+        if (!next[from]?.includes(change.status)) return { status: 400, body: { error: 'Invalid status transition', code: 'INVALID_TRANSITION', current_status: from, requested_status: change.status, allowed_next_statuses: next[from] } };
+        Object.assign(window, { __deftLastPatch: change, __deftLastExpected: expected });
+        return plain(method, bare, full);
+      });
+    };
+  });
+  for (const status of ['Cancelled', 'Backlog', 'In Progress']) await pick(page, 'Status', status);
+  for (let step = 1; step <= 3; step += 1) {
+    await page.waitForFunction((count: number) => (window as any).__steps?.length === count, step);
+    await page.evaluate(() => (window as any).__steps.at(-1)());
+  }
+  await until(page, (shown) => shown.status.includes('In Progress') && shown.column === 'in_progress');
+  assert.equal((await kept(page)).status, 'in_progress');
+  assert.equal(await page.locator('[data-toast]').count(), 0);
+  assert.deepEqual(errors, []);
 });

@@ -1,14 +1,13 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gt, gte, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
+import { eq, and, desc, gte, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
-import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages, users } from '@deft/db/schema';
-import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
+import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, messages, users } from '@deft/db/schema';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { decisionState, lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
 import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiCitationSinceReadersSql, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
@@ -36,33 +35,8 @@ import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-se
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } from '../lib/guest-org-memory.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
+import { newWikiPageNotices, queueNewWikiPageNotices, writeWikiNotices } from '../lib/wiki-notices.js';
 import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-edges.js';
-
-type WikiChange = { orgId: string; actorId: string; title: string; body: string; slug: string; pageId: string };
-
-/** Notify current wiki readers (except the actor), using the GET/list rule. */
-async function writeWikiNotices({ orgId, actorId, title, body, slug, pageId }: WikiChange, executor: Pick<CoreDatabaseTransaction, 'select' | 'insert' | 'execute'>) {
-  const batchSize = 500;
-  let cursor: string | undefined;
-  for (;;) {
-    const members = await executor.select({ user_id: orgMembers.user_id, scope: wikiPages.scope, space_id: wikiPages.space_id })
-      .from(orgMembers)
-      .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
-        cursor === undefined ? undefined : gt(orgMembers.user_id, cursor),
-        eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id, orgId)))
-      .orderBy(orgMembers.user_id).limit(batchSize);
-    const page = members[0];
-    if (!page) return;
-    // Knowledge mentions use the chat preference too. Ordinary updates also respect room mute and mentions-only.
-    await createNotificationsIfAllowed(members.map(({ user_id }) => ({
-      org_id: orgId, user_id, type: 'wiki_update' as const, title, body,
-      link: `/knowledge?slug=${slug}`, metadata: { wiki_page_id: pageId },
-    })), { channel: 'chat', spaceId: page.scope === 'space' ? page.space_id : null }, executor);
-    if (members.length < batchSize) return;
-    cursor = members[members.length - 1]!.user_id;
-  }
-}
 
 export const wikiRoutes = new Hono();
 
@@ -1277,10 +1251,12 @@ wikiRoutes.post('/', async (c) => {
         details: { title, type, scope },
         performed_by: user.id,
       });
-      // The notices too: a request sent again does not write them. If they fail, the page is made without them.
-      await tx.transaction((notices) => writeWikiNotices({ orgId: user.org_id, actorId: user.id, pageId: created.id, slug,
-        title: `New wiki page: ${title}`, body: `A new ${type} page was created` }, notices))
-        .catch(() => console.warn('[wiki] notices about a new page failed'));
+      // The notices too: a request sent again does not write them. If they fail, a job kept with the page writes them.
+      await tx.transaction((notices) => writeWikiNotices(newWikiPageNotices(user.org_id, user.id, created), notices))
+        .catch(async () => {
+          console.warn('[wiki] notices about a new page failed');
+          await queueNewWikiPageNotices(tx, { orgId: user.org_id, actorId: user.id, pageId: created.id });
+        });
       return created;
     };
     // A request sent again with its Idempotency-Key is answered with the page the first one made.

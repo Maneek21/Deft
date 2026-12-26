@@ -27,6 +27,11 @@
 // - anything else (a dropped network): `offline`, while the socket reconnects
 //   on its own with backoff.
 // `live` follows each completed sync.
+//
+// A connection that is gone does not always close: the browser says that it is
+// offline, or the server was quiet for a while and does not pass on that this
+// person is here (every message of the document counts, also of others). Both are `offline` too, until it answers again.
+// A gap shorter than SHORT_GAP_MS in a live document is not reported.
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
@@ -46,6 +51,12 @@ export const READ_ONLY_RETRY_MS = 15_000;
 
 /** How often a fresh token is sent on an open connection. */
 export const TOKEN_SYNC_MS = 10 * 60_000;
+
+/** A live document is reported offline only after this long without its connection. */
+export const SHORT_GAP_MS = 3_000;
+/** How long the server is quiet before it is asked for a sign of life, and before it counts as gone. */
+export const QUIET_ASK_MS = 5_000;
+export const QUIET_GONE_MS = 12_000;
 
 /** Refused tokens in a row (each after a refresh) before the client stops and says it is offline. */
 const MAX_TOKEN_REFUSALS = 3;
@@ -118,6 +129,8 @@ export type DocumentProviderSeams = {
   reconnectDelayMs?: number;
   readOnlyRetryMs?: number;
   tokenSyncMs?: number;
+  /** The window that says whether the browser is online. */
+  page?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
 };
 
 export function createDocumentProvider(i: { documentId: string; onStatus: (s: CollabStatus) => void; seams?: DocumentProviderSeams }): {
@@ -142,8 +155,19 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   let syncing = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
+  let shown: CollabStatus | null = null;
+  let gap: ReturnType<typeof setTimeout> | null = null;
   const report = (status: CollabStatus) => {
-    if (!destroyed) i.onStatus(status);
+    if (gap) clearTimeout(gap);
+    gap = null;
+    if (destroyed) return;
+    shown = status;
+    i.onStatus(status);
+  };
+  /** The connection is not there now. In a live document that may be over in a moment. */
+  const reportGap = () => {
+    if (shown !== 'live') report('offline');
+    else gap ??= setTimeout(() => report('offline'), SHORT_GAP_MS);
   };
 
   /** A token of the session the document was opened by. */
@@ -198,7 +222,43 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   };
 
   provider.on('authenticated', () => { tokenRefusals = 0; });
-  provider.on('synced', () => report('live'));
+  provider.on('synced', () => { heardAt = Date.now(); report('live'); });
+
+  // Whether the connection still works, while it is open.
+  const page = seams.page ?? (typeof window === 'undefined' ? undefined : window);
+  let browserOffline = false;
+  let heardAt = Date.now();
+  let askedAt = 0;
+  /** Says again that this person is here: the server passes that on to everyone in the document, also back to this page. */
+  const ask = () => {
+    askedAt = Date.now();
+    const { awareness } = provider;
+    awareness?.setLocalState(awareness.getLocalState());
+  };
+  socket.on('message', () => {
+    heardAt = Date.now();
+    if (browserOffline || !provider.synced || (shown !== 'offline' && !gap)) return;
+    report('live');
+  });
+  const goesOffline = () => { browserOffline = true; if (shown === 'live') reportGap(); };
+  const comesBack = () => {
+    browserOffline = false;
+    // Still connected: its answer says so.
+    if (provider.synced) ask();
+  };
+  page?.addEventListener('offline', goesOffline);
+  page?.addEventListener('online', comesBack);
+  const LOOK_MS = 2_500;
+  let lookedAt = Date.now();
+  const lookTimer = setInterval(() => {
+    const now = Date.now();
+    // The page was asleep: what it did not hear meanwhile says nothing.
+    if (now - lookedAt > 2 * LOOK_MS) heardAt = Math.max(heardAt, now - QUIET_ASK_MS);
+    lookedAt = now;
+    if (!provider.synced || now - heardAt < QUIET_ASK_MS) return;
+    if (now - heardAt >= QUIET_GONE_MS && shown === 'live') report('offline');
+    if (now - askedAt >= QUIET_ASK_MS) ask();
+  }, LOOK_MS);
   provider.on('close', ({ event }: { event: { code?: number; reason?: string } }) => {
     if (destroyed) return;
     const code = event?.code ?? 1006;
@@ -216,11 +276,9 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
       report('connecting');
       return;
     }
-    if (status === 'connecting' || status === 'offline') {
-      // The socket reconnects on its own (4409 picks up the new read-only flag).
-      report(status);
-      return;
-    }
+    // The socket reconnects on its own (4409 picks up the new read-only flag).
+    if (status === 'offline') return reportGap();
+    if (status === 'connecting') return report(status);
     stop();
     report(status);
     if (RETRYING.has(status)) retryLater();
@@ -253,6 +311,10 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
       if (destroyed) return;
       destroyed = true;
       clearInterval(syncTimer);
+      clearInterval(lookTimer);
+      if (gap) clearTimeout(gap);
+      page?.removeEventListener('offline', goesOffline);
+      page?.removeEventListener('online', comesBack);
       if (retryTimer) clearTimeout(retryTimer);
       provider.destroy();
       socket.destroy();

@@ -95,9 +95,9 @@ test('the changes of one task are sent one after the other, and one that a later
     const answer = own.send(async () => { sends.push(`${id} ${value}`); return value; });
     return { own, answer };
   };
-  const first = make('t1', 'status', 'done');
+  const first = make('t1', 'priority', 'done');
   assert.deepEqual(sends, ['t1 done'], 'the first goes at once');
-  const between = make('t1', 'status', 'in_review'), title = make('t1', 'title', 'New'), last = make('t1', 'status', 'in_progress');
+  const between = make('t1', 'priority', 'in_review'), title = make('t1', 'title', 'New'), last = make('t1', 'priority', 'in_progress');
   const words = make('t1', '', 'a description'), more = make('t1', '', 'more of it');
   make('t2', 'status', 'done').own.saved();
   await settled();
@@ -167,4 +167,50 @@ test('an answer that is not shown whole still brings the version of the task, ne
   const shown = (updated_at: string) => savedParts({ labels: [], updated_at }, saves[0]!);
   assert.deepEqual(shown('2026-12-01T09:00:01.000Z'), { status: 'done', updated_at: '2026-12-01T09:00:02.000Z' });
   assert.deepEqual(shown('2026-12-01T09:00:03.000Z'), { status: 'done' });
+});
+
+test('a change names what its field may hold: what was read or answered last, and what was sent before it without an answer', (t) => {
+  t.after(() => clearSessionLocalData());
+  const make = (status: string, shown = 'todo') => { const own = startTaskChange('v1', ['status'], { change: { status }, shown: { status: shown } }); void own.send(async () => {}, true); return own; };
+  const first = make('done'), second = make('in_review');
+  assert.deepEqual([first.expected(), second.expected()], [{ status: ['todo'] }, { status: ['todo', 'done'] }]);
+  // Answered: that is what the next one replaces, also when the screen still shows the one before.
+  first.saved({ fields: { status: 'done' } });
+  assert.deepEqual(second.expected(), { status: ['done'] });
+  second.saved({ fields: { status: 'in_review' } });
+  const third = make('backlog');
+  assert.deepEqual(third.expected(), { status: ['in_review'] });
+  // Lost: it may have arrived, or arrive later. Refused: it has not.
+  third.failed(true);
+  assert.deepEqual(third.expected(true), { status: ['in_review', 'backlog'] });
+  const fourth = make('done');
+  assert.deepEqual(fourth.expected(), { status: ['in_review', 'backlog'] });
+  fourth.failed();
+  assert.deepEqual(fourth.expected(true), { status: ['in_review', 'backlog'] });
+  // A read that began later is what counts.
+  tasksRead(['v1'], taskChangeSent());
+  const fifth = make('done', 'cancelled');
+  assert.deepEqual(fifth.expected(), { status: ['cancelled', 'backlog'] });
+  fifth.saved();
+  // Only the value that was named.
+  assert.deepEqual(startTaskChange('v1', ['status'], { change: { status: 'todo' }, replaces: { status: ['done'] } }).expected(), { status: ['done'] });
+});
+
+test('fields of the project are named one by one; a list of values, a label and the description are not', () => {
+  const own = startTaskChange('v2', ['title', 'metadata.paper', 'metadata.inks', 'description', 'label.l1'], {
+    change: { title: 'A', description: 'x', metadata: { paper: 'Matt', inks: 'red' } }, shown: { title: 'B', description: 'y', metadata: { inks: ['red', 'blue'] } } });
+  assert.deepEqual(own.expected(), { title: ['B'], metadata: { paper: [null] } });
+  own.saved();
+  assert.equal(startTaskChange('v2', ['status']).expected(), undefined, 'nothing is known of it');
+});
+
+test('every step of a status is sent, in the order they were made', async () => {
+  const sends: string[] = [];
+  const steps = ['in_progress', 'in_review', 'done'].map((status) => {
+    const own = startTaskChange('v3', ['status'], { change: { status }, shown: { status: 'todo' } });
+    void own.send(async () => { sends.push(`${status} for ${own.expected()!.status}`); });
+    return own;
+  });
+  for (const own of steps) { await settled(); own.saved(); }
+  assert.deepEqual(sends, ['in_progress for todo', 'in_review for in_progress', 'done for in_review']);
 });

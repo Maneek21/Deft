@@ -78,7 +78,7 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
-import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, type TaskSave } from '@/lib/task-saves';
+import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
@@ -865,12 +865,18 @@ export default function TasksPage() {
       const things = [...thingsOf(fields), ...[...added, ...removed].map((id) => `label.${id}`)];
       const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
       const session = api.getAccessToken();
-      await Promise.all(made.map((change) => change.turn));
-      if (!isSameWebSession(session, api.getAccessToken())) return;
-      const res = await (pendingBulkAction.danger
-        ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
-        : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
-      for (const change of made) { if (res?.ok) change.saved(); else change.failed(); }
+      let res: Response | null = null;
+      try {
+        await Promise.all(made.map((change) => change.turn));
+        if (!isSameWebSession(session, api.getAccessToken())) return;
+        res = await (pendingBulkAction.danger
+          ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
+          : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+        if (res?.ok) for (const change of made) change.saved();
+      } finally {
+        // However it ends, the next change of these tasks does not wait for it. After `saved` this does nothing.
+        for (const change of made) change.failed(!res || res.status >= 500);
+      }
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
@@ -1121,7 +1127,8 @@ export default function TasksPage() {
     if (places.size > 0) setTasks((prev) => prev.map((row) => (places.has(row.id) ? { ...row, sort_order: places.get(row.id)! } : row)));
   };
 
-  const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
+  /** `tryAgain`: from the message about it, which goes when this is saved. */
+  const handleTaskPatch = async (taskId: string, patch: TaskPatch, tryAgain = false): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
     if (!previousTask) return false;
 
@@ -1152,7 +1159,7 @@ export default function TasksPage() {
     const arrived = marks.changing(taskId);
     const { label_ids: labelIds, ...values } = fields;
     const before = previousTask.labels.map((label) => label.id);
-    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])]);
+    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])], { change: values });
     const show = () => {
       const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
       setTasks((prev) => prev.map((task) => (task.id === taskId ? { ...row, sort_order: put ?? task.sort_order } : task)));
@@ -1196,8 +1203,8 @@ export default function TasksPage() {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
-    if (updated) made.saved();
-    else made.failed();
+    if (updated) made.saved(undefined, tryAgain);
+    else made.failed(!res || res.status >= 500);
     if (move && (moves.current.open -= 1) === 0) {
       givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
       moves.current = { ...moves.current, overlapped: false, places: new Map() };
@@ -1211,15 +1218,34 @@ export default function TasksPage() {
       return true;
     }
 
-    const body = await res?.json().catch(() => null) as { code?: unknown } | null | undefined;
+    const body = await res?.json().catch(() => null) as { code?: unknown; current_task?: { title?: unknown } | null } | null | undefined;
     const code = body?.code;
-    toast(code === 'TASK_STALE'
+    if (patch.title !== undefined) {
+      // The box keeps the words, so nothing was put back; the message goes once a title was saved.
+      const newer = code === 'TASK_STALE' && typeof body?.current_task?.title === 'string' && body.current_task.title !== previousTask.title ? body.current_task.title : null;
+      const say = () => toast({
+        message: newer !== null ? `The title was changed to “${newer}” meanwhile, so “${patch.title}” was not saved.`
+          : `The title “${patch.title}” was not saved. ${res ? taskRefusalText(res.status, body) : 'Check your connection and try again.'}`,
+        tone: 'error',
+        once: unsavedNotice(taskId, 'title'),
+        ...(code !== 'PROJECT_DELETED' && { action: {
+          label: newer !== null ? 'Use mine' : 'Try again',
+          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true); return null; }),
+        } }),
+      });
+      // Once the message that asked has gone.
+      if (tryAgain) setTimeout(say); else say();
+    } else toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
     if (code === 'TASK_STALE' && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
+
+  /** As it is now, for a message that sends a change again much later. */
+  const handleTaskPatchRef = useRef(handleTaskPatch);
+  handleTaskPatchRef.current = handleTaskPatch;
 
   const handleTaskClick = (task: Task) => {
     const focused = document.activeElement;

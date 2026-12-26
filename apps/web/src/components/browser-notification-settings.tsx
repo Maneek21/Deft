@@ -175,18 +175,24 @@ export function BrowserNotificationSettings() {
 
   const removeDevice = async (id: string) => {
     setBusy(true);
-    const response = await api.delete(`/api/push/${id}`);
-    if (response.ok) await loadStatus();
-    setBusy(false);
+    try {
+      const response = await api.delete(`/api/push/${id}`);
+      if (response.ok) await loadStatus();
+    } finally {
+      setBusy(false);
+    }
   };
 
   const test = async () => {
     setBusy(true);
     setMessage('');
-    const response = await api.post('/api/push/test');
-    const body = await response.json().catch(() => ({}));
-    setMessage(response.ok && body.sent > 0 ? 'Test notification sent' : body.error || 'No registered device received the test');
-    setBusy(false);
+    try {
+      const response = await api.post('/api/push/test');
+      const body = await response.json().catch(() => ({}));
+      setMessage(response.ok && body.sent > 0 ? 'Test notification sent' : body.error || 'No registered device received the test');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (

@@ -38,9 +38,11 @@ const dismiss = (id: number) => set(toasts.filter((toast) => toast.id !== id));
 /** Takes away what is on screen about something the person may not see any more. */
 export const dismissToastsAbout = (about: string) => set(toasts.filter((toast) => toast.about !== about));
 const mark = (id: number, how: Pick<Toast, 'kept' | 'pointed'>) => set(toasts.map((toast) => (toast.id === id ? { ...toast, ...how } : toast)));
+/** Whether the message of this `once` name is on the screen. */
+export const isToastShown = (once: string): boolean => toasts.some((toast) => toast.once === once);
 /** Takes a message away that something newer has made pointless, by its `once` name. Whether there was one. */
 export function withdrawToast(once: string): boolean {
-  const there = toasts.some((toast) => toast.once === once);
+  const there = isToastShown(once);
   if (there) set(toasts.filter((toast) => toast.once !== once));
   return there;
 }

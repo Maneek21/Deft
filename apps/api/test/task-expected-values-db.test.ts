@@ -1,0 +1,157 @@
+// A change of a task that names the values its field may hold (`expected`) is
+// written only while the field holds one of them, or the new value already.
+import { before, after, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { Hono } from 'hono';
+import { taskRoutes } from '../src/routes/tasks.js';
+
+const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+const run = randomUUID().slice(0, 8);
+const org = randomUUID(), project = randomUUID(), room = randomUUID(), task = randomUUID();
+const mara = randomUUID(), jonas = randomUUID(), outsider = randomUUID();
+
+const app = new Hono();
+app.use('*', async (ctx, next) => {
+  ctx.set('user' as never, { id: ctx.req.header('x-user'), org_id: org, role: 'member' } as never);
+  await next();
+});
+app.route('/api/tasks', taskRoutes);
+
+const patch = async (user: string, body: unknown) => {
+  const res = await app.request(`/api/tasks/${task}`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-user': user }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json() as any };
+};
+const held = async () => (await c.query('SELECT * FROM tasks WHERE id = $1', [task])).rows[0];
+const history = async () => (await c.query('SELECT field, old_value, new_value FROM task_activity WHERE task_id = $1 ORDER BY created_at', [task])).rows;
+
+before(async () => {
+  await c.connect();
+  await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Expected Values', $2)`, [org, `expected-values-${run}`]);
+  for (const [id, name] of [[mara, 'Mara'], [jonas, 'Jonas'], [outsider, 'Olga']]) {
+    await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, $3, 'human', false, 'hash')`, [id, `${id}@test.local`, name]);
+    await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)`, [org, id]);
+  }
+  await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'room', 'public', $3)`, [room, org, mara]);
+  await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter) VALUES ($1, $2, 'Press', $3, 1)`, [project, org, `E${run.slice(0, 4).toUpperCase()}`]);
+  await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [project, room]);
+});
+beforeEach(async () => {
+  await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+  await c.query('DELETE FROM tasks WHERE id = $1', [task]);
+  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status, priority, metadata) VALUES ($1, $2, $3, 1, 'Trim', $4, 'todo', 'p2', '{"paper":"Coated","copies":200}')`, [task, org, project, mara]);
+});
+after(async () => {
+  await c.query('DELETE FROM job_queue WHERE org_id = $1', [org]).catch(() => {});
+  await c.query('DELETE FROM task_activity WHERE org_id = $1', [org]);
+  await c.query('DELETE FROM tasks WHERE org_id = $1', [org]);
+  await c.end();
+});
+
+test('a change that arrives after a newer one of the same field is refused and changes nothing', async () => {
+  assert.equal((await patch(mara, { title: 'Second', expected: { title: ['Trim', 'First'] } })).status, 200);
+  const late = await patch(mara, { title: 'First', expected: { title: ['Trim'] } });
+  assert.deepEqual([late.status, late.body.code, late.body.current], [409, 'FIELD_CHANGED', { title: 'Second' }]);
+  assert.equal(typeof late.body.error, 'string');
+  assert.equal((await held()).title, 'Second');
+  assert.deepEqual((await history()).map((row) => row.new_value), ['Second']);
+});
+
+test('the same after a reload, and from a second tab that shows an older value', async () => {
+  // The new page knows nothing of the change that is still on its way.
+  assert.equal((await patch(mara, { status: 'done', expected: { status: ['todo'] } })).status, 200);
+  for (const status of ['in_progress', 'cancelled']) {
+    const late = await patch(mara, { status, expected: { status: ['todo'] } });
+    assert.deepEqual([late.status, late.body.current], [409, { status: 'done' }], status);
+  }
+  assert.equal((await held()).status, 'done');
+});
+
+test('a change of another field does not refuse this one, and one of the same field does', async () => {
+  assert.equal((await patch(jonas, { priority: 'p0' })).status, 200);
+  assert.equal((await patch(mara, { title: 'Mine', expected: { title: ['Trim'] } })).status, 200);
+  const refused = await patch(jonas, { title: 'His', priority: 'p1', expected: { title: ['Trim'], priority: ['p0'] } });
+  assert.deepEqual([refused.status, refused.body.current], [409, { title: 'Mine' }]);
+  const now = await held();
+  assert.deepEqual([now.title, now.priority], ['Mine', 'p0'], 'nothing at all of a refused change is written');
+});
+
+test('every field with one value is compared as it is written', async () => {
+  const day = '2026-12-24';
+  const steps: Array<[string, unknown, unknown, unknown]> = [
+    // field, what it holds, the new value, what somebody else puts there
+    ['status', 'todo', 'in_progress', 'in_review'], ['priority', 'p2', 'p1', 'p3'], ['assignee_id', null, mara, jonas],
+    ['due_date', null, day, '2027-01-02'], ['start_date', null, day, '2027-01-02'], ['estimation', null, 's', 'xl'], ['recurrence', null, 'weekly', 'daily'],
+  ];
+  for (const [field, before, next, other] of steps) {
+    assert.equal((await patch(mara, { [field]: next, expected: { [field]: [before] } })).status, 200, field);
+    // A date comes back as a time of day; both name the same day.
+    if (field.endsWith('_date')) assert.equal((await patch(mara, { [field]: null, expected: { [field]: [`${day}T00:00:00.000Z`] } })).status, 200, field);
+    assert.equal((await patch(jonas, { [field]: other })).status, 200, field);
+    const late = await patch(mara, { [field]: next, expected: { [field]: [before === null ? 'none' : before] } });
+    assert.deepEqual([late.status, late.body.code], [409, 'FIELD_CHANGED'], field);
+    assert.deepEqual(Object.keys(late.body.current), [field]);
+  }
+});
+
+test('a change to what the field holds already is no refusal, whatever is expected', async () => {
+  const same = await patch(mara, { title: 'Trim', expected: { title: ['Something'] } });
+  assert.equal(same.body.code, 'NO_CHANGE');
+});
+
+test('one field of the project is compared on its own, and what the server keeps for itself is not told', async () => {
+  await c.query(`UPDATE tasks SET metadata = metadata || '{"_agent_assignment_revision_id":"kept"}' WHERE id = $1`, [task]);
+  assert.equal((await patch(jonas, { metadata: { copies: 350 } })).status, 200);
+  assert.equal((await patch(mara, { metadata: { paper: 'Glossy' }, expected: { metadata: { paper: ['Coated'] } } })).status, 200);
+  const late = await patch(jonas, { metadata: { paper: 'Matt', ink: 'Blue' }, expected: { metadata: { paper: ['Coated'], ink: [null] } } });
+  assert.deepEqual([late.status, late.body.current], [409, { metadata: { paper: 'Glossy' } }]);
+  const asked = await patch(mara, { metadata: { _agent_assignment_revision_id: 'x' }, expected: { metadata: { _agent_assignment_revision_id: ['y'] } } });
+  assert.ok(!JSON.stringify(asked.body).includes('kept'));
+  assert.deepEqual((await held()).metadata, { paper: 'Glossy', copies: 350, _agent_assignment_revision_id: 'kept' });
+});
+
+test('of two changes at the same time one is written, and the same change twice is one line of the history', async () => {
+  for (let round = 0; round < 15; round += 1) {
+    await c.query(`UPDATE tasks SET title = 'Trim' WHERE id = $1`, [task]);
+    await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+    const [one, two] = await Promise.all([patch(mara, { title: 'A', expected: { title: ['Trim'] } }), patch(jonas, { title: 'B', expected: { title: ['Trim'] } })]);
+    assert.deepEqual([one.status, two.status].sort(), [200, 409]);
+    const [won, lost] = one.status === 200 ? ['A', two] : ['B', one];
+    assert.equal((await held()).title, won);
+    assert.deepEqual(lost.body.current, { title: won });
+    assert.deepEqual(await history(), [{ field: 'title', old_value: 'Trim', new_value: won }]);
+  }
+  await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+  const twice = await Promise.all([1, 2].map(() => patch(mara, { priority: 'p0', expected: { priority: ['p2'] } })));
+  assert.ok(twice.every(({ status, body }) => status === 200 || body.code === 'NO_CHANGE'));
+  assert.equal((await history()).length, 1);
+});
+
+test('a page\'s own changes that arrive in another order end on the last one', async () => {
+  // Made in the order A, B, C; each knows the ones before it.
+  const sent = [['A', ['Trim']], ['B', ['Trim', 'A']], ['C', ['Trim', 'A', 'B']]] as const;
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    await c.query(`UPDATE tasks SET title = 'Trim' WHERE id = $1`, [task]);
+    for (const at of order) await patch(mara, { title: sent[at]![0], expected: { title: sent[at]![1] } });
+    assert.equal((await held()).title, 'C', order.join());
+  }
+});
+
+test('somebody who may not see the task is told nothing of it', async () => {
+  await c.query(`UPDATE tasks SET metadata = $2 WHERE id = $1`, [task, JSON.stringify({ visibility: 'restricted', visible_user_ids: [jonas] })]);
+  const hidden = await patch(outsider, { title: 'X', expected: { title: ['Y'] } });
+  assert.deepEqual([hidden.status, hidden.body], [404, { error: 'Task not found', code: 'NOT_FOUND' }]);
+  const seen = await patch(jonas, { title: 'X', expected: { title: ['Y'] } });
+  assert.deepEqual([seen.status, seen.body.current], [409, { title: 'Trim' }]);
+});
+
+test('without expected values a change is written as before, and wrong ones are refused as input', async () => {
+  assert.equal((await patch(jonas, { title: 'His' })).status, 200);
+  assert.equal((await patch(mara, { title: 'Mine' })).status, 200);
+  for (const expected of [{ description: ['x'] }, { title: [] }, { priority: ['p2'] }, { title: 'Mine' }, { metadata: { paper: ['Coated'] } }]) {
+    const wrong = await patch(mara, { title: 'New', expected });
+    assert.deepEqual([wrong.status, wrong.body.code], [400, 'VALIDATION_ERROR'], JSON.stringify(expected));
+  }
+  assert.equal((await held()).title, 'Mine');
+});

@@ -1,7 +1,7 @@
 import { calmPausedRefusal } from './paused-notice';
 import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
-import { noteUnsentWrite } from './unsent-write';
+import { isUnanswered, noteSentWrite, noteUnsentWrite, UnansweredWriteError, watchWrite } from './unsent-write';
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 import { forgetChatDraftOwner } from './chat-drafts';
 import { rememberReturnAddress } from './return-address';
@@ -358,35 +358,48 @@ class ApiClient {
   }
 
   /** Renews the session for a request of `method`: when the server is not reached here, the request is not sent either. */
-  private async refreshFor(method: string | undefined): Promise<string | null> {
+  private async refreshFor(method: string | undefined, path: string): Promise<string | null> {
     try {
       return await refreshAccessToken();
     } catch (error) {
       if (!(error instanceof SessionRefreshUnavailableError)) throw error;
       // Requests at the same moment wait for one renewal and get one error. Each gets its own, so a read's says nothing of a change.
       const own = error instanceof SessionRefreshRateLimitedError ? new SessionRefreshRateLimitedError(error.retryAfterMs) : new SessionRefreshUnavailableError();
-      noteUnsentWrite(method, own);
+      noteUnsentWrite(method, own, path);
       throw own;
     }
   }
 
-  private async fetchWithRetry(url: string, options: RequestInit, timeoutMs?: number, once = false): Promise<Response> {
+  /** An answer as the screens get it. A change that only a server on the way answered is one without an answer. */
+  private async answer(method: string, path: string, response: Response): Promise<Response> {
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (await isUnanswered(response)) {
+        const error = new UnansweredWriteError();
+        noteUnsentWrite(method, error, path);
+        throw error;
+      }
+      if (response.ok) noteSentWrite(method, path);
+    }
+    return calmPausedRefusal(response, method);
+  }
+
+  private async fetchWithRetry(path: string, options: RequestInit, timeoutMs?: number, once = false): Promise<Response> {
     const method = (options.method ?? 'GET').toUpperCase();
     const retries = !once && (method === 'GET' || method === 'HEAD') ? 2 : 0;
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        if (!timeoutMs) return await fetch(url, options);
+        if (!timeoutMs) return await fetch(`${API_URL}${path}`, options);
         const { signal, cleanup } = requestSignal(options.signal, timeoutMs);
         try {
-          return await fetch(url, { ...options, signal });
+          return await fetch(`${API_URL}${path}`, { ...options, signal });
         } finally {
           cleanup?.();
         }
       } catch (err) {
         // Only retry safe reads after network errors, never ambiguous writes.
         if (attempt === retries || !(err instanceof TypeError)) {
-          if (!options.signal?.aborted) noteUnsentWrite(method, err); // called off by the page: no news
+          if (!options.signal?.aborted) noteUnsentWrite(method, err, path); // called off by the page: no news
           throw err;
         }
         await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
@@ -416,7 +429,7 @@ class ApiClient {
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
     if (!this.accessToken && this.refreshToken) {
-      await this.refreshFor(options.method);
+      await this.refreshFor(options.method, path);
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
       this.accessToken = currentAccessToken;
@@ -437,7 +450,7 @@ class ApiClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
+    let response = await this.fetchWithRetry(path, { ...options, headers }, requestTimeoutMs, once);
 
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
@@ -449,17 +462,17 @@ class ApiClient {
       const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
       if (currentAccessToken && currentAccessToken !== requestAccessToken) {
         headers.set('Authorization', `Bearer ${currentAccessToken}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
+        response = await this.fetchWithRetry(path, { ...options, headers }, requestTimeoutMs, once);
         if (response.status !== 401 || hasStoredSessionChanged(requestSessionAnchor)) {
           if (!ahead) noteApiResponse(method, path, response);
-          return calmPausedRefusal(response, method);
+          return this.answer(method, path, response);
         }
       }
-      const fresh = await this.refreshFor(options.method);
+      const fresh = await this.refreshFor(options.method, path);
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
+        response = await this.fetchWithRetry(path, { ...options, headers }, requestTimeoutMs, once);
       } else {
         if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
@@ -473,7 +486,7 @@ class ApiClient {
 
     // A 5xx is reported to this workspace's own server (lib/error-telemetry.ts).
     if (!ahead) noteApiResponse(method, path, response);
-    return calmPausedRefusal(response, method);
+    return this.answer(method, path, response);
   }
 
   /** Asks for `path` now, once, for the first `get` of it. */
@@ -517,35 +530,37 @@ class ApiClient {
   }
 
   async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean }) {
-    return this.fetch(path, {
+    const sent = this.fetch(path, {
       method: 'POST',
       ...(options?.keepalive ? { keepalive: true } : {}),
       requestTimeoutMs: options?.requestTimeoutMs,
       body: body ? JSON.stringify(body) : undefined,
       headers: options?.headers,
     });
+    // One with a time limit ends by itself, and its screen says so.
+    return options?.requestTimeoutMs ? sent : watchWrite(path, sent);
   }
 
   async patch(path: string, body?: unknown, options?: { signal?: AbortSignal; keepalive?: boolean }) {
-    return this.fetch(path, {
+    return watchWrite(path, this.fetch(path, {
       method: 'PATCH',
       ...options,
       body: body ? JSON.stringify(body) : undefined,
-    });
+    }));
   }
 
   async put(path: string, body?: unknown) {
-    return this.fetch(path, {
+    return watchWrite(path, this.fetch(path, {
       method: 'PUT',
       body: body ? JSON.stringify(body) : undefined,
-    });
+    }));
   }
 
   async delete(path: string, body?: unknown) {
-    return this.fetch(path, {
+    return watchWrite(path, this.fetch(path, {
       method: 'DELETE',
       body: body ? JSON.stringify(body) : undefined,
-    });
+    }));
   }
 
   /** Sends a file, with other fields of its form in `fields`. */
@@ -561,7 +576,7 @@ class ApiClient {
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
     if (!this.accessToken && this.refreshToken) {
-      await this.refreshFor('POST');
+      await this.refreshFor('POST', path);
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
       this.accessToken = currentAccessToken;
@@ -581,7 +596,7 @@ class ApiClient {
     for (const [name, value] of Object.entries(options?.fields ?? {})) formData.append(name, value);
     for (const [name, value] of Object.entries(options?.headers ?? {})) headers.set(name, value);
 
-    let response = await this.fetchWithRetry(`${API_URL}${path}`, {
+    let response = await this.fetchWithRetry(path, {
       method: 'POST',
       headers,
       body: formData,
@@ -590,11 +605,11 @@ class ApiClient {
     // Reactive 401 interceptor (same pattern as fetch() above)
     if (response.status === 401) {
       if (hasStoredSessionChanged(requestSessionAnchor)) return response;
-      const fresh = await this.refreshFor('POST');
+      const fresh = await this.refreshFor('POST', path);
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { method: 'POST', headers, body: formData });
+        response = await this.fetchWithRetry(path, { method: 'POST', headers, body: formData });
       } else {
         if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
@@ -603,7 +618,7 @@ class ApiClient {
     }
 
     noteApiResponse('POST', path, response);
-    return calmPausedRefusal(response, 'POST');
+    return this.answer('POST', path, response);
   }
 }
 

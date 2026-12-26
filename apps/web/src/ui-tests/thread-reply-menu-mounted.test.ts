@@ -161,6 +161,7 @@ for (const phone of [false, true]) {
       await pick(page, 'Delete');
       await dialog.getByRole('button', { name: 'Delete' }).click();
       await reply(page, 'r1').getByText('This message was deleted').waitFor();
+      await page.getByText("Couldn't delete the message. Try again.").waitFor({ state: 'detached' });
       await page.getByText('1 reply', { exact: true }).waitFor();
       assert.equal(await reply(page, 'r1').getByRole('button', { name: 'More message actions' }).count(), 0);
       assert.deepEqual(errors, []);
