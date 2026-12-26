@@ -6,7 +6,7 @@ import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/sha
 import { emitKnowledgeChange } from '../../../knowledge-events.js';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleListedProjectSql } from '../../../project-visibility.js';
-import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
+import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
@@ -555,10 +555,17 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         .limit(1);
       sourceMessage = row ?? null;
       if (!spaceId && scope === 'space') spaceId = sourceMessage?.space_id ?? null;
+      // A company page is read through one room, so its text names one.
+      if (scope === 'org' && spaceId && sourceMessage && sourceMessage.space_id !== spaceId) {
+        return errorResult('wiki_upsert: source_message_id is of another room than space_id; for a company page give one of them');
+      }
     }
 
     const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
     const titleKey = title.toLowerCase();
+    // A slug names one page. A title may match a company page of another room, whose guests would read this text.
+    const room = sourceMessage?.space_id ?? spaceId;
+    const byTitle = !requestedSlug && scope === 'org';
     const existingRows = await db.execute(sql`
       SELECT *
       FROM wiki_pages
@@ -567,7 +574,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         AND ${visibleWikiPageCondition(ctx.user_id)}
         AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
         AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${spaceId}` : sql`scope = ${scope}`})
-      ORDER BY updated_at DESC
+        AND ${byTitle ? orgWikiPageTakesRoomTextSql(room) : sql`true`}
+      ORDER BY ${byTitle ? sql`(space_id IS NULL AND origin_space_id IS NULL), ` : sql``}updated_at DESC
       LIMIT 1
     `);
     const existing = (((existingRows as any).rows ?? []) as Array<Record<string, any>>)[0];
@@ -644,7 +652,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           operation: 'human_mcp_upsert_update',
           page_id: page.id,
           performed_by: ctx.user_id,
-          details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
+          details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null, source_space_id: room },
         });
       }
       // The chat of the message it cites, its own room, or the room it came out of, shows the change at once (lib/knowledge-events.ts).
@@ -706,7 +714,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         operation: 'human_mcp_upsert_create',
         page_id: page.id,
         performed_by: ctx.user_id,
-        details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
+        details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null, source_space_id: room },
       });
     }
     if (page) void emitKnowledgeChange('knowledge:created', sourceMessage?.space_id ?? page.space_id ?? page.origin_space_id, page, sourceMessage?.id);
@@ -756,7 +764,7 @@ export const knowledgeTools: HumanToolDescriptor[] = [
     schema: () => ({
       name: 'wiki_upsert',
       title: 'Create Or Update Deft Knowledge',
-      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:wiki.',
+      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. A title matches a company page only when that page is from the same room (space_id or source_message_id) or from no room; pass slug to update a known page. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:wiki.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',

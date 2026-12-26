@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
-import type { CalEvent } from '@/lib/calendar';
+import { dayAfter, type CalEvent } from '@/lib/calendar';
 import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
 import { channelIdOf, CLOSED_CHANNEL, meetingLinkChange, webAddress } from '@/lib/meeting-link';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -33,12 +33,14 @@ function firstDayIn(zone: string, date: string, time: string): string {
 }
 
 export function CreateEventModal({
-  onClose, onCreated, defaultDate, defaultStart, defaultEnd, editEvent,
+  onClose, onCreated, defaultDate, defaultStart, defaultEndDate, defaultEnd, editEvent,
 }: {
   onClose: () => void;
   onCreated?: () => void;
   defaultDate?: string;
   defaultStart?: string;
+  /** The day of the end, when it is not the day of the start. */
+  defaultEndDate?: string;
   defaultEnd?: string;
   editEvent?: CalEvent;
 }) {
@@ -55,7 +57,8 @@ export function CreateEventModal({
   const zone = savedRepeat?.timezone ?? getUserTimezone();
   const [title, setTitle] = useState(initial?.title ?? '');
   const [date, setDate] = useState(initial?.date ?? defaultDate ?? todayStr);
-  const [endDate, setEndDate] = useState(initial?.endDate ?? defaultDate ?? todayStr);
+  const [endDate, setEndDate] = useState(initial?.endDate ?? defaultEndDate ?? defaultDate ?? todayStr);
+  const lastDate = useRef(date);
   const [startTime, setStartTime] = useState(initial?.startTime ?? defaultStart ?? '09:00');
   const [endTime, setEndTime] = useState(initial?.endTime ?? defaultEnd ?? '10:00');
   const [description, setDescription] = useState(initial?.description ?? '');
@@ -227,8 +230,14 @@ export function CreateEventModal({
             <label htmlFor={`${fieldId}-date`} className={LABEL}>{repeats ? 'First date' : 'Date'}</label>
             <input id={`${fieldId}-date`} type="date" value={date} onChange={(e) => {
               const nextDate = e.target.value;
-              setEndDate((current) => current === date ? nextDate : current);
               setDate(nextDate);
+              // Empty while a date is being typed.
+              if (!nextDate) return;
+              const before = lastDate.current;
+              lastDate.current = nextDate;
+              // The end moves along on the same day, and at the midnight that ends it.
+              setEndDate((current) => current === before ? nextDate
+                : current === dayAfter(before) && endTime === '00:00' ? dayAfter(nextDate) : current);
             }}
               className="deft-input"
             />
