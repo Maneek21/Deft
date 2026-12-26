@@ -1968,6 +1968,37 @@ test('a new page: when the one made before is deleted meanwhile, the next press 
   assert.deepEqual(errors, []);
 });
 
+test('the answer about a new page closes its own window, not another one that is open by then', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages');
+  await signedIn(page);
+  let made = () => {};
+  const wait = new Promise<void>((resolve) => { made = resolve; });
+  await page.route('**/api/wiki', async (route: any) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await wait;
+    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: 'n', slug: 'new' }) });
+  });
+  const form = page.getByRole('dialog', { name: 'Create page' });
+  const write = async (title: string) => {
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await form.getByRole('textbox', { name: 'Title' }).fill(title);
+    await form.getByRole('textbox', { name: 'Content' }).fill('At nine.');
+  };
+  await write('Desk hours');
+  await form.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] [aria-busy="true"]'));
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await write('Press room');
+  const answered = page.waitForResponse((response: any) => response.request().method() === 'POST');
+  made();
+  await answered;
+  await page.waitForTimeout(200);
+  assert.equal(await form.getByRole('textbox', { name: 'Title' }).inputValue(), 'Press room');
+  await form.getByRole('button', { name: 'Create', exact: true }).click();
+  await form.waitFor({ state: 'detached' });
+  assert.deepEqual(errors, []);
+});
+
 test('the channel panel: when the server says that a text is missing, its words stand at the field', async (t) => {
   const bare = { ...ENTRY, content: '' };
   const SAID = 'Write some text. An entry cannot be emptied.';
