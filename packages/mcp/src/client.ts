@@ -157,12 +157,33 @@ const MAX_CONNECTIONS_DEFAULT = 3;
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const IDLE_CHECK_INTERVAL_MS = 60 * 1000; // 60 seconds
 const EXECUTE_TIMEOUT_MS = 30 * 1000; // 30 seconds
-// How long a server may take to connect, and again to list its tools: `look`
-// while an answer of the agent waits for the list, `use` when somebody tests
-// the connection or a tool is carried out.
+// How long a server may take to connect, and again to list all its tools:
+// `look` while an answer of the agent waits for the list, `use` when somebody
+// tests the connection or a tool is carried out.
 const ANSWER_LIMITS_MS = { look: 15 * 1000, use: 30 * 1000 };
-// A program started here may have to be fetched first.
-const STDIO_ANSWER_LIMIT_MS = 60 * 1000;
+// A program started here may have to be fetched first. An older one may leave
+// the SDK's first question unanswered, which is asked for the time of one
+// request, and is then greeted the older way: time for two.
+const STDIO_REQUEST_LIMIT_MS = 60 * 1000;
+const STDIO_ANSWER_LIMIT_MS = 2 * STDIO_REQUEST_LIMIT_MS;
+
+/** What `ask` answers within `limit` ms; after that `signal` ends what it still waits for. */
+async function answerWithin<T>(limit: number, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const waiting = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`The tool server did not answer within ${Math.round(limit / 1000)} seconds`);
+      reject(error);
+      waiting.abort(error);
+    }, limit);
+  });
+  try {
+    return await Promise.race([ask(waiting.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const HEALTH_FAILURE_THRESHOLD = 3;
 const HEALTH_FAILURE_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 const BACKOFF_DURATION_MS = 10 * 60 * 1000; // 10 minutes
@@ -219,6 +240,7 @@ export class MCPClientManager {
   private toolCache = new ToolCache();
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private answerLimits = ANSWER_LIMITS_MS;
+  private stdioLimits = { request: STDIO_REQUEST_LIMIT_MS, answer: STDIO_ANSWER_LIMIT_MS };
   private onAuthError?: (connectionId: string, error: string) => void;
 
   setAuthErrorHandler(handler: (connectionId: string, error: string) => void) {
@@ -302,6 +324,13 @@ export class MCPClientManager {
     if (clearHealth) this.health.delete(connectionId);
   }
 
+  /** Closes the kept connection after a failure, unless it is one that somebody else made meanwhile. */
+  private async disconnectFailed(connectionId: string, failed: Client | undefined): Promise<void> {
+    const kept = this.pool.get(connectionId);
+    if (kept && kept.client !== failed) return;
+    await this.disconnect(connectionId, false);
+  }
+
   /**
    * Test a connection by connecting, listing tools, and disconnecting.
    * Returns the list of discovered tools on success.
@@ -320,7 +349,8 @@ export class MCPClientManager {
     );
 
     try {
-      const result = await client.listTools({}, { timeout: this.answerLimit(config, "use") });
+      const { limit, timeout } = this.answerLimit(config, "use");
+      const result = await answerWithin(limit, (signal) => client.listTools({}, { timeout, signal }));
       return {
         tools: result.tools.map((tool) => this.mapTool(tool, config, [])),
         providerTools: result.tools.map((tool) => this.mapProviderTool(tool)),
@@ -352,13 +382,15 @@ export class MCPClientManager {
     overrides: MCPToolOverride[] = []
   ): Promise<MCPToolDiscovery> {
     let result;
+    let client: Client | undefined;
     try {
-      const client = await this.connect(config, "look");
-      result = await client.listTools({}, { cacheMode: "refresh", timeout: this.answerLimit(config, "look") });
+      const connected = client = await this.connect(config, "look");
+      const { limit, timeout } = this.answerLimit(config, "look");
+      result = await answerWithin(limit, (signal) => connected.listTools({}, { cacheMode: "refresh", timeout, signal }));
       this.clearFailures(config.connectionId);
     } catch (error) {
       this.recordFailure(config.connectionId);
-      await this.disconnect(config.connectionId, false);
+      await this.disconnectFailed(config.connectionId, client);
       throw error;
     }
 
@@ -410,9 +442,10 @@ export class MCPClientManager {
     params: Record<string, unknown>
   ): Promise<MCPResult> {
     const startTime = Date.now();
+    let client: Client | undefined;
 
     try {
-      const client = await this.connect(config);
+      client = await this.connect(config);
       const entry = this.pool.get(config.connectionId);
       if (entry) entry.lastUsed = Date.now();
 
@@ -460,7 +493,7 @@ export class MCPClientManager {
       }
 
       this.recordFailure(config.connectionId);
-      await this.disconnect(config.connectionId, false);
+      await this.disconnectFailed(config.connectionId, client);
       return {
         success: false,
         content: null,
@@ -505,30 +538,29 @@ export class MCPClientManager {
       { name: clientName, version: "0.0.1" },
       clientOptionsForTransport(config.transport)
     );
+    const transport = createTransport(config);
     // One limit for the whole handshake: the SDK counts each of its requests
     // on its own, and does not limit the opening of an SSE stream.
-    const limit = this.answerLimit(config, to);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`The tool server did not answer within ${Math.round(limit / 1000)} seconds`)), limit);
-    });
+    const { limit, timeout } = this.answerLimit(config, to);
+    let connecting: Promise<void> | undefined;
     try {
-      await Promise.race([client.connect(createTransport(config), { timeout: limit }), late]);
+      await answerWithin(limit, () => connecting = client.connect(transport, { timeout }));
       return client;
     } catch (error) {
-      try {
-        await client.close();
-      } catch {
-        // Ignore teardown errors from a connection that never completed.
-      }
+      // Until the SDK has settled how to greet the server, the client does not
+      // hold the transport yet, and closing the client closes nothing.
+      const close = () => Promise.allSettled([client.close(), transport.close()]);
+      connecting?.then(close, () => undefined);
+      await close();
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
-  private answerLimit(config: MCPConnectionConfig, to: keyof typeof ANSWER_LIMITS_MS): number {
-    return config.transport === "stdio" ? STDIO_ANSWER_LIMIT_MS : this.answerLimits[to];
+  /** `limit`: for the whole answer. `timeout`: for each request in it. */
+  private answerLimit(config: MCPConnectionConfig, to: keyof typeof ANSWER_LIMITS_MS): { limit: number; timeout: number } {
+    return config.transport === "stdio"
+      ? { limit: this.stdioLimits.answer, timeout: this.stdioLimits.request }
+      : { limit: this.answerLimits[to], timeout: this.answerLimits[to] };
   }
 
   private mapTool(
