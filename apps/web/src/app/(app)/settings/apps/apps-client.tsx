@@ -13,6 +13,7 @@ import { AttachmentAppReview } from '@/components/apps/attachment-app-review';
 import { RuntimeAppSetup } from '@/components/apps/runtime-app-setup';
 import { AppInstallationStatus } from '@/components/apps/app-management-summary';
 import { PublicCancellationOwnerPanel } from '@/components/apps/public-cancellation-owner-panel';
+import { AddressAppsSection } from '@/components/apps/home/address-apps-section';
 import { AppsHomeLists, AppsSearch, BuildYourOwnPanel } from '@/components/apps/home/apps-home';
 import { ModuleUploadReview } from '@/components/apps/home/module-upload-review';
 import { AgentAccessPicker, type AgentAccess } from '@/components/apps/home/app-tiles';
@@ -363,6 +364,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 </>,
               }} />
             </>}
+          <AddressAppsSection canManage={canManage} />
           </>}
         </>}
       </div>

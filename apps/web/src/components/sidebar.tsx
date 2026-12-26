@@ -17,6 +17,11 @@ import {
 } from '@/lib/module-navigation';
 import { useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 import { useAppNavigation, useAppRealtime } from '@/hooks/use-app-navigation';
+import { addedApps, useAddressApps } from '@/hooks/use-address-apps';
+import { isThisComputer } from '@deft/shared/address-apps';
+import { ownWindow } from '@/lib/address-app-words';
+import { ADDRESS_APP_ICONS } from './address-app-icon';
+import { addressAppPath } from './address-app-shell';
 import { appNavigationLinkKey, appNavigationModuleSlug, getAppNavigationItems, getAppNavigationModuleOwner, getVisibleModuleNavigationItems, isAppNavigationGroupActive, isAppNavigationLinkActive, type AppNavigationItem } from '@/lib/app-navigation';
 import { useTheme } from './theme-provider';
 import { Logo } from './brand/logo';
@@ -59,7 +64,6 @@ import {
   BookOpen,
   Smile,
   Inbox,
-  Mail,
   ChevronDown,
   AppWindow,
   Compass,
@@ -124,6 +128,8 @@ type CoreNavigationItem = {
   name: string;
   href: string;
   icon: LucideIcon;
+  /** It opens in a window of its own. */
+  ownWindow?: true;
 };
 
 type PrimaryNavigationItem = CoreNavigationItem | ModuleNavigationItem | AppNavigationItem;
@@ -136,6 +142,9 @@ const navItems: CoreNavigationItem[] = [
   { kind: 'core', name: 'Drive', href: '/drive', icon: FolderOpen },
   { kind: 'core', name: 'Notifications', href: '/inbox', icon: Inbox },
 ];
+
+/** What a link in the menu needs to open its item in a window of its own; that window keeps no handle to this one. */
+const ownWindowLink = (item: PrimaryNavigationItem) => (item.kind === 'core' && item.ownWindow ? { target: '_blank', rel: 'noopener noreferrer' } : {});
 
 function PrimaryNavigationIcon({ item }: { item: PrimaryNavigationItem }) {
   if (item.kind === 'module') return <ModuleIcon token={item.icon} size={16} />;
@@ -783,8 +792,14 @@ export function Sidebar({
   const moduleNavItems = getModuleNavigationItems(installedModules.modules, user?.role);
   const appNavigationAuthoritative = !appNavigation.isLoading && !appNavigation.error;
   const standaloneModuleNavItems = getVisibleModuleNavigationItems(moduleNavItems, appNavigation.navigation, appNavigationAuthoritative);
+  // Apps at their own address, whatever NEXT_PUBLIC_FEATURE_APPS says. One on this computer can't be shown inside Deft.
+  const addressAppNavItems = addedApps(useAddressApps().data).map(({ app, origin }): CoreNavigationItem => ({
+    kind: 'core', name: app.name, icon: ADDRESS_APP_ICONS[app.icon],
+    ...(isThisComputer(origin) ? { href: ownWindow(origin, user?.id ?? '', org?.id ?? ''), ownWindow: true } : { href: addressAppPath(app.id) }),
+  }));
   const visibleNavItems: PrimaryNavigationItem[] = [
     ...navItems.slice(0, -1),
+    ...addressAppNavItems,
     ...appNavItems,
     ...standaloneModuleNavItems,
     navItems[navItems.length - 1],
@@ -1048,12 +1063,13 @@ export function Sidebar({
             <Link
               key={item.kind === 'app' ? item.installationId : item.href}
               href={item.href}
+              {...ownWindowLink(item)}
               onClick={() => setMobileOpen(false)}
               aria-current={active ? 'page' : undefined}
               className="deft-nav-row flex-shrink-0"
             >
               <PrimaryNavigationIcon item={item} />
-              <span className="min-w-0 flex-1 truncate">{item.name}</span>
+              <span className="min-w-0 flex-1 truncate">{item.name}{item.kind === 'core' && item.ownWindow && <span className="sr-only"> (opens in a new tab)</span>}</span>
               <NavigationCount item={item} count={navigationCount(item)} />
             </Link>
           );
@@ -1164,7 +1180,7 @@ export function Sidebar({
             : isPrimaryNavigationItemActive(pathname, item.href) || isDriveNavActive(pathname, item.href);
           const count = navigationCount(item);
           return (
-            <Link key={item.kind === 'app' ? item.installationId : item.href} href={item.href} title={item.name} aria-label={count > 0 ? `${item.name}, ${count} unread` : item.name}
+            <Link key={item.kind === 'app' ? item.installationId : item.href} href={item.href} {...ownWindowLink(item)} title={item.name} aria-label={count > 0 ? `${item.name}, ${count} unread` : item.kind === 'core' && item.ownWindow ? `${item.name} (opens in a new tab)` : item.name}
               aria-current={active ? 'page' : undefined}
               className="deft-nav-row flex-shrink-0 flex-col justify-center gap-1 px-0 py-1.5">
               <PrimaryNavigationIcon item={item} />

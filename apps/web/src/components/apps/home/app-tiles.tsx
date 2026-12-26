@@ -37,7 +37,7 @@ export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode
   );
 }
 
-function TileShell({ children }: { children: ReactNode }) {
+export function TileShell({ children }: { children: ReactNode }) {
   return (
     <article className="deft-soft-card flex min-w-0 flex-col p-4">
       {children}
@@ -45,7 +45,7 @@ function TileShell({ children }: { children: ReactNode }) {
   );
 }
 
-function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: string; status?: ReactNode; meta: string }) {
+export function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: string; status?: ReactNode; meta: string }) {
   return (
     <div className="flex items-start gap-3">
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}>
@@ -62,7 +62,7 @@ function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: stri
   );
 }
 
-function Description({ text }: { text: string | null }) {
+export function Description({ text }: { text: string | null }) {
   return (
     <p className="mt-3 line-clamp-2 text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
       {text ?? 'Records, fields and views for your workspace.'}
