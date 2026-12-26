@@ -13,7 +13,7 @@ import {
   orgMembers,
   taskComments,
 } from '@deft/db/schema';
-import { eq, and, lt, sql, gte, inArray, isNotNull } from 'drizzle-orm';
+import { eq, and, lt, sql, gte, inArray, isNotNull, type SQL } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
@@ -221,6 +221,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       }
       const subscribed = stalledEmpByOrg.get(task.org_id);
       if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id, NUDGE_STALLED_KIND)) {
+        // Once in 24 hours, as for a person.
+        if (await nudgedSince(task.id, 'stalled', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
         const invocation: TriggerInvocation = {
           employee_id: subscribed.id,
           org_id: task.org_id,
@@ -241,6 +243,13 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
           'employee-trigger',
           invocation as unknown as Record<string, unknown>,
         );
+        await db.insert(agentNudges).values({
+          org_id: task.org_id,
+          user_id: subscribed.user_id,
+          task_id: task.id,
+          nudge_type: 'stalled',
+          message: invocation.goal,
+        });
         // Task 3.11 — drop a proactive, agent-authored comment on the task
         // so the assignee sees the nudge in-context (not just via DM). The
         // helper dedups within 7d so repeated cron passes do not spam.
@@ -273,6 +282,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       }
       const subscribed = overdueEmpByOrg.get(task.org_id);
       if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id, NUDGE_OVERDUE_KIND)) {
+        // Once in 24 hours, as for a person.
+        if (await nudgedSince(task.id, 'overdue', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
         const invocation: TriggerInvocation = {
           employee_id: subscribed.id,
           org_id: task.org_id,
@@ -293,6 +304,13 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
           'employee-trigger',
           invocation as unknown as Record<string, unknown>,
         );
+        await db.insert(agentNudges).values({
+          org_id: task.org_id,
+          user_id: subscribed.user_id,
+          task_id: task.id,
+          nudge_type: 'overdue',
+          message: invocation.goal,
+        });
         // Task 3.11 — proactive, in-task comment on the overdue card so
         // the assignee gets context where they work. 7d dedup via helper.
         await postProactiveAgentComment({
@@ -380,26 +398,22 @@ interface NudgeParams {
   since: Date;
 }
 
+/** Whether this kind of nudge for the task went out since then, to `whom`. */
+async function nudgedSince(taskId: string, nudgeType: NudgeParams['nudgeType'], since: Date, whom: SQL): Promise<boolean> {
+  const [row] = await db.select({ id: agentNudges.id }).from(agentNudges)
+    .where(and(eq(agentNudges.task_id, taskId), eq(agentNudges.nudge_type, nudgeType), gte(agentNudges.created_at, since), whom))
+    .limit(1);
+  return Boolean(row);
+}
+
 async function processNudge(params: NudgeParams): Promise<void> {
   const { taskId, orgId, targetUserId, nudgeType, taskIdentifier, message, since } = params;
 
   try {
-    // Check if a nudge was already sent for this task in the last 24h
-    const existingNudge = await db
-      .select({ id: agentNudges.id })
-      .from(agentNudges)
-      .where(
-        and(
-          eq(agentNudges.task_id, taskId),
-          eq(agentNudges.nudge_type, nudgeType),
-          gte(agentNudges.created_at, since),
-        ),
-      )
-      .limit(1);
-
-    if (existingNudge.length > 0) {
-      return; // Already nudged recently
-    }
+    // Check if a nudge was already sent for this task in the last 24h. What a
+    // subscribed agent was asked reminded nobody else.
+    if (await nudgedSince(taskId, nudgeType, since, sql`(${agentNudges.user_id} = ${targetUserId}
+      OR NOT EXISTS (SELECT 1 FROM users asked WHERE asked.id = ${agentNudges.user_id} AND asked.kind = 'agent'))`)) return;
 
     const [existingNotification] = await db
       .select({

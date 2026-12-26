@@ -8,9 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
+import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
+import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
+import { PERSONAL_AGENT_MARK } from '../src/lib/personal-agent-rule.js';
 import { memberRoutes } from '../src/routes/members.js';
+import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -28,6 +32,7 @@ after(async () => {
   if (ws) {
     for (const table of ['scheduled_messages', 'invites']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
     await ws.drop();
+    await db.execute(sql`DELETE FROM users WHERE email = 'new@returns.test.invalid'`);
   }
   await closeDb();
 });
@@ -106,4 +111,76 @@ test('a message left from an earlier departure is cancelled by the invitation ba
   assert.deepEqual(now.map((row) => row.status), ['cancelled', 'cancelled']);
   for (const id of ids) assert.equal(await sendScheduledMessage(id), false);
   assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
+});
+
+test('someone invited back who still has a password is active at once, with no invite left to revoke', options, async () => {
+  const person = await ws.person('Abe');
+  await ws.run(sql`UPDATE users SET password_hash = 'set' WHERE id = ${person}`);
+  await remove(person);
+  await inviteBack(person);
+  await request('POST', '/members/invite', { email: 'new@returns.test.invalid', role: 'member' });
+
+  const invited = (await request('GET', '/members/invites')).body.invites as Array<{ email: string; status: string }>;
+  assert.equal(invited.find((invite) => invite.email === `${person}@test.invalid`)?.status, 'accepted');
+  assert.equal(invited.find((invite) => invite.email === 'new@returns.test.invalid')?.status, 'pending');
+  const listed = (await request('GET', '/members/directory')).body.members as Array<{ id: string; email: string; lifecycle_status: string }>;
+  assert.equal(listed.find((member) => member.id === person)?.lifecycle_status, 'active');
+  assert.equal(listed.find((member) => member.email === 'new@returns.test.invalid')?.lifecycle_status, 'pending');
+  assert.equal((await request('GET', `/members/${person}/detail`)).body.member.lifecycle_status, 'active');
+
+  // Their open link is neither renewed nor withdrawn: a withdrawal would leave them in the workspace and say it was done.
+  const inviteId = (invited as unknown as Array<{ id: string; email: string }>).find((invite) => invite.email === `${person}@test.invalid`)!.id;
+  for (const [method, path] of [['POST', `/members/invites/${inviteId}/reissue`], ['DELETE', `/members/invites/${inviteId}`]] as const) {
+    const refused = await request(method, path);
+    assert.deepEqual([refused.status, refused.body.code], [409, 'INVITE_ACCEPTED']);
+  }
+});
+
+test('someone invited back who can not sign in yet still has a pending invite, which can be withdrawn', options, async () => {
+  const person = await ws.person('Uma');
+  await ws.run(sql`UPDATE users SET password_hash = 'set', email_verified = false WHERE id = ${person}`);
+  await remove(person);
+  await inviteBack(person);
+  const invite = ((await request('GET', '/members/invites')).body.invites as Array<{ id: string; email: string; status: string }>).find((row) => row.email === `${person}@test.invalid`)!;
+  assert.equal(invite.status, 'pending');
+  assert.equal((await request('DELETE', `/members/invites/${invite.id}`)).status, 200);
+  const [seat] = (await ws.run(sql`SELECT is_active FROM org_members WHERE org_id = ${ws.orgId} AND user_id = ${person}`)).rows;
+  assert.equal(seat!.is_active, false, 'and they are not left in the workspace');
+});
+
+test('a calendar feed is read only while its person is in the workspace', options, async () => {
+  const person = await ws.person('Max');
+  for (const userId of [person, owner]) {
+    await db.insert(icsSubscriptions).values({ org_id: ws.orgId, user_id: userId, ics_url: `https://calendar.test.invalid/${userId}.ics` });
+  }
+  const due = async () => (await ws.run(sql`SELECT user_id FROM ics_subscriptions WHERE org_id = ${ws.orgId} AND ${calendarFeedDueSql()}`)).rows.map((row) => row.user_id).sort();
+  assert.deepEqual(await due(), [person, owner].sort());
+  await remove(person);
+  assert.deepEqual(await due(), [owner]);
+  await inviteBack(person);
+  assert.deepEqual(await due(), [person, owner].sort());
+});
+
+test('someone invited back has a direct message with Defty again', options, async () => {
+  const person = await ws.person('Moe');
+  await ws.run(sql`UPDATE users SET password_hash = 'set' WHERE id = ${person}`);
+  const deftyDms = async () => (await ws.run(sql`SELECT mine.space_id FROM space_members mine
+    JOIN spaces room ON room.id = mine.space_id AND room.type = 'dm' AND room.org_id = ${ws.orgId}
+    JOIN space_members other ON other.space_id = mine.space_id JOIN users defty ON defty.id = other.user_id AND defty.email = ${DEFTY_EMAIL}
+    WHERE mine.user_id = ${person}`)).rows.length;
+  await ensureDeftyDm(ws.orgId, person);
+  assert.equal(await deftyDms(), 1);
+  await remove(person);
+  assert.equal(await deftyDms(), 0);
+  await inviteBack(person);
+  assert.equal(await deftyDms(), 1);
+});
+
+test('the removal preview says which of their agents are personal ones', options, async () => {
+  const person = await ws.person('Lena');
+  const own = await ws.agent('Claude (Lena)', person);
+  await ws.agent('Robin', person);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify({ [PERSONAL_AGENT_MARK]: 'claude' })}::jsonb WHERE id = ${own.id}`);
+  const preview = await request('GET', `/members/${person}/offboarding-preview`);
+  assert.deepEqual(preview.body.revoke_now.agents.map((agent: { name: string; personal?: true }) => [agent.name, agent.personal === true]), [['Claude (Lena)', true], ['Robin', false]]);
 });
