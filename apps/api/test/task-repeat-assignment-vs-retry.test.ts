@@ -1877,6 +1877,8 @@ describe('repeat task assignment vs job retry', () => {
         isValidTransition,
         allowedNextStatuses,
         validateAssignableAssigneeId: async (id: string) => id,
+        // Who may see it under the lock: test/task-expected-values-db.test.ts asks the real database.
+        visibleTaskSql: () => undefined,
         resolveAttentionBySource: async () => undefined,
         nativeMentionsEnabled: () => true,
         spawnNextRecurringTaskIfNeeded: async (p: { nextStatus: unknown }) => {
