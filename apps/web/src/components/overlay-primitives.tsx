@@ -19,6 +19,7 @@ import {
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { chatMenuOrigin, placeChatMenu } from '@/lib/chat-menu-placement';
+import { isComposingKey } from '@/lib/composing-key';
 
 function useMounted() {
   const [mounted, setMounted] = useState(false);
@@ -191,7 +192,7 @@ function handleStackPointerDown(event: PointerEvent) {
 }
 
 function handleStackKeyDown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || isComposingKey({ nativeEvent: event })) return;
   const layer = overlayStack.escapeTarget();
   if (!layer) return;
   event.preventDefault();

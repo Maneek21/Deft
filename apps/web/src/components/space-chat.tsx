@@ -1721,7 +1721,8 @@ export function SpaceChat({
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={async (e) => {
-                  if (e.key === 'Enter' && renameValue.trim() && !isComposingKey(e)) {
+                  if (isComposingKey(e)) return;
+                  if (e.key === 'Enter' && renameValue.trim()) {
                     e.preventDefault();
                     const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
                     if (res?.ok) {
