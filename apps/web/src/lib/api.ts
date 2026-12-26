@@ -5,6 +5,7 @@ import { isUnanswered, noteSentWrite, noteUnsentWrite, UnansweredWriteError, wat
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 import { forgetChatDraftOwner } from './chat-drafts';
 import { rememberReturnAddress } from './return-address';
+import { signOutWaits } from './address-app-leave';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 /**
  * Asks lists for a short photo address instead of the photo itself
@@ -440,6 +441,8 @@ class ApiClient {
       // Refused: the sign-in check, sent with this read, ends the session.
       if (ahead && !currentAccessToken) return new Response(null, { status: 401 });
     }
+    // Nobody is signed in, and no session ran out: the next person is not led to this page.
+    if (!this.accessToken && signOutWaits()) return new Response(null, { status: 401 });
 
     const requestAccessToken = this.accessToken;
     if (this.accessToken) {

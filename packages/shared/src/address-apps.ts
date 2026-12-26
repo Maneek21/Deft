@@ -22,8 +22,10 @@ export type AddressApp = {
   icon: 'mail';
   start: {
     guide: string;
-    /** What to type on the server. */
+    /** What to type on the server. It only adds to the file with the settings: somebody may have set it up before, and of two lines for one setting the last one counts. */
     lines: (at: AddressAppStart) => string[];
+    /** What to type there when the app runs already and gets another address. */
+    move: (at: Pick<AddressAppStart, 'origin'>) => string[];
     /** What to type there to see the key of its data. */
     key: string;
   };
@@ -43,12 +45,13 @@ export const ADDRESS_APPS: readonly AddressApp[] = [
       lines: ({ deft, api, origin, workspace }) => [
         'git clone https://github.com/Maneek21/deft-email',
         'cd deft-email/mail',
-        `echo DEFT_URL=${deft} > .env`,
+        `echo DEFT_URL=${deft} >> .env`,
         ...(api ? [`echo DEFT_API_URL=${api} >> .env`] : []),
         `echo DEFT_EMAIL_URL=${origin} >> .env`,
         `echo DEFT_EMAIL_WORKSPACE=${workspace} >> .env`,
         'docker compose up -d --wait',
       ],
+      move: ({ origin }) => ['cd deft-email/mail', `echo DEFT_EMAIL_URL=${origin} >> .env`, 'docker compose up -d --wait'],
       key: 'docker compose exec email cat /key/master.key',
     },
   },

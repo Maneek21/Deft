@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, type Ref } from 'react';
 import { deftSays, heardFromApp, type SaidByApp, type SaidByDeft } from '@/lib/address-app-words';
-import { holderAddress } from '@/lib/app-holder';
+import { holderAddress, NO_APP } from '@/lib/app-holder';
 
 /**
  * The words with the app at `origin`, which is in the one frame of the holder in `frame`. Heard is only what that window
@@ -34,7 +34,7 @@ export function AppHolder({ frame, origin, title, onEmpty, hidden = false }: { f
       src={holderAddress(origin)}
       title={title}
       allow="clipboard-write"
-      onLoad={(event) => { if (!event.currentTarget.contentDocument?.querySelector('iframe')) onEmpty(); }}
+      onLoad={(event) => { if (event.currentTarget.contentDocument?.title === NO_APP) onEmpty(); }}
       className="absolute inset-0 h-full w-full border-0"
       style={{ visibility: hidden ? 'hidden' : undefined }}
     />

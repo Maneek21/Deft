@@ -83,10 +83,11 @@ test('what to type on the server names both addresses and the workspace', () => 
   assert.deepEqual(start.lines(at), [
     'git clone https://github.com/Maneek21/deft-email',
     'cd deft-email/mail',
-    'echo DEFT_URL=https://team.example > .env',
+    'echo DEFT_URL=https://team.example >> .env',
     'echo DEFT_EMAIL_URL=https://email.team.example >> .env',
     'echo DEFT_EMAIL_WORKSPACE=ws-1 >> .env',
     'docker compose up -d --wait',
   ]);
   assert.ok(start.lines({ ...at, api: 'https://api.team.example' }).includes('echo DEFT_API_URL=https://api.team.example >> .env'));
+  assert.deepEqual(start.move(at), ['cd deft-email/mail', 'echo DEFT_EMAIL_URL=https://email.team.example >> .env', 'docker compose up -d --wait'], 'nothing else in the file is touched');
 });

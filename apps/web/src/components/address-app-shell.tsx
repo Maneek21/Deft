@@ -23,18 +23,20 @@ import { usePageTitle } from '@/lib/use-page-title';
 export const addressAppPath = (id: string) => `/apps/at/${id}`;
 const PATIENCE_MS = 10_000;
 const FAREWELL_MS = 1_000;
+/** Coming back, the list is waited for this long, and after a moment the page says so. Then the app is shown as it was, until the list says otherwise. */
+const ASKING_MS = 3_000, A_MOMENT_MS = 400;
 
 const hostOf = (origin: string) => new URL(origin).host;
-/** A name beside Deft's own, for the sentences that say what to do. */
-const besideDeft = (app: AddressApp) => `${app.id}.${window.location.hostname}`;
+/** What to do, with a name beside Deft's own. A number has none. */
+const nameIt = (app: AddressApp) => `ive it a name next to Deft’s${/^[\d.]+$|:/.test(window.location.hostname) ? '' : `, like ${app.id}.${window.location.hostname}`}.`;
 
 /** Why the app can't be in a frame of Deft, as far as its address says it. */
 export function whyApart(app: AddressApp, origin: string): string | null {
   if (isThisComputer(origin)) return `${app.name} is on this computer, where a browser keeps the sign-ins of two addresses apart.`;
-  if (new URL(origin).hostname === window.location.hostname) return `It has the same name as Deft. To see it in here, give it a name next to Deft’s, like ${besideDeft(app)}.`;
+  if (new URL(origin).hostname === window.location.hostname) return `It has the same name as Deft. To see it in here, g${nameIt(app)}`;
   return null;
 }
-export const twoSites = (app: AddressApp) => `Its address and Deft’s belong to two sites, so a sign-in would not hold in here. Give it a name next to Deft’s, like ${besideDeft(app)}.`;
+export const twoSites = (app: AddressApp) => `Its address and Deft’s belong to two sites, so a sign-in would not hold in here. G${nameIt(app)}`;
 export const BROWSER_REFUSES = 'This browser can’t show it inside Deft. A newer one may.';
 export const nothingAnswers = (origin: string) => `Nothing answers at ${hostOf(origin)}. Either it is not running, or it belongs to another Deft.`;
 
@@ -65,6 +67,7 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
   const [wasHere, setWasHere] = useState(here);
   /** Coming back: the frame stays hidden until the list says that the app is still there. */
   const [asking, setAsking] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [apart, setApart] = useState<string | null>(() => whyApart(app, origin));
   const [attempt, setAttempt] = useState(0);
@@ -76,11 +79,13 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
   if (here !== wasHere) {
     setWasHere(here);
     setAsking(here && opened);
+    setSlow(false);
     if (here) setOpened(true);
     // What kept it out may be over by now: a server that was starting, for one.
     if (here && apart) { setApart(whyApart(app, origin)); setReady(0); }
+    if (here && silent) { setSilent(false); setAttempt((count) => count + 1); }
   }
-  const shown = here && !asking && !leaving;
+  const shown = here && !asking && !leaving && ready > 0;
 
   const { frame, tell } = useAppWords(origin, (said) => {
     if (said.say === 'gone') gone.current();
@@ -93,8 +98,10 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
   useEffect(() => {
     if (!asking) return;
     let live = true;
-    void again().catch(() => undefined).finally(() => { if (live) setAsking(false); });
-    return () => { live = false; };
+    const done = () => { if (live) setAsking(false); };
+    const timers = [setTimeout(() => setSlow(true), A_MOMENT_MS), setTimeout(done, ASKING_MS)];
+    void again().catch(() => undefined).finally(done);
+    return () => { live = false; timers.forEach(clearTimeout); };
   }, [asking, again]);
 
   const waits = opened && !apart && ready === 0;
@@ -136,7 +143,7 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
         <OwnWindowLink href={href} className="deft-btn deft-btn-ghost deft-btn-sm shrink-0"><ExternalLink size={14} aria-hidden /> Open in its own window</OwnWindowLink>
       </header>
       <div className="relative min-h-0 flex-1">
-        {framed && <AppHolder key={attempt} frame={frame} origin={origin} title={app.name} hidden={!shown || ready === 0} onEmpty={() => setApart(BROWSER_REFUSES)} />}
+        {framed && <AppHolder key={attempt} frame={frame} origin={origin} title={app.name} hidden={!shown} onEmpty={() => setApart(BROWSER_REFUSES)} />}
         {apart ? (
           <Notice title={`${app.name} opens in its own window.`} text={apart}>
             <OwnWindowLink href={href} className="deft-btn deft-btn-primary">Open {app.name}</OwnWindowLink>
@@ -146,7 +153,7 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
             <button type="button" onClick={retry} className="deft-btn deft-btn-primary">Try again</button>
             <OwnWindowLink href={href} className="deft-btn deft-btn-secondary">Open in its own window</OwnWindowLink>
           </Notice>
-        ) : ready === 0 && <ModuleLoadingState label={`Opening ${app.name}…`} />}
+        ) : (ready === 0 || (asking && slow)) && <ModuleLoadingState label={`Opening ${app.name}…`} />}
       </div>
     </section>
   );

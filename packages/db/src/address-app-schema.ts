@@ -10,7 +10,8 @@ export const addressApps = pgTable('address_apps', {
   /** An id out of ADDRESS_APPS (@deft/shared/address-apps). */
   app: text('app').notNull(),
   origin: text('origin').notNull(),
-  created_by: text('created_by').notNull(),
+  /** Null once that person is deleted. */
+  created_by: text('created_by'),
   created_at: timestamp('created_at').defaultNow().notNull(),
   updated_at: timestamp('updated_at').defaultNow().notNull().$onUpdate(() => new Date()),
 }, (t) => [unique('address_apps_org_app_key').on(t.org_id, t.app)]);

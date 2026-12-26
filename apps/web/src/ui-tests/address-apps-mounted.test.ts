@@ -46,7 +46,7 @@ before(async () => {
 after(async () => { await browser?.close(); await Promise.all([deft?.close(), app?.close()]); });
 
 type Role = 'owner' | 'member' | 'guest';
-type State = { rows: Array<{ app: string; origin: string }>; role: Role; listStatus: number; deftUrl: string | null; api: string | null; local: boolean; calls: string[]; hold: Promise<void> | null };
+type State = { rows: Array<{ app: string; origin: string }>; role: Role; listStatus: number; deftUrl: string | null; api: string | null; local: boolean; calls: string[]; hold: Promise<void> | null; holdWrite?: Promise<void> };
 const token = (id: string) => `h.${Buffer.from(JSON.stringify({ id, org_id: 'org', sid: `s-${id}` })).toString('base64url')}.s`;
 const NAMES: Record<string, string> = { ada: 'Ada Park', ben: 'Ben Ode' };
 
@@ -80,7 +80,9 @@ async function open(t: test.TestContext, { at = '/tasks', who = 'ada', manner = 
         if (!read.ok) return reply(400, { error: read.error, code: 'ADDRESS_REFUSED' });
         state.rows = [{ app: 'email', origin: read.origin }];
       }
-      return reply(200, list());
+      const answer = list();
+      await state.holdWrite;
+      return reply(200, answer);
     }
     if (pathname === '/api/modules') return reply(200, { modules: [] });
     if (pathname === '/api/modules/bundled') return reply(200, { modules: [] });
@@ -289,6 +291,35 @@ test('someone who became a guest, was removed, or missed the word: the list is a
   }
 });
 
+test('somebody who was removed is cut off, and not let in again: the app goes all the same', async (t) => {
+  const { page, state } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  state.listStatus = 403;
+  await deliver(page, 'disconnect', 'io server disconnect');
+  await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
+  await place(page).waitFor({ state: 'detached' });
+});
+
+test('coming back while the list does not answer: the page says that it opens, and after three seconds it stands there as it was', async (t) => {
+  const { page, state, go } = await open(t, { at: '/apps/at/email', clock: true });
+  await inside(page).getByText('ada in org').waitFor();
+  await go('/tasks');
+  await until(async () => (await heard(page)).length, 2, 'hidden');
+  let let_go = () => {};
+  state.hold = new Promise((resolve) => { let_go = resolve; });
+  await go('/apps/at/email');
+  await place(page).getByRole('heading', { name: 'Email' }).waitFor();
+  assert.equal(await page.getByText('Opening Email…').count(), 0, 'not for a moment');
+  await page.clock.runFor(500);
+  await page.getByText('Opening Email…').waitFor();
+  await page.clock.runFor(2_600);
+  await inside(page).getByText('ada in org').waitFor();
+  assert.equal(await page.getByText('Opening Email…').count(), 0);
+  state.rows = [];
+  let_go();
+  await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
+});
+
 test('coming back, the frame is shown once the list says that it is still there', async (t) => {
   const { page, state, go } = await open(t, { at: '/apps/at/email' });
   await inside(page).getByText('ada in org').waitFor();
@@ -350,7 +381,7 @@ test('signing out: the frame is hidden at once, forgets its session, and only th
 });
 
 test('an app that does not answer holds a sign-out up for a second at most, and Deft’s tokens go at the press', async (t) => {
-  const { page } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
+  const { page, state } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
   await inside(page).getByText('ada in org').waitFor();
   await page.getByRole('button', { name: 'More options' }).click();
   await page.clock.pauseAt(new Date(Date.now() + 60_000));
@@ -359,11 +390,17 @@ test('an app that does not answer holds a sign-out up for a second at most, and 
   await until(() => page.locator('iframe[title="Email"]').isVisible(), false, 'hidden');
   await until(async () => (await heard(page)).at(-1), { is: 'deft', v: 1, say: 'out' }, 'the last word');
   assert.equal(await page.getByRole('heading', { name: 'Sign in' }).count(), 0);
+  // Whatever still asks in that second does not make a session that ran out of it.
+  assert.equal(await page.evaluate(() => document.body.inert), true, 'nothing can be pressed');
+  state.calls.length = 0;
+  await deliver(page, 'address-app:changed');
+  assert.equal(await page.evaluate(() => Object.values(sessionStorage).some((one) => /apps\/at/.test(one))), false, 'the next person is not led here');
   await page.clock.runFor(990);
   assert.equal(await page.getByRole('heading', { name: 'Sign in' }).count(), 0);
   await page.clock.runFor(10);
   await page.clock.resume();
   await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.deepEqual([new URL(page.url()).search.includes('expired'), state.calls.filter((call) => /address-apps/.test(call)), await page.evaluate(() => document.body.inert)], [false, [], false]);
 });
 
 test('without such a frame a sign-out waits for nothing', async (t) => {
@@ -404,7 +441,23 @@ test('a browser that does not say what it asks for gets the words without a wait
   await session.route('**/app-holder**', async (route: any) => route.fulfill({ status: 404, headers: Object.fromEntries(answer.headers), body: await answer.clone().text() }));
   await go('/apps/at/email');
   await page.getByText('This browser can’t show it inside Deft.').waitFor();
+  // A page of the proxy in its place, while Deft starts anew, says nothing about the browser.
+  await go('/tasks');
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await session.unroute('**/app-holder**');
+  await session.route('**/app-holder**', (route: any) => route.fulfill({ status: 502, contentType: 'text/html', body: '<title>502 Bad Gateway</title>' }));
+  await go('/apps/at/email');
+  await until(() => page.frames().find((one: any) => one.url().includes('/app-holder'))?.title(), '502 Bad Gateway', 'its page is there');
+  await page.waitForTimeout(200);
+  await page.getByText('Opening Email…').waitFor();
+  assert.equal(await page.getByText('This browser can’t show it inside Deft.').count(), 0);
+  await session.unroute('**/app-holder**');
+  await page.reload();
+  await inside(page).getByText('ada in org').waitFor();
   // The next time it is opened, it is tried again.
+  await session.route('**/app-holder**', async (route: any) => route.fulfill({ status: 404, headers: Object.fromEntries(answer.headers), body: await answer.clone().text() }));
+  await page.reload();
+  await page.getByText('This browser can’t show it inside Deft.').waitFor();
   await go('/tasks');
   await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
   await session.unroute('**/app-holder**');
@@ -431,6 +484,21 @@ test('nothing answers for ten seconds: try again, or its own window; a late answ
   assert.equal(await page.getByText('Nothing answers').count(), 0);
 });
 
+test('one that did not answer leads nowhere, and is tried again when the person comes back to it', async (t) => {
+  const { page, go } = await open(t, { at: '/apps/at/email', manner: 'silent', clock: true });
+  await until(() => app.state.asked.length, 1, 'loaded');
+  await inside(page).locator('#open').waitFor({ state: 'attached' });
+  await appFrame(page).evaluate(() => { (window as any).say({ say: 'open', what: 'task', id: 'DEF-7' }); });
+  await page.clock.runFor(10_500);
+  await page.getByText('Nothing answers').waitFor();
+  assert.equal(new URL(page.url()).pathname, '/apps/at/email', 'nobody sees it yet');
+  await go('/tasks');
+  app.state.manner = 'ready';
+  await go('/apps/at/email');
+  await inside(page).getByText('ada in org').waitFor();
+  assert.equal(await page.getByText('Nothing answers').count(), 0);
+});
+
 const card = (page: any) => page.getByRole('region', { name: 'Runs on your own server' });
 const dialog = (page: any) => page.getByRole('dialog');
 const SETTINGS = '/settings/apps';
@@ -448,7 +516,7 @@ test('an owner sets it up: the address, what to type, a check, and then it is th
   assert.equal(await dialog(page).getByRole('button', { name: /^Add it/ }).count(), 0, 'first the check');
   await field.fill(` ${EMAIL()}/ `);
   assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).innerText(), [
-    'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} > .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
+    'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
     `echo DEFT_EMAIL_URL=${EMAIL()} >> .env`, 'echo DEFT_EMAIL_WORKSPACE=org >> .env', 'docker compose up -d --wait',
   ].join('\n'));
   await dialog(page).getByRole('button', { name: 'Copy' }).click();
@@ -524,7 +592,9 @@ test('change the address and remove it, each from the card', async (t) => {
   await card(page).getByRole('button', { name: 'Change the address of Email' }).click();
   const field = dialog(page).getByLabel('Where will Email be?');
   assert.equal(await field.inputValue(), EMAIL());
+  assert.equal(await dialog(page).getByRole('region').count(), 0, 'nothing to type for the address it has');
   await field.fill(`https://post.team.example:${app.port}`);
+  assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).innerText(), ['cd deft-email/mail', `echo DEFT_EMAIL_URL=https://post.team.example:${app.port} >> .env`, 'docker compose up -d --wait'].join('\n'), 'it is there already, and so are its other settings');
   await dialog(page).getByRole('button', { name: 'Check' }).click();
   await dialog(page).getByText('Email answers.').waitFor();
   await dialog(page).getByRole('button', { name: 'Save the address' }).click();
@@ -539,6 +609,24 @@ test('change the address and remove it, each from the card', async (t) => {
   await card(page).getByText('Email is removed.').waitFor();
   await card(page).getByRole('button', { name: 'Set up Email' }).waitFor();
   assert.deepEqual(state.rows, []);
+});
+
+test('an answer that comes late does not bring back what somebody else has removed meanwhile', async (t) => {
+  const { page, state } = await open(t, { at: SETTINGS, role: 'owner' });
+  await card(page).getByRole('button', { name: 'Change the address of Email' }).click();
+  await dialog(page).getByLabel('Where will Email be?').fill(`https://post.team.example:${app.port}`);
+  await dialog(page).getByRole('button', { name: 'Check' }).click();
+  await dialog(page).getByText('Email answers.').waitFor();
+  let let_go = () => {};
+  state.holdWrite = new Promise((resolve) => { let_go = resolve; });
+  await dialog(page).getByRole('button', { name: 'Save the address' }).click();
+  await until(() => state.rows[0]?.origin, `https://post.team.example:${app.port}`, 'saved');
+  state.rows = [];
+  await deliver(page, 'address-app:changed');
+  await page.getByText('Not added yet').waitFor();
+  let_go();
+  await dialog(page).waitFor({ state: 'detached' });
+  await card(page).getByText('Not added yet').waitFor();
 });
 
 test('the window looks at Deft’s own address first', async (t) => {

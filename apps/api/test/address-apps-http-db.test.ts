@@ -246,6 +246,15 @@ test('two admins at once: one row, and each entry names the address before it', 
   assert.equal(at, row!.origin);
 });
 
+test('whoever added it can be deleted, and the app stays', { skip }, async () => {
+  const gone = randomUUID();
+  await client.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $1)', [gone, `${gone}@test.local`]);
+  await put(owner, EMAIL);
+  await client.query('UPDATE address_apps SET created_by = $1 WHERE org_id = $2', [gone, org]);
+  await client.query('DELETE FROM users WHERE id = $1', [gone]);
+  assert.deepEqual(await rows(), [{ app: 'email', origin: EMAIL, created_by: null }]);
+});
+
 test('someone who stops being an admin while their change waits changes nothing', { skip }, async () => {
   await put(owner, EMAIL);
   const other = new pg.Client({ connectionString: url! });
@@ -254,9 +263,10 @@ test('someone who stops being an admin while their change waits changes nothing'
     await other.query('BEGIN');
     await other.query(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [admin]);
     const changes = [put(admin, 'https://other.example'), call('DELETE', '/email', admin)];
-    for (;;) {
+    for (const end = Date.now() + 10_000; ;) {
       const { rows: waiting } = await client.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%org_member%for share%'`);
       if (waiting.length >= changes.length) break;
+      assert.ok(Date.now() < end, `${waiting.length} of ${changes.length} wait`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await other.query('COMMIT');

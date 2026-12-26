@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server';
 import { proxy } from '../proxy';
 
 // The page that holds an app at its own address, as proxy.ts answers it. What the built app sends is read in
-// scripts/app-holder-built.test.mjs.
+// scripts/outside-page-built.test.mjs.
 const EMAIL = 'https://email.team.example';
 const FRAME = { host: 'team.example', 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' };
 const ask = async (query = `?at=${encodeURIComponent(EMAIL)}`, headers: Record<string, string | undefined> = {}) => {
