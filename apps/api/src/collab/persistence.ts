@@ -200,9 +200,15 @@ const sheetColumns = (orgId: string) => ({
   time_zone: sql<string>`(${db.select({ timezone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId))})`,
 });
 
+/** How long storing a sheet waits for its workspace's time zone, and how long the database looks for it. */
+export const TIME_ZONE_WAIT_MS = 2_000;
+
 /** The workspace's time zone as it is now; undefined when the workspace is gone. */
 export async function readTimeZone(orgId: string): Promise<string | undefined> {
-  const [row] = await db.select({ workspaceTimeZone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+  const [row] = await db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${TIME_ZONE_WAIT_MS}`));
+    return tx.select({ workspaceTimeZone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+  });
   return row?.workspaceTimeZone;
 }
 
