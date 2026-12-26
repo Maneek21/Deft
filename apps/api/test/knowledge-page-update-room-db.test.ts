@@ -67,12 +67,12 @@ type Asked = { room: string } | { task: string } | { document: string };
 /** A request the workspace's own agent has in hand: from a room, a task or a document comment. */
 async function inHand(from: Asked, claimed = true): Promise<string> {
   const event = randomUUID(), employee = (await q('SELECT id FROM agent_employees WHERE user_id = $1', [fx.people.agentUser])).rows[0].id;
-  const [kind, source, room, payload] = 'room' in from ? ['message', randomUUID(), from.room, {}]
-    : 'task' in from ? ['task', from.task, null, { task_id: from.task }] : ['document_comment', randomUUID(), null, { document_id: from.document }];
+  const [event_kind, kind, source, room, payload] = 'room' in from ? ['message.created', 'message', randomUUID(), from.room, {}]
+    : 'task' in from ? ['task.assigned', 'task', from.task, null, { task_id: from.task }] : ['document.commented', 'document_comment', randomUUID(), null, { document_id: from.document }];
   if ('room' in from) await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please note that down.')", [source, fx.orgId, room, fx.people.member]);
   await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status, claim_owner, claim_token, claimed_at, lease_expires_at)
-    VALUES ($1, $2, $3, 'message.created', $4, $5, $6, $7, $8, $1, 'delivered', $9, $9, now(), now() + interval '5 minutes')`,
-  [event, fx.orgId, employee, kind, source, room, fx.people.member, JSON.stringify(payload), claimed ? 'worker' : null]);
+    VALUES ($1, $2, $3, $10, $4, $5, $6, $7, $8, $1, 'delivered', $9, $9, now(), now() + interval '5 minutes')`,
+  [event, fx.orgId, employee, kind, source, room, fx.people.member, JSON.stringify(payload), claimed ? 'worker' : null, event_kind]);
   return event;
 }
 /** What the workspace's own agent works on now, as a call of a tool gets it. */
@@ -215,16 +215,25 @@ test('text asked for in a task or a document comment is not of the page\'s room,
 test('a decision about something outside, which names no place, has the place of the request it was made for', { skip }, async () => {
   const [employee] = (await q('SELECT id FROM agent_employees WHERE user_id = $1', [fx.people.agentUser])).rows;
   for (const [name, args, change] of CHANGES) {
-    for (const from of [{ room: staff }, { task: await task(false) }, { document: await documentFor(false) }, null] as Array<Asked | null>) {
-      const request = from && await inHand(from), action = randomUUID(), decision = randomUUID();
+    // The answer, what became of the decision since, and the kind of request it was made for.
+    for (const [from, state, key, before] of [
+      [{ room: staff }, 'approved', 'approval.resolved:%:approved'], [{ task: await task(false) }, 'approved', 'approval.resolved:%:approved'],
+      [{ document: await documentFor(false) }, 'approved', 'approval.resolved:%:approved'], [null, 'approved', 'approval.resolved:%:approved'],
+      [{ room: staff }, 'expired', 'approval.resolved:%:approved'], [{ room: staff }, 'expired', 'external_decision:%:expired'],
+      [{ room: staff }, 'expired', 'external_decision:%:invalidated:TARGET_CHANGED', 'another decision'],
+    ] as Array<[Asked | null, string, string, string?]>) {
+      const request = from && await inHand(from), action = randomUUID(), decision = randomUUID(), first = randomUUID(), between = randomUUID();
       // The request is done; what is in hand is the answer to its question.
       if (request) await q("UPDATE agent_channel_events SET status = 'replied', completed_at = now(), claim_owner = NULL, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = $1", [request]);
-      await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, approval_tier, approval_status)
-        VALUES ($1, $2, $3, $4, $5, 'external_decision', 'external_decision', '{}', 'full', 'approved')`, [action, fx.orgId, fx.people.agentUser, employee.id, request]);
-      await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, payload, idempotency_key, status, claim_owner, claim_token, claimed_at, lease_expires_at)
-        VALUES ($1, $2, $3, 'approval.resolved', 'external_decision', $4, $5, '{}', $6, 'delivered', 'worker', 'worker', now(), now() + interval '5 minutes')`,
-      [decision, fx.orgId, employee.id, action, fx.people.member, `approval.resolved:${action}:approved`]);
-      const label = `${name}, ${from ? Object.keys(from)[0] : 'nobody asked'}`;
+      const propose = (id: string, event: string | null, status: string) => q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, approval_tier, approval_status)
+        VALUES ($1, $2, $3, $4, $5, 'external_decision', 'external_decision', '{}', 'full', $6)`, [id, fx.orgId, fx.people.agentUser, employee.id, event, status]);
+      const answer = (id: string, about: string, idempotencyKey: string, open: boolean) => q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, payload, idempotency_key, status, completed_at, claim_owner, claim_token, claimed_at, lease_expires_at)
+        VALUES ($1, $2, $3, 'approval.resolved', 'external_decision', $4, $5, '{}', $6, ${open ? "'delivered', NULL, 'worker', 'worker', now(), now() + interval '5 minutes'" : "'replied', now(), NULL, NULL, NULL, NULL"})`,
+      [id, fx.orgId, employee.id, about, fx.people.member, idempotencyKey.replace('%', about)]);
+      if (before) { await propose(first, request, 'approved'); await answer(between, first, 'approval.resolved:%:approved', false); }
+      await propose(action, before ? between : request, state);
+      await answer(decision, action, key, true);
+      const label = `${name}, ${from ? Object.keys(from)[0] : 'nobody asked'}, ${state}, ${key}`;
       const now = await page(fx.spaces.team);
       worked(await change(args(now) as any, await working(), { skipReceipt: true }));
       assert.equal((await lastEntry(now.id)).source_space_id, from ? Object.values(from)[0] : fx.spaces.team, label);
@@ -234,8 +243,8 @@ test('a decision about something outside, which names no place, has the place of
       const id = await waiting(name, args(later), null, 'pending');
       await q('UPDATE agent_actions SET channel_event_id = $2 WHERE id = $1', [id, decision]);
       assert.equal((await guestReaders(id))?.reads, !from, `${label}: the card`);
-      await q('DELETE FROM agent_actions WHERE id = ANY($1)', [[id, action]]);
-      await q('DELETE FROM agent_channel_events WHERE id = ANY($1)', [[request, decision].filter(Boolean)]);
+      await q('DELETE FROM agent_actions WHERE id = ANY($1)', [[id, action, first]]);
+      await q('DELETE FROM agent_channel_events WHERE id = ANY($1)', [[request, decision, between].filter(Boolean)]);
     }
   }
 });
