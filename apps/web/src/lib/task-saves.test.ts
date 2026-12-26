@@ -84,3 +84,87 @@ test('one field of the project or one label is put into what the task has now', 
   assert.equal(hasSaved(task, save), false);
   assert.equal(hasSaved({ ...task, ...savedParts(task, save) } as typeof task, save), true);
 });
+
+/** Lets what was answered reach whoever waits for it. */
+const settled = () => new Promise((done) => { setImmediate(done); });
+
+test('the changes of one task are sent one after the other, and one that a later change made pointless is not sent', async () => {
+  const sends: string[] = [];
+  const make = (id: string, thing: string, value: string) => {
+    const own = startTaskChange(id, thing ? [thing] : []);
+    const answer = own.send(async () => { sends.push(`${id} ${value}`); return value; });
+    return { own, answer };
+  };
+  const first = make('t1', 'status', 'done');
+  assert.deepEqual(sends, ['t1 done'], 'the first goes at once');
+  const between = make('t1', 'status', 'in_review'), title = make('t1', 'title', 'New'), last = make('t1', 'status', 'in_progress');
+  const words = make('t1', '', 'a description'), more = make('t1', '', 'more of it');
+  make('t2', 'status', 'done').own.saved();
+  await settled();
+  assert.deepEqual(sends, ['t1 done', 't2 done'], 'another task does not wait');
+  first.own.failed();
+  assert.equal(await between.answer, undefined);
+  assert.equal(await title.answer, 'New');
+  title.own.saved();
+  assert.equal(await last.answer, 'in_progress');
+  last.own.saved();
+  await words.answer;
+  assert.deepEqual(sends.slice(2), ['t1 New', 't1 in_progress', 't1 a description']);
+  words.own.saved();
+  await more.answer;
+  more.own.saved();
+  assert.equal(sends.length, 6, 'what names no thing is always sent');
+});
+
+test('a change waits for its answer and not only for its sending, and counts from when it is sent', async (t) => {
+  const saves = told(t);
+  const first = startTaskChange('t1', ['title']), second = startTaskChange('t1', ['status']);
+  const answer = second.send(async () => 'sent');
+  tasksRead(['t1'], taskChangeSent());
+  first.saved({ row: { title: 'A' }, fields: { title: 'A' } });
+  await answer;
+  second.saved({ row: { title: 'A', status: 'done' }, fields: { status: 'done' } });
+  assert.deepEqual(saves.map((save) => [save.row, save.again]), [[undefined, undefined], [{ title: 'A', status: 'done' }, undefined]]);
+});
+
+test('a change that is not answered holds the next one no longer than its time, whoever sends it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sends: string[] = [];
+  const lost = startTaskChange('t1', ['title']);
+  void lost.send(() => new Promise(() => {}));
+  // It never asks for its turn.
+  const silent = startTaskChange('t1', ['priority']);
+  const next = startTaskChange('t1', ['status']);
+  void next.send(async () => { sends.push('status'); });
+  t.mock.timers.tick(14_999);
+  await settled();
+  t.mock.timers.tick(1);
+  await settled();
+  assert.deepEqual(sends, []);
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(sends, ['status']);
+  for (const own of [next, silent, lost]) own.failed();
+});
+
+test('a change made as the page goes away does not wait, and one that waits when the session ends is not sent', async () => {
+  const sends: string[] = [];
+  const first = startTaskChange('t1', ['title']), leaving = startTaskChange('t1', ['status']), waits = startTaskChange('t1', ['priority']);
+  void leaving.send(async () => { sends.push('status'); }, true);
+  assert.deepEqual(sends, ['status']);
+  const answer = waits.send(async () => { sends.push('priority'); });
+  clearSessionLocalData();
+  first.failed(); leaving.failed();
+  assert.equal(await answer, undefined);
+  assert.deepEqual(sends, ['status']);
+});
+
+test('an answer that is not shown whole still brings the version of the task, never an older one', (t) => {
+  const saves = told(t);
+  const slow = startTaskChange('t1', ['status']);
+  tasksRead(['t1'], taskChangeSent());
+  slow.saved({ row: { updated_at: '2026-12-01T09:00:02.000Z' }, fields: { status: 'done' } });
+  const shown = (updated_at: string) => savedParts({ labels: [], updated_at }, saves[0]!);
+  assert.deepEqual(shown('2026-12-01T09:00:01.000Z'), { status: 'done', updated_at: '2026-12-01T09:00:02.000Z' });
+  assert.deepEqual(shown('2026-12-01T09:00:03.000Z'), { status: 'done' });
+});

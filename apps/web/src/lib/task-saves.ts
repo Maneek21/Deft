@@ -17,6 +17,8 @@ export type TaskSave = {
   /** The fields that were changed, as they are saved, and the names that go with them. */
   fields?: Values;
   names?: Values;
+  /** When the server says the task was changed last, as of this answer. */
+  version?: string;
   /** The project's own fields that were changed, by id. */
   custom?: Values;
   /** The server had these values already and answered with nothing else: an open task is read again instead. */
@@ -40,10 +42,11 @@ function tell(save: TaskSave) {
   for (const place of [...places]) place(save);
 }
 
-type Shown = { labels: ReadonlyArray<{ id: string; name: string; color: string }>; metadata?: unknown };
+type Shown = { labels: ReadonlyArray<{ id: string; name: string; color: string }>; metadata?: unknown; updated_at?: string };
 /** What `save` changes of a task that is shown as `task` now. */
-export function savedParts(task: Shown, { row, fields, names, custom, label }: TaskSave): Values {
+export function savedParts(task: Shown, { row, fields, names, custom, label, version }: TaskSave): Values {
   const parts: Values = { ...row, ...fields, ...names };
+  if (!row && version && task.updated_at && Date.parse(version) > Date.parse(task.updated_at)) parts.updated_at = version;
   if (custom) parts.metadata = { ...((row?.metadata ?? task.metadata) as Values | null), ...custom };
   if (label) {
     const { on, ...one } = label;
@@ -60,6 +63,10 @@ export function hasSaved(task: Shown, { fields, custom, label }: TaskSave): bool
 
 // Of two changes of the same thing the one made later counts, whichever panel made it and in whatever order the answers
 // come. A thing is a field of a task (`status`), a field of its project (`metadata.<id>`) or a label (`label.<id>`).
+// The changes of one task are sent one after the other, in the order they were made, so that the server ends on the last.
+
+/** How long a change that is not answered holds the next one of its task. */
+const HOLDS_NEXT_MS = 15_000;
 
 type Changes = {
   /** How many are on their way. With none left the task is forgotten here. */
@@ -71,6 +78,8 @@ type Changes = {
   crossed: boolean;
   /** The last change of each thing that was made, and the last one that was saved. */
   things: Map<string, { made: number; saved: number }>;
+  /** Ends when no change made so far holds the next one any more. */
+  free?: Promise<unknown>;
 };
 let changes = new Map<string, Changes>();
 let scope: string | null = null;
@@ -85,50 +94,102 @@ function current(): Map<string, Changes> {
 export const thingsOf = ({ metadata, ...fields }: Values): string[] => [...Object.keys(fields), ...Object.keys((metadata ?? {}) as Values).map((id) => `metadata.${id}`)];
 /** The name of the message that says one thing of a task was not saved (toast `once`). */
 export const unsavedNotice = (id: string, thing: string) => `task-unsaved:${id}:${thing}`;
+/** The name of the one that says it is saved after all. */
+export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${thing}`;
 
-/** Says that this person changes `things` of a task now. It ends with one call of `saved` or `failed`. */
+/**
+ * Says that this person changes `things` of a task now, and sends it in its turn (`send`). It ends with `saved` or
+ * `failed`; what is called after the first of them does nothing.
+ */
 export function startTaskChange(id: string, things: string[]) {
   const task: Changes = current().get(id) ?? { running: 0, answered: 0, read: 0, crossed: false, things: new Map() };
   current().set(id, task);
-  const sent = taskChangeSent();
+  const made = taskChangeSent();
+  /** Its place among the answers and reads: from when it is sent. */
+  let sent = made;
   task.running += 1;
   const own = things.map((thing) => {
     const one = task.things.get(thing) ?? { made: 0, saved: 0 };
-    one.made = sent;
+    one.made = made;
     task.things.set(thing, one);
     return { thing, one };
   });
   const counts = () => current().get(id) === task;
+  let state: 'waiting' | 'sent' | 'ended' = 'waiting';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const begin = () => {
+    if (state !== 'waiting') return;
+    state = 'sent';
+    sent = taskChangeSent();
+    timer = setTimeout(release, HOLDS_NEXT_MS);
+  };
+  const before = task.running > 1 ? task.free : undefined;
+  // A page that goes away sends at once what still waits.
+  const turn = before && new Promise<void>((resolve) => {
+    const leaving = typeof window === 'undefined' ? null : window;
+    const come = () => { leaving?.removeEventListener('pagehide', come); begin(); resolve(); };
+    leaving?.addEventListener('pagehide', come);
+    void before.then(come);
+  });
+  task.free = before ? Promise.all([before, released]) : released;
+  if (!turn) begin();
+  /** False when it had ended already. */
+  const close = () => {
+    if (state === 'ended') return false;
+    state = 'ended';
+    clearTimeout(timer);
+    release();
+    return counts();
+  };
   const end = () => {
     task.running -= 1;
     if (task.running === 0) current().delete(id);
     return task.running === 0 && task.crossed;
   };
+  const failed = (): boolean => {
+    if (!close()) return false;
+    task.crossed ||= task.answered > sent;
+    if (end()) tell({ id, sent, again: true });
+    return own.every(({ one }) => one.made === made);
+  };
   return {
+    /** When the changes of this task made before are answered; undefined when there is none. */
+    turn,
+    /**
+     * Sends it in its turn, or at once with `now`. Undefined when it is not sent any more: something later was made of
+     * the same things, or the session has ended.
+     */
+    send<T>(request: () => Promise<T>, now = false): Promise<T | undefined> {
+      const go = () => {
+        begin();
+        if (counts() && !(own.length > 0 && own.every(({ one }) => one.made > made))) return request();
+        failed();
+        return Promise.resolve(undefined);
+      };
+      return now || !turn || state === 'sent' ? go() : turn.then(go);
+    },
     /**
      * It is saved: shows what may be shown of it, and takes away the messages about these things, unless "Try again" in
      * one of them did it, which closes its own. True when there was such a message.
      */
     saved(answer?: Omit<TaskSave, 'id' | 'sent' | 'again'>, tryAgain = false): boolean {
-      if (!counts()) return false;
+      if (!close()) return false;
       const alone = task.answered < sent;
-      const newest = own.every(({ one }) => one.saved < sent);
-      for (const { one } of own) one.saved = Math.max(one.saved, sent);
+      const newest = own.every(({ one }) => one.saved < made);
+      for (const { one } of own) one.saved = Math.max(one.saved, made);
       task.crossed ||= !alone;
       const { row, ...rest } = newest && answer ? answer : {};
       const whole = alone && task.read < sent;
       task.answered = taskChangeSent();
       const again = end();
-      if (answer || again) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(again && { again }) });
-      return !tryAgain && own.filter(({ thing, one }) => one.made === sent && withdrawToast(unsavedNotice(id, thing))).length > 0;
+      const version = typeof answer?.row?.updated_at === 'string' ? answer.row.updated_at : undefined;
+      if (answer || again) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(version && { version }), ...(again && { again }) });
+      return !tryAgain && own.filter(({ thing, one }) => one.made === made && withdrawToast(unsavedNotice(id, thing))).length > 0;
     },
     /** It is not saved. True when that is worth saying: nothing later was made of it. */
-    failed(): boolean {
-      if (!counts()) return false;
-      task.crossed ||= task.answered > sent;
-      if (end()) tell({ id, sent, again: true });
-      return own.every(({ one }) => one.made === sent);
-    },
+    failed,
   };
 }
 

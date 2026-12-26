@@ -516,9 +516,10 @@ class ApiClient {
     return this.fetch(path);
   }
 
-  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number }) {
+  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean }) {
     return this.fetch(path, {
       method: 'POST',
+      ...(options?.keepalive ? { keepalive: true } : {}),
       requestTimeoutMs: options?.requestTimeoutMs,
       body: body ? JSON.stringify(body) : undefined,
       headers: options?.headers,

@@ -66,7 +66,10 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
   const change = async (label: Label, on: boolean, tryAgain = false): Promise<{ reason: string } | null> => {
     const path = `/api/tasks/${taskId}/labels`;
     const own = startTaskChange(taskId, [`label.${label.id}`]);
-    const answer = await sendTaskChange(() => (on ? api.post(path, { label_id: label.id }) : api.delete(`${path}/${label.id}`)));
+    const answer = await own.send(() => sendTaskChange(() => (on
+      ? api.post(path, { label_id: label.id }, { keepalive: true })
+      : api.fetch(`${path}/${label.id}`, { method: 'DELETE', keepalive: true }))));
+    if (!answer) return null;
     const already = !answer.ok && (on ? answer.code === 'CONFLICT' : answer.error === 'Label not attached to task');
     if (!answer.ok && !already) return own.failed() ? answer : null;
     own.saved({ label: { ...label, on } }, tryAgain);

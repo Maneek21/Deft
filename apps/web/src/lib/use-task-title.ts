@@ -6,8 +6,8 @@ type Options = {
   taskId: string;
   /** The title the server holds, as last read. */
   saved: string;
-  /** Saves one title of one task. Answers why not, or null once it is saved. `unsure`: no answer came, so it may be saved. */
-  save: (taskId: string, title: string) => Promise<{ reason: string; unsure: boolean } | null>;
+  /** Saves one title of one task. Answers why not, or null once it is saved. `unsure`: no answer came, so it may be saved. `leaving`: the page goes away. */
+  save: (taskId: string, title: string, leaving?: boolean) => Promise<{ reason: string; unsure: boolean } | null>;
   /** A title that was not saved, of a task that is not open any more. */
   onLeftUnsaved: (taskId: string, title: string, reason: string) => void;
 };
@@ -88,7 +88,7 @@ export function useTaskTitle(options: Options) {
       clearTimeout(one.timer);
       const title = one.waiting;
       one.waiting = null;
-      if (title !== one.saved || one.sending) void latest.current.save(one.taskId, title);
+      if (title !== one.saved || one.sending) void latest.current.save(one.taskId, title, true);
     };
     window.addEventListener('pagehide', leave);
     return () => {

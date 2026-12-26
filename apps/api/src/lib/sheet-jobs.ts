@@ -12,7 +12,9 @@ import {
   evaluateSheet,
   generateColId,
   generateRowId,
+  pinnedRowCount,
   planRowSort,
+  removeNullCharacters,
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   SheetValidationError,
@@ -48,7 +50,7 @@ export class SheetUnreadable extends Error {}
 export class SheetNeedsWorker extends Error {}
 
 /** One calculation's limits. */
-export type SheetJobLimits = Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs'> & { inline: boolean };
+export type SheetJobLimits = Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'> & { inline: boolean };
 /** A few milliseconds of formulas; a sheet with more goes to a worker. */
 export const INLINE_LIMITS: SheetJobLimits = { maxSteps: 25_000, maxDurationMs: SHEET_LIMITS.maxServerEvalMs, inline: true };
 /** The limit that decides is the one in steps, so a slow machine gives the same values; the time is a last resort. */
@@ -62,13 +64,15 @@ export type XlsxFile = { type: 'xlsx'; bytes: Uint8Array; hasHeader: boolean };
 export type ImportMode = 'replace' | 'append';
 export type ImportFormat = 'CSV' | 'Excel';
 
-export type SheetJob =
+/** `timeZone`: the workspace's, for TODAY() and NOW(). */
+export type SheetJob = { timeZone?: string } & (
   | { kind: 'sort'; source: SheetSource; colId: string; direction: 'asc' | 'desc'; preserveHeaderRow?: boolean; expectedState?: string }
   | { kind: 'import'; source: SheetSource; file: CsvFile | XlsxFile; mode: ImportMode }
   | { kind: 'create'; file: CsvFile }
   | { kind: 'preview'; bytes: Uint8Array }
   | { kind: 'export'; source: SheetSource; format: ImportFormat; title: string; strictNeutralize?: boolean }
-  | { kind: 'values'; source: SheetSource };
+  | { kind: 'values'; source: SheetSource }
+);
 
 /** A change to a sheet, complete with everything a store writes. It fits only the state it was made from. */
 export type PreparedSheetChange = {
@@ -99,7 +103,8 @@ export type SheetJobResults = {
 // ---------------------------------------------------------------------------
 // Reading and calculating
 
-function openSource(source: SheetSource): { doc: Y.Doc; snapshot: SheetSnapshotV1 } {
+/** `asStored` sees the state exactly as it is stored, before U+0000 is taken out of it. */
+function openSource(source: SheetSource, asStored?: (doc: Y.Doc) => void): { doc: Y.Doc; snapshot: SheetSnapshotV1 } {
   try {
     let doc: Y.Doc;
     if ('state' in source) {
@@ -108,6 +113,8 @@ function openSource(source: SheetSource): { doc: Y.Doc; snapshot: SheetSnapshotV
     } else {
       doc = snapshotToYDoc(JSON.parse(source.snapshotJson) as SheetSnapshotV1);
     }
+    asStored?.(doc);
+    removeNullCharacters(doc);
     return { doc, snapshot: yDocToSnapshot(doc) };
   } catch {
     throw new SheetUnreadable();
@@ -164,11 +171,15 @@ function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
 function prepareChange(
   source: SheetSource, limits: SheetJobLimits, change: (doc: Y.Doc, before: SheetSnapshotV1) => void, expectedState?: string,
 ): PreparedSheetChange {
-  const { doc, snapshot: before } = openSource(source);
-  // Before the size warning below makes it another state.
-  if (expectedState !== undefined && !sheetStateMatches(doc, expectedState)) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
-  const base = Y.encodeSnapshot(Y.snapshot(doc));
-  const vector = Y.encodeStateVector(doc);
+  let expected = true;
+  let base!: Uint8Array;
+  let vector!: Uint8Array;
+  const { doc, snapshot: before } = openSource(source, (stored) => {
+    expected = expectedState === undefined || sheetStateMatches(stored, expectedState);
+    base = Y.encodeSnapshot(Y.snapshot(stored));
+    vector = Y.encodeStateVector(stored);
+  });
+  if (!expected) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
   markSizeWarning(doc, encodedStateBytes(doc));
   const beforeBytes = encodedStateBytes(doc);
   change(doc, before);
@@ -200,11 +211,7 @@ function sortJob(job: Extract<SheetJob, { kind: 'sort' }>, limits: SheetJobLimit
     const computed = finished(evaluateSheet(snapshot, limits), limits);
     // The formulas a cut-off calculation did not reach have no value to sort by.
     if (computed.incomplete) throw new SheetJobRefusal(400, 'CALCULATION_INCOMPLETE', SORT_INCOMPLETE_MESSAGE);
-    const pinnedCount = job.preserveHeaderRow === false
-      ? 0
-      : job.preserveHeaderRow === true
-        ? Math.min(snapshot.rows.length, Math.max(1, snapshot.meta.frozenRows))
-        : Math.min(snapshot.rows.length, snapshot.meta.frozenRows);
+    const pinnedCount = pinnedRowCount(snapshot, job.preserveHeaderRow);
     const plan = planRowSort({ snapshot, values: computed.values, colId: job.colId, direction: job.direction, pinnedCount });
     rowCount = plan.rows.length;
     doc.transact(() => {
@@ -317,7 +324,7 @@ async function importJob(job: Extract<SheetJob, { kind: 'import' }>, limits: She
 }
 
 /** A new sheet's stored content: the snapshot as the schema reads it, its values, its search text and its size. Throws SheetValidationError or SheetJobRefusal. */
-export function newSheetContent(sheet: SheetSnapshotV1, limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs'>) {
+export function newSheetContent(sheet: SheetSnapshotV1, limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'>) {
   const snapshot = validateSheetSnapshot(sheet);
   const ydoc = sheetToYDoc(snapshot);
   const sizeBytes = encodedStateBytes(ydoc);
@@ -335,7 +342,8 @@ export const EXPORT_INCOMPLETE_MESSAGE = 'Deft could not finish calculating this
 
 /** Runs one job. `signal` stops the reading of an Excel file. */
 export async function executeSheetJob<K extends SheetJob['kind']>(job: Extract<SheetJob, { kind: K }>, limits: SheetJobLimits, signal?: AbortSignal): Promise<SheetJobResults[K]>;
-export async function executeSheetJob(job: SheetJob, limits: SheetJobLimits, signal?: AbortSignal): Promise<SheetJobResults[SheetJob['kind']]> {
+export async function executeSheetJob(job: SheetJob, jobLimits: SheetJobLimits, signal?: AbortSignal): Promise<SheetJobResults[SheetJob['kind']]> {
+  const limits = { ...jobLimits, timeZone: job.timeZone };
   try {
     switch (job.kind) {
       case 'sort': return sortJob(job, limits);

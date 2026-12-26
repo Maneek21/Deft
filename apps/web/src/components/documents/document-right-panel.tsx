@@ -35,9 +35,9 @@ export type PanelComments = {
   activeId: string | null; onActivate: (commentId: string | null) => void;
 };
 
-function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent, isSpreadsheet, comments }: {
+function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent, isSpreadsheet, timeZone, comments }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
-  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null; isSpreadsheet?: boolean; comments: PanelComments;
+  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null; isSpreadsheet?: boolean; timeZone?: string; comments: PanelComments;
 }) {
   const tabs = panelTabs(canSeeHistory);
   const shown = shownTab(tab, canSeeHistory);
@@ -52,7 +52,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
       </div>
       <div role="tabpanel" id={panelId} aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
-          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} isSpreadsheet={isSpreadsheet} />
+          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} isSpreadsheet={isSpreadsheet} timeZone={timeZone} />
         ) : shown === 'comments' ? (
           <CommentsPanel documentId={documentId} scope={scope} {...comments} />
         ) : (
@@ -75,6 +75,8 @@ export function DocumentRightPanel(props: {
   /** The live editor's content, for History's comparison (null while the page is read-only). */
   liveContent?: LiveContent | null;
   isSpreadsheet?: boolean;
+  /** The workspace's, for a sheet's TODAY() and NOW(). */
+  timeZone?: string;
   comments: PanelComments;
 }) {
   // A sheet on a phone and on a tablet: a side column there leaves the text a few words wide.
