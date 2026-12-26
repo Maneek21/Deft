@@ -315,6 +315,22 @@ test('the list says whether a key works, and a working key can be ended', async 
   assert.equal((await shown(key.id))!.is_active, false);
 });
 
+test('the list of agents says which of them have a key that works, to those who may use them', async () => {
+  const [robin, wren, lark] = [await ws.agent('Robin list', maya), await ws.agent('Wren list', maya), await ws.agent('Lark list', maya)];
+  const [first, older] = [await newKey(maya, robin), await olderKey(wren)];
+  const has = async (viewer: string, expand = '?expand=stats') => {
+    const agents = (await ok(as(viewer, 'GET', `/api/agent-employees${expand}`))) as unknown as Array<Record<string, any>>;
+    return [robin, wren, lark].map(({ id }) => agents.find((agent) => agent.id === id)?.has_key);
+  };
+  assert.deepEqual(await has(maya), [true, true, false]);
+  await ok(end(first.id));
+  await ok(end(older.id));
+  assert.deepEqual(await has(maya), [false, false, false]);
+  await newKey(maya, robin);
+  assert.deepEqual(await has(maya), [true, false, false]);
+  assert.deepEqual(await has(maya, ''), [undefined, undefined, undefined]);
+});
+
 test('a service key that signs no agent in keeps its switch and its limits', async () => {
   const agent = await ws.agent('Lark', maya);
   for (const agentId of [undefined, agent.id]) {

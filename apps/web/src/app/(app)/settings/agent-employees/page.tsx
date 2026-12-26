@@ -61,6 +61,7 @@ type AgentEmployee = {
   runtime_kind: string;
   wake_mode: string;
   certification_status: string;
+  has_key?: boolean;
   unhealthy: boolean;
   unhealthy_reason: string | null;
   pending_action_count?: number;

@@ -7,6 +7,8 @@ export type AgentEmployeeHealth = {
   unhealthy?: boolean;
   unhealthy_reason?: string | null;
   certification_status?: string | null;
+  /** False when no key signs it in any more. Left out by an older server, and for somebody who may not use it. */
+  has_key?: boolean;
   pending_action_count?: number;
   last_mcp_call_at?: string | null;
   last_heartbeat_at?: string | null;
@@ -95,6 +97,8 @@ function working(workAt: number, now: number): AgentEmployeeLifecycle {
   return { label: 'Working', detail: `activity ${formatAgentAge(new Date(workAt).toISOString(), now)}`, tone: 'green' };
 }
 
+export const NEEDS_KEY = 'Needs a new key';
+
 export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now()): AgentEmployeeLifecycle {
   if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
   if (emp.unhealthy || emp.channel_status === 'error' || emp.channel_status === 'degraded') {
@@ -105,6 +109,10 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
     };
   }
   if (emp.is_active === false) return { label: 'Paused', detail: 'will not pick up new work', tone: 'gray' };
+  // One that was never connected is a draft, below.
+  if (emp.has_key === false && emp.certification_status && emp.certification_status !== 'draft') {
+    return { label: NEEDS_KEY, detail: 'none of its keys works any more, so make a new one on its Developer page', tone: 'amber' };
+  }
   // It is never given work, so neither the employee check nor a connection says anything about it.
   if (accessModeOf(emp.disabled_tools) === 'post_only') {
     if ((emp.pending_action_count ?? 0) > 0) return approvalWaiting(emp.pending_action_count!);

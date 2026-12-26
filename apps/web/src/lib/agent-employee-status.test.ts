@@ -135,3 +135,16 @@ test('an agent that only posts messages says so instead of an unfinished setup, 
   assert.equal(agentEmployeeLifecycle({ ...poster, pending_action_count: 1 }, NOW).label, 'Approval waiting');
   assert.equal(agentEmployeeLifecycle({ ...poster, disabled_tools: ['task_create'] }, NOW).label, 'Setup incomplete');
 });
+
+test('an agent without a key that works says that it needs a new one, not that MCP works', () => {
+  const needs = { label: 'Needs a new key', detail: 'none of its keys works any more, so make a new one on its Developer page', tone: 'amber' };
+  for (const certification_status of ['token_issued', 'mcp_reachable', 'challenge_issued', 'verified']) {
+    const agent = { ...base, runtime_kind: 'custom_mcp', certification_status, last_mcp_call_at: '2026-07-12T11:59:00Z' };
+    assert.deepEqual(agentEmployeeLifecycle({ ...agent, has_key: false }, NOW), needs);
+    for (const has_key of [true, undefined]) assert.notEqual(agentEmployeeLifecycle({ ...agent, has_key }, NOW).label, needs.label);
+  }
+  assert.match(agentEmployeeLifecycle({ ...base, certification_status: 'mcp_reachable', has_key: true }, NOW).detail, /^MCP works/);
+  assert.deepEqual(agentEmployeeLifecycle({ ...base, certification_status: 'verified', has_key: false, disabled_tools: ['deft:post-messages-only'] }, NOW), needs);
+  assert.equal(agentEmployeeLifecycle({ ...base, certification_status: 'verified', has_key: false, is_active: false }, NOW).label, 'Paused');
+  assert.equal(agentEmployeeLifecycle({ ...base, certification_status: 'draft', has_key: false }, NOW).label, 'Draft', 'it never had one');
+});
