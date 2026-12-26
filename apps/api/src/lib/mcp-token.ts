@@ -485,21 +485,20 @@ const olderKeyIsOn = () => and(
   ))),
 );
 
-/** Which agents of the workspace, or whether this one, have a key that is on, by the rules of the sign-in. */
-export async function employeesWithKey(orgId: string, employeeId?: string): Promise<Set<string>> {
-  const rows = await db.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
-    eq(agentEmployees.org_id, orgId),
-    employeeId === undefined ? undefined : eq(agentEmployees.id, employeeId),
-    or(olderKeyIsOn(), exists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
-      eq(mcpTokens.org_id, agentEmployees.org_id),
-      eq(mcpTokens.agent_employee_id, agentEmployees.id),
-      eq(mcpTokens.principal_kind, 'agent'),
-      isNull(mcpTokens.revoked_at),
-    )))),
-  ));
-  return new Set(rows.map((row) => row.id));
+/** For a query on `agent_employees`: whether the agent has a key that is on, by the rules of the sign-in. */
+export const employeeHasKeySql = () => sql<boolean>`(${or(olderKeyIsOn(), exists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+  eq(mcpTokens.org_id, agentEmployees.org_id),
+  eq(mcpTokens.agent_employee_id, agentEmployees.id),
+  eq(mcpTokens.principal_kind, 'agent'),
+  isNull(mcpTokens.revoked_at),
+))))})`;
+
+/** Whether the agent has a key that is on. */
+export async function employeeHasKey(orgId: string, employeeId: string): Promise<boolean> {
+  const [row] = await db.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), employeeHasKeySql())).limit(1);
+  return row !== undefined;
 }
-export const employeeHasKey = async (orgId: string, employeeId: string): Promise<boolean> => (await employeesWithKey(orgId, employeeId)).has(employeeId);
 
 async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {

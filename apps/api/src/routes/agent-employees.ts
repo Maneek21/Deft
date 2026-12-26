@@ -35,7 +35,7 @@ import {
   EMPLOYEE_MCP_APP_SCOPES,
   EMPLOYEE_MCP_RESOURCE_SCOPES,
   employeeHasKey,
-  employeesWithKey,
+  employeeHasKeySql,
   issueScopedEmployeeMcpToken,
   recordOlderKeysEndedInTx,
   type EmployeeMcpAppScope,
@@ -296,7 +296,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const rows = await db
-      .select(employeeReadFields(user))
+      .select({ ...employeeReadFields(user), ...(wantsStats && { has_key: employeeHasKeySql() }) })
       .from(agentEmployees)
       .where(
         and(
@@ -426,8 +426,6 @@ agentEmployeeRoutes.get('/', async (c) => {
       });
     }
 
-    const withKey = await employeesWithKey(user.org_id);
-
     // Runtime error text names no source (W2-FIX-006): every reader receives
     // the neutral channel state and whether an error is recorded.
     const enriched = employees.map((emp) => {
@@ -448,7 +446,6 @@ agentEmployeeRoutes.get('/', async (c) => {
         channel_has_error: Boolean(channel?.last_error),
         installed_skill_count: skill?.count ?? 0,
         required_workspace_skill_installed: skill?.hasWorkspaceSkill ?? false,
-        has_key: withKey.has(emp.id),
       };
     });
 
