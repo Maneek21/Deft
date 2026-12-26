@@ -107,6 +107,20 @@ function stripMentionSyntax(content: string): string {
     .trim();
 }
 
+const DOCUMENT_NOUN = String.raw`(?:documents?|docs?|spreadsheets?|sheets?|paragraphs?|sections?|parts?|chapters?|headings?|cells?|rows?|columns?|tables?)`;
+const NAMES_DOCUMENT = new RegExp(String.raw`\b${DOCUMENT_NOUN}\b`, 'i');
+const INTO_DOCUMENT = new RegExp(String.raw`\b(?:in|into|to|of|from|on)\s+(?:(?:the|this|that|my|our|your)\s+(?:[\w-]+\s+){0,2}?)?${DOCUMENT_NOUN}\b`, 'i');
+const NEW_DOCUMENT = /\b(?:create|make|start|draft|write|add|open|need|want)\s+(?:me\s+)?(?:an?|another|new)\s+(?:[\w-]+\s+){0,2}?(?:documents?|docs?|spreadsheets?|sheets?)\b/i;
+const SENDS_OR_ASSIGNS = /\b(?:post|send|share|remind|assign|invite|notify|comment|tell\s+(?!me\b)\w+)\b/i;
+const OTHER_OBJECT = /\b(?:tasks?|todos?|tickets?|messages?|announcements?|channels?|rooms?|spaces?|reminders?|wiki|notes?|decisions?|events?|meetings?|labels?|records?|contacts?|[A-Z][A-Z0-9]{1,11}-\d+)\b/i;
+
+/** Whether a request names a document to change, and no part of it asks for anything else to be made, sent or changed. */
+export function asksOnlyToChangeDocument(content: string): boolean {
+  const plain = stripMentionSyntax(content.replace(/\n+/g, '. '));
+  return NAMES_DOCUMENT.test(plain) && !plain.split(/[,.;:!?]+|\b(?:and|then)\b/i).some((part) =>
+    SENDS_OR_ASSIGNS.test(part) || NEW_DOCUMENT.test(part) || (OTHER_OBJECT.test(part) && !INTO_DOCUMENT.test(part)));
+}
+
 /** "Who works on this task?", "Can you tell me who has the task for the launch?" */
 const WHO_QUESTION = /^(?:(?:hey|hi|please|so|and)[, ]+)*(?:(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?tell\s+me\s+|do\s+you\s+know\s+)?who(?:m|se|'s)?\b/i;
 const WRITE_VERBS = 'create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert';
@@ -2431,7 +2445,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
     const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
-    const documentWarnings = [...resolvedPendingActions.documentWarnings];
+    let documentWarnings = [...resolvedPendingActions.documentWarnings];
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);
@@ -2482,9 +2496,21 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // another failure that needs to be shown alongside the project problem.
     const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
       && rawPendingActions.every((action: any) => action.action === 'create_task');
-    // A guest's proposals are decided by an owner or admin; a change to a document waits for the guest's own review.
-    const proposesForGuest = (pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION)
-      || Boolean(targetClarificationMessage || writeIntentClarificationMessage)) && await isGuestMember(orgId, userId);
+    // A guest's proposals are decided by an owner or admin; a change to a document waits for the guest's own review. So a question
+    // about such a change is asked as it is: what was proposed tells what it is about, and the request itself where nothing was.
+    const drafted = [...rawPendingActions, ...(compiledActionDraft?.pendingActions ?? [])];
+    const onlyDocumentWanted = !wantsDiscussionTask && drafted.every((action: any) => isDocumentEdit(action.action)) && !result.text.includes(APPROVAL_BY_NOBODY_COPY)
+      && (drafted.length > 0 || result.executedActions.some((action: any) => isDocumentEdit(action.action))
+        || asksOnlyToChangeDocument(pendingDraft ? `${pendingDraft.request_text}\n${promptContent}` : promptContent));
+    if (onlyDocumentWanted) documentWarnings = pendingActionTargetWarnings;
+    const otherWanted = pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION)
+      || pendingActionTargetWarnings.length > documentWarnings.length || (!onlyDocumentWanted && Boolean(writeIntentClarificationMessage));
+    const askedByGuest = (otherWanted || Boolean(writeIntentClarificationMessage)) && await isGuestMember(orgId, userId);
+    const proposesForGuest = otherWanted && askedByGuest;
+    // The fixed questions ask for a task, a status or a channel: about a document, Defty's own words say more.
+    if (askedByGuest && onlyDocumentWanted && !compiledActionDraft?.clarification) {
+      writeIntentClarificationMessage = hasApprovalQueuedClaim(result.text) ? buildWriteIntentClarification('', result.text) : '';
+    }
     // Where none of them reads the conversation nobody could ever decide: no proposal is kept, and no question asked for one.
     const nobodyDecidesHere = proposesForGuest && !await ownerOrAdminReviewsFrom(orgId, spaceId);
     const undecidable = new Set<any>();

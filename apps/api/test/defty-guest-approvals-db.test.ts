@@ -41,7 +41,7 @@ mock.module(at('../src/lib/org-ai-config.ts'), { namedExports: {
 
 const { closeDb } = await import('../src/lib/db.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
-const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
+const { asksOnlyToChangeDocument, handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
 const { ownerOrAdminReviewsFrom } = await import('../src/lib/pending-approval-audience.js');
 const { readDocumentForAgent } = await import('../src/lib/agent-document-tools.js');
@@ -261,4 +261,49 @@ test('the rest is also named beside a document that is gone, and beside a change
     assert.equal(done.metadata.agent_blocks[0].text, done.content);
   }
   assert.deepEqual(await actionsIn(spaceId).then((rows) => rows.filter((row) => row.action === 'post_message')), []);
+});
+
+test('a guest who only wants a document changed gets Defty’s question or explanation about it', { skip }, async () => {
+  const { guest, member } = fx.people;
+  for (const spaceId of [await dm(guest), await room(guest, member)]) {
+    const { edit } = await documentFor(guest, spaceId);
+    const before = await actionsIn(spaceId);
+    // The model asks, and the action compiler asks nothing.
+    const question = 'Which paragraph of the document should I tighten?';
+    for (const request of ['Change the text of the document', 'Put the new dates in the document', 'Update the task table in the document']) {
+      assert.equal((await ask(guest, spaceId, request, question, false)).content, question, request);
+    }
+    // The compiler asks. The answer goes on from there.
+    nextCompiled = [{ name: 'request_action_clarification', input: { question: 'Which document do you mean?' } }];
+    const asked = await ask(guest, spaceId, 'Change the text of the document', 'I need to know more.', false);
+    assert.equal(asked.content, 'Which document do you mean?');
+    assert.equal(asked.metadata.defty_pending.question, asked.content);
+    // The change is proposed for a document that is not there.
+    const gone = { ...edit, input: { ...edit.input, document_id: randomUUID() } };
+    const explained = await ask(guest, spaceId, 'Tighten it', '', false, ran('I drafted the change.', [proposal(gone)]));
+    assert.ok(explained.content.includes('I could not find that document.'), explained.content);
+    nextCompiled = [gone];
+    const compiled = await ask(guest, spaceId, 'Change the text of the document', 'I will look at it.', false);
+    assert.ok(compiled.content.includes('I could not find that document.'), compiled.content);
+    for (const reply of [asked, explained, compiled]) assert.doesNotMatch(reply.content, /can't do/);
+    assert.deepEqual(await actionsIn(spaceId), before);
+  }
+});
+
+test('which requests are about a change to a document alone', () => {
+  for (const request of ['Change the second paragraph', 'Add a row to the budget sheet', 'Add a task list to the document', 'Rewrite the intro of the plan document and shorten it', 'In the document, change the date']) {
+    assert.equal(asksOnlyToChangeDocument(request), true, request);
+  }
+  for (const request of ['Create a task to review the document', 'Send the document to Ana', 'Change the document, then create a task', 'Make a new spreadsheet', 'Mark HAR-12 done', 'Change the document. Remind Ana about it', 'Update the wiki page', 'Change the text of the document\nCreate a task to review the document']) {
+    assert.equal(asksOnlyToChangeDocument(request), false, request);
+  }
+});
+
+test('a wish for something else is still answered with what can’t be done here', { skip }, async () => {
+  const { guest } = fx.people;
+  const spaceId = await dm(guest);
+  for (const request of ['Create a task to review the document', 'Create a new document about the samples', 'Change the document and post a message about it', 'Comment on the document that it is good']) {
+    const reply = await ask(guest, spaceId, request, 'Which one do you mean?', false, ran('I drafted it for approval.', []));
+    assert.equal(reply.content, APPROVAL_BY_NOBODY_COPY, request);
+  }
 });
