@@ -37,7 +37,7 @@ async function register(scope?: string) {
 const link = (client: string, scope?: string) => ({ response_type: 'code', client_id: client, redirect_uri: CALLBACK, code_challenge: pkceS256(VERIFIER), code_challenge_method: 'S256', ...(scope ? { scope } : {}) });
 const signedIn = async (who: string) => ({ Authorization: `Bearer ${await house.session(who)}` });
 const preview = async (who: string, client: string, scope?: string) => (await json(`/api/oauth/authorize/preview?${new URLSearchParams(link(client, scope))}`, { headers: await signedIn(who) })).body;
-const approve = async (who: string, client: string, scope?: string) => post('/api/oauth/authorize', link(client, scope), await signedIn(who));
+const approve = async (who: string, client: string, scope?: string, session?: Record<string, string>) => post('/api/oauth/authorize', link(client, scope), session ?? await signedIn(who));
 const codeOf = (said: { body: any }) => new URL(said.body.redirect_to).searchParams.get('code')!;
 const exchange = (client: string, code: string) => post('/oauth/token', { grant_type: 'authorization_code', client_id: client, code, redirect_uri: CALLBACK, code_verifier: VERIFIER });
 const refresh = (client: string, token: string) => post('/oauth/token', { grant_type: 'refresh_token', client_id: client, refresh_token: token });
@@ -156,10 +156,12 @@ test('a member who becomes a guest in between gives nothing', { skip }, async ()
   await house.run(sql`UPDATE org_members SET role = 'member' WHERE user_id = ${member}`);
   const change = new pg.Client({ connectionString: url! });
   await change.connect();
+  // Signing in waits for the same row, so that comes first.
+  const session = await signedIn(member);
   try {
     await change.query('BEGIN');
     await change.query(`UPDATE org_members SET role = 'guest' WHERE user_id = $1`, [member]);
-    const approving = approve(member, named, 'ask:defty');
+    const approving = approve(member, named, 'ask:defty', session);
     await untilItWaits(house.run, 'from "org_members"');
     await change.query('COMMIT');
     const said = await approving;

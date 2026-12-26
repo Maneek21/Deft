@@ -116,10 +116,12 @@ test('only an owner or admin of the workspace reads or changes it', { skip }, as
 test('someone who stops being an admin while it is changed changes nothing', { skip }, async () => {
   const change = new pg.Client({ connectionString: url! });
   await change.connect();
+  // Signing in waits for the same row, so that comes first.
+  const session = await house.session(admin);
   try {
     await change.query('BEGIN');
     await change.query(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [admin]);
-    const turning = call('PATCH', admin, { enabled: true });
+    const turning = call('PATCH', session, { enabled: true });
     await untilItWaits(house.run, 'for share');
     await change.query('COMMIT');
     assert.equal((await turning).status, 403);
