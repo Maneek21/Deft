@@ -207,7 +207,64 @@ test('tool discovery explicitly bypasses the SDK response cache', async (t) => {
   });
 
   await manager.discoverTools(connectionConfig);
-  assert.deepEqual(listOptions, { cacheMode: 'refresh' });
+  assert.deepEqual(listOptions, { cacheMode: 'refresh', timeout: 15_000 });
+});
+
+test('two answers that connect at the same moment keep one connection and close the other', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: number[] = [];
+  let made = 0;
+  (manager as any).connectFreshClient = async () => {
+    const number = ++made;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { number, close: async () => { closed.push(number); } };
+  };
+  const [first, second] = await Promise.all([manager.connect(connectionConfig), manager.connect(connectionConfig)]);
+  assert.equal(first, second);
+  assert.deepEqual([made, closed], [2, [2]]);
+});
+
+test('a tool server that never answers is given up after the limit, whichever way it hangs', async (t) => {
+  const reply = (id: unknown, result: unknown) => JSON.stringify({ jsonrpc: '2.0', id, result });
+  // One hangs at once, one after the handshake.
+  let greets = false;
+  const server = createServer(async (request, response) => {
+    if (!greets || request.method !== 'POST') return;
+    let text = '';
+    for await (const part of request) text += part;
+    const { id, method } = JSON.parse(text);
+    if (method === 'tools/list') return;
+    response.setHeader('content-type', 'application/json');
+    if (method === 'initialize') response.end(reply(id, { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'slow', version: '1' } }));
+    else if (id === undefined) { response.statusCode = 202; response.end(); }
+    else response.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const env = { hosted: process.env.DEFT_SELF_HOSTED, allowed: process.env.DEFT_MCP_PRIVATE_ORIGIN_ALLOWLIST };
+  Object.assign(process.env, { DEFT_SELF_HOSTED: 'true', DEFT_MCP_PRIVATE_ORIGIN_ALLOWLIST: origin });
+  const manager = new MCPClientManager();
+  (manager as any).answerLimits = { look: 400, use: 600 };
+  t.after(async () => {
+    await manager.shutdown();
+    server.closeAllConnections();
+    server.close();
+    for (const [name, value] of [['DEFT_SELF_HOSTED', env.hosted], ['DEFT_MCP_PRIVATE_ORIGIN_ALLOWLIST', env.allowed]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  for (const [transport, handshake] of [['streamable-http', false], ['sse', false], ['streamable-http', true]] as const) {
+    greets = handshake;
+    const config = { ...connectionConfig, connectionId: `hangs-${transport}-${handshake}`, transport, url: `${origin}/mcp` };
+    for (const ask of [() => manager.testToolDiscovery(config), () => manager.getCachedToolDiscovery(config)]) {
+      const from = Date.now();
+      await assert.rejects(ask, handshake ? /timed out/i : /did not answer within/);
+      const took = Date.now() - from;
+      assert.ok(took >= 350 && took < 4_000, `${transport}, handshake ${handshake}: ${took} ms`);
+    }
+  }
 });
 
 test('one listTools call yields exact legacy tools and a pre-policy provider projection', async (t) => {
