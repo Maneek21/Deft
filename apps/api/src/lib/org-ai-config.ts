@@ -325,9 +325,15 @@ export async function resolveReasonProvider(
   return resolved;
 }
 
-/** No I/O: private destination admission supplies its locked configuration. */
+/**
+ * No I/O: private destination admission supplies its locked configuration.
+ * `ownOnly` takes no key and no address out of the environment, neither for
+ * the choice nor afterwards; then an empty `apiKey` (Ollama: no `baseUrl`)
+ * means that the workspace has nothing of its own for its provider.
+ */
 export function resolveReasonProviderFromConfig(
   cfg: OrgAIConfigRuntime | null,
+  { ownOnly = false }: { ownOnly?: boolean } = {},
 ): ResolvedReasonProvider {
   const route = cfg?.ai_models?.reason;
   const apiKeys = cfg?.api_keys ?? {};
@@ -336,21 +342,22 @@ export function resolveReasonProviderFromConfig(
   const selected = selectReasonProvider({
     route,
     orgApiKeys: apiKeys,
-    envApiKeys: {
+    envApiKeys: ownOnly ? {} : {
       anthropic: env.ANTHROPIC_API_KEY,
       openai: env.OPENAI_API_KEY,
       openrouter: env.OPENROUTER_API_KEY,
     },
     orgOllamaUrl: ollamaUrl,
-    envOllamaUrl: environmentAiAddress(process.env.OLLAMA_URL) || null,
+    envOllamaUrl: ownOnly ? null : environmentAiAddress(process.env.OLLAMA_URL) || null,
   });
   const provider = selected.provider;
   const model = selected.model;
+  if (ownOnly && !selected.ready) return { provider, model, apiKey: '', baseUrl: undefined };
 
   let apiKey = apiKeys[provider]?.trim() ?? '';
   // A route with a custom base URL uses the workspace key only (empty when unset).
   const customRouteAddress = Boolean(route && route.provider === provider && isCustomAiProviderAddress(provider, route.baseUrl));
-  if (!apiKey && !customRouteAddress) {
+  if (!apiKey && !customRouteAddress && !ownOnly) {
     switch (provider) {
       case 'anthropic':
         apiKey = env.ANTHROPIC_API_KEY?.trim() || '';
@@ -374,7 +381,7 @@ export function resolveReasonProviderFromConfig(
   if (provider === 'openai' && !baseUrl) baseUrl = OPENAI_BASE_URL;
   if (provider === 'openrouter' && !baseUrl) baseUrl = OPENROUTER_BASE_URL;
   if (provider === 'ollama' && !baseUrl) {
-    baseUrl = ollamaUrl?.trim() || environmentAiAddress(process.env.OLLAMA_URL).trim() || environmentAiAddress(env.OLLAMA_URL).trim() || undefined;
+    baseUrl = ollamaUrl?.trim() || (ownOnly ? '' : environmentAiAddress(process.env.OLLAMA_URL).trim() || environmentAiAddress(env.OLLAMA_URL).trim()) || undefined;
   }
 
   // The one place the reasoning provider and its address are chosen for use.

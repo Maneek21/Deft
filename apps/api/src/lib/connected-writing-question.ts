@@ -24,12 +24,12 @@ Write in the language of the text, unless the request asks for another.
 Write at most about 300 words, unless the request says otherwise, and never more than ${MOST_ANSWER_SIGNS} characters.`;
 
 export type WritingTokens = { in: number | null; out: number | null };
-export type WritingAnswer = { tokens?: WritingTokens } & (
-  | { outcome: 'written'; text: string }
+export type WritingAnswer =
+  | { outcome: 'written'; text: string; tokens?: WritingTokens }
   /** `status`: the number the provider refused with. Without one Deft asked nothing: the text is too long for the model, or the model runs somewhere else. */
-  | { outcome: 'PROVIDER_REFUSED'; status?: number; why?: 'too_long' | 'elsewhere' }
-  | { outcome: 'NO_ANSWER' | 'NOT_WRITTEN' }
-);
+  | { outcome: 'PROVIDER_REFUSED'; status?: number; why?: 'too_long' | 'elsewhere'; tokens?: undefined }
+  | { outcome: 'NO_ANSWER'; tokens?: undefined }
+  | { outcome: 'NOT_WRITTEN'; tokens?: WritingTokens };
 
 /**
  * The models that take `output_config.effort`, as Anthropic lists them:

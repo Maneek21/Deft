@@ -1,6 +1,7 @@
 import { APP_TOOL_NAMES } from '../../agent-tools.js';
 import { filterHumanCatalogByProfile } from '../../mcp-tool-profiles.js';
 import { workspaceHasApps } from '../../workspace-apps.js';
+import { writingOffer } from '../../connected-writing.js';
 import { toolSchemas } from '../index.js';
 import { discoverPersonalInstalledTools } from '../installed-apps.js';
 import { domains, HUMAN_TOOLS, humanToolHasRequiredScope } from './registry.js';
@@ -22,9 +23,12 @@ export async function humanCatalog(ctx: HumanToolContext) {
   // Without an App, its tools have nothing to work on. A call to one still runs.
   // A guest's list is the same either way: it does not tell whether there is one.
   const hasApps = ctx.role === 'guest' || await workspaceHasApps(ctx.org_id);
+  // Listed, and named among what needs a permission, only for who may use it now.
+  const writes = humanToolHasRequiredScope(ctx.scopes, 'defty_write') && await writingOffer(ctx) !== null;
   const native = buildHumanToolSchemas(toolSchemas as unknown as Record<string, unknown>[])
     .filter(({ name }) => {
       if (name === 'agent_employee_update_state') return canManageWorkspace(ctx);
+      if (name === 'defty_write') return writes;
       if (!hasApps && APP_TOOL_NAMES.has(String(name))) return false;
       return ctx.role !== 'guest' || !unavailableToGuests.has(String(name));
     });

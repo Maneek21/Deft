@@ -9,6 +9,7 @@ import { visibleListedProjectSql } from '../../../project-visibility.js';
 import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { decisionState, wikiWeightSql } from '../../../wiki-low-confidence.js';
+import { writingOffer } from '../../../connected-writing.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
 import { timeZoneFacts } from '../../../calendar-local-time.js';
@@ -377,6 +378,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
   }
 
   const timeZone = await savedTimezone({ userId: ctx.user_id, orgId: ctx.org_id });
+  const writing = await writingOffer(ctx);
   const now = new Date();
   return textResult({
     generated_at: now.toISOString(),
@@ -385,6 +387,8 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
     ...timeZoneFacts(timeZone),
     org,
     user: { ...me, role: ctx.role },
+    // Where a text goes that this app gives to defty_write, to show before a person asks.
+    ...(writing ? { defty_writing: writing } : {}),
     teammates,
     active_projects: activeProjects,
     teams: teamSummaries,
