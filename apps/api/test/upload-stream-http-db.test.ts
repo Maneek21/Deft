@@ -292,6 +292,14 @@ test('of two files the last one is kept, and names keep their safe letters', opt
   }
 });
 
+test('a file keeps a name of 255 characters', options, async () => {
+  const name = `${'n'.repeat(251)}.txt`;
+  const { status, body } = await send(fx.people.member, formOf(Buffer.from('x'), name));
+  assert.deepEqual([status, body.name], [201, name]);
+  const [row] = (await fx.client.query('SELECT storage_key FROM files WHERE id = $1', [body.id])).rows;
+  assert.ok(row.storage_key.endsWith('n.txt'));
+});
+
 test('a connection that breaks or stops sending leaves nothing', options, async (t) => {
   const { member } = fx.people;
   await leavesNothing(member, async () => {

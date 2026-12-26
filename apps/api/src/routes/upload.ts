@@ -102,7 +102,8 @@ async function receiveFile(c: Context, declaredBytes: number | null): Promise<Re
         await drop();
         if (!file) return;
         const originalName = basename(file.name).replace(/[^\w.\-]/g, '_');
-        const storageKey = `${randomUUID()}-${originalName}`;
+        // The end of the name, with its extension: with the id before it, a whole one can be longer than a disk's 255 characters.
+        const storageKey = `${randomUUID()}-${originalName.slice(-150)}`;
         const text = createTextCheck();
         const checked = async function* () {
           for await (const chunk of bytes) {
