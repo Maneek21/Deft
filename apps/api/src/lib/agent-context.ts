@@ -1,4 +1,5 @@
 import { employeeOwnerSql } from './agent-owner-rule.js';
+import { nameOrderSql } from './name-order.js';
 import { signOffForAgent } from './task-sign-offs.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
@@ -560,7 +561,7 @@ async function executeToolCallFor(
             or(publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId), sql`${spaceMembers.id} IS NOT NULL`),
             ...(audience ? [roomReadableByAudienceSql(audience, spaces.id, spaces.org_id)] : []),
             params.space_id ? eq(spaces.id, String(params.space_id)) : ilike(spaces.name, `%${escapeSearchLike(String(params.space_name))}%`)))
-          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), spaces.name, spaces.id).limit(51);
+          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), nameOrderSql(spaces.name), spaces.id).limit(51);
         const exact = rows.filter(r => r.name.toLowerCase() === String(params.space_name).toLowerCase());
         const matches = exact.length ? exact : rows;
         if (matches.length !== 1) return { result: { error: matches.length ? 'Room name is ambiguous; choose a room from list_spaces.' : 'Readable room not found.',
