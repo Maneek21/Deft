@@ -153,6 +153,16 @@ test('who will read it: a comment those who can open the task, Knowledge by its 
   assert.match(said({ ...knowledge, target: { kind: 'space', id: 'r', name: 'beacon' }, params: { title: 'Gate times', scope: 'space' } }), /the people in the chat will see it/);
 });
 
+test('a change to a page of the whole workspace says which guests read it afterwards, and which no longer do', () => {
+  const said = (extra: Partial<AgentAction>) => read(markup(post({ action: 'wiki_update', target: { kind: 'place', id: 'knowledge', name: 'Knowledge' }, params: { slug: 'gate-times', patch: { content: 'Eleven.' } }, ...extra }), 'review'));
+  assert.match(said({ guest_readers: { room_name: 'harbour', reads: true } }), /everyone in the workspace and guests in #harbour will see it/);
+  assert.match(said({ guest_readers: { room_name: 'harbour', reads: false } }), /everyone in the workspace will see it, but guests in #harbour no longer will/);
+  // The room is one this reader may not open.
+  assert.match(said({ guest_readers: { room_name: null, reads: true } }), /everyone in the workspace and guests in the channel it came from will see it/);
+  assert.match(said({ action: 'wiki_create', params: { title: 'Gate times', content: 'Ten.' }, guest_readers: { room_name: 'harbour', reads: true } }), /everyone in the workspace and guests in #harbour will see it/);
+  assert.doesNotMatch(said({}), /guests/);
+});
+
 test('an update that changes a task and comments on it names its project', () => {
   const at = { target: { kind: 'project', id: 'p', name: 'Beacon' } } as const;
   for (const action of ['task_update', 'update_task']) {
