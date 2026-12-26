@@ -556,10 +556,7 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
   const stillTagged = sql`nd.org_id = ${orgId} AND nd.source_state_id = ${stateId} AND nd.status = 'delivered'
     AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
-  await tx.execute(sql`UPDATE notifications n SET body = ${body}
-    FROM native_mention_deliveries nd, native_reference_states nr
-    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
-      AND n.body IS DISTINCT FROM ${body}`);
+  // The entry before its notice, as everywhere (message-notice-edit.ts, attention-maintenance.ts).
   // A person's item only: an agent's keeps no text. Its notice may be gone (old-records-retention.ts).
   await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
     FROM native_mention_deliveries nd, native_reference_states nr
@@ -567,6 +564,10 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
       AND ${stillTagged}
       AND EXISTS (SELECT 1 FROM users reader WHERE reader.id = ai.user_id AND reader.kind <> 'agent')
       AND ai.body IS DISTINCT FROM ${body}`);
+  await tx.execute(sql`UPDATE notifications n SET body = ${body}
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
+      AND n.body IS DISTINCT FROM ${body}`);
 }
 
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {

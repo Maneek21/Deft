@@ -211,6 +211,7 @@ export async function maintainAttentionSystem(
 
   // The notices of an item that goes count as read, in the same statement: the item's events, the record that they
   // were shown, go with it, and an unread notice without one is raised as new (ensureAttentionBackfillForUser).
+  // A published tag's event names its delivery, and the notice has the delivery's id (native-mentions.ts).
   // `updated_at` stays, so that old-records-retention.ts sees how old the notice is.
   const eventRetentionCutoff = new Date(now.getTime() - 365 * 24 * 60 * 60_000);
   const cleaned = await db.execute(sql`WITH gone AS (
@@ -218,7 +219,8 @@ export async function maintainAttentionSystem(
         AND resolved_at < ${eventRetentionCutoff.toISOString()}::timestamp RETURNING id, org_id, user_id
     ), settled AS (
       UPDATE notifications n SET is_read = true FROM gone JOIN attention_events ae ON ae.attention_item_id = gone.id AND ae.event_type = 'source_event'
-      WHERE ae.source_event_id LIKE 'notification:%' AND n.id = substring(ae.source_event_id from 14)
+      WHERE (ae.source_event_id LIKE 'notification:%' OR ae.source_event_id LIKE 'native-mention:%')
+        AND n.id = substring(ae.source_event_id from position(':' in ae.source_event_id) + 1)
         AND n.org_id = gone.org_id AND n.user_id = gone.user_id AND NOT n.is_read
     )
     SELECT id FROM gone`);

@@ -295,29 +295,73 @@ test('a tag in a message a year old: its edit tells nobody again, and the Inbox 
 
 test('an Inbox entry closed a year ago does not come back as new, and its notice goes; an open one stays', { skip }, async () => {
   const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
-  await fresh();
   // Made up above with values no real approval has: the maintenance below reads every pending one.
   await q('DELETE FROM agent_actions WHERE org_id = $1', [fx.orgId]);
-  await post(`<@${ben}|Ben> closed in the Inbox`);
-  await clear(ben);
-  await post(`<@${ben}|Ben> still open`);
-  const [closed, open] = await noticesOf(ben);
-  // Closing the entry leaves its notice unread.
-  assert.deepEqual([closed.is_read, open.is_read], [false, false]);
-  await q('UPDATE space_members SET last_read_at = now() WHERE space_id = $1 AND user_id = $2', [room, ben]);
-  await yearPasses();
-  const waiting = await waits(ben);
-  assert.equal((await itemsOf(ben)).length, 2);
+  for (const tag of [nativeMentionToken(nativeMentionRef('person', ben)), `<@${ben}|Ben>`]) {
+    await fresh();
+    await post(`${tag} closed in the Inbox`);
+    await clear(ben);
+    await post(`${tag} still open`);
+    const [closed, open] = await noticesOf(ben);
+    // Closing the entry leaves its notice unread.
+    assert.deepEqual([closed.is_read, open.is_read], [false, false]);
+    await q('UPDATE space_members SET last_read_at = now() WHERE space_id = $1 AND user_id = $2', [room, ben]);
+    await yearPasses();
+    const waiting = await waits(ben);
+    assert.equal((await itemsOf(ben)).length, 2);
 
-  assert.ok((await maintainAttentionSystem()).cleaned >= 1);
-  assert.deepEqual((await noticesOf(ben)).map((row) => [row.id, row.is_read]), [[closed.id, true], [open.id, false]]);
-  assert.deepEqual((await waits(ben)).badge, waiting.badge);
-  await run();
-  assert.deepEqual((await noticesOf(ben)).map((row) => row.id), [open.id]);
-  assert.deepEqual((await waits(ben)).badge, waiting.badge);
-  const items = await itemsOf(ben);
-  assert.equal(items.length, 1);
-  assert.match(items[0].body, /still open/);
+    assert.ok((await maintainAttentionSystem()).cleaned >= 1);
+    assert.deepEqual((await noticesOf(ben)).map((row) => [row.id, row.is_read]), [[closed.id, true], [open.id, false]]);
+    assert.deepEqual((await waits(ben)).badge, waiting.badge);
+    await run();
+    assert.deepEqual((await noticesOf(ben)).map((row) => row.id), [open.id]);
+    assert.deepEqual((await waits(ben)).badge, waiting.badge);
+    const items = await itemsOf(ben);
+    assert.equal(items.length, 1);
+    assert.match(items[0].body, /still open/);
+  }
+});
+
+test('only entries closed over a year ago go, and only their own person\'s notices count as read', { skip }, async () => {
+  const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
+  await fresh();
+  const notice = (org_id: string, user_id: string) => add('notifications', { org_id, user_id, type: 'system', title: 'Told', is_read: false });
+  const entry = (state: string, months: number) => add('attention_items', { org_id: fx.orgId, user_id: ben, dedupe_key: randomUUID(), state, resolved_at: monthsAgo(months) });
+  const [gone, recent, open] = [await entry('resolved', 13), await entry('resolved', 11), await entry('open_seen', 13)];
+  const own = await notice(fx.orgId, ben);
+  const others = [await notice(fx.orgId, ann), await notice(fx.otherOrgId, ben)];
+  for (const id of [own, ...others]) {
+    await add('attention_events', { org_id: fx.orgId, user_id: ben, attention_item_id: gone, event_type: 'source_event', source_event_id: `notification:${id}` });
+  }
+  await maintainAttentionSystem();
+  assert.deepEqual([await there('attention_items', gone), await there('attention_items', recent), await there('attention_items', open)], [false, true, true]);
+  const unread = await q('SELECT id FROM notifications WHERE id = ANY($1::text[]) AND NOT is_read', [[own, ...others]]);
+  assert.deepEqual(unread.map((row) => row.id).sort(), others.sort());
+});
+
+test('an edit of a tagged message takes the Inbox entry before its notice, as the maintenance does: neither waits for the other', { skip }, async () => {
+  await fresh();
+  const tag = nativeMentionToken(nativeMentionRef('person', ben));
+  const id = await post(`${tag} on Tuesday`);
+  const [notice] = await noticesOf(ben);
+  await call(ann, 'PATCH', `/api/messages/${id}`, { content: `${tag} on Thursday` });
+  let edited: Promise<void> | undefined;
+  await bare.query('BEGIN');
+  try {
+    // The entry is held, as while the maintenance deletes it.
+    await bare.query('SELECT 1 FROM attention_items WHERE org_id = $1 AND user_id = $2 FOR UPDATE', [fx.orgId, ben]);
+    edited = settle();
+    for (let waiting = 0, tries = 0; waiting === 0; tries += 1) {
+      assert.ok(tries < 500, 'the edit waits for the entry');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      [{ waiting }] = await q("SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted AND pg_backend_pid() <> pid AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())");
+    }
+    await bare.query('SELECT 1 FROM notifications WHERE id = $1 FOR UPDATE NOWAIT', [notice.id]);
+  } finally {
+    await bare.query('ROLLBACK');
+    await edited;
+  }
+  assert.match((await noticesOf(ben))[0].body, /Thursday/);
 });
 
 test('a tag delivered a year ago is not delivered again, in a message or a document', { skip }, async () => {
