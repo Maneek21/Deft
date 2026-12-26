@@ -31,14 +31,23 @@ export const spaceRoutes = new Hono();
 const NOT_A_MEMBER = { error: 'Not a member of this space', code: 'FORBIDDEN' } as const;
 
 /**
+ * Whether this person manages the space as its creator: renames it, takes
+ * people out, closes it. A guest only while they are in it; anyone else also
+ * after leaving it, as before.
+ */
+async function managesAsCreator(space: { id: string; created_by: string | null }, user: { id: string; org_id: string }) {
+  return space.created_by === user.id
+    && (!(await peopleViewer(user.org_id, user.id)).guest || requireSpaceMembership(space.id, user.id, user.org_id));
+}
+
+/**
  * Creator-only routes: a missing space, a space in another org and a same-org
- * space the caller is neither in nor created all get the one denial the
+ * space the caller is neither in nor manages all get the one denial the
  * membership-guarded routes use (W1-g), so the creator check cannot be used to
- * probe for a private space's existence (S4-f). The creator keeps access even
- * after leaving the space, as before.
+ * probe for a private space's existence (S4-f).
  */
 async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: string | null }, user: { id: string; org_id: string }) {
-  return space.created_by === user.id || requireSpaceMembership(space.id, user.id, user.org_id);
+  return (await managesAsCreator(space, user)) || requireSpaceMembership(space.id, user.id, user.org_id);
 }
 
 /**
@@ -634,7 +643,7 @@ spaceRoutes.patch('/:id', async (c) => {
     if (!existing || !(await canSeeSpaceForCreatorRoute(existing, user))) return c.json(NOT_A_MEMBER, 403);
 
     // Only creator can update (could extend to admin/owner check)
-    if (existing.created_by !== user.id) {
+    if (!(await managesAsCreator(existing, user))) {
       return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
     }
 
@@ -920,7 +929,7 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
     // Only creator can remove members; an owner a guest from the general room
     // when its creator is gone (lib/general-guests.ts). Anyone else is answered
     // without a lock; the owner is asked about again under it.
-    const isCreator = space.created_by === user.id;
+    const isCreator = await managesAsCreator(space, user);
     const ownerMay = (reader: Pick<typeof db, 'select'>) =>
       ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
     const mayTry = isCreator || (space.is_default && !space.is_archived && space.type === 'public' && await ownerMay(db));
@@ -965,7 +974,7 @@ spaceRoutes.delete('/:id', async (c) => {
     }
 
     // Only creator or admin can delete
-    if (space.created_by !== user.id) {
+    if (!(await managesAsCreator(space, user))) {
       return c.json({ error: 'Only the space creator can delete it', code: 'FORBIDDEN' }, 403);
     }
 
