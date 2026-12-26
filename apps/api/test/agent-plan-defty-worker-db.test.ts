@@ -736,6 +736,26 @@ test('an outcome that is stored after the step was cut short is taken when the p
   assert.equal((await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount, 1);
 });
 
+test('a step that is known to have failed runs again when the plan is resumed', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const title = `Second try ${suffix}`;
+  const later = `Made later ${suffix}`;
+  const planId = await createApprovedPlan(defty.employeeId, [{
+    id: 'create-once', description: 'Create one task', tool: 'create_task', params: { title, project_name: later },
+  }]);
+  await handlePlanExecutor(planJob(planId));
+  const failed = await client.query('SELECT executed_at, error FROM agent_actions WHERE plan_id = $1', [planId]);
+  assert.deepEqual(failed.rows, [{ executed_at: null, error: null }], 'the refusal is kept with the step, not with its action');
+
+  await client.query('INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, $3, $4)', [randomUUID(), orgId, later, `T${suffix.slice(0, 5)}`]);
+  // The same, whether a person resumes the plan or its worker stopped right after the refusal.
+  await client.query(`UPDATE agent_plans SET status = 'executing', current_step = 0, steps = jsonb_set(steps, '{0,status}', '"running"') WHERE id = $1`, [planId]);
+  await handlePlanExecutor(planJob(planId));
+  const { rows: [plan] } = await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal(plan.status, 'completed', plan.error);
+  assert.equal((await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount, 1);
+});
+
 test('no two steps of a plan share an id', { skip: !canRun }, async () => {
   const step = { id: 'twice', description: 'List projects', tool: 'list_projects', params: {} };
   await assert.rejects(createApprovedPlan((await ensureDeftyEmployee(orgId)).employeeId, [step, step]), /no two steps share an id/);

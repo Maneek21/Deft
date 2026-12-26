@@ -1370,6 +1370,11 @@ async function executePlanUnlocked(
             approvalTier: tier,
           });
 
+        if (runsDirectly && !execResult.success && !execResult.requiresApproval) {
+          // This attempt is known to have failed: the next one is a new action.
+          delete step.action_id;
+          await updatePlanProgress(planId, steps, context, i);
+        }
         if (execResult.success) {
           completeStep(step, resolvedParams, execResult.result);
           delete step.error;
