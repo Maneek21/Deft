@@ -81,6 +81,42 @@ test('the task table sorted by title gives every task once over its pages', { sk
   assert.deepEqual(seen, [parent, ...names.map((_, at) => idOf(5, at))]);
 });
 
+test('sorted by a name whose capitals PostgreSQL and JavaScript lower differently, the table gives every task once', { skip }, async () => {
+  // A capital sigma at the end of a word, a dotted capital I, and a cut that makes a sigma the last letter.
+  const capitals = ['ΟΔΟΣ', 'ΟΔΟΣ', 'İZMİR', `${'Α'.repeat(99)}ΣΑ`, `${'Α'.repeat(99)}ΣΒ`];
+  const ids: string[] = [];
+  for (const [at, name] of capitals.entries()) {
+    const [person, folder, label, task] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    ids.push(task);
+    await c.query(`INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, 'hash')`, [person, `no-${run}-${at}@test.local`, name]);
+    await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)`, [org, person]);
+    await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter) VALUES ($1, $2, $3, $4, 1)`, [folder, org, name, `CA${at}`]);
+    await c.query(`INSERT INTO labels (id, org_id, name, color) VALUES ($1, $2, $3, '#112233')`, [label, org, `${name}${at === 1 ? ' ' : ''}`]);
+    await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status) VALUES ($1, $2, $3, 1, $4, $5, $6, 'in_review')`, [task, org, folder, name, user, person]);
+    await c.query(`INSERT INTO task_labels (task_id, label_id) VALUES ($1, $2)`, [task, label]);
+    // Everybody's own task, with the same second person: one list over five projects.
+    await c.query(`INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [task, user]);
+  }
+  try {
+    for (const field of ['title', 'assignee', 'labels', 'project']) for (const direction of ['asc', 'desc']) {
+      const seen: string[] = [];
+      let cursor = '';
+      do {
+        const page = await get(`/api/tasks/table?mine=true&status=in_review&sort=${field}:${direction}:last&page_size=1${cursor}`);
+        seen.push(...page.data.map((task: { id: string }) => task.id));
+        assert.ok(!('name_cursor_values' in page.data[0]));
+        cursor = page.next_cursor ? `&cursor=${encodeURIComponent(page.next_cursor)}` : '';
+      } while (cursor && seen.length < 10);
+      assert.deepEqual([...seen].sort(), [...ids].sort(), `${field} ${direction}`);
+    }
+  } finally {
+    for (const table of ['task_labels', 'task_assignees']) await c.query(`DELETE FROM ${table} WHERE task_id = ANY($1)`, [ids]);
+    await c.query('DELETE FROM tasks WHERE id = ANY($1)', [ids]);
+    await c.query('DELETE FROM org_members WHERE org_id = $1 AND user_id <> $2', [org, user]);
+    await c.query('DELETE FROM users WHERE email LIKE $1', [`no-${run}-_@test.local`]);
+  }
+});
+
 test('a task view and an agent’s task list sorted by title go by it too', { skip }, async () => {
   const rows = await queryCompactTasks({ project_id: project, sort: { field: 'title', direction: 'asc' } }, { orgId: org, userId: user });
   assert.deepEqual(rows.map((row) => row.id).filter((id) => id.includes('-8500-')), names.map((_, at) => idOf(5, at)));
