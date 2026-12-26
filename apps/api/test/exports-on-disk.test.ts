@@ -1,4 +1,4 @@
-/** An export is on disk before it is called finished: the tar of the command, and the zip of "Download your data". */
+/** An export is on disk before it is called finished: the tar and the folder of the command, and the zip of "Download your data". */
 import assert from 'node:assert/strict';
 import * as realFs from 'node:fs';
 import * as realFiles from 'node:fs/promises';
@@ -10,13 +10,15 @@ import { after, afterEach, before, mock, test } from 'node:test';
 
 const { makeDirectory } = await import('../src/lib/sync-directory.js');
 const steps: string[] = [];
+const folders: string[] = [];
 let failing = false;
 /** The files made in the folder that is synced, at that moment. */
-const made = (dir: string) => ['out.tar', 'x.zip'].filter((name) => existsSync(join(dir, name)));
+const made = (dir: string) => ['out.tar', 'x.zip', 'a.json', 'manifest.json', 'SHA256SUMS'].filter((name) => existsSync(join(dir, name)));
 mock.module('../src/lib/sync-directory.js', { namedExports: {
   makeDirectory,
   syncDirectory: async (dir: string) => {
     steps.push(`folder synced with ${made(dir).join()}`);
+    folders.push(dir);
     if (failing) throw new Error('stand-in EIO');
   },
 } });
@@ -53,6 +55,7 @@ mock.module('../src/lib/workspace-export/export.js', { namedExports: {
     return { root: outDir, manifest: { as_of: '2026-12-01T00:00:00.000Z' } };
   },
 } });
+const { ArchiveWriter } = await import('../src/lib/workspace-export/writer.js');
 const { packTar } = await import('../src/lib/workspace-export/tar.js');
 const { makeDownload } = await import('../src/lib/workspace-export/member-download.js');
 
@@ -63,11 +66,51 @@ before(async () => {
   await writeFile(join(dir, 'in', 'a.txt'), 'a');
 });
 afterEach(async () => {
-  steps.length = 0; failing = noLinks = copyFails = false; stuck = () => false;
+  steps.length = folders.length = 0; failing = noLinks = copyFails = false; stuck = () => false;
   for (const name of await readdir(dir)) if (name.endsWith('.partial')) await rm(join(dir, name));
-  await rm(join(dir, 'out.tar'), { force: true });
+  for (const name of ['out.tar', 'made']) await rm(join(dir, name), { recursive: true, force: true });
 });
 after(() => rm(dir, { recursive: true, force: true }));
+
+/** A small export into a folder that is made for it, as the command does with --folder. */
+async function writeFolder(root: string): Promise<void> {
+  const writer = await ArchiveWriter.create(root, { onDisk: true });
+  try {
+    await writer.writeJson('data/people/a.json', {});
+    await writer.makeFolder('documents/empty');
+    await writer.finish(() => writer.writeJson('manifest.json', {}));
+  } catch (error) {
+    await writer.abort();
+    throw error;
+  }
+}
+
+test('an exported folder is on disk, every file and folder of it, before the export is written', async () => {
+  const root = join(dir, 'made', 'folder');
+  await writeFolder(root);
+  assert.deepEqual(steps.filter((step) => step.includes('written')).sort(), [
+    'SHA256SUMS.partial written and synced', 'a.json written and synced', 'manifest.json written and synced', 'omissions.jsonl written and synced',
+  ]);
+  for (const path of ['data/people', 'data', 'documents/empty', 'documents', '.']) assert.ok(folders.includes(join(root, path)), path);
+  const complete = steps.findIndex((step) => step.startsWith('folder') && step.includes('SHA256SUMS'));
+  assert.ok(steps.slice(0, complete).includes('folder synced with manifest.json'), 'the folder holds the files before it is marked as complete');
+  assert.equal(complete, steps.length - 1, 'the mark is synced last');
+});
+
+test('an exported folder that cannot be synced is not complete', async () => {
+  failing = true;
+  await assert.rejects(writeFolder(join(dir, 'made')), /EIO/);
+  assert.equal(existsSync(join(dir, 'made', 'SHA256SUMS')), false);
+});
+
+test('where links are not possible the copied checksums are synced too', async () => {
+  noLinks = true;
+  await writeFolder(join(dir, 'made'));
+  assert.ok(steps.includes('SHA256SUMS copied and synced'));
+  copyFails = true;
+  await assert.rejects(writeFolder(join(dir, 'made', 'again')), /EIO/);
+  assert.equal(existsSync(join(dir, 'made', 'again', 'SHA256SUMS')), false);
+});
 
 test('the tar and its folder are on disk before the export is written', async () => {
   await packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out');

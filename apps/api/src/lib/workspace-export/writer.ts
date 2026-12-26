@@ -1,9 +1,10 @@
 import { createHash, type Hash } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
-import { copyFile, link, mkdir, readdir, rm } from 'node:fs/promises';
+import { copyFile, link, mkdir, open, readdir, rm } from 'node:fs/promises';
 import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { makeDirectory, syncDirectory } from '../sync-directory.js';
 import type { Omission } from './format.js';
 
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/iu;
@@ -44,6 +45,12 @@ async function writeTo(stream: Writable, chunk: Uint8Array): Promise<void> {
     stream.on('error', failed);
     stream.on('close', closed);
   });
+}
+
+/** Writes the entries of a folder, and of every folder in it, to disk. */
+async function syncFolders(folder: string): Promise<void> {
+  for (const entry of await readdir(folder, { withFileTypes: true })) if (entry.isDirectory()) await syncFolders(join(folder, entry.name));
+  await syncDirectory(folder);
 }
 
 /** One archive file being written: every byte is hashed on its way to disk. */
@@ -114,15 +121,15 @@ export class ArchiveWriter {
   /** Told the size of every write before it is made; one that throws stops the export. */
   onBytes?: (bytes: number) => void;
 
-  private constructor(readonly root: string) {}
+  private constructor(readonly root: string, private readonly onDisk: boolean) {}
 
-  /** The folder must not exist yet, or be empty. */
-  static async create(root: string): Promise<ArchiveWriter> {
+  /** The folder must not exist yet, or be empty. `onDisk`: the folder itself is what is kept, so finish() returns once all of it is on disk. */
+  static async create(root: string, { onDisk = false } = {}): Promise<ArchiveWriter> {
     const absolute = resolve(root);
-    await mkdir(absolute, { recursive: true });
+    await (onDisk ? makeDirectory(absolute) : mkdir(absolute, { recursive: true }));
     if ((await readdir(absolute)).length > 0) throw new Error(`Output folder is not empty: ${absolute}`);
-    const writer = new ArchiveWriter(absolute);
-    writer.sums = guard(createWriteStream(join(absolute, 'SHA256SUMS.partial'), { flags: 'wx' }));
+    const writer = new ArchiveWriter(absolute, onDisk);
+    writer.sums = guard(createWriteStream(join(absolute, 'SHA256SUMS.partial'), { flags: 'wx', flush: onDisk }));
     try {
       writer.omissionsFile = new JsonlFile(await writer.open('omissions.jsonl'));
     } catch (error) {
@@ -150,7 +157,7 @@ export class ArchiveWriter {
     if (!absolute.startsWith(this.root + sep)) throw new Error(`Archive path escapes the folder: ${path}`);
     await mkdir(dirname(absolute), { recursive: true });
     // Wait until the file is really created (exclusively), so a file someone else put here is never ours to delete.
-    const stream = createWriteStream(absolute, { flags: 'wx' });
+    const stream = createWriteStream(absolute, { flags: 'wx', flush: this.onDisk });
     await new Promise<void>((resolveOpen, rejectOpen) => {
       stream.once('open', () => { stream.off('error', rejectOpen); resolveOpen(); });
       stream.once('error', rejectOpen);
@@ -200,16 +207,33 @@ export class ArchiveWriter {
     await writeManifest();
     this.sums.end();
     await finished(this.sums);
+    if (this.onDisk) await syncFolders(this.root);
     // Publish without ever replacing a SHA256SUMS that appeared in the meantime.
     const partial = join(this.root, 'SHA256SUMS.partial');
+    const complete = join(this.root, 'SHA256SUMS');
     try {
-      await link(partial, join(this.root, 'SHA256SUMS'));
+      await link(partial, complete);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw error;
-      await copyFile(partial, join(this.root, 'SHA256SUMS'), constants.COPYFILE_EXCL);
+      await copyFile(partial, complete, constants.COPYFILE_EXCL);
+      if (this.onDisk) await this.orUnpublish(async () => {
+        const copy = await open(complete, 'r+');
+        try { await copy.sync(); } finally { await copy.close(); }
+      });
     }
     await rm(partial, { force: true });
+    if (this.onDisk) await this.orUnpublish(() => syncDirectory(this.root));
+  }
+
+  /** Takes SHA256SUMS away again when it may not be on disk. */
+  private async orUnpublish(sync: () => Promise<void>): Promise<void> {
+    try {
+      await sync();
+    } catch (error) {
+      await rm(join(this.root, 'SHA256SUMS'), { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   /** Stops every stream after a failure. SHA256SUMS is never published. */
