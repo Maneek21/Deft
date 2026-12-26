@@ -17,10 +17,11 @@ async function hasRung(tag) {
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     if (!pages.length) return false;
     const ports = [];
+    let timer;
     const answer = await new Promise((resolve) => {
       let waiting = pages.length;
       const no = () => { waiting -= 1; if (!waiting) resolve(false); };
-      setTimeout(() => resolve(false), 500);
+      timer = setTimeout(() => resolve(false), 500);
       for (const page of pages) {
         const { port1, port2 } = new MessageChannel();
         ports.push(port1);
@@ -28,6 +29,7 @@ async function hasRung(tag) {
         try { page.postMessage({ type: 'deft-call-rang?', tag }, [port2]); } catch { no(); }
       }
     });
+    clearTimeout(timer);
     for (const port of ports) port.close();
     if (answer) keepRang(tag);
     return answer;

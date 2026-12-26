@@ -33,6 +33,8 @@ function App() {
   window.showSecret = () => setSecret(true);
   window.go = (to) => router.push(to);
   window.dropButton = () => setButton(false);
+  // The button goes in the moment the text is shown, and nothing else on the page changes after that.
+  window.dropAtOnce = () => { window.MutationObserver = class { observe() { [...document.querySelectorAll('button')].find((one) => one.textContent === 'Copy')?.remove(); } disconnect() {} }; };
   return <>
     {button && <button onClick={async () => { window.said = await copyOrShow('first line\\nsecond line'); }}>Copy</button>}
     {button && <button onMouseDown={(event) => event.preventDefault()} onClick={() => { void copyOrShow('without focus'); }}>Copy unfocused</button>}
@@ -146,6 +148,15 @@ test('the shown text goes with its page, its person and its button', async () =>
     await tab.evaluate(`window.${end}`);
     await byHand(tab).waitFor({ state: 'detached' });
   }
+});
+
+test('the shown text goes also when its button went before anything watched it', async () => {
+  const tab = await mount(PLAIN, true);
+  await tab.evaluate('window.dropAtOnce()');
+  await tab.getByRole('button', { name: 'Copy', exact: true }).click();
+  await tab.getByRole('button', { name: 'Copy', exact: true }).waitFor({ state: 'detached' });
+  await settled(tab);
+  assert.equal(await byHand(tab).count(), 0);
 });
 
 /** The browser answers a copy only when the test lets it: `window.refuse()` or `window.allow()`. */

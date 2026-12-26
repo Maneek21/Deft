@@ -54,8 +54,11 @@ export function CopyByHand() {
   useEffect(() => {
     const control = shown?.control;
     if (!control) return;
-    const gone = new MutationObserver(() => { if (!control.isConnected) setShown(null); });
+    const look = () => { if (!control.isConnected) setShown(null); };
+    const gone = new MutationObserver(look);
     gone.observe(document.body, { childList: true, subtree: true });
+    // It may have gone before anything watched it.
+    look();
     return () => gone.disconnect();
   }, [shown]);
 

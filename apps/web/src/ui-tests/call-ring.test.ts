@@ -25,7 +25,8 @@ let other: (event: any) => void = saysNo;
 /** Whether any window of Deft is open. */
 let open = true;
 /** The worker's clock. */
-let clock: (run: () => void, ms: number) => unknown = setTimeout;
+let clock: (run: () => void, ms: number) => any = setTimeout;
+let clockStopped: (timer: any) => void = clearTimeout;
 let asked = 0;
 let stop = () => {};
 const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -57,7 +58,7 @@ function startWorker() {
       addEventListener: (name: string, listener: (event: any) => void) => { listeners[name] = listener; }, registration, location: { origin: 'https://deft.test' },
       clients: { matchAll: async () => (!open ? [] : [{ focused: false, postMessage: (data: unknown, ports: unknown[]) => other({ data, ports }) },
         { focused, postMessage: (data: unknown, ports: unknown[]) => { asked += 1; page?.({ data, ports }); } }]) },
-    }, URL, Set, MessageChannel, setTimeout: (run: () => void, ms: number) => clock(run, ms),
+    }, URL, Set, MessageChannel, setTimeout: (run: () => void, ms: number) => clock(run, ms), clearTimeout: (timer: unknown) => clockStopped(timer),
   });
 }
 const server = { title: 'Kai Moreno started a huddle', body: 'Open Deft to review.', url: '/chat?space=s1', tag: 'huddle-h1' };
@@ -65,7 +66,7 @@ const ring = { huddle_id: 'h1', space_id: 's1', created_by_name: 'Kai Moreno' };
 
 beforeEach(() => {
   sounds = []; alerts = new Map(); focused = false; permission = 'granted'; audio = true; worker = true; listeners = {};
-  startWorker(); page = null; asked = 0; open = true; other = saysNo; clock = setTimeout;
+  startWorker(); page = null; asked = 0; open = true; other = saysNo; clock = setTimeout; clockStopped = clearTimeout;
   store = new Map<string, string>();
   put('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
   let turn = Promise.resolve();
@@ -120,6 +121,19 @@ test('three tabs ring once, and the next call rings again', async () => {
   await ringForCall({ ...ring, huddle_id: 'h2' }, '#yard');
   await push({ ...server, tag: 'huddle-h2' });
   assert.deepEqual([heard(), alerts.size], [['chime', 'chime'], 2]);
+});
+
+test('the worker stops its clock once a page has said yes, or all have said no', async () => {
+  for (const rung of [true, false]) {
+    startWorker();
+    if (rung) await ringForCall(ring, '#yard');
+    startWorker();
+    const running = new Set<number>();
+    clock = (_run, ms) => { assert.equal(ms, 500); running.add(1); return 1; };
+    clockStopped = (timer) => { running.delete(timer); };
+    await push(server);
+    assert.deepEqual([asked > 0, running.size], [true, 0], `rung: ${rung}`);
+  }
 });
 
 test('no page open: the server rings; also for another alert than a call', async () => {
