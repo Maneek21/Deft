@@ -24,6 +24,10 @@ before(async () => {
       import { ChatContext } from '@/lib/chat-context';
       import { NativeMentionTextarea } from '@/components/native-mention-textarea';
       import { useState } from 'react';
+      import { EditorContent, useEditor } from '@tiptap/react';
+      import StarterKit from '@tiptap/starter-kit';
+      import { NativeMention } from '@/lib/editor/native-mention-extension';
+      import { CommentsPanel } from '@/components/documents/comments-panel';
       import { api } from '@/lib/api';
       import { chatDraftKey, keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
       import { nativeMentionsAvailable } from '@/lib/native-mentions';
@@ -39,6 +43,7 @@ before(async () => {
       api.get = async (url) => {
         if (url.endsWith('/capabilities')) return Response.json({ enabled: window.native });
         if (url === '/api/groups') return window.groups ? Response.json(window.groups) : new Response('{}', { status: 500 });
+        if (url.startsWith('/api/tasks/search')) return Response.json([{ id: 't1', number: 1, title: 'Launch checklist', status: 'todo', priority: 'p1', project_prefix: 'LAU' }]);
         if (url === '/api/members') return Response.json(people.map(([id, name]) => ({ id, name, kind: 'human' }))
           .concat((window.agents ?? []).map(([name, agent_slug]) => ({ id: agent_slug, name, kind: 'agent', agent_slug }))));
         if (url.startsWith('/api/native-mentions/search?')) {
@@ -60,6 +65,8 @@ before(async () => {
       const who = { orgId: 'o', userId: 'me' };
       if (window.draft) keepOnlyChatDraftsFor(who);
       window.emptied = 0;
+      const Written = () => <EditorContent editor={useEditor({ immediatelyRender: false, extensions: [StarterKit, NativeMention.configure({ surface: 'document' })],
+        editorProps: { attributes: { class: 'deft-composer-editor', 'aria-label': 'Document' } } })} />;
       const Page = () => {
         const [turn, setTurn] = useState(0);
         const [words, setWords] = useState('');
@@ -69,8 +76,11 @@ before(async () => {
           <ChatContext.Provider value={{orgMembers, orgMembersLoaded: true}}>
             <div style={{paddingTop: 420}}>
               {window.field && <NativeMentionTextarea aria-label="Field" value={words} onChange={event => setWords(event.target.value)} />}
-              <RichComposer key={turn} spaceId="room" placeholder="Message #general" draftKey={window.draft ? chatDraftKey(who, 'room') : null}
-                onEmptied={() => { window.emptied += 1; }} pendingFiles={[]} onSend={async (_, text) => { window.sent = text; }} />
+              {window.beside === 'document' && <Written />}
+              {window.beside === 'comment' && <CommentsPanel documentId="doc" scope="o:me:s" role="edit" selfId="me" onDraftDone={() => {}} activeId={null} onActivate={() => {}}
+                draft={{ block_id: 'b', anchor: { from: '', to: '', quote: 'Launch' } }} />}
+              {!window.beside && <RichComposer key={turn} spaceId="room" placeholder="Message #general" draftKey={window.draft ? chatDraftKey(who, 'room') : null}
+                onEmptied={() => { window.emptied += 1; }} pendingFiles={[]} onSend={async (_, text) => { window.sent = text; }} />}
             </div>
           </ChatContext.Provider>
         </AuthContext.Provider>);
@@ -96,7 +106,7 @@ async function open(t: TestContext, { native = true, groups = GROUPS as object[]
   await page.evaluate(data => { Object.assign(window, data); }, { native, groups, wait, ...more });
   await page.addScriptTag({ content: bundle });
   await page.waitForFunction(() => (window as any).ready);
-  const editor = page.locator('.deft-composer-editor');
+  const editor = more.beside === 'comment' ? page.locator('textarea') : page.locator('.deft-composer-editor');
   await editor.click();
   const list = native ? page.getByRole('listbox') : page.locator('[data-dock-popup]').filter({ has: page.locator('.deft-menu-item') });
   const rows = list.locator('.deft-menu-item');
@@ -485,6 +495,52 @@ test('an agent whose handle was typed comes first, before those it is only a par
   assert.match(await at.chosen(), /Quill/);
   await at.type(' ');
   await at.shows();
+});
+
+/** Escape as it gives up a word of an input method; whether anything around the editor heard it. */
+const giveUpWord = (page: import('playwright').Page, more: object) => page.evaluate((how) => {
+  const heard: Event[] = [];
+  document.body.addEventListener('keydown', (event) => { heard.push(event); }, { once: true });
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...how }));
+  return heard.some((event) => (event as KeyboardEvent).key === 'Escape');
+}, more);
+const COMPOSING = [{ isComposing: true }, { keyCode: 229 }];
+
+for (const [where, how] of [['a room or a thread', {}], ['a room or a thread, the older list', { native: false }], ['a document', { beside: 'document' }], ['a comment on a document', { beside: 'comment', native: false }]] as const) {
+  test(`an Escape that gives up a word of an input method leaves the @ list open in ${where}, and the next Escape closes it`, async t => {
+    const at = await open(t, how);
+    await at.type('@Jona');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    for (const key of COMPOSING) {
+      const heard = await giveUpWord(at.page, key);
+      // A comment stands in the page itself; its panel leaves such a key alone.
+      if (where !== 'a comment on a document') assert.equal(heard, false, 'nothing around it closes either');
+      await at.page.waitForTimeout(100);
+      await at.shows('Jonah Berg', 'Jonah Lind');
+    }
+    await at.type('h L');
+    await at.shows('Jonah Lind');
+    await at.press('Escape');
+    await at.shows();
+    await at.press('Backspace');
+    await at.page.waitForTimeout(150);
+    await at.shows();
+  });
+}
+
+test('an Escape that gives up a word of an input method leaves the # list open, and the next Escape closes it', async t => {
+  const at = await open(t);
+  const list = at.page.getByText('Launch checklist');
+  await at.type('see #LAU');
+  await list.waitFor();
+  for (const key of COMPOSING) {
+    assert.equal(await giveUpWord(at.page, key), false);
+    await at.page.waitForTimeout(100);
+    assert.equal(await list.count(), 1);
+  }
+  await at.press('Escape');
+  await list.waitFor({ state: 'detached' });
+  assert.equal(await at.text(), 'see #LAU');
 });
 
 test('a key that belongs to an input method picks nothing from the @ list', async t => {

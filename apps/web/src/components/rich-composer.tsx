@@ -97,6 +97,7 @@ import {
   Bot,
 } from 'lucide-react';
 import { EmojiPicker } from './emoji-picker';
+import { isComposingKey } from '@/lib/composing-key';
 import { isComposerLinkShortcut, shortcutHint, useIsMac } from '@/lib/editor/shortcut-hint';
 import { TaskAutocomplete } from './task-autocomplete';
 import { MentionAutocomplete } from './mention-autocomplete';
@@ -424,6 +425,8 @@ export function RichComposer({
         // A mention popup can contain only setup help, with no selectable rows.
         if (event.key === 'Escape' && (showMentionsRef.current || autocompleteTakesKeysRef.current())) {
           event.stopPropagation();
+          // It gives up a word of an input method: the list stays.
+          if (isComposingKey({ nativeEvent: event })) return false;
           if (showMentionsRef.current) closedMentionRef.current = mentionRangeRef.current?.from ?? null;
           setMentionsOpen(false);
           setTaskAutocompleteOpen(false);

@@ -10,6 +10,7 @@ import { nativeMentionsAvailable, readMentionGroups, searchNativeReferences, typ
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
 import { broadcastMentionOptions, exactMentionFirst, fitsMentionQuery, isWholeBroadcast, isWrittenOut, matchingMentionGroups, mentionWordsAtEnd, type MentionGroup } from '@/lib/mention-suggestions';
+import { isComposingKey } from '@/lib/composing-key';
 import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
@@ -28,6 +29,19 @@ function matchWords(config: Trigger) {
   const { $position } = config;
   const words = $position.nodeBefore?.isText && mentionWordsAtEnd($position.nodeBefore.text ?? '', '(?:^|[ \\n])(@)');
   return words ? { range: { from: $position.pos - words.length, to: $position.pos }, query: words.query, text: '@' + words.query } : null;
+}
+
+/** An Escape that gives up a word of an input method is not for the list, which would close at it, nor for what is around the editor. */
+function leavingComposedEscape(list: Plugin): Plugin {
+  const onKeyDown = list.props.handleKeyDown;
+  list.props.handleKeyDown = function handleKeyDown(view, event) {
+    if (event.key === 'Escape' && isComposingKey({ nativeEvent: event })) {
+      if (list.getState(view.state)?.active) event.stopPropagation();
+      return false;
+    }
+    return onKeyDown?.call(list, view, event);
+  };
+  return list;
 }
 
 /** The list in its order: people, agents, groups, then the rest, and what is called exactly as typed first. */
@@ -134,7 +148,7 @@ export const NativeMention = Node.create<{
           return null;
         },
       },
-    }), Suggestion<NativeProjection, NativeProjection>({
+    }), leavingComposedEscape(Suggestion<NativeProjection, NativeProjection>({
       editor: this.editor, pluginKey, char: '@',
       allowedPrefixes: [' ', '\n'], allowSpaces: false,
       findSuggestionMatch: config => {
@@ -229,6 +243,6 @@ export const NativeMention = Node.create<{
           onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); rowObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },
         };
       },
-    })];
+    }))];
   },
 });
