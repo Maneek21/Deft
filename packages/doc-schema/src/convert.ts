@@ -113,9 +113,14 @@ export function removeFileImageSources(doc: Y.Doc, origin?: unknown): number {
   return found.length;
 }
 
-/** A ProseMirror node's `toJSON`, as plain objects. */
+/**
+ * A ProseMirror node's `toJSON`, as plain objects. PostgreSQL's JSON stores
+ * neither NUL nor half a surrogate pair: each is replaced, one for one.
+ */
 export function plainJson(node: ProseMirrorNode): JSONContent {
-  return JSON.parse(JSON.stringify(node.toJSON())) as JSONContent;
+  const text = JSON.stringify(node.toJSON())
+    .replace(/\\\\|\\u0000|\\ud[89a-f][0-9a-f]{2}/g, (match) => (match === '\\\\' ? match : '\ufffd'));
+  return JSON.parse(text) as JSONContent;
 }
 
 /** EMPTY_DOCUMENT in canonical form, as a fresh object. */

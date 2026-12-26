@@ -145,6 +145,11 @@ function normalizeColumnFormat(raw: unknown): ColumnFormat | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** PostgreSQL's JSON stores neither NUL nor half a surrogate pair: each is replaced, one for one. */
+function storableText(value: string): string {
+  return value.replace(/\0|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+}
+
 function normalizeOptions(raw: unknown): PickListOption[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   if (raw.length > SHEET_LIMITS.maxSelectOptions) {
@@ -155,7 +160,7 @@ function normalizeOptions(raw: unknown): PickListOption[] | undefined {
   for (const item of raw) {
     if (!isRecord(item) || typeof item.id !== 'string' || typeof item.label !== 'string') continue;
     const id = item.id.trim().slice(0, 64);
-    const label = item.label.trim().slice(0, SHEET_LIMITS.maxLabelChars);
+    const label = storableText(item.label.trim().slice(0, SHEET_LIMITS.maxLabelChars));
     if (!id || !label || seen.has(id)) continue;
     seen.add(id);
     const opt: PickListOption = { id, label };
@@ -168,7 +173,7 @@ function normalizeOptions(raw: unknown): PickListOption[] | undefined {
 export function normalizeColumnMeta(raw: unknown, fallbackIndex: number): ColumnMeta {
   if (!isRecord(raw)) return defaultColumnMeta(fallbackIndex);
   const name = typeof raw.name === 'string' && raw.name.trim().length > 0
-    ? raw.name.trim().slice(0, SHEET_LIMITS.maxLabelChars)
+    ? storableText(raw.name.trim().slice(0, SHEET_LIMITS.maxLabelChars))
     : colIndexToLetter(fallbackIndex);
   const type: ColumnType = typeof raw.type === 'string' && COLUMN_TYPE_SET.has(raw.type)
     ? (raw.type as ColumnType)
@@ -206,7 +211,7 @@ export function normalizeCellRawValue(value: unknown): CellRawValue | null {
     } else if (value.length > SHEET_LIMITS.maxCellChars) {
       throw new SheetValidationError('CELL_TOO_LONG', `Cell text exceeds ${SHEET_LIMITS.maxCellChars} characters`);
     }
-    return value;
+    return storableText(value);
   }
   throw new SheetValidationError('INVALID_SHEET', 'Cell value must be a string, finite number, or boolean');
 }

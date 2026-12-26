@@ -15,6 +15,7 @@ import {
   letterToColIndex,
   newColId,
   newRowId,
+  normalizeColumnMeta,
   parseA1Range,
   parseA1Ref,
   parseCellKey,
@@ -270,4 +271,13 @@ test('column settings, their format and their options are plain objects', () => 
   assert.deepEqual(kept(derived(settings('number', { name: 'Mine' }))), { name: 'A', type: 'auto', width: SHEET_LIMITS.defaultColWidth });
   assert.deepEqual(kept(settings('number', { format: derived({ decimals: 2 }) })), settings('number'));
   assert.deepEqual(kept(settings('select', { options: [derived(option)] })), settings('select', { options: [] }));
+});
+
+test('a sheet read from its live state holds only text the database can store', () => {
+  const empty = createEmptySheetSnapshot();
+  const doc = sheetToYDoc(empty);
+  const key = cellKey(empty.rows[0]!, empty.cols[0]!);
+  doc.getMap(SHEET_CELLS_KEY).set(key, 'a\0b');
+  assert.equal(yDocToSheet(doc).cells[key], 'a\ufffdb');
+  assert.equal(normalizeColumnMeta({ name: `${'a'.repeat(SHEET_LIMITS.maxLabelChars - 1)}\u{1f600}`, type: 'auto', width: 100 }, 0).name.at(-1), '\ufffd');
 });
