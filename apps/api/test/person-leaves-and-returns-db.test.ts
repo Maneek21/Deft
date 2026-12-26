@@ -127,6 +127,23 @@ test('someone invited back who still has a password is active at once, with no i
   assert.equal(listed.find((member) => member.id === person)?.lifecycle_status, 'active');
   assert.equal(listed.find((member) => member.email === 'new@returns.test.invalid')?.lifecycle_status, 'pending');
   assert.equal((await request('GET', `/members/${person}/detail`)).body.member.lifecycle_status, 'active');
+
+  // Their open link is neither renewed nor withdrawn: a withdrawal would leave them in the workspace and say it was done.
+  const inviteId = (invited as unknown as Array<{ id: string; email: string }>).find((invite) => invite.email === `${person}@test.invalid`)!.id;
+  for (const [method, path] of [['POST', `/members/invites/${inviteId}/reissue`], ['DELETE', `/members/invites/${inviteId}`]] as const) {
+    const refused = await request(method, path);
+    assert.deepEqual([refused.status, refused.body.code], [409, 'INVITE_ACCEPTED']);
+  }
+});
+
+test('someone invited back who can not sign in yet still has a pending invite, which can be withdrawn', options, async () => {
+  const person = await ws.person('Uma');
+  await ws.run(sql`UPDATE users SET password_hash = 'set', email_verified = false WHERE id = ${person}`);
+  await remove(person);
+  await inviteBack(person);
+  const invite = ((await request('GET', '/members/invites')).body.invites as Array<{ id: string; email: string; status: string }>).find((row) => row.email === `${person}@test.invalid`)!;
+  assert.equal(invite.status, 'pending');
+  assert.equal((await request('DELETE', `/members/invites/${invite.id}`)).status, 200);
 });
 
 test('a calendar feed is read only while its person is in the workspace', options, async () => {

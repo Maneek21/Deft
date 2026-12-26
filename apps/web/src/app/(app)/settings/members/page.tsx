@@ -748,7 +748,7 @@ export default function MembersPage() {
       setShowInvite(false);
       const listed = await fetchDirectory();
       // The list is newest first.
-      const made = listed.find((invite) => invite.status === 'pending' && invite.email.toLowerCase() === inviteEmail.toLowerCase());
+      const made = listed.find((invite) => invite.email.toLowerCase() === inviteEmail.toLowerCase());
       if (made && emailed !== undefined) {
         noteEmailed([{ id: made.id, emailed }]);
         setShareLink((link) => (link && link.url === data.invite_url ? { ...link, inviteId: made.id } : link));

@@ -228,3 +228,27 @@ test('nudge-check: a subscribed employee is asked about the same task once in 24
     }
   });
 });
+
+test('nudge-check: what an agent was asked does not keep the reminder of a person back', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const reminded = async (userId: string) => (await c.query(
+      `SELECT count(*)::int AS n FROM agent_nudges WHERE org_id = $1 AND user_id = $2 AND nudge_type = 'stalled'`, [f.orgId, userId],
+    )).rows[0].n;
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual([await reminded(f.agentUserId), await reminded(f.humanUserId)], [1, 0]);
+
+      // An hour later nobody is subscribed any more.
+      await c.query(`UPDATE agent_employees SET trigger_subscriptions = '{}'::text[] WHERE id = $1`, [f.employeeId]);
+      await handleNudgeCheck({ data: {} } as any);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual([await reminded(f.agentUserId), await reminded(f.humanUserId)], [1, 1]);
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});

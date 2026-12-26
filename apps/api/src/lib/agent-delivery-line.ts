@@ -72,7 +72,7 @@ export function programState(heard: {
 type Facts = {
   org_id: string; space_id: string; status: string; answer_thread: string | null;
   question_id: string; asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean; next_reset: string;
-  lease_ms: number | null; accepted: boolean; accepted_ms: number | null; expired: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
+  lease_ms: number | null; accepted: boolean; accepted_ms: number | null; expired: boolean; handled: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
   /** Answers only its owner, who may raise its limit only as an owner or admin of the workspace. */
   personal: boolean; owner_id: string | null; owner_name: string | null; owner_raises: boolean | null;
@@ -82,7 +82,8 @@ type Facts = {
 function readState(facts: Facts): { state: DeliveryState | null; again: number | null } {
   const gone = { state: null, again: null };
   if (!facts.asked || facts.answered) return gone;
-  if (facts.status === 'failed' || facts.expired || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
+  if (facts.status === 'failed' || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
+  if (facts.expired) return { state: facts.handled ? null : 'failed', again: null };
   if (facts.status === 'completed' || facts.status === 'cancelled' || facts.closed) return gone;
   if (facts.unhealthy) return { state: 'stopped', again: null };
   if (facts.paused) return { state: 'paused', again: null };
@@ -127,6 +128,11 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
         coalesce(${expiredAcceptedEventSql('event')} OR (event.status = 'cancelled' AND event.completed_at = ${acceptedUntil('event')}), false) AS expired,
         EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
           AND work.org_id = event.org_id AND work.approval_status <> 'pending') AS closed,
+        -- Within its six hours the request was closed by somebody, or the agent wrote where the answer goes.
+        (EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
+          AND work.org_id = event.org_id AND work.approval_status <> 'pending' AND work.updated_at < ${acceptedUntil('event')})
+          OR EXISTS (SELECT 1 FROM messages said WHERE said.org_id = event.org_id AND said.space_id = event.space_id AND said.user_id = agent.user_id
+            AND said.parent_id IS NOT DISTINCT FROM event.thread_id AND NOT said.is_deleted AND said.created_at > event.acked_at)) AS handled,
         (event.payload ? 'manual_answer_id' OR reply.status = 'completed' OR reply.written) AS answered,
         reply.status = 'failed' AS failed,
         ${ms(sql`coalesce(greatest(channel.last_seen_at, agent.last_mcp_call_at), event.created_at)`, sql`now()`)} AS silence_ms,

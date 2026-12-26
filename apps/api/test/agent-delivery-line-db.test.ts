@@ -382,6 +382,96 @@ test('two answers to one question at the same moment: one is posted, also after 
   assert.equal(await posted(eventId), 2);
 });
 
+const sendReply = (body: Record<string, unknown>) => app.request('/channel/reply', {
+  method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+});
+const tried = (eventId: string, key: string, status: string, created = sql`now()`) => db.execute(sql`INSERT INTO agent_channel_delivery_attempts
+  (id, org_id, agent_employee_id, event_id, direction, idempotency_key, status, request_json, created_at, updated_at)
+  VALUES (${randomUUID()}, ${org}, ${employeeId}, ${eventId}, 'inbound_reply', ${key}, ${status}, '{}', ${created}, now())`);
+const answers = async (eventId: string) => (await db.execute(sql`SELECT m.id FROM messages m JOIN agent_channel_events e ON m.parent_id = e.source_id
+  WHERE e.id = ${eventId} AND m.user_id = ${agent}`)).rows.length;
+
+for (const same of [false, true]) test(same ? 'the same answer sent twice gets the same result, also when the first settles the question meanwhile'
+  : 'an answer that comes to its turn after another one settled the question is not posted', async () => {
+  await heard(1);
+  const key = randomUUID();
+  const { eventId } = await ask();
+  const { claim_token } = (await poll()).find((event) => event.id === eventId)!;
+  let late!: Promise<Response>;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-reply:${eventId}`}, 0))`);
+    late = Promise.resolve(sendReply({ event_id: eventId, claim_token, idempotency_key: key, content: 'Late' }));
+    let waits = false;
+    for (let i = 0; i < 200 && !waits; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      waits = (await db.execute(sql`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`)).rows.length > 0;
+    }
+    assert.ok(waits, 'the late answer waits for its turn');
+    await tried(eventId, same ? key : randomUUID(), 'completed');
+    await db.execute(sql`UPDATE agent_channel_delivery_attempts SET response_json = '{"id":"first"}' WHERE event_id = ${eventId}`);
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', acked_at = clock_timestamp(), completed_at = clock_timestamp(),
+      claim_owner = NULL, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = ${eventId}`);
+  });
+  const response = await late;
+  const body = await response.json() as { code?: string; idempotent?: boolean; result?: unknown };
+  assert.deepEqual([response.status, same ? body.idempotent : body.code], same ? [200, true] : [409, 'DELIVERY_ALREADY_SETTLED'], JSON.stringify(body));
+  assert.equal(await answers(eventId), 0);
+});
+
+test('a try that stopped before the question was given out again does not hold back the new answer', async () => {
+  await heard(1);
+  const { eventId } = await ask();
+  await tried(eventId, randomUUID(), 'started', sql`now() - interval '40 seconds'`);
+  const { claim_token } = (await poll()).find((event) => event.id === eventId)!;
+  const response = await sendReply({ event_id: eventId, claim_token, content: 'Plum' });
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(await answers(eventId), 1);
+});
+
+test('a second try of a failed answer is not posted while or after another answer is', async () => {
+  const eventId = await acceptQuestion();
+  const send = () => sendReply({ event_id: eventId, idempotency_key: `pear-${eventId}`, content: 'Pear', adapter_mode: 'autonomous_platform' });
+  const execute = db.execute.bind(db);
+  const stub = mock.method(db, 'execute', ((query: any) => {
+    if (/insert into messages/i.test(new PgDialect().sqlToQuery(query).sql)) throw new Error('test write refused');
+    return execute(query);
+  }) as typeof db.execute);
+  try { assert.equal((await send()).ok, false); } finally { stub.mock.restore(); }
+  await heard(0); // its program connects again
+
+  const other = randomUUID();
+  await tried(eventId, other, 'started');
+  for (const [status, code] of [['started', 'IDEMPOTENCY_IN_PROGRESS'], ['completed', 'DELIVERY_ALREADY_SETTLED']]) {
+    await db.execute(sql`UPDATE agent_channel_delivery_attempts SET status = ${status} WHERE event_id = ${eventId} AND idempotency_key = ${other}`);
+    const response = await send();
+    const body = await response.json() as { code: string };
+    assert.deepEqual([response.status, body.code], [409, code]);
+    assert.equal(await answers(eventId), 0);
+  }
+  await db.execute(sql`UPDATE agent_channel_delivery_attempts SET status = 'failed' WHERE event_id = ${eventId} AND idempotency_key = ${other}`);
+  assert.equal((await send()).status, 200, 'and it is posted when the other one failed as well');
+  assert.equal(await answers(eventId), 1);
+});
+
+test('a question that was dealt with in its six hours is not said to have failed after them', async () => {
+  const late = (eventId: string) => db.execute(sql`UPDATE agent_channel_events SET payload = payload - 'accepted_until', acked_at = now() - interval '7 hours' WHERE id = ${eventId}`);
+  const answered = await acceptQuestion();
+  await late(answered);
+  await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, created_at)
+    SELECT ${randomUUID()}, org_id, space_id, ${agent}, 'Here it is', thread_id, now() - interval '5 hours' FROM agent_channel_events WHERE id = ${answered}`);
+  await refresh(answered);
+  assert.equal((await lines()).includes(FAILED), false, 'the agent wrote where the answer goes');
+
+  const closed = await acceptQuestion();
+  await late(closed);
+  const workId = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, approval_status, approval_tier, updated_at)
+    VALUES (${workId}, ${org}, ${member}, ${employeeId}, ${closed}, 'mention', 'chat_mention', '{}', 'approved', 'auto', now() - interval '5 hours')`);
+  await db.execute(sql`UPDATE agent_channel_events SET payload = payload || jsonb_build_object('pending_action_id', ${workId}::text) WHERE id = ${closed}`);
+  await refresh(closed);
+  assert.equal((await lines()).includes(FAILED), false, 'its work was closed in time');
+});
+
 test('a run that took the question and gave no answer in six hours is said to have failed', async () => {
   const eventId = await acceptQuestion();
   await heard(1);
