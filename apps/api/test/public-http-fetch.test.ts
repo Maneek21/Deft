@@ -28,7 +28,8 @@ const BIG = 6 * 1024 * 1024;
 
 let server: Server;
 let serverPort = 0;
-let closedPort = 0;
+/** Nothing answers here, and the system never gives a port this low to another server of the test. */
+const closedPort = 1;
 let dns: Record<string, Array<Array<{ address: string; family: number }> | 'hang'>> = {};
 let lookups: string[] = [];
 let requests: Array<{ protocol: string } & RequestOptions> = [];
@@ -122,11 +123,6 @@ before(async () => {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   serverPort = (server.address() as AddressInfo).port;
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  closedPort = (probe.address() as AddressInfo).port;
-  await new Promise((resolve) => probe.close(resolve));
 });
 
 after(async () => {
