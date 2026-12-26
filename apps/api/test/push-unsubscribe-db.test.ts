@@ -90,6 +90,49 @@ test('without a session, or without a hash, nothing is ended', { skip }, async (
   assert.deepEqual(await left('member'), [here]);
 });
 
+// The log out itself carries the hash: the access token may have run out by then.
+const logOut = async (refreshToken: string, endpoint_hash?: unknown) => {
+  const answer = await w.call('POST', '/api/auth/logout', { body: { refreshToken, endpoint_hash } });
+  assert.deepEqual([answer.status, answer.body], [200, { ok: true }]);
+};
+const isOver = (session: { refreshToken: string }) => assert.rejects(sessions.rotateWebSession(session.refreshToken));
+
+test('a log out ends the browser’s subscription with the session, in whichever workspace it is, and twice does no harm', { skip }, async () => {
+  const [there, phone] = [await pushFor('member', w.otherOrgId), await pushFor('member')];
+  const session = await signIn('member');
+  for (let i = 0; i < 2; i++) {
+    await logOut(session.refreshToken, there);
+    assert.deepEqual(await left('member'), [phone]);
+  }
+  await isOver(session);
+});
+
+test('a log out never ends another person’s subscription, and answers the same', { skip }, async () => {
+  const [theirs, mine] = [await pushFor('admin'), await pushFor('member')];
+  const session = await signIn('member');
+  await logOut(session.refreshToken, theirs);
+  assert.deepEqual([await left('admin'), await left('member')], [[theirs], [mine]]);
+  await isOver(session);
+});
+
+test('a log out without a hash, or with one that is none, ends the session alone', { skip }, async () => {
+  const mine = await pushFor('member');
+  for (const none of [undefined, null, '', 7, [mine], `${mine}x`]) {
+    const session = await signIn('member');
+    await logOut(session.refreshToken, none);
+    await isOver(session);
+  }
+  assert.deepEqual(await left('member'), [mine]);
+});
+
+test('only the person’s own refresh token ends a subscription', { skip }, async () => {
+  const mine = await pushFor('member');
+  const { accessToken } = await signIn('member');
+  const forged = jwt.sign({ ...(jwt.decode(accessToken) as object), purpose: 'web-refresh' }, 'another secret');
+  for (const refreshToken of [accessToken, forged, 'x']) assert.equal((await w.call('POST', '/api/auth/logout', { body: { refreshToken, endpoint_hash: mine } })).status, 401);
+  assert.deepEqual(await left('member'), [mine]);
+});
+
 // A new password ends every sign-in of the person, so every browser's notifications too.
 const changePassword = (token: string, current: string, next: string) => w.call('PATCH', '/api/auth/password', { as: token, body: { current_password: current, new_password: next } });
 async function resetLink(name: Name, version?: number) {
@@ -132,12 +175,14 @@ test('a new password beside everything else that ends notifications: all of it f
   for (let round = 0; round < 10; round++) {
     const mine = await everywhere('owner');
     const { accessToken } = await signIn('owner');
+    const others = [await signIn('owner'), await signIn('owner')];
     const { sid } = jwt.decode(accessToken) as { sid: string };
     const [user] = await db.select().from(users).where(eq(users.id, w.id.owner));
     await Promise.all([
       endOtherSignIns({ id: w.id.owner, org_id: w.orgId, sid }, mine[0]!),
       sessions.changeWebPassword(w.id.owner, `hash ${round}`, { expectedPasswordHash: user!.password_hash! }),
       ...mine.map((hash) => end(accessToken, hash)),
+      ...others.map(({ refreshToken }, index) => logOut(refreshToken, mine[index + 1])),
       db.update(webPushSubscriptions).set({ failure_count: 1 }).where(eq(webPushSubscriptions.endpoint_hash, mine[1]!)),
     ]);
     assert.deepEqual(await left('owner'), []);

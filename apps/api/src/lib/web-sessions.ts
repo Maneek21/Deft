@@ -232,9 +232,17 @@ export async function rotateWebSession(token: string) {
   return result;
 }
 
-export async function revokeWebSession(token: string) {
+/** `endpointHash`: the notification subscription of the browser that logs out. It ends too, if it is this person's. */
+export async function revokeWebSession(token: string, endpointHash?: string) {
   const payload = claims(token, 'web-refresh');
-  await db.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
+  await db.transaction(async (tx) => {
+    if (endpointHash) {
+      // The account first, as everything else that ends sign-ins and subscriptions together (lib/sign-ins.ts).
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, payload.id)).for('no key update');
+      await tx.delete(webPushSubscriptions).where(and(eq(webPushSubscriptions.endpoint_hash, endpointHash), eq(webPushSubscriptions.user_id, payload.id)));
+    }
+    await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
+  });
   webSessionEvents.emit('revoked', payload.sid);
 }
 
