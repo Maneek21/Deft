@@ -175,7 +175,7 @@ const TEAM_ROLES = ['lead', 'member', 'viewer'] as const;
 /** A list a picker is filled from. Until it has come, an empty picker is not "there are none". */
 type Lookup = 'loading' | 'ok' | { refused: boolean };
 
-const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: string; rows: (data: any) => any[]; option: (row: any) => ResourceOption }> = {
+const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: string; pageSize?: number; rows: (data: any) => any[]; option: (row: any) => ResourceOption }> = {
   project: {
     url: '/api/projects',
     rows: (data) => (Array.isArray(data) ? data : data.projects ?? []),
@@ -188,6 +188,8 @@ const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: 
   },
   wiki_page: {
     url: '/api/wiki?limit=100',
+    // Knowledge answers this many at a time; the picker asks on until it has them all.
+    pageSize: 100,
     rows: (data) => (Array.isArray(data) ? data : data.pages ?? data.items ?? []),
     option: (row) => ({ id: row.id, label: row.title || row.name || row.slug, hint: row.kind || row.slug }),
   },
@@ -391,9 +393,16 @@ export default function TeamsSettingsPage() {
   async function loadResource(type: (typeof LINKABLE_RESOURCE_TYPES)[number]) {
     const source = RESOURCE_SOURCES[type];
     setResourceLookups((prev) => ({ ...prev, [type]: 'loading' }));
-    const answer = await read<any>(api.get(source.url));
+    const rows = new Map<string, any>();
+    let answer = await read<any>(api.get(source.url));
+    for (let page = 2; answer.ok; page++) {
+      const batch = source.rows(answer.data);
+      for (const row of batch) rows.set(row.id, row);
+      if (!source.pageSize || batch.length < source.pageSize || page > 50) break;
+      answer = await read<any>(api.get(`${source.url}&page=${page}`));
+    }
     if (answer.ok) {
-      const options = source.rows(answer.data).map(source.option).filter((row) => row.id && row.label);
+      const options = [...rows.values()].map(source.option).filter((row) => row.id && row.label);
       setResourceOptions((prev) => ({ ...prev, [type]: options }));
     }
     setResourceLookups((prev) => ({ ...prev, [type]: answer.ok ? 'ok' : { refused: answer.refused } }));

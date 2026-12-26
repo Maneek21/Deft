@@ -18,6 +18,8 @@ export const RECENT_FILES_KEY = '/api/drive-files/recent';
 export const FAVORITES_STRIP_LIMIT = 8;
 /** Recent on /drive: the newest across documents and files (each API answers its own 20). */
 export const RECENT_LIMIT = 20;
+/** The most documents, or files, a favourites or shared list of the API holds. */
+export const HOME_LIST_LIMIT = 200;
 
 /** A document as the recent, favourites and shared lists answer it (the viewer's projection). */
 export type HomeDocumentDto = {

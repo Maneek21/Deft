@@ -14,6 +14,11 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text, and the readable conversations show that text where Deft shows the player. The workspace export also holds the recordings, under the same conditions as other files. The list of what an export leaves out now names everything that is not in it.
 
+### Fixed
+
+- **An answer from Defty that reaches its length limit says so**, and a step that was cut off there is not carried out half finished.
+- The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
+
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
 
 A large update. Deft does more with less work for your server, every member can connect their own Claude and Codex, and tasks, calendar, files and sheets do much more.

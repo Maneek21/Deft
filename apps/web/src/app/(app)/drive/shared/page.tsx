@@ -14,7 +14,7 @@ import { useDrives } from '@/components/drive/drive-sidebar';
 import { useDriveFavorites } from '@/components/drive/drive-favorites';
 import { HomeItemTable, HomeItemTableSkeleton, HomeLoadError, drivesById } from '@/components/drive/drive-home-list';
 import { fetchJson } from '@/lib/drive-actions';
-import { SHARED_DOCUMENTS_KEY, documentItem, type HomeDocumentDto } from '@/lib/drive-home';
+import { HOME_LIST_LIMIT, SHARED_DOCUMENTS_KEY, documentItem, type HomeDocumentDto } from '@/lib/drive-home';
 
 export default function DriveSharedPage() {
   const shared = useSWR<{ documents: HomeDocumentDto[] }>(SHARED_DOCUMENTS_KEY, fetchJson, { revalidateOnFocus: true });
@@ -37,6 +37,7 @@ export default function DriveSharedPage() {
           ) : (
             <HomeItemTable label="Shared with me" items={items} drives={drives} favorites={favorites} />
           )}
+          {items.length >= HOME_LIST_LIMIT && <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Only the {HOME_LIST_LIMIT} documents edited last are listed.</p>}
         </div>
       </div>
     </div>

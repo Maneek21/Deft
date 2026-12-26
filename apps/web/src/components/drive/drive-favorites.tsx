@@ -8,7 +8,7 @@
 //
 // Whether something is starred is known only from those lists, so it is
 // unknown (null) while a list loads or after it fails, and every star control
-// waits for it. Each list holds at most FAVORITES_LIST_LIMIT stars; past that,
+// waits for it. Each list holds at most HOME_LIST_LIMIT stars; past that,
 // a thing missing from the list counts as not starred, which is safe: starring
 // it again moves its star to the top (the API refreshes the star's time), so
 // it then shows as starred. One write per thing at a time: its controls are
@@ -20,7 +20,7 @@ import { Star } from 'lucide-react';
 import { api } from '@/lib/api';
 import { driveWrite, fetchJson, type WriteOutcome } from '@/lib/drive-actions';
 import {
-  FAVORITE_DOCUMENTS_KEY, FAVORITE_FILES_KEY, mergeFavorites, starKey, type HomeDocumentDto, type HomeFileDto, type HomeItem, type HomeKind,
+  FAVORITE_DOCUMENTS_KEY, FAVORITE_FILES_KEY, HOME_LIST_LIMIT, mergeFavorites, starKey, type HomeDocumentDto, type HomeFileDto, type HomeItem, type HomeKind,
 } from '@/lib/drive-home';
 import { useDriveFilesCapabilities } from './drive-upload';
 
@@ -30,6 +30,8 @@ const favoritePath = (kind: HomeKind, id: string) => (kind === 'document'
 
 export type DriveFavorites = {
   items: HomeItem[];
+  /** One of the lists is as long as the API lets it be, so older stars can be missing. */
+  full: boolean;
   /** Both lists have answered (files only when they are on). */
   ready: boolean;
   /** The documents list failed (the files list failing leaves the documents). */
@@ -101,6 +103,7 @@ export function useDriveFavorites(): DriveFavorites {
     items,
     ready: documents.data !== undefined && (!caps.enabled || files.data !== undefined || files.error !== undefined),
     failed: documents.data === undefined && documents.error !== undefined,
+    full: (documents.data?.documents.length ?? 0) >= HOME_LIST_LIMIT || (fileRows?.length ?? 0) >= HOME_LIST_LIMIT,
     filesFailed: caps.enabled && files.data === undefined && files.error !== undefined,
     retry: () => { void rereadDocuments(); if (caps.enabled) void rereadFiles(); },
     isStarred,

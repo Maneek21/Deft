@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/empty-state';
 import { useDrives } from '@/components/drive/drive-sidebar';
 import { useDriveFavorites } from '@/components/drive/drive-favorites';
 import { HomeItemTable, HomeItemTableSkeleton, HomeLoadError, drivesById } from '@/components/drive/drive-home-list';
+import { HOME_LIST_LIMIT } from '@/lib/drive-home';
 
 export default function DriveFavoritesPage() {
   const favorites = useDriveFavorites();
@@ -29,6 +30,7 @@ export default function DriveFavoritesPage() {
           ) : (
             <HomeItemTable label="Favourites" items={favorites.items} drives={drives} favorites={favorites} />
           )}
+          {favorites.full && <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Only the last {HOME_LIST_LIMIT} documents and the last {HOME_LIST_LIMIT} files you starred are listed.</p>}
           {favorites.filesFailed && <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Starred files couldn’t be loaded.</p>}
         </div>
       </div>

@@ -137,7 +137,8 @@ const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
 async function show(page: string, options: {
-  api: (method: string, path: string, body?: unknown) => Reply | undefined;
+  /** `path` is without its query, `full` with it. */
+  api: (method: string, path: string, body: unknown, full: string) => Reply | undefined;
   role?: 'owner' | 'admin' | 'member' | 'guest';
   /** For a part of a page rather than a page. */
   props?: Record<string, unknown>;
@@ -155,7 +156,7 @@ async function show(page: string, options: {
   window.__api = (method: string, full: string, body?: unknown, key?: string) => {
     const bare = full.split('?')[0]!;
     calls.push({ method, path: bare, body, ...(key ? { key } : {}) });
-    return options.api(method, bare, body) ?? { body: [] };
+    return options.api(method, bare, body, full) ?? { body: [] };
   };
   const problems: string[] = [];
   window.console.error = (...args: unknown[]) => { problems.push(args.map(String).join(' ').slice(0, 400)); };
@@ -606,6 +607,24 @@ test('teams: a list that did not come is not “everyone” or “none”', asyn
   await page.until('the failures', () => page.text().includes('Could not load people.') && page.text().includes('You don’t have access to projects.'));
   assert.ok(page.text().includes('Could not load this team’s figures.'));
   assert.doesNotMatch(page.text(), /Everyone is on this team|No available projects/);
+});
+
+test('teams: the Knowledge picker holds every page, also past the first hundred', async () => {
+  const pages = Array.from({ length: 130 }, (_, n) => ({ id: `w${n}`, title: `Page ${n}` }));
+  const asked: string[] = [];
+  const page = await show(TEAMS, {
+    api: (_method, at, _body, full) => {
+      if (at === '/api/wiki') {
+        const url = new URL(full, 'http://deft.test');
+        asked.push(url.search);
+        const from = (Number(url.searchParams.get('page') ?? 1) - 1) * 100;
+        return { body: { pages: pages.slice(from, from + 100), total: pages.length } };
+      }
+      return at === '/api/teams' ? { body: TWO_TEAMS } : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') } : undefined;
+    },
+  });
+  await page.until('the second hundred', () => asked.length === 2);
+  assert.deepEqual(asked, ['?limit=100', '?limit=100&page=2']);
 });
 
 const GROUPS = 'app/(app)/settings/groups/page.tsx';
