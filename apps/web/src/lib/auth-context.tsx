@@ -10,7 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
-import { endBrowserPush, endPushOfPersonBefore } from './browser-push';
+import { beginSignIn, endBrowserPush } from './browser-push';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
@@ -24,6 +24,7 @@ import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker'
 import { forgetReturnAddress, keepReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
 
 export { safePostLoginDestination } from './return-address';
+export { revokeWebSessionBestEffort } from './browser-push';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -110,8 +111,6 @@ type LogoutOptions = {
   destination?: string;
 };
 
-const LOGOUT_TIMEOUT_MS = 3000;
-
 export class AuthRequestGeneration {
   private value = 0;
 
@@ -192,29 +191,6 @@ export function identityCheckFailure(error: unknown): { kind: 'retry-quietly'; a
 
 export function isCurrentRefreshStorageEvent(eventValue: string | null, storedValue: string | null): boolean {
   return eventValue === storedValue;
-}
-
-export async function revokeWebSessionBestEffort(
-  refreshToken: string,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs = LOGOUT_TIMEOUT_MS,
-): Promise<void> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-  try {
-    await fetchImpl(`${apiUrl}/api/auth/logout`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-      signal: controller.signal,
-      keepalive: true,
-    });
-  } catch {
-    // Local logout has already completed; server revocation is best effort.
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 
 /** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
@@ -353,7 +329,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           api.useStoredTokens(null, null);
           leaveSession();
         } else {
-          void endBrowserPush();
+          // The refused sign-in is still stored.
+          void endBrowserPush(null, { next: readStoredAccessToken() ?? readStoredRefreshToken() });
           clearSessionCacheScope();
           setUser(null);
           setOrg(null);
@@ -492,7 +469,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /** Stores the session of a sign-in that worked. A browser that refuses to keep it says so in words of its own. */
   const keepSession = (accessToken: string, refreshToken: string) => {
-    endPushOfPersonBefore(accessToken);
+    beginSignIn(accessToken);
     try {
       api.setTokens(accessToken, refreshToken);
     } catch {
@@ -506,7 +483,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    void endBrowserPush(readStoredAccessToken());
+    void endBrowserPush(readStoredRefreshToken());
     // Drafts wait: /me says whose they are (fetchMe).
     api.clearTokens({ keepDrafts: true });
     leaveSession();
@@ -575,7 +552,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    void endBrowserPush(readStoredAccessToken());
+    void endBrowserPush(readStoredRefreshToken());
     api.clearTokens();
     leaveSession();
     setLoading(true);
@@ -615,16 +592,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setQuietRetryMs(null);
     clearEnrolToken();
     forgetReturnAddress();
-    const refreshToken = readStoredRefreshToken();
     authGeneration.current.advance();
-    const notificationsEnd = endBrowserPush(readStoredAccessToken());
+    // Before the tokens go: another tab that sees them go ends the subscription too.
+    const ended = endBrowserPush(readStoredRefreshToken(), { session: options.revokeServer !== false });
     api.clearTokens();
     leaveSession();
     router.replace(options.destination ?? '/login');
-    await notificationsEnd;
-    if (refreshToken && options.revokeServer !== false) {
-      await revokeWebSessionBestEffort(refreshToken);
-    }
+    await ended;
   };
 
   const replaceUser = useCallback((nextUser: User) => {

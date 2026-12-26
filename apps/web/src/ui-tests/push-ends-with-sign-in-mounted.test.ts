@@ -17,7 +17,7 @@ const ORIGIN = 'http://127.0.0.1';
 const HERE = 'https://push.example.test/here';
 const NEW = 'https://push.example.test/new';
 const hashOf = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
-const token = (user: string, org = 'org') => `h.${Buffer.from(JSON.stringify({ id: user, org_id: org, sid: `${user}-${org}` })).toString('base64url')}.s`;
+const token = (user: string, org = 'org', sid = `${user}-${org}`) => `h.${Buffer.from(JSON.stringify({ id: user, org_id: org, sid })).toString('base64url')}.s`;
 const who = (value: string) => JSON.parse(Buffer.from(value.split('.')[1]!, 'base64url').toString()) as { id: string; org_id: string };
 
 let bundle = '';
@@ -47,7 +47,7 @@ createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(Page)
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': 'window.location.origin' },
     plugins: [{ name: 'next', setup(b: any) {
       b.onResolve({ filter: /^next\/(navigation|image|link)$/ }, (args: any) => ({ path: args.path, namespace: 'stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path: name }: any) => ({ loader: 'js', contents: name !== 'next/navigation' ? 'export default () => null;' : `const router = { push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} };
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path: name }: any) => ({ loader: 'js', contents: name !== 'next/navigation' ? 'export default () => null;' : `const router = { push(to) { window.__went = to; }, replace() {}, refresh() {}, back() {}, prefetch() {} };
 export const usePathname = () => location.pathname; export const useRouter = () => router; export const useSearchParams = () => new URLSearchParams();` }));
     } }],
   });
@@ -68,10 +68,12 @@ type Options = {
   workerSilent?: boolean;
   /** The address of the first tab. */
   at?: string;
+  /** What the browser says about notifications, and what the person and the server have set. */
+  permission?: string; setting?: boolean; configured?: boolean;
 };
 
 /** What the pages of one browser share. Text, not a function: what compiles this file wraps functions in a helper the page does not have. */
-const browserStandIn = (user: string | null, workerSilent = false) => `
+const browserStandIn = (user: string | null, workerSilent = false, permission = 'granted') => `
     if (!localStorage.getItem('test-started')) {
       localStorage.setItem('test-started', '1');
       localStorage.setItem('test-push', ${JSON.stringify(HERE)});
@@ -81,30 +83,33 @@ const browserStandIn = (user: string | null, workerSilent = false) => `
     }
     const subscription = () => { const endpoint = localStorage.getItem('test-push'); return endpoint && {
       endpoint, toJSON: () => ({ keys: {} }),
-      async unsubscribe() { const had = localStorage.getItem('test-push') === endpoint; if (had) { localStorage.removeItem('test-push'); window.__log?.('browser ended'); } return had; },
+      async unsubscribe() {
+        // One that takes its time ends whatever subscription the browser has by then.
+        if (window.__slowEnd) { await new Promise((resolve) => setTimeout(resolve, window.__slowEnd)); localStorage.removeItem('test-push'); window.__log?.('browser ended'); return true; }
+        const had = localStorage.getItem('test-push') === endpoint; if (had) { localStorage.removeItem('test-push'); window.__log?.('browser ended'); } return had; },
     }; };
     const registration = {
       pushManager: {
-        getSubscription: async () => subscription(),
+        getSubscription: async () => { if (window.__slowRead) await new Promise((resolve) => setTimeout(resolve, window.__slowRead)); return subscription(); },
         async subscribe() { localStorage.setItem('test-push', ${JSON.stringify(NEW)}); window.__log?.('browser subscribed'); return subscription(); },
       },
       getNotifications: async () => Array.from({ length: Number(localStorage.getItem('test-notices')) }, () => ({ close() { localStorage.setItem('test-notices', String(Number(localStorage.getItem('test-notices')) - 1)); } })),
       active: { postMessage() {} },
     };
     Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
-      getRegistration: () => ${workerSilent} ? new Promise((resolve) => { window.__workerSpeaks = () => resolve(registration); }) : Promise.resolve(registration),
+      getRegistration: () => ${workerSilent} ? new Promise((resolve) => { const before = window.__workerSpeaks; window.__workerSpeaks = () => { before?.(); resolve(registration); }; }) : Promise.resolve(registration),
       register: async () => registration, ready: Promise.resolve(registration),
       addEventListener() {}, removeEventListener() {},
     } });
-    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'granted' });
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => ${JSON.stringify(permission)} });
     Notification.requestPermission = async () => 'granted';
 `;
 
-async function open(t: test.TestContext, { user = 'ana', rows = { [hashOf(HERE)]: 'ana' }, answer, workerSilent = false, at = '/dashboard' }: Options = {}) {
+async function open(t: test.TestContext, { user = 'ana', rows = { [hashOf(HERE)]: 'ana' }, answer, workerSilent = false, at = '/dashboard', permission, setting = true, configured = true }: Options = {}) {
   const context = await browser.newContext();
   t.after(() => context.close());
   const log: string[] = [];
-  const state = { rows: new Map(Object.entries(rows)), answer };
+  const state = { rows: new Map(Object.entries(rows)), answer, slow: {} as Record<string, number>, signIns: 0, setting, configured };
   await context.exposeFunction('__log', (line: string) => { log.push(line); });
   await context.route('**/*', async (route: any) => {
     const request = route.request();
@@ -116,18 +121,26 @@ async function open(t: test.TestContext, { user = 'ana', rows = { [hashOf(HERE)]
     const { pathname } = url;
     if (['/api/push/unsubscribe', '/api/push/status', '/api/push/subscribe', '/api/auth/logout'].includes(pathname)) log.push(pathname.slice(5));
     const send = ({ status = 200, body = {} }: { status?: number; body?: unknown }) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (state.slow[pathname]) await new Promise((resolve) => setTimeout(resolve, state.slow[pathname]));
     const other = state.answer?.(pathname, asker?.id ?? null);
     if (other === 'silent') return;
     if (other === 'cut') return route.abort('connectionreset');
     if (other) return send(other);
     if (pathname === '/api/auth/login') {
-      const { email } = request.postDataJSON();
-      return send({ body: { accessToken: token(email), refreshToken: token(email) } });
+      const { email, password } = request.postDataJSON();
+      if (password === 'mistyped') return send({ status: 401, body: { error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } });
+      const next = token(email, 'org', `${email}-${++state.signIns}`);
+      return send({ body: { accessToken: next, refreshToken: next } });
     }
-    if (pathname === '/api/auth/me') return send({ body: { user: { id: asker!.id, name: asker!.id, timezone: 'UTC', role: 'member', notification_preferences: { push: { enabled: true } } }, org: { id: asker!.org_id, name: 'Org', slug: 'org' } } });
+    if (pathname === '/api/auth/logout') {
+      // With the refresh token, which outlives the access token.
+      const { refreshToken, endpoint_hash: hash } = request.postDataJSON();
+      if (state.rows.get(hash) === who(refreshToken).id) state.rows.delete(hash);
+    }
+    if (pathname === '/api/auth/me') return send({ body: { user: { id: asker!.id, name: asker!.id, timezone: 'UTC', role: 'member', notification_preferences: { push: { enabled: state.setting } } }, org: { id: asker!.org_id, name: 'Org', slug: 'org' } } });
     if (pathname === '/api/push/status') {
       const own = [...state.rows].filter(([, person]) => person === asker!.id).map(([hash]) => hash);
-      return send({ body: { configured: true, public_key: 'c3R1Yg', devices: asker!.org_id === 'org' ? own.map((hash) => ({ id: hash, endpoint_hash: hash })) : [], own_endpoint_hashes: own } });
+      return send({ body: { configured: state.configured, public_key: 'c3R1Yg', devices: asker!.org_id === 'org' ? own.map((hash) => ({ id: hash, endpoint_hash: hash })) : [], own_endpoint_hashes: own } });
     }
     if (pathname === '/api/push/unsubscribe') {
       const { endpoint_hash: hash } = request.postDataJSON();
@@ -141,7 +154,7 @@ async function open(t: test.TestContext, { user = 'ana', rows = { [hashOf(HERE)]
     }
     return send({});
   });
-  await context.addInitScript(browserStandIn(user, workerSilent));
+  await context.addInitScript(browserStandIn(user, workerSilent, permission));
   const tab = async (path = '/dashboard') => {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -155,18 +168,20 @@ async function open(t: test.TestContext, { user = 'ana', rows = { [hashOf(HERE)]
   return { page, tab, state, log, kept, ended, signedIn };
 }
 const GONE = 'Nobody is signed in';
+/** What a log out does, sorted. */
+const ENDED = ['auth/logout', 'browser ended'];
 const CONFLICT = { error: 'This browser subscription belongs to another account', code: 'SUBSCRIPTION_CONFLICT' };
 const KEPT = { push: HERE, notices: '2' };
 /** Long enough for everything that the page would do by itself. */
 const settle = (page: any) => page.waitForTimeout(2600);
 
-test('a log out ends this browser’s subscription on the server, then in the browser, then the session', async (t) => {
+test('a log out ends this browser’s subscription on the server, with the session, and in the browser', async (t) => {
   const f = await open(t, { rows: { [hashOf(HERE)]: 'ana', phone: 'ana' } });
   await f.signedIn('ana');
   await f.page.getByText('Enabled').waitFor();
   f.log.length = 0;
   await f.page.evaluate(() => (window as any).__auth.logout());
-  assert.deepEqual(f.log, ['push/unsubscribe', 'browser ended', 'auth/logout']);
+  assert.deepEqual(f.log.sort(), ENDED, 'each once');
   assert.deepEqual([...f.state.rows.keys()], ['phone'], 'the other device stays');
   assert.deepEqual(await f.kept(), { push: null, notices: '0' });
   await f.page.getByText(GONE).waitFor();
@@ -174,19 +189,22 @@ test('a log out ends this browser’s subscription on the server, then in the br
 
 for (const [how, reply] of [['never answers', 'silent'], ['cannot be reached', 'cut'], ['refuses', { status: 503 }]] as [string, Reply][]) {
   test(`a log out while the server ${how}: the page is signed out at once, and the browser’s subscription ends all the same`, async (t) => {
-    const f = await open(t, { answer: (path) => (path === '/api/push/unsubscribe' ? reply : undefined) });
+    const f = await open(t, { answer: (path) => (path === '/api/auth/logout' ? reply : undefined) });
     await f.signedIn('ana');
     f.log.length = 0;
-    const { shown, over } = await f.page.evaluate(async () => {
+    const { shown, gone, over } = await f.page.evaluate(async () => {
       const from = performance.now();
       const done = (window as any).__auth.logout();
       const signedOut = localStorage.getItem('deft-refresh-token') === null;
+      while (localStorage.getItem('test-push')) await new Promise((resolve) => setTimeout(resolve, 5));
+      const gone = performance.now() - from;
       await done;
-      return { shown: signedOut, over: performance.now() - from };
+      return { shown: signedOut, gone, over: performance.now() - from };
     });
     assert.equal(shown, true, 'the sign-in is gone before anything answers');
+    assert.ok(gone < 500, `the subscription does not wait for the server: ${gone} ms`);
     assert.ok(over < 2500, `${over} ms`);
-    assert.deepEqual(f.log, ['push/unsubscribe', 'browser ended', 'auth/logout']);
+    assert.deepEqual(f.log.sort(), ENDED);
     await f.ended();
   });
 }
@@ -248,7 +266,7 @@ test('the next person: the subscription of the one before ends, and Settings say
   const f = await open(t, { user: 'ben' });
   await f.signedIn('ben');
   await f.ended();
-  assert.ok(!f.log.includes('push/unsubscribe'));
+  assert.ok(!f.log.includes('auth/logout'));
   await f.page.reload();
   await f.page.getByRole('button', { name: 'Enable' }).waitFor();
   assert.equal(await f.page.getByText('Enabled').count(), 0);
@@ -305,7 +323,7 @@ const TWO_STEP = { body: { two_step: { status: 'enrolment_required', token: 'set
 const invitation = (accepted: Reply, server?: Reply) => (path: string): Reply | undefined => {
   if (path === '/api/invites/preview') return { body: { org_name: 'Org', org_slug: 'org', inviter_name: 'Owner', email: 'ben@example.test', role: 'member', already_accepted: false, expires_at: null } };
   if (path === '/api/invites/accept') return accepted;
-  return path === '/api/push/unsubscribe' ? server : undefined;
+  return path === '/api/auth/logout' ? server : undefined;
 };
 async function accept(f: Awaited<ReturnType<typeof open>>) {
   await f.page.waitForFunction(() => (window as any).__auth?.user?.id === 'ana');
@@ -321,7 +339,7 @@ for (const [how, accepted] of [['signs in at once', session('ben')], ['is sent t
     await accept(f);
     await f.ended();
     assert.deepEqual([...f.state.rows.keys()], ['phone']);
-    assert.deepEqual(f.log.filter((line) => line !== 'push/status'), ['push/unsubscribe', 'browser ended']);
+    assert.deepEqual(f.log.filter((line) => line !== 'push/status').sort(), ENDED);
     if (accepted !== TWO_STEP) await isIn(f, 'ben');
   });
 }
@@ -339,7 +357,7 @@ test('an invitation to another workspace of the same person, accepted over their
   await f.page.waitForFunction(() => (window as any).__auth.org?.id === 'org-2');
   await settle(f.page);
   assert.deepEqual(await f.kept(), KEPT);
-  assert.ok(!f.log.includes('push/unsubscribe'));
+  assert.ok(!f.log.includes('auth/logout'));
 });
 
 test('a two-step sign-in over somebody else’s: the notifications of the one before end, on the server too', async (t) => {
@@ -398,9 +416,9 @@ test('a person’s own subscription of another workspace is not ended by turning
   assert.deepEqual([...f.state.rows], [[hashOf(HERE), 'ana']]);
 });
 
-/** The server of the version before: no list of a person’s own, and no way to end one by its hash. */
+/** The server of the version before: no list of a person’s own, and a log out that ends the session alone. */
 const older = (path: string, user: string | null): Reply | undefined => {
-  if (path === '/api/push/unsubscribe') return { status: 404 };
+  if (path === '/api/auth/logout') return { body: { ok: true } };
   return path === '/api/push/status' ? { body: { configured: true, public_key: 'c3R1Yg', devices: user === 'ana' ? [{ id: 'here', endpoint_hash: hashOf(HERE) }] : [] } } : undefined;
 };
 test('with the server of the version before: nothing of a person’s own ends while they are signed in, and a log out is quick', async (t) => {
@@ -412,7 +430,7 @@ test('with the server of the version before: nothing of a person’s own ends wh
   f.log.length = 0;
   const over = await f.page.evaluate(async () => { const from = performance.now(); await (window as any).__auth.logout(); return performance.now() - from; });
   assert.ok(over < 1000, `${over} ms`);
-  assert.deepEqual(f.log, ['push/unsubscribe', 'browser ended', 'auth/logout']);
+  assert.deepEqual(f.log.sort(), ENDED);
   // Whose a left subscription is cannot be told there: it stays, and Settings says why it does not work.
   const next = await benAfterAna(t, older);
   await enable(next.page);
@@ -420,30 +438,107 @@ test('with the server of the version before: nothing of a person’s own ends wh
   assert.equal((await next.kept()).push, HERE);
 });
 
-test('a page that is closed right after the log out: the session ends on the server all the same', async (t) => {
-  // A real server: what a closed page still sends does not pass the stand-in one.
-  const asked: string[] = [];
-  const server = createServer((request, response) => {
-    const path = request.url!;
-    if (request.method === 'POST') asked.push(path);
-    if (path === '/api/push/unsubscribe') return;
-    const json = path.startsWith('/api/');
-    response.setHeader('content-type', json ? 'application/json' : path === '/app.js' ? 'text/javascript' : 'text/html');
-    if (path === '/api/auth/me') return response.end(JSON.stringify({ user: { id: 'ana', name: 'ana', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } }));
-    return response.end(json ? '{}' : path === '/app.js' ? bundle : '<div id="root"></div><script src="/app.js"></script>');
+for (const how of ['the server never answers', 'the server answers']) {
+  test(`a page that is closed at once after the click, and ${how}: the session and the subscription end all the same`, async (t) => {
+    // A real server: what a closed page still sends does not pass the stand-in one.
+    const asked: { path: string; body: any }[] = [];
+    const server = createServer((request, response) => {
+      const path = request.url!;
+      if (request.method === 'POST') {
+        let sent = '';
+        request.on('data', (part) => { sent += part; }).on('end', () => asked.push({ path, body: JSON.parse(sent) }));
+        if (how === 'the server never answers') return;
+      }
+      const json = path.startsWith('/api/');
+      response.setHeader('content-type', json ? 'application/json' : path === '/app.js' ? 'text/javascript' : 'text/html');
+      if (path === '/api/auth/me') return response.end(JSON.stringify({ user: { id: 'ana', name: 'ana', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } }));
+      if (path === '/api/push/status') return response.end(JSON.stringify({ configured: true, devices: [], own_endpoint_hashes: [hashOf(HERE)] }));
+      return response.end(json ? '{}' : path === '/app.js' ? bundle : '<div id="root"></div><script src="/app.js"></script>');
+    });
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+    const context = await browser.newContext();
+    t.after(async () => { await context.close(); server.closeAllConnections(); server.close(); });
+    await context.addInitScript(browserStandIn('ana'));
+    const page = await context.newPage();
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await page.goto(`${origin}/dashboard`);
+    await page.getByText('Signed in as ana').waitFor();
+    await page.waitForTimeout(100);
+    await page.evaluate(() => { void (window as any).__auth.logout(); window.close(); });
+    if (!page.isClosed()) await page.close();
+    for (let i = 0; i < 100 && !asked.length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(asked, [{ path: '/api/auth/logout', body: { refreshToken: token('ana'), endpoint_hash: hashOf(HERE) } }]);
+    const next = await context.newPage();
+    await next.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: '' }));
+    await next.goto(`${origin}/`);
+    assert.equal(await next.evaluate(() => localStorage.getItem('test-push')), null);
   });
-  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  const context = await browser.newContext();
-  t.after(async () => { await context.close(); server.closeAllConnections(); server.close(); });
-  await context.addInitScript(browserStandIn('ana'));
-  const page = await context.newPage();
-  await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/dashboard`);
-  await page.getByText('Signed in as ana').waitFor();
-  const until = async (path: string) => { for (let i = 0; i < 100 && !asked.includes(path); i++) await new Promise((resolve) => setTimeout(resolve, 20)); };
-  await page.evaluate(() => { void (window as any).__auth.logout(); });
-  await until('/api/push/unsubscribe');
-  assert.ok(!asked.includes('/api/auth/logout'), 'while the page is open, the subscription comes first');
-  await page.close({ runBeforeUnload: true });
-  await until('/api/auth/logout');
-  assert.deepEqual(asked, ['/api/push/unsubscribe', '/api/auth/logout']);
+}
+
+// The access token lasts a quarter of an hour; the refresh token says who logs out.
+const runOut: Options['answer'] = (path, user) => (path === '/api/push/unsubscribe' && user ? { status: 401 } : undefined);
+
+test('a log out after the access token has run out ends the subscription on the server too', async (t) => {
+  const f = await open(t, { rows: { [hashOf(HERE)]: 'ana', phone: 'ana' }, answer: runOut });
+  await f.signedIn('ana');
+  await f.page.evaluate(() => (window as any).__auth.logout());
+  assert.deepEqual([...f.state.rows.keys()], ['phone']);
+  assert.deepEqual(await f.kept(), { push: null, notices: '0' });
+});
+
+test('one person signs in over another whose access token has run out: the subscription ends on the server too', async (t) => {
+  const f = await open(t, { answer: runOut });
+  await f.signedIn('ana');
+  await f.page.evaluate(() => { localStorage.removeItem('deft-access-token'); return (window as any).__auth.login('ben', 'x'); });
+  await f.signedIn('ben');
+  await f.ended();
+  assert.equal(f.state.rows.size, 0);
+});
+
+test('another tab that is quicker to end the subscription does not keep the server from hearing of it', async (t) => {
+  const f = await open(t);
+  const other = await f.tab();
+  await f.signedIn('ana');
+  await f.signedIn('ana', other);
+  await settle(f.page);
+  await f.page.evaluate(() => { (window as any).__slowRead = 800; void (window as any).__auth.logout(); });
+  await other.getByText(GONE).waitFor();
+  await f.ended(other);
+  await settle(f.page);
+  assert.equal(f.state.rows.size, 0);
+  assert.equal(f.log.filter((line) => line === 'auth/logout').length, 1);
+});
+
+test('a subscription turned on in another tab meanwhile ends with the log out here, on the server too', async (t) => {
+  const f = await open(t, { rows: { [hashOf(NEW)]: 'ana' } });
+  await f.signedIn('ana');
+  await f.page.evaluate((endpoint: string) => { localStorage.setItem('test-push', endpoint); return (window as any).__auth.logout(); }, NEW);
+  await settle(f.page);
+  assert.equal(f.state.rows.size, 0);
+  assert.equal((await f.kept()).push, null);
+});
+
+// Work that goes on after the log out has returned.
+test('the next person turns notifications on while the end of the ones before still runs: theirs stay', async (t) => {
+  const f = await open(t);
+  await f.signedIn('ana');
+  await f.page.evaluate(async () => { (window as any).__slowEnd = 4000; await (window as any).__auth.logout(); await (window as any).__auth.login('ben', 'x'); });
+  await f.signedIn('ben');
+  await enable(f.page);
+  await f.page.getByText('Browser notifications enabled').waitFor();
+  await settle(f.page);
+  assert.equal((await f.kept()).push, NEW);
+  assert.deepEqual([...f.state.rows], [[hashOf(NEW), 'ben']]);
+});
+
+test('what still runs after a log out stops when the next person has signed in', async (t) => {
+  const f = await open(t, { workerSilent: true });
+  await f.signedIn('ana');
+  await f.page.evaluate(async () => { await (window as any).__auth.logout(); await (window as any).__auth.login('ben', 'x'); });
+  await f.signedIn('ben');
+  f.state.rows.set(hashOf(NEW), 'ben');
+  await f.page.evaluate((endpoint: string) => { localStorage.setItem('test-push', endpoint); (window as any).__workerSpeaks(); }, NEW);
+  await settle(f.page);
+  assert.equal((await f.kept()).push, NEW);
+  assert.equal(f.state.rows.get(hashOf(NEW)), 'ben');
 });

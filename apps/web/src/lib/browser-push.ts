@@ -15,19 +15,27 @@ export async function activePushRegistration(serviceWorker: ServiceWorkerContain
     clearTimeout(timeout);
   }
 }
+type Held = { subscription: PushSubscription; hash: string };
+/** The subscription this browser had when it was last read, null for none. Kept, so that a log out needs no wait to name it. */
+let held: Held | null | undefined;
+
 export async function currentPushDevice(
   serviceWorker: ServiceWorkerContainer,
   devices: Array<{ id: string; endpoint_hash: string }>,
 ) {
-  const hash = await browserPushHash(serviceWorker);
-  return hash === null ? null : devices.find((device) => device.endpoint_hash === hash)?.id ?? null;
+  const push = await readPush(serviceWorker);
+  return push === null ? null : devices.find((device) => device.endpoint_hash === push.hash)?.id ?? null;
 }
 
-/** What Deft knows this browser's notification subscription by, or null when it has none. */
-async function browserPushHash(serviceWorker: ServiceWorkerContainer): Promise<string | null> {
-  const registration = await serviceWorker.getRegistration('/deft-sw.js');
+/** This browser's notification subscription with the hash Deft knows it by, or null when it has none. */
+async function readPush(serviceWorker: ServiceWorkerContainer): Promise<Held | null> {
+  return pushOf(await serviceWorker.getRegistration('/deft-sw.js'));
+}
+
+async function pushOf(registration: ServiceWorkerRegistration | undefined): Promise<Held | null> {
   const subscription = await registration?.pushManager.getSubscription();
-  return subscription ? endpointHash(subscription) : null;
+  held = subscription ? { subscription, hash: await endpointHash(subscription) } : null;
+  return held;
 }
 
 async function endpointHash({ endpoint }: PushSubscription): Promise<string> {
@@ -35,63 +43,97 @@ async function endpointHash({ endpoint }: PushSubscription): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** The same for the browser the page is open in; undefined when that cannot be told. */
+/** The hash for the browser the page is open in; undefined when that cannot be told. */
 export async function thisBrowserPush(): Promise<string | null | undefined> {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+  if (!pushSupported()) return null;
   try {
-    return await browserPushHash(navigator.serviceWorker);
+    return (await readPush(navigator.serviceWorker))?.hash ?? null;
   } catch {
     return undefined;
   }
 }
+// Another tab may have turned notifications on or off since.
+if (typeof window !== 'undefined') window.addEventListener?.('focus', () => { void thisBrowserPush(); });
 
 const pushSupported = () => typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window;
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
-/** How long the server has to answer when a person logs out, and how long the log out waits for all of this. */
-const SERVER_MS = 1000;
+/** How long a log out waits for all of this, and how long its request may take. */
 const LOG_OUT_MS = 1200;
+const REQUEST_MS = 3000;
 
-let ending: Promise<void> | null = null;
+/** The end of a subscription that is under way, however long it takes. */
+let work: Promise<unknown> = Promise.resolve();
 
-/** The person may close the page right after logging out: what waits for this still leaves with it. */
-const pageHidden = () => new Promise<void>((resolve) => {
-  window.addEventListener('pagehide', () => resolve(), { once: true });
-  document.addEventListener('visibilitychange', () => resolve(), { once: true });
-});
+const storedToken = () => readStoredAccessToken() ?? readStoredRefreshToken();
+/** Somebody is signed in, and not the person of `next`. */
+const hasOther = (next: string | null) => {
+  const stored = storedToken();
+  return stored !== null && !(next && isSamePerson(stored, next));
+};
 
 /**
- * Ends the notifications of this browser and closes the ones it shows. With the access token of the person logging
- * out, the server forgets the subscription first. Never fails, and answers within LOG_OUT_MS, or at once when the page
- * is hidden or closed: what is still under way then goes on by itself.
+ * Ends the session of `refreshToken` on the server, and with it this browser's subscription. That token tells whose
+ * they are, also when the access token has run out. Best effort: it leaves at once, and outlives the page.
  */
-export function endBrowserPush(accessToken: string | null = null): Promise<void> {
-  if (!pushSupported()) return Promise.resolve();
-  ending ??= Promise.race([endHere(accessToken).catch(() => {}), wait(LOG_OUT_MS), pageHidden()]).finally(() => { ending = null; });
-  return ending;
-}
-
-/** Before `nextAccessToken` is stored over a sign-in: that person's notifications end, unless it is the same person. */
-export function endPushOfPersonBefore(nextAccessToken: string): void {
-  const before = readStoredAccessToken();
-  if (before && !isSamePerson(before, nextAccessToken)) void endBrowserPush(before);
-}
-
-async function endHere(accessToken: string | null): Promise<void> {
-  const registration = await navigator.serviceWorker.getRegistration('/deft-sw.js');
-  if (!registration) return;
-  const subscription = await registration.pushManager.getSubscription();
-  if (subscription && accessToken) {
+export async function revokeWebSessionBestEffort(
+  refreshToken: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = REQUEST_MS,
+  endpoint_hash?: string,
+): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
     // Not through `api`: by now nobody is signed in on this page.
-    await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/push/unsubscribe`, {
+    await fetchImpl(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/auth/logout`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ endpoint_hash: await endpointHash(subscription) }),
-      signal: AbortSignal.timeout(SERVER_MS),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken, endpoint_hash }),
+      signal: controller.signal,
       keepalive: true,
-    }).catch(() => {});
+    });
+  } catch {
+    // The page is signed out already.
+  } finally {
+    clearTimeout(timeout);
   }
-  await subscription?.unsubscribe().catch(() => {});
-  for (const notice of await registration.getNotifications()) notice.close();
+}
+
+/**
+ * Ends the notifications of this browser and closes the ones it shows. With the refresh token of the sign-in that ends,
+ * the server ends the subscription too, and the session (`session`: also when there is no subscription). Both requests
+ * leave side by side before this returns, so neither waits for the other or for the page to stay open. Never fails,
+ * and answers within LOG_OUT_MS: what is still under way then goes on by itself.
+ * `next`: a token of the person who may be signed in meanwhile. The work stops when it is anybody else.
+ */
+export function endBrowserPush(refreshToken: string | null = null, { next = null, session = false }: { next?: string | null; session?: boolean } = {}): Promise<void> {
+  const before = held;
+  const told = refreshToken && (session || before) ? revokeWebSessionBestEffort(refreshToken, fetch, REQUEST_MS, before?.hash) : null;
+  if (pushSupported()) {
+    const [earlier, ended] = [work, before?.subscription.unsubscribe().catch(() => {})];
+    if (before) held = null;
+    work = Promise.all([earlier, ended]).then(() => endHere(refreshToken, next, before)).catch(() => {});
+  }
+  return Promise.race([Promise.all([told, work]), wait(LOG_OUT_MS)]).then(() => {});
+}
+
+/** Before `nextAccessToken` is stored: the notifications of whoever is signed in end, unless it is the same person. */
+export function beginSignIn(nextAccessToken: string): void {
+  const before = storedToken();
+  if (before && !isSamePerson(before, nextAccessToken)) void endBrowserPush(readStoredRefreshToken(), { next: nextAccessToken });
+}
+
+/** `before`: the subscription that was there when this began, undefined when that was not known. */
+async function endHere(refreshToken: string | null, next: string | null, before?: Held | null): Promise<void> {
+  const registration = await navigator.serviceWorker.getRegistration('/deft-sw.js');
+  const push = await pushOf(registration);
+  // With the next person signed in, another one than before may be theirs.
+  if (push && !hasOther(next) && (next === null || before === undefined || before?.hash === push.hash)) {
+    if (refreshToken && push.hash !== before?.hash) void revokeWebSessionBestEffort(refreshToken, fetch, REQUEST_MS, push.hash);
+    held = null;
+    await push.subscription.unsubscribe().catch(() => {});
+  }
+  for (const notice of await registration?.getNotifications() ?? []) notice.close();
 }
 
 /** The person this page has asked about, unless the answer never came. */
@@ -101,9 +143,13 @@ let checkedFor: string | undefined;
 // stored, somebody is: keepOnlyPushOf decides then.
 onSessionEnd(() => {
   checkedFor = undefined;
-  if (!readStoredAccessToken() && !readStoredRefreshToken()) void endBrowserPush();
+  if (!storedToken()) void endBrowserPush();
 });
-onSessionHeld((person) => { void keepOnlyPushOf(person).catch(() => {}); });
+onSessionHeld((person) => {
+  if (checkedFor === person || !pushSupported()) return;
+  checkedFor = person;
+  void keepOnlyPushOf(person);
+});
 
 /** Whether the server says that the subscription is not this person's, in any workspace. Fails when it does not say. */
 async function isSomebodyElses(hash: string): Promise<boolean> {
@@ -115,15 +161,15 @@ async function isSomebodyElses(hash: string): Promise<boolean> {
 
 /** Ends the subscription that the person before left in this browser. */
 async function keepOnlyPushOf(person: string): Promise<void> {
-  if (checkedFor === person || !pushSupported()) return;
-  checkedFor = person;
   try {
-    const hash = await browserPushHash(navigator.serviceWorker);
-    if (hash === null || !await isSomebodyElses(hash)) return;
+    const push = await readPush(navigator.serviceWorker);
+    if (push === null || sessionHolder() !== person || !await isSomebodyElses(push.hash)) return;
     // One that is being turned on in another tab reaches the server a moment after the browser has it.
     await wait(2000);
-    if (!await isSomebodyElses(hash) || sessionHolder() !== person || await browserPushHash(navigator.serviceWorker) !== hash) return;
-    await endBrowserPush();
+    // Asked only while this person is signed in: with nobody there, the refusal would be taken for the end of a sign-in.
+    if (sessionHolder() !== person || !await isSomebodyElses(push.hash) || sessionHolder() !== person || (await readPush(navigator.serviceWorker))?.hash !== push.hash) return;
+    void endBrowserPush(null, { next: storedToken() });
+    await work;
   } catch {
     // Asked again with the next sign-in check.
     if (checkedFor === person) checkedFor = undefined;
@@ -132,10 +178,11 @@ async function keepOnlyPushOf(person: string): Promise<void> {
 
 /** This browser's subscription for the person signed in. The one that somebody else left here is ended, not taken over. */
 async function ownSubscription({ pushManager }: ServiceWorkerRegistration, applicationServerKey: Uint8Array<ArrayBuffer>) {
-  await ending;
-  const left = await pushManager.getSubscription();
+  // Its real end, not only as long as a log out waits: it would end the new one.
+  await work;
+  const left = await readPush(navigator.serviceWorker);
   // When the server does not say whose it is, it stays.
-  if (left && await isSomebodyElses(await endpointHash(left)).catch(() => false)) await endHere(null);
+  if (left && await isSomebodyElses(left.hash).catch(() => false)) await endHere(null, storedToken(), left);
   return await pushManager.getSubscription() ?? pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
 }
 
@@ -143,6 +190,7 @@ async function ownSubscription({ pushManager }: ServiceWorkerRegistration, appli
 export async function subscribeBrowserPush(registration: ServiceWorkerRegistration, key: Uint8Array<ArrayBuffer>, deviceName: string): Promise<void> {
   for (let again = true; ; again = false) {
     const subscription = await ownSubscription(registration, key);
+    held = { subscription, hash: await endpointHash(subscription) };
     const response = await api.post('/api/push/subscribe', { endpoint: subscription.endpoint, keys: subscription.toJSON().keys, device_name: deviceName });
     if (response.ok) return;
     const refusal = await response.json().catch(() => ({}));
