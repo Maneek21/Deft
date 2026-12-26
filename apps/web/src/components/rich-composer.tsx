@@ -3,15 +3,20 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useId, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { mayWriteChatDraft, readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
-import { addAtStart, giveBack, joinTexts, onGivenBack, takeText } from '@/lib/composer-text';
+import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { newlineInCode } from '@tiptap/pm/commands';
+import { addAtStart, movedEnd, takeText } from '@/lib/composer-edits';
+import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, type Place } from '@/lib/composer-text';
+import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { linkAddress } from '@/lib/editor/link-address';
+import { sentHtml } from '@/lib/editor/sent-html';
+import { onTouchKeyboard } from '@/lib/editor/touch-keyboard';
 import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
 
 registerChatCommands();
@@ -60,6 +65,14 @@ const MentionNode = Node.create({
     return `<@${node.attrs.uuid}|${node.attrs.name}>`;
   },
 });
+
+/** The shortcut the button names. The editor's own, Mod+Shift+S, goes on working. */
+const StrikeShortcut = Extension.create({
+  name: 'strikeShortcut',
+  addKeyboardShortcuts() {
+    return { 'Mod-Shift-x': () => this.editor.commands.toggleStrike() };
+  },
+});
 import {
   Bold,
   Italic,
@@ -94,7 +107,6 @@ import type { MentionReachContext } from '@/lib/mention-reach';
 import { MentionReachNotes, useMentionReach } from './mention-reach-notes';
 import { MobileActionSheet } from './mobile-action-sheet';
 import { AppDialog, useOverlayDismiss } from './overlay-primitives';
-import type { QuotedMessage } from '@/lib/message-presentation';
 
 type TaskResult = {
   id: string;
@@ -107,23 +119,25 @@ type TaskResult = {
 
 type PendingFile = { id: string; url: string; name: string; type: string; size: number };
 
-/** What goes with a message beside its text, as it stood when Send was pressed: ids of files and documents, and the quote. */
-export type GoesWith = { files: string[]; documents: string[]; quote: QuotedMessage | null };
-
 type Props = {
   placeholder: string;
-  /** Sends only what `goesWith` names, however much is attached or quoted by then. */
-  onSend: (html: string, text: string, goesWith: GoesWith) => Promise<void>;
-  onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
-  pendingFiles: PendingFile[];
+  /**
+   * Called when Send is pressed: takes what goes with the message out of the box then, and puts it back if this fails.
+   * Posts once `turn.come()` resolves: messages sent there earlier may still be on their way. It is refused when the
+   * message does not go any more.
+   */
+  onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
+  /** The same for a message to be sent later. Nothing is ahead of it. */
+  onScheduleSend?: (isoTime: string, html: string, text: string, turn: SendTurn) => Promise<void>;
+  /** The person took the whole text out: what is written next is another message. */
+  onEmptied?: () => void;
+  pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
   /** "Attach document" in the + menu (F13): opens the chat's document picker. */
   onAttachDocument?: () => void;
   /** Documents waiting to be posted: like pending files, they let a message send without text. */
-  pendingDocuments?: ReadonlyArray<{ id: string }>;
-  /** The quote shown above the box. */
-  quote?: QuotedMessage | null;
+  pendingDocumentCount?: number;
   onPaste: (e: React.ClipboardEvent) => void;
   uploading: boolean;
   uploadProgress: number;
@@ -144,21 +158,32 @@ type Props = {
   draftKey?: string | null;
 };
 
+/**
+ * `at` grows with each Send. `doc`: what stood in the box whose draft is kept under `draftKey`. `kept`: call it when the
+ * message is kept for the page after this one, so that the draft leaves it out.
+ */
+export type SendTurn = { at: number; come: () => Promise<void>; doc: JSONContent; draftKey: string | null; kept: () => void };
+
 /** A message taken out of the box: on its way, or waiting for the one before it. */
 type Outgoing = {
   key: string | null;
   doc: JSONContent;
-  html: string;
-  text: string;
-  /** Set for a scheduled message. */
-  isoTime?: string;
+  /** It acts on the page, so it does not run after its box is closed. */
+  command: boolean;
   /** People tagged in it who won't be told: their note comes back with the text. */
   untold: string[];
-  goesWith: GoesWith;
+  /** A scheduled message is in no line: what is sent after it from its own box waits for `done`. */
+  scheduled: boolean;
+  place: Place;
+  /** A command that still ran when its box closed: nothing waits for it any more. */
+  alone?: boolean;
+  /** Nothing holds it any more: until then it is part of the kept draft. */
+  left: boolean;
+  /** Kept by itself (lib/kept-sends.ts), and not in the draft. */
+  kept?: boolean;
+  /** Resolves once it was answered, or came back. */
+  done: Promise<void>;
 };
-
-const NOTHING: GoesWith = { files: [], documents: [], quote: null };
-const NO_DOCUMENTS: ReadonlyArray<{ id: string }> = [];
 
 /** "/command args…" or a bare "/mute" that this box runs instead of posting it. */
 function commandIn(text: string, only?: readonly string[]): { name: string; args: string } | null {
@@ -167,6 +192,9 @@ function commandIn(text: string, only?: readonly string[]): { name: string; args
   const bare = text.trim().match(/^\/(\w+)$/);
   return bare && interceptsBare(bare[1]!.toLowerCase(), only) ? { name: bare[1]!.toLowerCase(), args: '' } : null;
 }
+
+/** A room left sooner than this after a message failed says why when it is opened again. */
+const REASON_SEEN_MS = 300;
 
 /** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
 export const SCHEDULE_WITH_DOCUMENTS = 'Scheduling doesn’t support attached documents yet';
@@ -185,12 +213,12 @@ export function RichComposer({
   placeholder,
   onSend,
   onScheduleSend,
+  onEmptied,
   pendingFiles,
   onRemovePendingFile,
   onFileSelect,
   onAttachDocument,
-  pendingDocuments = NO_DOCUMENTS,
-  quote = null,
+  pendingDocumentCount = 0,
   onPaste,
   uploading,
   uploadProgress,
@@ -209,21 +237,24 @@ export function RichComposer({
   const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
   // (switching channel or thread), pagehide and a send that clears the box.
-  // Each pending save carries the key it was typed under; chat-drafts refuses it
-  // once that person is signed out or someone else's session is confirmed.
+  // Each pending save carries the key it was typed under; composer-text refuses it
+  // once the session this box was opened in has ended.
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
+  const draftOfRef = useRef(draftSession());
   const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // One message is on its way at a time; those sent meanwhile wait here, in order. `current` is cleared
-  // only once the answer is on the page: until then its files are still shown, and are not the next one's.
-  const outboxRef = useRef<{ current: Outgoing | null; answered: boolean; waiting: Outgoing[] }>({ current: null, answered: false, waiting: [] });
+  // What this box sent that is not answered yet, in order. One is on its way at a time; the others wait.
+  const lineRef = useRef<Outgoing[]>([]);
+  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left && !message.kept), []);
+  // Where the text at the start of the box ends that came back, and is older than what is on its way.
+  const olderEndRef = useRef(0);
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = null;
     const pending = pendingDraftRef.current;
     pendingDraftRef.current = null;
-    if (pending) writeChatDraft(pending.key, pending.doc);
+    if (pending) keepDraft(pending.key, pending.doc, draftOfRef.current);
   }, []);
   const [focused, setFocused] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -270,6 +301,7 @@ export function RichComposer({
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [formatSheetOpen, setFormatSheetOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkProblem, setLinkProblem] = useState(false);
   const linkFieldRef = useRef<HTMLInputElement>(null);
   // The text is where the person was, whichever button opened the dialog.
   const linkReturnRef = useRef<HTMLElement | null>(null);
@@ -295,13 +327,17 @@ export function RichComposer({
   useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
+  const onEmptiedRef = useRef(onEmptied);
+  onEmptiedRef.current = onEmptied;
+  // True while Send takes the text out, not the person.
+  const sendingTextRef = useRef(false);
   // Keep slash-command callback in a ref so the slash menu extension (baked
   // into the editor at mount) always sees the latest handler from props.
   const onSlashCommandRef = useRef(onSlashCommand);
   onSlashCommandRef.current = onSlashCommand;
   const slashOnlyRef = useRef(slashCommandsOnly);
   slashOnlyRef.current = slashCommandsOnly;
-  // True while the BlockSlashMenu popup is open — `editorProps.handleKeyDown`
+  // True while the / or @ popup has something to pick — `editorProps.handleKeyDown`
   // checks this to let Enter fall through to the Suggestion plugin so the
   // user's selected command actually fires.
   const slashMenuOpenRef = useRef(false);
@@ -345,10 +381,13 @@ export function RichComposer({
       }),
       Link.configure({
         openOnClick: false,
+        // As the link window writes it.
+        defaultProtocol: 'https',
         HTMLAttributes: { class: 'deft-link' },
       }),
       MentionNode,
       CodeBlock,
+      StrikeShortcut,
     ],
     editorProps: {
       attributes: {
@@ -385,30 +424,40 @@ export function RichComposer({
           if (!text.trim() && onEditLastMessageRef.current) {
             event.preventDefault();
             // The last message is still on its way: the one shown last is an older one.
-            if (outboxRef.current.current) return true;
+            if (lineRef.current.length > 0) return true;
             onEditLastMessageRef.current();
             return true;
           }
         }
-        // Don't send on Enter when autocomplete is open
-        if (event.key === 'Enter' && !event.shiftKey) {
-          // Slash menu (Suggestion plugin) handles Enter itself — don't
-          // swallow it, or the selected command never fires.
-          if (slashMenuOpenRef.current) {
-            return false;
-          }
-          if (autocompleteTakesKeysRef.current()) {
-            // # / @ autocomplete are React popups with document-level
-            // listeners — prevent ProseMirror's default but let the
-            // listener pick the highlighted option. Only while a popup is
-            // open AND has an option: after Escape, or with no matches,
-            // Enter sends.
+        // Enter sends, except where it means something else.
+        if (event.key === 'Enter') {
+          // It accepts a word of an input method.
+          if (event.isComposing || event.keyCode === 229) return true;
+          const chord = event.ctrlKey || event.metaKey;
+          const { $from } = view.state.selection;
+          const inCode = $from.parent.type.spec.code;
+          // The editor's own Shift+Enter would leave the code block.
+          if (event.shiftKey && !chord) return Boolean(inCode) && newlineInCode(view.state, view.dispatch);
+          if (!event.shiftKey) {
+            // The open / or @ list picks with Enter itself (Suggestion plugin).
+            if (slashMenuOpenRef.current) return false;
+            if (autocompleteTakesKeysRef.current()) {
+              // # / @ autocomplete are React popups with document-level
+              // listeners — prevent ProseMirror's default but let the
+              // listener pick the highlighted option. Only while a popup is
+              // open AND has an option: after Escape, or with no matches,
+              // Enter sends.
+              event.preventDefault();
+              return true;
+            }
+            // The next line of code, the next point (or the end of the list on an empty one), a new line on a phone.
+            // Ctrl or Cmd+Enter sends from there too.
+            const inList = Array.from({ length: $from.depth }, (_, depth) => $from.node(depth + 1)).some((node) => node.type.name === 'listItem');
+            if (!chord && (inCode || inList || onTouchKeyboard())) return false;
             event.preventDefault();
+            handleSend();
             return true;
           }
-          event.preventDefault();
-          handleSend();
-          return true;
         }
         // Don't handle arrow keys when autocomplete is open
         if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.shiftKey) {
@@ -424,10 +473,15 @@ export function RichComposer({
     },
     onFocus: () => setFocused(true),
     onBlur: () => setFocused(false),
+    onTransaction: ({ editor, transaction }) => {
+      olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping);
+      // An empty box has one empty paragraph, of size 2.
+      if (transaction.docChanged && transaction.before.content.size > 2 && editor.isEmpty && !sendingTextRef.current) onEmptiedRef.current?.();
+    },
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
       if (draftKeyRef.current) {
-        pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...outboxRef.current.waiting.map((m) => m.doc), editor.getJSON()]) };
+        pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...unsent().map((m) => m.doc), editor.getJSON()]) };
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(flushDraft, 400);
       }
@@ -477,9 +531,11 @@ export function RichComposer({
   }, [disabled, editor]);
 
   // Restore only the draft kept under exactly this key, then save on the way out.
-  useEffect(() => {
+  // In the layout phase, as below: a box taken off the screen lets go of its draft in the same moment.
+  useLayoutEffect(() => {
     if (!editor || !draftKey) return;
-    const kept = readChatDraft(draftKey);
+    draftOfRef.current = draftSession();
+    const kept = keptDraft(draftKey);
     if (editor.isEmpty) {
       if (kept) {
         editor.commands.setContent(kept, { emitUpdate: false });
@@ -501,159 +557,164 @@ export function RichComposer({
   // Sending takes the text out of the box and out of the kept draft at once, so a switch back or a reload never offers
   // it to send twice, and the box is free for the next message. Refused: the text comes back before anything newer.
   const mountedRef = useRef(true);
-  const [answers, setAnswers] = useState(0);
+  /** Why a message was not sent, until that was on the screen long enough to be seen. */
+  const unsaidRef = useRef<{ why: string } | null>(null);
   /** Keeps what has not left yet: the messages that wait, then the box. */
-  const keepUnsent = useCallback((waiting: Outgoing[] = outboxRef.current.waiting) => {
+  const keepUnsent = useCallback((waiting: Outgoing[] = unsent()) => {
     if (!editor || !draftKeyRef.current) return;
     pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...waiting.map((m) => m.doc), editor.getJSON()]) };
     flushDraft();
-  }, [editor, flushDraft]);
-  const putBack = useCallback((messages: Outgoing[]) => {
-    const doc = joinTexts(messages.map((m) => m.doc));
-    if (editor && doc) addAtStart(editor, doc);
+  }, [editor, flushDraft, unsent]);
+  const receive = useCallback((doc: JSONContent | null, why: string, at: number) => {
+    if (editor && doc) {
+      const end = addAtStart(editor, doc, olderEndRef.current);
+      if (!olderOnItsWay(draftKeyRef.current, at)) olderEndRef.current = end;
+    }
     keepUnsent();
-    for (const id of messages.flatMap((m) => m.untold)) personTaggedRef.current(id);
+    if (!why) return;
+    const unsaid = { why };
+    unsaidRef.current = unsaid;
+    setTimeout(() => { if (unsaidRef.current === unsaid) unsaidRef.current = null; }, REASON_SEEN_MS);
+    setSendError(why);
   }, [editor, keepUnsent]);
+  /** It does not go, nor do those sent after it from this box: they were written to follow it. Their texts come back, in order. */
+  const takeBack = useCallback((message: Outgoing, why = '') => {
+    const { key, place } = message;
+    const back = lineRef.current.splice(lineRef.current.indexOf(message), message.alone ? 1 : Infinity);
+    const docs = back.map((one) => one.doc);
+    if (place.over && !draftWaitsForItsPerson(key)) { /* What a session left running puts nothing in the box of the next. */ }
+    else if (!mountedRef.current) giveBack(key, docs, why, place);
+    else {
+      receive(joinTexts(docs), why, place.at);
+      for (const id of back.flatMap((one) => one.untold)) personTaggedRef.current(id);
+    }
+    // Only now, so that what is sent after it comes back after it.
+    for (const one of back) one.place.leave();
+  }, [receive]);
 
-  // Read when a message leaves, so that one that waited goes to the room as it is then, without a file removed meanwhile.
-  const deliver = async (message: Outgoing) => {
-    if (message.isoTime) return onScheduleSend?.(message.isoTime, message.html, message.text);
-    const command = onSlashCommand && commandIn(message.text, slashCommandsOnly);
-    return command ? onSlashCommand(command.name, command.args) : onSend(message.html, message.text, message.goesWith);
-  };
-  const attached = pendingFiles.length + pendingDocuments.length;
-  const latestRef = useRef({ deliver, attached, disabled, onSlashCommand });
-  latestRef.current = { deliver, attached, disabled, onSlashCommand };
-
-  const start = useCallback(async (message: Outgoing) => {
-    const outbox = outboxRef.current;
-    outbox.current = message;
-    outbox.answered = false;
-    if (mountedRef.current) keepUnsent();
+  const latestRef = useRef({ disabled, onSend, onScheduleSend, onSlashCommand });
+  latestRef.current = { disabled, onSend, onScheduleSend, onSlashCommand };
+  const send = (isoTime?: string) => {
+    if (!editor) return;
+    const line = lineRef.current;
+    const html = sentHtml(editor.state);
+    const text = editor.getText();
+    const command = !isoTime && onSlashCommand ? commandIn(text, slashCommandsOnly) : null;
+    const last = line.at(-1);
+    // In the room's line it is behind the last one already, and need not wait for that one's answer itself.
+    const inLine = Boolean(draftKey) && last?.key === draftKey && !last.scheduled;
+    const place = takePlace(isoTime ? null : draftKey, inLine ? undefined : last?.done);
+    sendingTextRef.current = true;
+    const doc = takeText(editor);
+    sendingTextRef.current = false;
+    const message: Outgoing = {
+      key: draftKey, command: Boolean(command), scheduled: Boolean(isoTime), place, left: place.first, done: Promise.resolve(),
+      untold: mentionReachState.notes.map((note) => note.id), doc,
+    };
+    line.push(message);
+    keepUnsent();
     setSending(true);
     setSendError('');
-    let failure: string | null = null;
-    try {
-      await latestRef.current.deliver(message);
-    } catch (error) {
-      const command = latestRef.current.onSlashCommand && commandIn(message.text, slashOnlyRef.current);
-      failure = error instanceof Error ? error.message
-        : message.isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : 'Failed to send message';
-    }
-    outbox.answered = true;
-    if (!mountedRef.current) {
-      if (failure !== null) giveBack(message.key, [message, ...outbox.waiting.splice(0)].map((m) => m.doc), failure);
-      sendNextRef.current();
-      return;
-    }
-    if (failure !== null) {
-      // Those that waited come back too: they were written to follow this one. What went with them is free again.
-      putBack([message, ...outbox.waiting.splice(0)]);
-      message.goesWith = NOTHING;
-      setSendError(failure);
-    } else if (message.isoTime) {
+    unsaidRef.current = null;
+    const come = async () => {
+      await place.turn;
+      if (message.left) return;
+      if (latestRef.current.disabled) {
+        takeBack(message);
+        throw new Error('Failed to send message');
+      }
+      message.left = true;
+      if (mountedRef.current) keepUnsent();
+    };
+    const deliver = async () => {
+      const page = latestRef.current;
+      const turn: SendTurn = { at: place.at, come, doc, draftKey, kept: () => { message.kept = true; keepUnsent(); } };
+      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, turn);
+      if (!command) return page.onSend(html, text, turn);
+      await come();
+      return latestRef.current.onSlashCommand?.(command.name, command.args);
+    };
+    const finish = (failure: string | null) => {
+      const index = line.indexOf(message);
+      // Not there: it came back already.
+      if (index >= 0 && failure === null) line.splice(index, 1);
+      else if (index >= 0) takeBack(message, failure!);
+      place.leave();
+      setSending(line.length > 0);
+      if (failure !== null || !isoTime || !mountedRef.current) return;
       setCustomScheduleTime('');
       setScheduleOpen(false);
       // Back to the text, unless the person has gone on to something else meanwhile.
       const at = document.activeElement;
-      if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor?.commands.focus();
-    }
-    setAnswers((count) => count + 1);
-  }, [editor, keepUnsent, putBack]);
-
-  const sendNext = () => {
-    const outbox = outboxRef.current;
-    outbox.current = null;
-    if (outbox.waiting.length === 0) return;
-    const mounted = mountedRef.current;
-    if (mounted && latestRef.current.disabled) putBack(outbox.waiting.splice(0));
-    else if (!mounted && !maySendAfterClosing(outbox.waiting[0]!)) giveBack(outbox.waiting[0]!.key, outbox.waiting.splice(0).map((m) => m.doc));
-    else void start(outbox.waiting.shift()!);
+      if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
+    };
+    message.done = deliver().then(() => finish(null), (error: unknown) => finish(
+      error instanceof Error && error.name === 'TimeoutError' ? 'The server did not answer.'
+        : error instanceof Error ? error.message
+          : isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : 'Failed to send message',
+    ));
   };
-  const sendNextRef = useRef(sendNext);
-  sendNextRef.current = sendNext;
-  // After the page has taken the answer in, such as files that are no longer waiting. Only then can the next one be sent.
-  useEffect(() => {
-    if (answers === 0) return;
-    setSending(false);
-    sendNextRef.current();
-  }, [answers]);
 
-  // The room is left while messages wait: they still go to it, from what its page last knew. Commands act on the page,
-  // and files may be those of the message before, so then the text is kept as the room's draft instead.
-  const maySendAfterClosing = (message: Outgoing) => latestRef.current.attached === 0 && !latestRef.current.disabled
-    && (!message.key || mayWriteChatDraft(message.key))
-    && !(latestRef.current.onSlashCommand && commandIn(message.text, slashOnlyRef.current));
-  const maySendAfterClosingRef = useRef(maySendAfterClosing);
-  maySendAfterClosingRef.current = maySendAfterClosing;
   useLayoutEffect(() => {
     mountedRef.current = true;
-    const outbox = outboxRef.current;
     return () => {
-      mountedRef.current = false;
-      if (outbox.waiting.length === 0) return;
-      if (!outbox.waiting.every((message) => maySendAfterClosingRef.current(message))) {
-        keepUnsent();
-        outbox.waiting = [];
-        return;
+      // The messages that wait still go to their room. A command does not, nor what was written to follow it.
+      const command = unsent().find((message) => message.command);
+      if (command) takeBack(command);
+      // One that runs already may never be answered: the room's next messages do not wait for it.
+      for (const running of lineRef.current) {
+        if (!running.command) continue;
+        running.alone = true;
+        running.place.leave();
       }
+      mountedRef.current = false;
+      if (unsent().length === 0) return;
       keepUnsent([]);
       // The page closes before they could go: kept.
       window.addEventListener('pagehide', () => {
-        if (outbox.waiting.length > 0) giveBack(outbox.waiting[0]!.key, outbox.waiting.splice(0).map((m) => m.doc));
+        const [first] = unsent();
+        if (first) takeBack(first);
       }, { once: true });
-      if (outbox.answered) sendNextRef.current();
     };
-  }, [keepUnsent]);
+  }, [keepUnsent, takeBack, unsent]);
 
   // This room's box was closed with a message on its way that then failed, and is open again.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor || !draftKey) return;
-    return onGivenBack(draftKey, (doc, message) => {
-      addAtStart(editor, doc);
-      keepUnsent();
-      if (message) setSendError(message);
-    });
-  }, [draftKey, editor, keepUnsent]);
+    const stop = onGivenBack(draftKey, receive);
+    // It failed while no box was open here: its text is in the kept draft, shown above.
+    const back = takeCameBack(draftKey);
+    if (back) {
+      const { doc } = editor.state;
+      olderEndRef.current = 0;
+      for (let block = 0; block < Math.min(back.blocks, doc.childCount); block += 1) olderEndRef.current += doc.child(block).nodeSize;
+      if (back.message) setSendError(back.message);
+    }
+    return () => {
+      stop();
+      let blocks = 0;
+      editor.state.doc.forEach((node, from) => { if (from + node.nodeSize <= olderEndRef.current) blocks += 1; });
+      leaveCameBack(draftKey, { message: unsaidRef.current?.why ?? '', blocks }, draftOfRef.current);
+    };
+  }, [draftKey, editor, receive]);
 
-  /** What is attached and quoted now and belongs to no message sent before: those are shown until they have gone. */
-  const goesWithNext = (): GoesWith => {
-    const { current, waiting } = outboxRef.current;
-    const before = [...(current ? [current] : []), ...waiting].map((message) => message.goesWith);
-    const taken = new Set(before.flatMap((one) => [...one.files, ...one.documents]));
-    const free = (items: ReadonlyArray<{ id: string }>) => items.map((item) => item.id).filter((id) => !taken.has(id));
-    return { files: free(pendingFiles), documents: free(pendingDocuments), quote: before.some((one) => one.quote === quote) ? null : quote };
-  };
-
-  const takeMessage = (isoTime?: string): Outgoing => {
-    const html = editor!.getHTML();
-    const text = editor!.getText();
-    const untold = mentionReachState.notes.map((note) => note.id);
-    // A command carries none of it, and a scheduled message leaves at once with the files: both leave the rest where it is.
-    const goesWith = isoTime || (onSlashCommand && commandIn(text, slashCommandsOnly)) ? NOTHING : goesWithNext();
-    return { key: draftKeyRef.current, html, text, isoTime, untold, goesWith, doc: takeText(editor!) };
-  };
-
+  const attached = pendingFiles.length + pendingDocumentCount;
   const handleSend = () => {
-    if (!editor || disabled) return;
-    const outbox = outboxRef.current;
-    // Files alone are not sent again while the message they belong to may be the one on its way.
-    if (!editor.getText().trim() && (outbox.current || attached === 0)) return;
-    if (!outbox.current) return void start(takeMessage());
-    outbox.waiting.push(takeMessage());
-    keepUnsent();
+    if (!editor || disabled || (!editor.getText().trim() && attached === 0)) return;
+    send();
   };
 
   const handleScheduleSend = (isoTime: string) => {
-    if (!editor || !onScheduleSend || outboxRef.current.current || disabled) return;
-    if (pendingDocuments.length > 0) {
+    if (!editor || !onScheduleSend || lineRef.current.length > 0 || disabled) return;
+    if (pendingDocumentCount > 0) {
       setSendError(`${SCHEDULE_WITH_DOCUMENTS}.`);
       return;
     }
     if (!editor.getText().trim() && pendingFiles.length === 0) return;
-    void start(takeMessage(isoTime));
+    send(isoTime);
   };
 
+  const openLinkDialogRef = useRef(() => {});
   // Ctrl/Cmd+K with text selected in the composer is Link; anywhere else it stays Search. Heard in the capture
   // phase: Search listens on the same document, was set up first, and would otherwise open before this ran.
   useEffect(() => {
@@ -661,21 +722,33 @@ export function RichComposer({
       // Empty when either the editor or the browser says so: the editor takes the browser's selection a moment later.
       if (!editor?.isFocused || !isComposerLinkShortcut(e, editor.state.selection.empty || Boolean(window.getSelection()?.isCollapsed))) return;
       e.preventDefault();
-      const existing = editor.getAttributes('link').href;
-      setLinkUrl(existing || '');
-      setLinkDialogOpen(true);
+      openLinkDialogRef.current();
     }
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
   }, [editor]);
 
+  const openLinkDialog = () => {
+    setLinkUrl(editor?.getAttributes('link').href || '');
+    setLinkProblem(false);
+    setLinkDialogOpen(true);
+  };
+  openLinkDialogRef.current = openLinkDialog;
+
   const applyLink = () => {
     if (!editor) return;
-    if (linkUrl) {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: linkUrl }).run();
-    } else {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    const typed = linkUrl.trim();
+    const href = linkAddress(typed);
+    if (typed && !href) {
+      setLinkProblem(true);
+      return;
     }
+    const chain = editor.chain().focus();
+    if (!href) chain.extendMarkRange('link').unsetLink().run();
+    // Nothing to put it on: the address itself is the link.
+    else if (editor.state.selection.empty && !editor.isActive('link')) {
+      chain.insertContent([{ type: 'text', text: typed, marks: [{ type: 'link', attrs: { href } }] }, { type: 'text', text: ' ' }]).run();
+    } else chain.extendMarkRange('link').setLink({ href }).run();
     setLinkDialogOpen(false);
     setLinkUrl('');
   };
@@ -723,8 +796,7 @@ export function RichComposer({
 
   const hasText = editor.getText().trim().length > 0;
   const hasContent = hasText || attached > 0;
-  // Files alone go once: they may be those of the message on its way.
-  const canSend = !disabled && (sending ? hasText : hasContent);
+  const canSend = !disabled && hasContent;
   const runSheetAction = (action: () => void | Promise<void>) => {
     setFormatSheetOpen(false);
     void Promise.resolve().then(action).catch((error) => {
@@ -833,11 +905,7 @@ export function RichComposer({
 
           <ToolbarBtn
             active={editor.isActive('link')}
-            onClick={() => {
-              const existing = editor.getAttributes('link').href;
-              setLinkUrl(existing || '');
-              setLinkDialogOpen(true);
-            }}
+            onClick={openLinkDialog}
             title={shortcutHint('Link', 'Mod+K', isMac)}
           >
             <LinkIcon size={16} strokeWidth={1.7} />
@@ -1040,12 +1108,7 @@ export function RichComposer({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const existing = editor.getAttributes('link').href;
-                setLinkUrl(existing || '');
-                setFormatSheetOpen(false);
-                setLinkDialogOpen(true);
-              }}
+              onClick={() => { setFormatSheetOpen(false); openLinkDialog(); }}
               aria-label="Link"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
@@ -1247,11 +1310,7 @@ export function RichComposer({
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('link')}
-                onClick={() => {
-                  const existing = editor.getAttributes('link').href;
-                  setLinkUrl(existing || '');
-                  setLinkDialogOpen(true);
-                }}
+                onClick={openLinkDialog}
                 title={shortcutHint('Link', 'Mod+K', isMac)}
               >
                 <LinkIcon size={16} strokeWidth={1.7} />
@@ -1294,9 +1353,9 @@ export function RichComposer({
           <div className="flex shrink-0 items-center gap-1.5">
             {onScheduleSend && (hasContent || scheduleOpen) && (
               <div className="relative hidden md:block">
-                <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocuments.length > 0}
+                <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocumentCount > 0}
                   aria-expanded={scheduleOpen} className="deft-icon-button"
-                  title={pendingDocuments.length > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
+                  title={pendingDocumentCount > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
                   <Clock size={16} strokeWidth={1.7} />
                 </button>
                 {scheduleOpen && schedulePos && createPortal(
@@ -1314,10 +1373,13 @@ export function RichComposer({
                       event.preventDefault();
                       closeSchedule();
                     }}
-                    className="deft-menu-surface fixed z-50 w-64 py-1.5"
+                    // On a phone sideways the day and time are larger, and need the room.
+                    className="deft-menu-surface fixed z-50 w-64 overflow-y-auto py-1.5 [@media(pointer:coarse)_and_(max-height:500px)]:w-80"
                     style={{
                       top: schedulePos.top,
                       right: schedulePos.right,
+                      // On a phone sideways there is less room above the box than it needs: it scrolls.
+                      maxHeight: Math.max(0, schedulePos.top - 8),
                       transform: 'translateY(-100%)',
                       // Its translate comes before the grow, so the top of its own box is the edge at the button (motion 170).
                       '--motion-origin': 'top right',
@@ -1438,11 +1500,13 @@ export function RichComposer({
             id={linkFieldId}
             ref={linkFieldRef}
             value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
+            onChange={(e) => { setLinkUrl(e.target.value); setLinkProblem(false); }}
             placeholder="https://..."
             className="deft-input"
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyLink(); } }}
+            aria-invalid={linkProblem || undefined}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); applyLink(); } }}
           />
+          {linkProblem && <p role="alert" className="mt-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>This address can’t be a link.</p>}
         </AppDialog>
       )}
     </div>

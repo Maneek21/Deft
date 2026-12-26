@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { prosemirrorJSONToYDoc, updateYFragment, yDocToProsemirrorJSON } from '@tiptap/y-tiptap';
 import type * as Y from 'yjs';
+import { embedAttributeFixes, embedLinkParagraph, embedPlainLink } from './embeds';
 import { getDocumentSchema } from './extensions';
 import { nativeMentionText } from './nodes/native-mention';
 
@@ -16,8 +17,8 @@ export const EMPTY_DOCUMENT: JSONContent = Object.freeze({
 /**
  * JSON in the schema's canonical form (ProseMirror's `toJSON`: every
  * attribute present, marks in schema order), made of plain objects rather
- * than ProseMirror's null-prototype attribute objects. Not exported from the
- * package; the conversions below return this form.
+ * than ProseMirror's null-prototype attribute objects. The conversions below
+ * return this form; what the schema has no attribute for is left out.
  */
 export function normalizeJson(json: JSONContent): JSONContent {
   return plainJson(getDocumentSchema().nodeFromJSON(withoutFileImageSources(json)));
@@ -26,21 +27,27 @@ export function normalizeJson(json: JSONContent): JSONContent {
 const isFileImage = (attrs: Record<string, unknown> | undefined): boolean =>
   typeof attrs?.fileId === 'string' && attrs.fileId !== '';
 
+/** The attributes an image may not keep as they are: a Deft file's `src`, and what an embed's rule refuses (embedAttributeFixes). */
+function imageAttributeFixes(attrs: Record<string, unknown> | undefined): Record<string, string | null> {
+  if (attrs?.src == null) return {};
+  return isFileImage(attrs) ? { src: null } : embedAttributeFixes(attrs);
+}
+
 /**
  * The one rule for an image's sources. An image of a Deft file (`fileId`) is
  * fetched with each viewer's own access, so it never keeps a `src`: a URL
  * stored beside the file id would reach every reader (the document JSON, live
  * editing, HTML) and could carry a link or credentials the writer chose.
- * `src` stays only on an image from elsewhere. Every conversion here runs
+ * `src` stays only on an image from elsewhere, and on an embed when its
+ * reference is well formed (imageAttributeFixes). Every conversion here runs
  * JSON through this (normalizeJson, jsonToYDoc, applyJsonToYDoc), and the
  * schema's own HTML rules follow it (nodes/document-image.ts). Returns a new
  * tree where something changed and the same objects elsewhere.
  */
 export function withoutFileImageSources(json: JSONContent): JSONContent {
   let node = json;
-  if (node.type === 'image' && isFileImage(node.attrs) && node.attrs?.src != null) {
-    node = { ...node, attrs: { ...node.attrs, src: null } };
-  }
+  const fixes = node.type === 'image' ? imageAttributeFixes(node.attrs) : {};
+  if (Object.keys(fixes).length > 0) node = { ...node, attrs: { ...node.attrs, ...fixes } };
   if (!Array.isArray(node.content)) return node;
   let changed = false;
   const content = node.content.map((child) => {
@@ -51,41 +58,69 @@ export function withoutFileImageSources(json: JSONContent): JSONContent {
   return changed ? { ...node, content } : node;
 }
 
+/**
+ * Every embed at any depth as the paragraph with its plain link, with the
+ * block's id: what an agent reads, and what Markdown or HTML that isn't the
+ * editor's own may bring. Returns the same objects where nothing changed.
+ */
+export function embedsAsLinks(json: JSONContent): JSONContent {
+  const link = embedLinkParagraph(json);
+  if (link) return typeof json.attrs?.id === 'string' ? { ...link, attrs: { id: json.attrs.id } } : link;
+  if (!json.content) return json;
+  const content = json.content.map(embedsAsLinks);
+  return content.some((node, at) => node !== json.content![at]) ? { ...json, content } : json;
+}
+
 /** A Yjs XML element or fragment, read by shape so this package needs no second copy of yjs at runtime. */
 type YXmlNode = {
   nodeName?: string;
   getAttribute?: (name: string) => unknown;
   removeAttribute?: (name: string) => void;
+  setAttribute?: (name: string, value: string) => void;
   toArray?: () => unknown[];
 };
 
 /**
- * withoutFileImageSources for a live document: removes `src` from every
- * image element in the fragment that has a `fileId`, in one transaction with
- * `origin`, so other clients drop it too. Touches nothing else, and makes no
- * transaction when there is nothing to remove. Returns how many it removed.
+ * withoutFileImageSources for a live document: corrects the same attributes
+ * of every image element in the fragment, in one transaction with
+ * `origin`, so other clients get them too. Touches nothing else, and makes no
+ * transaction when there is nothing to correct. Returns how many images it changed.
  */
 export function removeFileImageSources(doc: Y.Doc, origin?: unknown): number {
-  const found: YXmlNode[] = [];
+  const found: Array<{ element: YXmlNode; fixes: Record<string, string | null> }> = [];
   const visit = (parent: YXmlNode) => {
     for (const child of parent.toArray?.() ?? []) {
       const element = child as YXmlNode;
       if (typeof element.getAttribute !== 'function') continue;
       if (element.nodeName === 'image') {
-        const fileId = element.getAttribute('fileId');
-        if (typeof fileId === 'string' && fileId !== '' && element.getAttribute('src') != null) found.push(element);
+        const fixes = imageAttributeFixes(Object.fromEntries(['fileId', 'src', 'title', 'alt'].map(name => [name, element.getAttribute!(name)])));
+        if (Object.keys(fixes).length > 0) found.push({ element, fixes });
       }
       visit(element);
     }
   };
   visit(doc.getXmlFragment(DOCUMENT_FRAGMENT) as unknown as YXmlNode);
-  if (found.length > 0) doc.transact(() => { for (const element of found) element.removeAttribute?.('src'); }, origin);
+  if (found.length > 0) {
+    doc.transact(() => {
+      for (const { element, fixes } of found) {
+        for (const [name, value] of Object.entries(fixes)) {
+          if (value === null) element.removeAttribute?.(name);
+          else element.setAttribute?.(name, value);
+        }
+      }
+    }, origin);
+  }
   return found.length;
 }
 
-/** A ProseMirror node's `toJSON`, as plain objects. */
+/**
+ * A ProseMirror node's `toJSON`, as plain objects. PostgreSQL's JSON stores
+ * neither NUL nor half a surrogate pair: each is replaced, one for one.
+ */
 export function plainJson(node: ProseMirrorNode): JSONContent {
-  return JSON.parse(JSON.stringify(node.toJSON())) as JSONContent;
+  const text = JSON.stringify(node.toJSON())
+    .replace(/\\\\|\\u0000|\\ud[89a-f][0-9a-f]{2}/g, (match) => (match === '\\\\' ? match : '\ufffd'));
+  return JSON.parse(text) as JSONContent;
 }
 
 /** EMPTY_DOCUMENT in canonical form, as a fresh object. */
@@ -133,6 +168,8 @@ function inlineText(node: JSONContent): string {
 function blockText(node: JSONContent): string {
   const type = node.type ? getDocumentSchema().nodes[node.type] : undefined;
   if (type?.isTextblock) return (node.content ?? []).map(inlineText).join('');
+  const embed = embedPlainLink(node);
+  if (embed) return `${embed.text}: ${embed.href}`;
   if (node.type === 'image') return typeof node.attrs?.alt === 'string' ? node.attrs.alt : '';
   const separator = node.type === 'tableRow' ? '\t' : LINE_SEPARATED.has(node.type ?? '') ? '\n' : '\n\n';
   return (node.content ?? []).map(blockText).filter(Boolean).join(separator);
@@ -141,7 +178,7 @@ function blockText(node: JSONContent): string {
 /**
  * Plain text for search and previews: blocks joined by a blank line, list
  * items (and table rows) by a line break, table cells by a tab. A native
- * mention is its `[[deft:kind:id]]` token.
+ * mention is its `[[deft:kind:id]]` token; an embed is its name and its address.
  */
 export function jsonToText(json: JSONContent): string {
   return blockText(json);

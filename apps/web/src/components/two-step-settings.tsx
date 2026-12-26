@@ -8,8 +8,8 @@ import { AuthAlert } from '@/components/auth-screen';
 
 const buttonClass = 'deft-btn deft-btn-secondary w-full';
 
-/** Settings -> Profile -> Security: two-step verification and recovery codes. */
-export function TwoStepSettings() {
+/** Settings -> Profile -> Security: two-step verification and recovery codes. `onEnrolled`: every other session has ended. */
+export function TwoStepSettings({ onEnrolled }: { onEnrolled?: () => void }) {
   const [status, setStatus] = useState<TwoStepStatus | null>(null);
   const [mode, setMode] = useState<'idle' | 'enrol' | 'replace'>('idle');
   const [code, setCode] = useState('');
@@ -17,6 +17,8 @@ export function TwoStepSettings() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<'codes' | 'off' | null>(null);
+  /** Setup was just left or finished: the keyboard goes on at its button. */
+  const [back, setBack] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -47,9 +49,24 @@ export function TwoStepSettings() {
     }
   };
 
-  // Enrolment ends every earlier session and continues on a new one, so
-  // reload to start the app on it.
-  const afterEnrolment = () => window.location.reload();
+  const start = (next: 'enrol' | 'replace') => {
+    setError('');
+    setMessage('');
+    setMode(next);
+  };
+  const leave = () => {
+    setBack(true);
+    setMode('idle');
+  };
+  // This session goes on (the server ends only the others), so the page stays where it is.
+  const afterEnrolment = () => {
+    setMessage(mode === 'replace' ? 'Your new authenticator app is in use.' : 'Two-step verification is on.');
+    leave();
+    // What was read before no longer holds, also when it cannot be read again.
+    setStatus(null);
+    void load();
+    onEnrolled?.();
+  };
 
   return (
     <div className="deft-soft-card mt-5 p-5">
@@ -59,7 +76,7 @@ export function TwoStepSettings() {
       </h2>
       {!status && !error && <Loader2 size={15} className="animate-spin" />}
       {error && <div className="mb-3"><AuthAlert role="alert">{error}</AuthAlert></div>}
-      {message && <div className="mb-3 text-[12px] text-[var(--status-done-fg)]">{message}</div>}
+      <div role="status" className={message ? 'mb-3 text-[12px] text-[var(--status-done-fg)]' : 'sr-only'}>{message}</div>
 
       {freshCodes && (
         <RecoveryCodesOnce codes={freshCodes} onSaved={() => setFreshCodes(null)} doneLabel="Done" />
@@ -67,7 +84,7 @@ export function TwoStepSettings() {
 
       {status && !freshCodes && mode !== 'idle' && (
         <TwoStepEnrolment replacing={mode === 'replace'} onFinished={afterEnrolment} doneLabel="Done"
-          onCancel={mode === 'enrol' && !status.required ? () => setMode('idle') : undefined} />
+          onCancel={mode === 'replace' || !status.required ? leave : undefined} />
       )}
 
       {status && !freshCodes && mode === 'idle' && !status.enabled && (
@@ -75,7 +92,7 @@ export function TwoStepSettings() {
           <p className="text-[13px] text-[var(--on-surface-variant)]">
             Off. When it is on, signing in needs your password and a 6-digit code from an authenticator app.
           </p>
-          <button type="button" onClick={() => setMode('enrol')} className={buttonClass}>
+          <button type="button" autoFocus={back} onClick={() => start('enrol')} className={buttonClass}>
             Set up two-step verification
           </button>
         </div>
@@ -94,7 +111,7 @@ export function TwoStepSettings() {
           <button type="button" onClick={() => withCode('codes')} disabled={busy !== null || code.trim().length < 6} aria-busy={busy === 'codes'} className={buttonClass}>
             Make new recovery codes
           </button>
-          <button type="button" onClick={() => setMode('replace')} className={buttonClass}>
+          <button type="button" autoFocus={back} onClick={() => start('replace')} className={buttonClass}>
             Replace authenticator
           </button>
           {status.can_disable && (

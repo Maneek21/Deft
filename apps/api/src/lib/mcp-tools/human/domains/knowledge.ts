@@ -3,8 +3,9 @@ import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog, wikiPages, wikiPageVersions } from '@deft/db/schema';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
+import { emitKnowledgeChange } from '../../../knowledge-events.js';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
-import { visibleProjectSql } from '../../../project-visibility.js';
+import { visibleListedProjectSql } from '../../../project-visibility.js';
 import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -224,7 +225,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleListedProjectSql(ctx.user_id, ctx.org_id)))
     .orderBy(desc(projects.updated_at))
     .limit(25);
 
@@ -654,6 +655,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null, source_space_id: room },
         });
       }
+      // The chat of the message it cites, its own room, or the room it came out of, shows the change at once (lib/knowledge-events.ts).
+      if (page) void emitKnowledgeChange('knowledge:updated', sourceMessage?.space_id ?? page.space_id ?? page.origin_space_id, page, sourceMessage?.id);
       return textResult({
         operation: 'updated',
         id: page?.id,
@@ -714,6 +717,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null, source_space_id: room },
       });
     }
+    if (page) void emitKnowledgeChange('knowledge:created', sourceMessage?.space_id ?? page.space_id ?? page.origin_space_id, page, sourceMessage?.id);
 
     return textResult({
       operation: 'created',

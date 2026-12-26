@@ -1,8 +1,10 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  attachmentDerivatives,
   files,
   jobQueue,
   messages,
@@ -14,6 +16,7 @@ import {
   users,
 } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
+import { setupSocket } from '../src/socket.js';
 import { scheduledRoutes } from '../src/routes/scheduled.js';
 import {
   handleScheduledMessageSend,
@@ -199,6 +202,33 @@ test('scheduled-message delivery claims marker attachments into the committed me
     await db.delete(files).where(eq(files.id, file.id));
     await db.delete(messages).where(and(eq(messages.org_id, orgId), eq(messages.content, content)));
     await db.delete(scheduledMessages).where(eq(scheduledMessages.id, scheduled.id));
+  }
+});
+
+test('a scheduled message announces its pictures with their size, as a message sent at once does', async (t) => {
+  const [file] = await db.insert(files).values({
+    org_id: orgId, uploaded_by: userId, filename: 'pear.jpg', mime_type: 'image/jpeg', size_bytes: 12, storage_key: `${marker}-pear.jpg`,
+  }).returning();
+  await db.insert(attachmentDerivatives).values({
+    org_id: orgId, file_id: file!.id, kind: 'preview', mime_type: 'image/webp', content: '', size_bytes: 0, metadata: { width: 1200, height: 900 },
+  });
+  const content = `${marker}-picture\n[[file:${file!.id}:pear.jpg:image/jpeg:12:/api/files/${file!.id}]]`;
+  const [scheduled] = await db.insert(scheduledMessages).values({
+    org_id: orgId, user_id: userId, space_id: spaceId, content, scheduled_for: new Date(Date.now() - 1_000),
+  }).returning();
+  const sent: Array<{ files?: unknown; file_ids?: unknown }> = [];
+  const io = setupSocket(createServer());
+  t.mock.method(io, 'to', () => ({ emit: (event: string, payload: { files?: unknown }) => { if (event === 'message:new') sent.push(payload); return true; } }));
+  try {
+    assert.equal(await sendScheduledMessage(scheduled!.id), true);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0]!.file_ids, [file!.id]);
+    assert.deepEqual(sent[0]!.files, [{ id: file!.id, name: 'pear.jpg', type: 'image/jpeg', size: 12, url: `/api/files/${file!.id}`, width: 1200, height: 900 }]);
+  } finally {
+    await io.close();
+    await db.delete(files).where(eq(files.id, file!.id));
+    await db.delete(messages).where(and(eq(messages.org_id, orgId), eq(messages.content, content)));
+    await db.delete(scheduledMessages).where(eq(scheduledMessages.id, scheduled!.id));
   }
 });
 

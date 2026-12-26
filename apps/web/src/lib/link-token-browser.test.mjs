@@ -61,13 +61,14 @@ before(async () => {
       const input = body ? JSON.parse(body) : {};
       observation.token = input.token;
       res.setHeader('Content-Type', 'application/json');
-      if (req.url === '/api/invites/preview' && !input.token?.includes('expired')) {
+      if (req.url === '/api/invites/preview' && !input.token?.includes('expired') && !/^[0-9a-f.]+$/.test(input.token ?? '')) {
         res.end(JSON.stringify({ org_name: 'Fixture Workspace', email: 'new@example.test', inviter_name: 'Admin', role: 'member', already_accepted: false }));
       } else if (req.url === '/api/auth/reset-password' && !input.token?.includes('expired')) {
         res.end('{}');
       } else {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: 'expired', code: 'INVITE_EXPIRED' }));
+        res.end(JSON.stringify(input.token?.includes('expired') || req.url !== '/api/invites/preview'
+          ? { error: 'expired', code: 'INVITE_EXPIRED' } : { error: 'invalid', code: 'INVITE_INVALID' }));
       }
       return;
     }
@@ -85,7 +86,7 @@ after(async () => {
   if (server) await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
 });
 
-async function open(path, token, withSession = false) {
+async function open(path, token, withSession = false, form = 'token') {
   const context = await browser.newContext();
   if (withSession) await context.addInitScript(() => localStorage.setItem('deft-access-token', 'fixture-session-credential'));
   const page = await context.newPage();
@@ -98,7 +99,7 @@ async function open(path, token, withSession = false) {
     await route.fulfill({ status: identityStatus, contentType: 'application/json', body: JSON.stringify({ user: { id: 'fixture-user', timezone: 'UTC' }, org: { id: 'fixture-org' } }) });
   });
   if (token) oneTimeTokens.push(token);
-  await page.goto(`${origin}${path}${token ? `#token=${token}` : ''}`);
+  await page.goto(`${origin}${path}${token ? `#${form}=${token}` : ''}`);
   await page.waitForFunction(() => window.fixtureBoot && !location.hash);
   return { context, page, releaseFailure: () => release(), async reconnect() {
     identityStatus = 200;
@@ -173,6 +174,52 @@ for (const path of ['/invite', '/reset-password']) {
     } finally { await flow.context.close(); }
   });
 }
+
+// The link in an invitation email writes the token in hexadecimal. The API gets the token itself, and neither
+// form stays in the address, the history, storage or a request's address.
+test('/invite: an emailed link opens the invitation with the token it was made from', { timeout: 30000 }, async () => {
+  const mailed = kind => {
+    const token = ['{"alg":"HS256"}', `{"for":"${kind}"}`, `${kind}-signature-\u00ff\u00fe`].map(part => Buffer.from(part).toString('base64url')).join('.');
+    const link = token.split('.').map(part => Buffer.from(part, 'base64url').toString('hex')).join('.');
+    oneTimeTokens.push(token, link);
+    return { token, link };
+  };
+  const first = mailed('first'), second = mailed('second');
+  const flow = await open('/invite', first.link, false, 'mail');
+  try {
+    await flow.page.locator('input[type=password]').first().waitFor();
+    assert.equal(requests.filter(req => req.target === '/api/invites/preview').at(-1).token, first.token);
+    assert.equal(await fillAndSubmit(flow.page, '/invite'), first.token);
+    await flow.page.goto(`${origin}/invite#mail=${second.link}`);
+    await flow.page.waitForFunction(() => !location.hash);
+    await flow.page.locator('input[type=password]').first().waitFor();
+    assert.equal(await fillAndSubmit(flow.page, '/invite'), second.token);
+    await assertPrivate(flow.page);
+  } finally { await flow.context.close(); }
+});
+
+test('/invite: a cut emailed link is refused, in place of an invitation open in the same tab or in a new one', { timeout: 30000 }, async () => {
+  const link = ['{"alg":"HS256"}', '{"for":"cut"}', 'cut-signature'].map(part => Buffer.from(part).toString('hex')).join('.');
+  const cut = link.slice(0, link.lastIndexOf('.') - 7);
+  const refused = page => page.getByText('Invite not valid', { exact: true }).waitFor();
+  const flow = await open('/invite', 'whole-invite');
+  oneTimeTokens.push(cut);
+  try {
+    await flow.page.locator('input[type=password]').first().waitFor();
+    await flow.page.goto(`${origin}/invite#mail=${cut}`);
+    await refused(flow.page);
+    assert.equal(await flow.page.locator('input[type=password]').count(), 0, 'the earlier invitation is gone');
+    assert.equal(await flow.page.evaluate(() => location.hash), '');
+    await assertPrivate(flow.page);
+  } finally { await flow.context.close(); }
+  const fresh = await open('/invite', cut, false, 'mail');
+  try {
+    await refused(fresh.page);
+    await fresh.page.getByText('Ask the admin who invited you for a fresh link', { exact: false }).waitFor();
+    await assertPrivate(fresh.page);
+  } finally { await fresh.context.close(); }
+  assert.equal(requests.filter(req => req.target === '/api/invites/preview').at(-1).token, cut);
+});
 
 test('identity failure still hides protected workspace content until reconnect', { timeout: 30000 }, async () => {
   const flow = await open('/protected', null, true);

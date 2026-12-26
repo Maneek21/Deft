@@ -133,7 +133,7 @@ function Harness() {
     createElement('button', { type: 'button', 'data-testid': 'clear-documents', onClick: () => setCount(0) }, 'Clear documents'),
     createElement(RichComposer, {
       placeholder: window.__placeholder || 'Message #design', onSend: async () => {}, onScheduleSend: async () => {}, pendingFiles: [], onRemovePendingFile: () => {},
-      onFileSelect: () => {}, onPaste: () => {}, uploading: false, uploadProgress: 0, onAttachDocument: () => {}, pendingDocuments: Array.from({ length: count }, (_, i) => ({ id: 'doc-' + i })),
+      onFileSelect: () => {}, onPaste: () => {}, uploading: false, uploadProgress: 0, onAttachDocument: () => {}, pendingDocumentCount: count,
     }));
 }
 createRoot(document.getElementById('root')).render(createElement(Harness));`,

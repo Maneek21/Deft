@@ -213,6 +213,8 @@ test('the sync worker logs fixed events without feed metadata, and stores the hu
     transaction: async (run: (tx: unknown) => unknown) => run(fakeDb),
   };
   mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { db: fakeDb } });
+  // Reminders on the events have their own test, with a database (event-reminders-db.test.ts).
+  mock.module(new URL('../src/lib/event-reminders.ts', import.meta.url).href, { namedExports: { rescheduleEventReminders: async () => {} } });
   const { syncOne, handleIcsSync } = await import('../src/workers/handlers/ics-sync.js');
   const log = mock.method(console, 'log', () => {});
   const warn = mock.method(console, 'warn', () => {});

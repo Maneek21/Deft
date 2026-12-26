@@ -10,15 +10,18 @@ const listeners = new Map<string, Set<Listener>>();
 const emitted: Array<{ event: string; args: unknown[] }> = [];
 
 const socket = {
-  connected: true,
+  // A test sets this before the page's script runs, for a page that opens without a connection.
+  connected: typeof window === 'undefined' || !window.__deftOffline,
   on(event: string, listener: Listener) {
     const bucket = listeners.get(event) ?? new Set<Listener>();
     bucket.add(listener);
     listeners.set(event, bucket);
     return socket;
   },
-  off(event: string, listener: Listener) {
-    listeners.get(event)?.delete(listener);
+  off(event: string, listener?: Listener) {
+    // As Socket.IO: without a listener, every one for the event goes.
+    if (listener) listeners.get(event)?.delete(listener);
+    else listeners.delete(event);
     return socket;
   },
   emit(event: string, ...args: unknown[]) {
@@ -33,7 +36,8 @@ const socket = {
   },
 };
 
-export function getSocket(_token?: string) {
+export function getSocket(token?: string) {
+  if (typeof window !== 'undefined') window.__deftSocketToken = token;
   return socket;
 }
 
@@ -52,10 +56,14 @@ declare global {
   interface Window {
     __deftDeliver?: typeof deliver;
     __deftEmitted?: typeof emittedEvents;
+    __deftSocket?: typeof socket;
+    __deftSocketToken?: string;
+    __deftOffline?: boolean;
   }
 }
 
 if (typeof window !== 'undefined') {
   window.__deftDeliver = deliver;
   window.__deftEmitted = emittedEvents;
+  window.__deftSocket = socket;
 }

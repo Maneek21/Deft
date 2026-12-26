@@ -43,7 +43,8 @@ function Probe() {
     createElement('p', { 'data-showing': k }, k),
     createElement(RichComposer, {
       key: k, draftKey: keys[k], placeholder: 'Message ' + k, spaceId: 'space-a',
-      onSend: async (html, text) => {
+      onSend: async (html, text, turn) => {
+        await turn.come();
         // __hold keeps the send in flight until the test calls __release(accepted).
         if (window.__hold) await new Promise((resolve, reject) => { window.__release = (ok) => (ok ? resolve() : reject(new Error('Could not send'))); });
         if (window.__fail) throw new Error('Could not send');
@@ -328,6 +329,59 @@ test('a session that ends by itself keeps the drafts, the last words too, for th
     assert.equal(await text(tab), 'Half a sentence about the venue');
     await tab.evaluate(() => { (window as any).__sessionEnds(); (window as any).__confirm({ orgId: 'org-juniper', userId: 'user-sam' }); });
     assert.deepEqual(await drafts(tab), [], 'somebody else signed in: gone');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a message on its way when the session ends by itself is kept for that person only, in the box it was sent from or left', async () => {
+  for (const leave of [false, true]) {
+    const { context, tab } = await openTab();
+    try {
+      await load(tab);
+      await tab.locator('.deft-editor').click();
+      await tab.keyboard.type('Shuttle leaves at six');
+      await tab.evaluate(() => { (window as any).__hold = true; });
+      await tab.keyboard.press('Enter');
+      await tab.waitForFunction(() => typeof (window as any).__release === 'function');
+      if (leave) await show(tab, 'channelB');
+      // The server refuses the message because the session is over.
+      await tab.evaluate(() => { (window as any).__sessionEnds(); (window as any).__release(false); });
+      await tab.waitForTimeout(300);
+      await show(tab, 'threadX');
+      assert.equal((await drafts(tab)).length, 1);
+      await load(tab, 'channelA'); // the same person, signed in again
+      assert.equal(await text(tab), 'Shuttle leaves at six');
+      await tab.evaluate(() => { (window as any).__sessionEnds(); (window as any).__confirm({ orgId: 'org-juniper', userId: 'user-sam' }); });
+      assert.deepEqual(await drafts(tab), [], 'somebody else signed in: gone');
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('a message on its way when the session ends by itself is gone after a sign-out in another tab', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Shuttle leaves at six');
+    await tab.evaluate(() => { (window as any).__hold = true; });
+    await tab.keyboard.press('Enter');
+    await tab.waitForFunction(() => typeof (window as any).__release === 'function');
+    await show(tab, 'channelB');
+    await tab.evaluate(() => {
+      (window as any).__sessionEnds();
+      localStorage.removeItem('deft-chat-drafts-of'); // what a sign-out in another tab leaves
+      (window as any).__release(false);
+    });
+    await tab.waitForTimeout(300);
+    assert.deepEqual(await drafts(tab), []);
+    // The same person signs in again, without a reload.
+    await tab.evaluate(() => (window as any).__confirm({ orgId: 'org-juniper', userId: 'user-riley' }));
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), '');
+    assert.equal(await tab.getByText('Could not send').count(), 0);
   } finally {
     await context.close();
   }

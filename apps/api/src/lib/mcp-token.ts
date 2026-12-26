@@ -12,13 +12,15 @@
  */
 import type { prepareEmployeeApiKey } from './agent-token-material.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import bcrypt from 'bcryptjs';
-import { eq, and, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { keyHashing } from './password-hashing.js';
+import { eq, and, exists, inArray, isNotNull, isNull, not, notExists, or, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { agentEmployees, apiKeys, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
 import { OAuthMcpError, personalScopesForRole, resolveOAuthAccessToken, resolveUnambiguousOAuthToken, withApprovalScopeGuard } from './oauth-mcp.js';
+import { personalAgentBlockedSql } from './agent-personal-program.js';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { VerifiedBearerCache, firstMatchInOrder, verifiedBearerKey } from './verified-bearer-cache.js';
 
 const BCRYPT_ROUNDS = 10;
@@ -36,7 +38,7 @@ const compareCounts = { prefix: 0, gateway: 0 };
 /** Every bearer compare in this module goes through here so tests can count them per loop. */
 async function compareBearer(bearer: string, storedHash: string, loop: 'prefix' | 'gateway'): Promise<boolean> {
   compareCounts[loop] += 1;
-  return bcrypt.compare(bearer, storedHash);
+  return keyHashing.compare(bearer, storedHash);
 }
 
 /**
@@ -66,6 +68,8 @@ export type GatewayEmployee = {
   disabled_tools: string[];
   unhealthy: boolean;
   unhealthy_reason: string | null;
+  /** A member's personal agent (lib/personal-agents.ts). */
+  personal_agent?: true;
 };
 
 export type ResolvedGateway = {
@@ -199,6 +203,8 @@ export async function issueScopedEmployeeMcpToken(params: {
   createdBy?: string;
   scopes?: readonly EmployeeMcpAppScope[];
   resourceScopes?: readonly EmployeeMcpResourceScope[];
+  /** For a personal agent, which reads no App: leaves out read:modules. */
+  withoutModules?: boolean;
   rawToken?: string;
   revokeExisting?: boolean;
   bcryptRounds?: number;
@@ -212,13 +218,14 @@ export async function issueScopedEmployeeMcpToken(params: {
     throw new Error('issueScopedEmployeeMcpToken: unsupported employee MCP resource scope');
   }
   // App discovery/invocation authorizes both the module-backed resource and
-  // the App operation. First-class employee credentials therefore always
-  // carry the base module-read scope, while every App scope remains opt-in.
-  const scopes: EmployeeMcpScope[] = ['read:modules', ...requestedResourceScopes, ...requestedAppScopes];
+  // the App operation. First-class employee credentials therefore carry the
+  // base module-read scope, except those of a personal agent, while every
+  // App scope remains opt-in.
+  const scopes: EmployeeMcpScope[] = [...(params.withoutModules ? [] : ['read:modules' as const]), ...requestedResourceScopes, ...requestedAppScopes];
   const raw = params.prepared?.raw ?? params.rawToken ?? randomBytes(32).toString('base64url');
   if (raw.length < 16) throw new Error('issueScopedEmployeeMcpToken: token is too short');
   const prefix = raw.slice(0, 18);
-  const tokenHash = params.prepared?.hash ?? await bcrypt.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
+  const tokenHash = params.prepared?.hash ?? await keyHashing.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
   const now = new Date();
 
   return (params.executor ?? db).transaction(async (tx) => {
@@ -342,11 +349,13 @@ const keyToken = sql`select 1 from ${mcpTokens} where ${mcpTokens.org_id} = ${ap
 const liveKeyToken = sql`${keyToken} and ${mcpTokens.revoked_at} is null`;
 const onAgentRow = sql`exists (select 1 from ${agentEmployees} where ${agentEmployees.org_id} = ${apiKeys.org_id}
   and ${agentEmployees.id} = ${apiKeys.agent_employee_id} and ${agentEmployees.mcp_token_hash} = ${apiKeys.key_hash})`;
+const offInList = sql`exists (select 1 from ${apiKeys} off_row where off_row.org_id = ${apiKeys.org_id}
+  and off_row.agent_employee_id = ${apiKeys.agent_employee_id} and off_row.key_hash = ${apiKeys.key_hash} and not off_row.is_active)`;
 /** Whether this `api_keys` row is a key that signs an agent in (it may have ended). */
 export const isAgentKeySql = sql<boolean>`(exists (${keyToken}) or ${onAgentRow})`;
 /** Whether the key is on. An agent's key is on until it ends; as at sign-in, its token decides before the agent's row. */
 export const keyIsOnSql = sql<boolean>`case when ${isAgentKeySql}
-  then exists (${liveKeyToken}) or (not exists (${keyToken}) and ${onAgentRow}) else ${apiKeys.is_active} end`;
+  then exists (${liveKeyToken}) or (not exists (${keyToken}) and ${onAgentRow} and not ${offInList}) else ${apiKeys.is_active} end`;
 
 /**
  * Generate a raw token, bcrypt-hash it, and write the hash into the
@@ -377,7 +386,7 @@ export async function issuePersonalMcpToken(params: {
   const secret = randomBytes(32).toString('base64url');
   const raw = `deft_mcp_${secret}`;
   const prefix = raw.slice(0, 18);
-  const hash = await bcrypt.hash(raw, BCRYPT_ROUNDS);
+  const hash = await keyHashing.hash(raw, BCRYPT_ROUNDS);
   const [row] = await withApprovalScopeGuard(params, tx => tx
     .insert(mcpTokens)
     .values({
@@ -455,22 +464,51 @@ function checkGatewayCapacity(source?: string) {
   }
 }
 
+/** For a query on `agent_employees`: its own row holds an older key that has not ended. */
+const olderKeyIsOn = () => and(
+  isNotNull(agentEmployees.mcp_token_hash),
+  // A personal agent only ever has first-class keys, checked with its owner below.
+  not(personalAgentRowSql),
+  // Any prefix can become a scoped key during a scan. Exclude mirrored
+  // hashes, including revoked keys, on initial, warm and confirmation reads.
+  notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+    eq(mcpTokens.org_id, agentEmployees.org_id),
+    eq(mcpTokens.agent_employee_id, agentEmployees.id),
+    eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
+  ))),
+  // An older key that was switched off in the list of keys has ended.
+  notExists(db.select({ id: apiKeys.id }).from(apiKeys).where(and(
+    eq(apiKeys.org_id, agentEmployees.org_id),
+    eq(apiKeys.agent_employee_id, agentEmployees.id),
+    eq(apiKeys.key_hash, agentEmployees.mcp_token_hash),
+    eq(apiKeys.is_active, false),
+  ))),
+);
+
+/** Whether the agent has a key that is on, by the rules of the sign-in. */
+export async function employeeHasKey(orgId: string, employeeId: string): Promise<boolean> {
+  const [row] = await db.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId),
+    eq(agentEmployees.id, employeeId),
+    or(olderKeyIsOn(), exists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+      eq(mcpTokens.org_id, agentEmployees.org_id),
+      eq(mcpTokens.agent_employee_id, agentEmployees.id),
+      eq(mcpTokens.principal_kind, 'agent'),
+      isNull(mcpTokens.revoked_at),
+    )))),
+  )).limit(1);
+  return row !== undefined;
+}
+
 async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
 
   const liveEmployeeWithHash = and(
-    isNotNull(agentEmployees.mcp_token_hash),
     eq(agentEmployees.is_active, true),
     eq(agentEmployees.is_deleted, false),
-    // Any prefix can become a scoped key during a scan. Exclude mirrored
-    // hashes, including revoked keys, on initial, warm and confirmation reads.
-    notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
-      eq(mcpTokens.org_id, agentEmployees.org_id),
-      eq(mcpTokens.agent_employee_id, agentEmployees.id),
-      eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
-    ))),
+    olderKeyIsOn(),
   );
   const cacheKey = verifiedBearerKey(bearer);
 
@@ -681,11 +719,13 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
           user_id: agentEmployees.user_id,
           authorization_version: agentEmployees.app_run_authorization_version,
           membership_version: orgMembers.app_run_authorization_version,
+          personal_agent: personalAgentRowSql,
         }).from(mcpTokens).leftJoin(agentEmployees, and(
           eq(agentEmployees.org_id, mcpTokens.org_id),
           eq(agentEmployees.id, mcpTokens.agent_employee_id),
           eq(agentEmployees.is_active, true),
           eq(agentEmployees.is_deleted, false),
+          not(personalAgentBlockedSql()),
         )).leftJoin(orgMembers, and(
           eq(orgMembers.org_id, mcpTokens.org_id), eq(orgMembers.user_id, agentEmployees.user_id),
         )).where(exactCredential).limit(1);
@@ -708,6 +748,7 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
             disabled_tools: employee.disabled_tools ?? [],
             unhealthy: employee.unhealthy,
             unhealthy_reason: employee.unhealthy_reason,
+            ...(employee.personal_agent ? { personal_agent: true as const } : {}),
           }],
         };
         firstClassAuthentications.set(agent, Object.freeze({

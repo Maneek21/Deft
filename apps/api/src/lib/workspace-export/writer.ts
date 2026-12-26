@@ -53,7 +53,7 @@ export class ArchiveFile {
   private closed = false;
 
   constructor(readonly path: string, readonly absolutePath: string, private readonly stream: Writable,
-    private readonly onClose: (file: ArchiveFile, sha256: string) => Promise<void>) {
+    private readonly onClose: (file: ArchiveFile, sha256: string) => Promise<void>, private readonly onBytes?: (bytes: number) => void) {
     guard(stream);
   }
 
@@ -61,6 +61,7 @@ export class ArchiveFile {
   async write(chunk: string | Uint8Array): Promise<void> {
     if (this.closed) throw new Error(`Archive file already closed: ${this.path}`);
     const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    this.onBytes?.(buffer.length);
     this.hash.update(buffer);
     this.bytes += buffer.length;
     await writeTo(this.stream, buffer);
@@ -110,6 +111,8 @@ export class ArchiveWriter {
   readonly omissionSummary = new Map<string, { kind: string; reason: string; count: number }>();
   /** Test seam: called after every JSON Lines record is written. */
   onRecord?: () => void;
+  /** Told the size of every write before it is made; one that throws stops the export. */
+  onBytes?: (bytes: number) => void;
 
   private constructor(readonly root: string) {}
 
@@ -155,7 +158,7 @@ export class ArchiveWriter {
     const file = new ArchiveFile(path, absolute, stream, async (closedFile, sha256) => {
       this.openFiles.delete(closedFile);
       await writeTo(this.sums, Buffer.from(`${sha256}  ${closedFile.path}\n`, 'utf8'));
-    });
+    }, (bytes) => this.onBytes?.(bytes));
     this.openFiles.add(file);
     return file;
   }

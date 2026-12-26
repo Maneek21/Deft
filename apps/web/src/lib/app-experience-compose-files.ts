@@ -1,4 +1,4 @@
-import { canonicalCapabilityJson } from '@deft/shared';
+import { canonicalCapabilityJson } from '@deft/shared/capabilities';
 import type { ComposerInput } from './app-experience-action-composer';
 import type { ComposeFile } from './app-experience-compose-controls';
 

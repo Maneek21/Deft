@@ -1,7 +1,8 @@
-import { setFatalErrorReporter } from './lib/content-free-process-errors.js';
+import { setFatalErrorReporter } from './server-first.js';
 import { logNumber, logSignal } from './lib/log-metadata.js';
 import 'dotenv/config';
 import { workerStartup } from './lib/worker-startup.js';
+import { programPolls } from './lib/agent-personal-program.js';
 import { serve } from '@hono/node-server';
 import type { Server } from 'node:http';
 import { app } from './index.js';
@@ -13,10 +14,12 @@ import { startDocumentMentions } from './lib/document-mentions.js';
 import { startDocumentAuthorship } from './lib/document-authors.js';
 import { sweepStaleImportTempDirs } from './lib/document-import.js';
 import { startImportWorkerEntryCheck } from './lib/document-import-worker-runner.js';
+import { endLeftOverAgentKeysBeforeListen } from './lib/agent-keys-start.js';
 import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
-import { applyUpstreamKeepAlive } from './lib/upstream-keep-alive.js';
+import { stopPasswordHashing } from './lib/password-hashing.js';
+import { applyUpstreamKeepAlive, closeUpstreamServer } from './lib/upstream-keep-alive.js';
 
 // Hosted cells that send error events: an uncaught error is recorded and one
 // last batch sent before the process exits (it waits at most 2.5 seconds).
@@ -45,6 +48,8 @@ workerStartup.require();
 // Notes and canvases move into drives before the API listens, so it never
 // serves a half-moved workspace; skipped while paused (lib/drives-move/startup.ts).
 await moveNotesBeforeListen();
+// Agent keys end with the membership of the person who made them (lib/agent-keys-start.ts).
+await endLeftOverAgentKeysBeforeListen();
 await sweepStaleImportTempDirs();
 const server = serve({ fetch: app.fetch, port }, async (info) => {
   console.log(`Deft API running on http://localhost:${logNumber(info.port)}`);
@@ -125,6 +130,11 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
     if (shuttingDown) { await stopWorkers({ timeoutMs: 10_000 }); throw Error('Server stopping'); }
   }, { keepRetrying: true, onFailure: (attempt) => console.warn(`[startup] Job workers attempt ${logNumber(attempt)} failed`) });
   if (shuttingDown) return;
+  // Makes downloads of a person's own data (lib/member-exports.ts); a paused start makes none.
+  if (workersReady && startupPlan.initScheduler) {
+    const { startMemberExports } = await import('./lib/member-exports.js');
+    await startMemberExports();
+  }
   if (workersReady && !startupPlan.initScheduler) console.log('[startup] Paused: job workers idle, scheduler not started');
   else if (workersReady) console.log('[startup] Job workers and scheduler started');
   else console.warn('[startup] Job workers unavailable after bounded startup retries');
@@ -167,6 +177,7 @@ startDocumentAuthorship();
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  programPolls.stop();
   workerStartup.stop();
   void import('./lib/seat-limit.js').then(({ stopSeatStatementRefresher }) => stopSeatStatementRefresher());
   void import('./lib/telemetry/heartbeat.js').then(({ stopCellHeartbeat }) => stopCellHeartbeat());
@@ -180,9 +191,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   // The database closes only after that.
   const collabStopped = getCollabServer().destroy({ retryUntil: Date.now() + 12_000 });
   const socketClosed = getIO()?.close() ?? Promise.resolve();
-  const httpClosed = new Promise<void>((resolve) => {
-    httpServer.close(() => resolve());
-  });
+  const httpClosed = closeUpstreamServer(httpServer);
   const forceHttpClose = setTimeout(() => {
     httpServer.closeAllConnections?.();
   }, 10_000);
@@ -193,7 +202,9 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   try {
     const { stopWorkers } = await import('./workers/index.js');
+    const { stopMemberExports } = await import('./lib/member-exports.js');
     const results = await Promise.allSettled([
+      stopMemberExports(),
       stopWorkers({ timeoutMs: 10_000 }),
       collabStopped,
       socketClosed,
@@ -203,6 +214,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     if (rejected) throw rejected.reason;
     const { shutdownAppRunRuntime } = await import('./lib/app-run-runtime.js');
     await shutdownAppRunRuntime();
+    await stopPasswordHashing();
     const { closeDb } = await import('./lib/db.js');
     await closeDb();
   } catch (err) {

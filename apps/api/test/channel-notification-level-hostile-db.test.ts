@@ -5,6 +5,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -210,6 +211,7 @@ test('R5: selecting nothing suppresses ordinary messages, direct mentions and th
     const id = await space(type);
     const parent = await call('fern', 'POST', `/api/messages/${id}`, { content: 'Fictional observatory log entry.' });
     assert.equal(parent.status, 201, parent.text);
+    await settleMessageAlerts(org);
     await patch(id, 'fern', { level: 'nothing' });
     const posts = [
       { content: 'Fictional ordinary follow-up.' },
@@ -221,6 +223,7 @@ test('R5: selecting nothing suppresses ordinary messages, direct mentions and th
       await client!.query('DELETE FROM notifications WHERE org_id=$1 AND user_id=$2', [org, actors.fern]);
       const result = await call('moss', 'POST', `/api/messages/${id}`, body);
       assert.equal(result.status, 201, result.text);
+      await settleMessageAlerts(org);
       const count = await client!.query('SELECT count(*)::int AS n FROM notifications WHERE org_id=$1 AND user_id=$2', [org, actors.fern]);
       assert.equal(count.rows[0].n, 0, `${type}: nothing suppresses ${body.parent_id ? 'a reply to the muted member' : body.content}`);
     }
@@ -228,6 +231,7 @@ test('R5: selecting nothing suppresses ordinary messages, direct mentions and th
     await patch(id, 'fern', { muted: false }, 'mute');
     const audible = await call('moss', 'POST', `/api/messages/${id}`, { content: `<@${actors.fern}|Fern> fictional audible mention.` });
     assert.equal(audible.status, 201, audible.text);
+    await settleMessageAlerts(org);
     const count = await client!.query('SELECT count(*)::int AS n FROM notifications WHERE org_id=$1 AND user_id=$2', [org, actors.fern]);
     assert.ok(count.rows[0].n > 0, 'positive control: unmuting restores delivery');
   }

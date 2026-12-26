@@ -7,11 +7,15 @@ import {
   taskAssignees,
   taskLabels,
   tasks,
+  users,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
+import { startTaskRules, type TaskRuleChange } from './task-rules.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
+import { labelToAddSql } from './guest-names.js';
+import { peopleViewer } from './people-visibility.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -139,7 +143,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const requestedLabelIds = [...new Set([...addLabelIds, ...removeLabelIds])];
   if (requestedLabelIds.length) {
     const validLabels = await db.select({ id: labels.id }).from(labels)
-      .where(and(eq(labels.org_id, actor.orgId), inArray(labels.id, requestedLabelIds)));
+      .where(and(eq(labels.org_id, actor.orgId), inArray(labels.id, requestedLabelIds),
+        labelToAddSql(await peopleViewer(actor.orgId, actor.userId))));
     if (validLabels.length !== requestedLabelIds.length) {
       throw new BulkTaskUpdateError('One or more labels are invalid', 'INVALID_LABEL');
     }
@@ -224,10 +229,12 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const committedAssigneeChangedIds = new Set<string>();
 
   await db.transaction(async (tx) => {
+    // The account before the tasks, as someone's removal holds them (membership-guard.ts).
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
-    //    stale completions when a competing edit moved a task to backlog/cancelled),
+    //    stale completions when a competing edit cancelled a task),
     // 3) overlapping same-owner edits never advance the revision or queue duplicate work,
     // 4) activity old_value history reflects the live locked row rather than stale reads.
     // In id order: two edits that share tasks wait for each other instead of deadlocking.
@@ -403,6 +410,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
     }
     if (finalActivityRows.length) await tx.insert(taskActivity).values(finalActivityRows);
+    // The live rows decided what really changed.
+    await startTaskRules(tx, {
+      orgId: actor.orgId, actorUserId: actor.userId,
+      changes: finalActivityRows.flatMap((row): TaskRuleChange[] =>
+        row.action === 'status_changed' ? [{ taskId: row.task_id, start: 'task.status_changed', status: updates.status }]
+          : row.action === 'assigned' && row.new_value ? [{ taskId: row.task_id, start: 'task.assigned' }] : []),
+    });
   });
 
   if (!finalUpdatedIds.length) {
@@ -458,7 +472,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
   }
 
-  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: finalUpdatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
+  // Tasks of one project: its name lets the lists of the others leave the event alone.
+  const projectIds = [...new Set(targetTasks.filter((task) => finalUpdatedIds.includes(task.id)).map((task) => task.project_id))];
+  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: finalUpdatedIds, ...(projectIds.length === 1 ? { project_id: projectIds[0] } : {}), changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
   return {
     success: true,
     requested: taskIds.length,

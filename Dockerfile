@@ -80,15 +80,20 @@ COPY --from=deps /app/patches ./patches
 # The document-import worker entry is bundled here, from the sources this
 # stage just copied, so the bundle and the sources in the image always match.
 # The API checks the bundle's manifest against those sources before using it.
+# build-server.ts makes the one file that docker-entrypoint.sh starts the API
+# from; upgrades and operator scripts keep running from the sources.
 RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/api exec node --import tsx src/scripts/build-import-worker.ts \
+    && pnpm --filter @deft/api exec node --import tsx src/scripts/build-server.ts \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
     && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
     && pnpm --filter @deft/web exec node scripts/agent-bridge/build.mjs \
     && pnpm --filter @deft/web exec next build --webpack \
+    && rm -rf /app/apps/web/.next/cache \
     && chmod -R a+rX /app/apps /app/packages /app/scripts /app/release /app/modules /app/*.* /app/LICENSE /app/NOTICE
 # The servers run as node, so the files above must be readable whatever file
-# modes the checkout had.
+# modes the checkout had. What `next build` keeps in .next/cache is only read by
+# a later build, so it does not go into the image.
 
 # Stage 3: Production
 FROM ${NODE_IMAGE} AS runner
@@ -133,6 +138,10 @@ COPY --from=builder /app/pnpm-lock.yaml ./
 COPY --from=builder /app/LICENSE ./
 COPY --from=builder /app/NOTICE ./
 COPY --from=builder /app/THIRD-PARTY-LICENSES.md ./
+
+# Compile the API's sources once, for a start without the built file. This runs in the
+# last stage because tsx keeps results per file path and per TypeScript settings.
+RUN node scripts/build-api-compile-cache.mjs
 
 # The only folders the servers write to. docker-entrypoint.sh starts as root,
 # hands existing uploads to node, then runs the web and API servers as node.

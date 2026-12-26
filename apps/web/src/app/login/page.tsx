@@ -9,6 +9,9 @@ import { AuthAlert, AuthCard, AuthScreen, RevealButton, LINK_TARGET } from '@/co
 import { TwoStepError, type TwoStepPending } from '@/lib/two-step';
 
 const neverChanges = () => () => {};
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+/** After this the page stays as it is: it must not change under someone who reads it. */
+const WORKSPACE_CHECK_MS = 3000;
 
 export default function LoginPage() {
   return (
@@ -41,6 +44,26 @@ function LoginContent() {
   // keeps what was filled before hydration, and React never copies it into
   // the field's value attribute the way it does for a controlled input.
   const passwordRef = useRef<HTMLInputElement>(null);
+
+  // On a new copy where anyone can make the workspace, that comes first. Any other answer, a late one or none leaves
+  // sign-in, and so does anything already filled in.
+  const [empty, setEmpty] = useState(false);
+  const createRef = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), WORKSPACE_CHECK_MS);
+    fetch(`${API_URL}/api/auth/has-workspace`, { signal: controller.signal })
+      .then(async (res) => (res.ok ? await res.json() as { hasWorkspace?: unknown; open_signup?: unknown } | null : null))
+      .then((data) => {
+        if (controller.signal.aborted || data?.hasWorkspace !== false || data.open_signup !== true) return;
+        if (!emailRef.current?.value && !passwordRef.current?.value) setEmpty(true);
+      })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, []);
+  // The field that had the keyboard is gone.
+  useEffect(() => { if (empty) createRef.current?.focus(); }, [empty]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +102,24 @@ function LoginContent() {
       setLoading(false);
     }
   };
+
+  // In the phone app nobody makes an account: there sign-in stays.
+  if (empty && !inApp) {
+    return (
+      <AuthScreen width="md">
+        <AuthCard>
+          <h1 className="deft-page-title text-[var(--on-surface)]">Create your workspace</h1>
+          <p id="login-empty-note" className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
+            Nobody has an account here yet. Create the workspace first; you become its owner and can then invite others.
+          </p>
+          <Link ref={createRef} href="/signup" aria-describedby="login-empty-note" className="deft-btn deft-btn-primary w-full">
+            Create workspace
+          </Link>
+        </AuthCard>
+        <Link href="/license" className={`text-[12px] text-[var(--outline)] underline underline-offset-4 ${LINK_TARGET}`}>License &amp; source</Link>
+      </AuthScreen>
+    );
+  }
 
   return (
     <AuthScreen width="md">

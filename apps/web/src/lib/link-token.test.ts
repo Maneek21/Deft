@@ -9,6 +9,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { captureLinkToken, readLinkToken, type LinkTokenBox } from './link-token';
+import { takeSetupTokenFromAddress } from './setup-link';
 import nextConfig from '../../next.config';
 
 test('reads the token from the fragment', () => {
@@ -74,6 +75,60 @@ test('captures old-style links and strips them too', () => {
   assert.equal(invite.address(), '/invite');
 });
 
+// The link in an invitation email: the token's three parts, each written as lower-case hexadecimal.
+const MAILED_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const MAILED_LINK = '7b22616c67223a224853323536227d.7b2261223a317d.000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
+const asMailed = (token: string) => token.split('.').map((part) => Buffer.from(part, 'base64url').toString('hex')).join('.');
+
+test('an emailed link gives exactly the token that was sent, and leaves the address', () => {
+  assert.equal(asMailed(MAILED_TOKEN), MAILED_LINK);
+  // Every byte value, and parts of every length modulo 3 (base64url without padding, with - and _).
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  const every = [bytes, bytes.subarray(1), bytes.subarray(2)].map((part) => part.toString('base64url')).join('.');
+  assert.match(every, /-/);
+  assert.match(every, /_/);
+  for (const token of [MAILED_TOKEN, every]) {
+    const b = fakeBrowser(`/invite#mail=${asMailed(token)}`);
+    const box: LinkTokenBox = { current: undefined };
+    assert.equal(captureLinkToken(box, b.location, b.history, '/invite'), token);
+    assert.equal(b.address(), '/invite');
+    assert.equal(captureLinkToken(box, b.location, b.history, '/invite'), token, 'kept once the address is clean');
+  }
+});
+
+test('a damaged emailed link is passed on as it stands, for the server to refuse', () => {
+  const cut = MAILED_LINK.slice(0, -1);
+  for (const [mail, passedOn] of [
+    ['ab', 'ab'], ['ab.cd', 'ab.cd'], ['ab.cd.ef.01', 'ab.cd.ef.01'], ['ab..cd', 'ab..cd'], ['AB.cd.ef', 'AB.cd.ef'], ['ab.cd.eg', 'ab.cd.eg'],
+    ['ab.cd.ef%0A', 'ab.cd.ef\n'], [cut, cut], ['0'.repeat(5000), '0'.repeat(4096)], [`ab.cd.${'0'.repeat(4092)}`, `ab.cd.${'0'.repeat(4090)}`],
+  ] as const) {
+    const b = fakeBrowser(`/invite#mail=${mail}`);
+    // An earlier invitation in this tab does not stay in its place.
+    assert.equal(captureLinkToken({ current: 'an-earlier-invitation' }, b.location, b.history, '/invite'), passedOn, mail.slice(0, 40));
+    assert.equal(b.address(), '/invite');
+  }
+  const longest = `ab.cd.${'00'.repeat(2045)}`;
+  assert.equal(captureLinkToken({ current: undefined }, fakeBrowser(`/invite#mail=${longest}`).location, fakeBrowser('/invite').history, '/invite'), `qw.zQ.${'A'.repeat(2727)}`);
+  // Nothing after it is no token, as with #token=.
+  const empty = fakeBrowser('/invite#mail=');
+  assert.equal(captureLinkToken({ current: undefined }, empty.location, empty.history, '/invite'), null);
+  assert.deepEqual(empty.calls, []);
+});
+
+test('only the pages an email links to know the emailed form, and a copied link beside it wins', () => {
+  for (const page of ['/reset-password', '/confirm-email', '/stop-emails']) {
+    const mailed = fakeBrowser(`${page}#mail=${MAILED_LINK}`);
+    assert.equal(captureLinkToken({ current: undefined }, mailed.location, mailed.history, page), MAILED_TOKEN);
+    assert.equal(mailed.address(), page);
+  }
+  const other = fakeBrowser(`/login#mail=${MAILED_LINK}`);
+  assert.equal(captureLinkToken({ current: undefined }, other.location, other.history, '/login'), null);
+  assert.equal(takeSetupTokenFromAddress(fakeBrowser(`/signup#mail=${MAILED_LINK}`).location, { replaceState: () => assert.fail('nothing to take') }), null);
+  const both = fakeBrowser(`/invite#token=copied&mail=${MAILED_LINK}`);
+  assert.equal(captureLinkToken({ current: undefined }, both.location, both.history, '/invite'), 'copied');
+  assert.equal(both.address(), '/invite');
+});
+
 test('a missing or malformed fragment gives null and leaves the address alone', () => {
   for (const href of ['/invite', '/invite#', '/invite#token=', '/invite#tok=abc', '/reset-password#%zz']) {
     const b = fakeBrowser(href);
@@ -107,7 +162,7 @@ test('invite and reset pages send no Referer', async () => {
     }
     return policy;
   };
-  for (const source of ['/invite', '/invite/:path*', '/reset-password']) {
+  for (const source of ['/invite', '/invite/:path*', '/reset-password', '/confirm-email', '/stop-emails']) {
     assert.equal(policyFor(source), 'no-referrer', source);
   }
   assert.equal(policyFor('/login'), 'strict-origin-when-cross-origin');

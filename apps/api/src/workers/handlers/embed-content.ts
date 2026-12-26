@@ -67,7 +67,7 @@ export async function handleEmbedContent(job: JobData): Promise<void> {
   // embed() throws on provider error → job retries automatically.
   // Returns null when the org has disabled embeddings or no key is set;
   // skip silently in that case.
-  const embedding = await embed(inputText, page.org_id);
+  const embedding = await embed(inputText, page.org_id, { signal: job.signal });
   if (!embedding) {
     console.warn(`[embed-content] embedding provider unavailable for org ${logId(page.org_id)} — skipping wiki_page ${logId(page.id)}`);
     return;
@@ -110,7 +110,7 @@ async function embedTask(job: JobData, source_id: string): Promise<void> {
   }
 
   const inputText = `${task.title}\n${taskDescriptionText(task.description)}`.trim();
-  const embedding = await embed(inputText, task.org_id);
+  const embedding = await embed(inputText, task.org_id, { signal: job.signal });
   if (!embedding) {
     console.warn(`[embed-content] embedding provider unavailable for org ${logId(task.org_id)} — skipping task ${logId(task.id)}`);
     return;

@@ -25,6 +25,8 @@ import { WidgetShell, needsKeyboardScroll } from '@/app/(app)/dashboard/grid/wid
 import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
 import * as presentation from '@/lib/agent-action-presentation';
 import * as time from '@/lib/time';
+import * as dueDate from '@/lib/due-date';
+import * as taskSurfaceUrl from '@/lib/task-surface-url';
 import { attentionPreview } from '@/lib/attention-preview';
 
 const html = (element: React.ReactElement) => renderToStaticMarkup(element);
@@ -84,6 +86,7 @@ function home({ role = 'member', data = core() as ReturnType<typeof core> | null
     '@/lib/auth-context': { useAuth: () => ({ user: state.widgetContext.user }) },
     // The Chat badge's own per-space counts (the layout's), here those of the dashboard's list.
     '@/lib/chat-context': { useChatContext: () => ({ openDmWith: () => {}, unreadCountsLoaded: unreadLoaded, unreadCounts: chatCounts ?? new Map(((data as { unread_spaces?: { space_id: string; unread_count: number }[] } | null)?.unread_spaces ?? []).map((u) => [u.space_id, u.unread_count])) }) },
+    '@/components/confirm-email': { ConfirmEmailLine: marker('confirm-email') },
     '@/components/ai-provider-banner': { AIProviderBanner: marker('ai-banner') },
     '@/components/confirm-dialog': { __esModule: true, default: marker('confirm') },
     '@/lib/sanitize': { sanitizeHtml: (value: string) => value },
@@ -95,6 +98,7 @@ function home({ role = 'member', data = core() as ReturnType<typeof core> | null
     './grid/add-widget-drawer': { AddWidgetDrawer: marker('drawer') },
     './lib/use-layout-storage': { useLayoutStorage: () => ({ layout: { version: 2, placements }, setLayout: () => {}, reset: () => {} }) },
     './lib/use-dialog-a11y': { useDialogA11y: () => {} },
+    './lib/standup-html': { standupHtml: (value: string) => value },
     './lib/registry': { getWidget: () => undefined },
     './lib/dashboard-helpers': helpers,
     '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
@@ -365,6 +369,11 @@ test('the in-review nudge takes the review colour, not the highlight', () => {
 
 // ───── people and agents on the cards ─────
 
+const teamWorkload = (...people: Record<string, unknown>[]) => ({
+  today: '2026-12-14', yesterday: '2026-12-13', week_end: '2026-12-21',
+  people: people.length ? people : [{ user_id: 'u', name: 'Ravi Lund', active: 1, overdue: 0, due_this_week: 0 }],
+});
+
 function widget(file: string, name: string, data: unknown, queue = approvals()) {
   return load(`app/(app)/dashboard/widgets/${file}.tsx`, {
     'react-dom': reactDom,
@@ -375,6 +384,8 @@ function widget(file: string, name: string, data: unknown, queue = approvals()) 
     '../lib/dashboard-helpers': helpers,
     '../lib/use-dialog-a11y': { useDialogA11y: () => {} },
     '@/lib/time': time,
+    '@/lib/due-date': dueDate,
+    '@/lib/task-surface-url': taskSurfaceUrl,
     '@/lib/strip-html': { stripHtml: (value: string) => value },
     '@/lib/attention-preview': { attentionPreview },
     '@/lib/agent-action-presentation': presentation,
@@ -396,7 +407,7 @@ test('a person on a card is their round avatar, silent beside the written name',
     coreError: null,
   });
   const team = widget('team', 'teamDefinition', {
-    teamHealth: { healthCards: [{ userId: 'u', name: 'Ravi Lund', status: 'green', activeTasks: 1 }] },
+    teamHealth: { healthCards: [{ userId: 'u', name: 'Ravi Lund', status: 'green', activeTasks: 1 }] }, teamWorkload: teamWorkload(),
     teamLoading: false, teamError: null, oneonePreps: [],
   });
   for (const component of [unread, activity, team]) {
@@ -630,13 +641,34 @@ test('each “View” link says of what, focus rings have room, and a card being
 
 test('team health is a word beside its colour, and the 1:1 window opens over the page', () => {
   const team = widget('team', 'teamDefinition', {
-    teamHealth: { healthCards: [{ userId: 'u', name: 'Ravi Lund', status: 'red', activeTasks: 1 }] },
+    teamHealth: { healthCards: [{ userId: 'u', name: 'Ravi Lund', status: 'red', activeTasks: 1 }] }, teamWorkload: teamWorkload(),
     teamLoading: false, teamError: null, oneonePreps: [],
   });
   const markup = html(React.createElement(team, {}));
   assert.equal([...markup.matchAll(/Overloaded/g)].length, 2, 'once in the key, once beside the person');
   const source = readFileSync(new URL('../app/(app)/dashboard/widgets/team.tsx', import.meta.url), 'utf8');
   assert.match(source, /createPortal\(/);
+});
+
+test('the Team card gives each person overdue, due this week and active tasks, and each number opens exactly those', () => {
+  const card = (data: Record<string, unknown>) => html(React.createElement(widget('team', 'teamDefinition', { teamHealth: null, teamError: null, teamWorkload: null, teamWorkloadError: null, oneonePreps: [], ...data }), {}));
+  const markup = card({ teamWorkload: teamWorkload({ user_id: 'u1', name: 'Ravi Lund', overdue: 3, due_this_week: 2, active: 5 }, { user_id: 'u2', name: 'Mei Tan', overdue: 0, due_this_week: 0, active: 0 }) });
+  assert.deepEqual([...markup.matchAll(/<th scope="col"[^>]*>([^<]*)</g)].map((match) => match[1]), ['Person', 'Overdue', 'This week', 'Active']);
+  const links = [...markup.matchAll(/<a [^>]*>/g)].map(([tag]) => [/aria-label="([^"]*)"/.exec(tag)![1], Object.fromEntries(new URL(/href="([^"]*)"/.exec(tag)![1]!.replace(/&amp;/g, '&'), 'http://x').searchParams)]);
+  const open = 'backlog,todo,in_progress,in_review';
+  assert.deepEqual(links, [
+    ['Ravi Lund: 3 overdue', { view: 'my', person: 'u1', status: open, dateTo: '2026-12-13' }],
+    ['Ravi Lund: 2 due this week', { view: 'my', person: 'u1', status: open, dateFrom: '2026-12-14', dateTo: '2026-12-21' }],
+    ['Ravi Lund: 5 active', { view: 'my', person: 'u1', status: 'todo,in_progress,in_review' }],
+  ], 'nothing to open where there is no task');
+  assert.equal([...markup.matchAll(/A task with two people counts for both\./g)].length, 1);
+  assert.match(markup, /Counts tasks you can see\. This week is 14 to 21 Dec\./);
+  assert.match(card({ teamWorkload: { ...teamWorkload(), today: '2026-12-28', week_end: '2027-01-04' } }), /This week is 28 Dec to 4 Jan\./);
+  assert.doesNotMatch(markup, /On track/, 'no key to a health that is not there');
+  assert.match(card({}), /role="status"[^>]*>Loading/);
+  assert.match(card({ teamWorkloadError: 'Couldn’t load the team’s tasks.' }), /role="alert"[^>]*>Couldn’t load the team’s tasks\./);
+  assert.match(card({ teamWorkload: { ...teamWorkload(), people: [] } }), /No one else is in this workspace yet\./);
+  assert.match(card({ teamWorkload: teamWorkload(), teamError: 'x' }), /Couldn’t load team health\.[^]*Ravi Lund/, 'the numbers stay when only the health is missing');
 });
 
 test('the chosen day differs from today by more than a fill, and overdue has the octagon', () => {

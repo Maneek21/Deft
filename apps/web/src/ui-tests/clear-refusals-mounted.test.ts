@@ -359,8 +359,9 @@ test('the usage page offers another admin no reset or restart of someone’s per
   await shared.tab.close();
 });
 
-test('an agent started with the setup code is said not to start by itself, where its schedule, webhooks and triggers are', async () => {
-  const says = 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook or trigger yet.';
+test('an agent started with the setup code is said to start only on a schedule, where its schedule, webhooks and triggers are', async () => {
+  const says = 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. A schedule can start them, at a set time or with a webhook. Heartbeats and triggers do not yet.';
+  const saysOwn = 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook, heartbeat or trigger.';
   const [called, seenAt] = ['2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'];
   const kinds = [
     ['not started yet', personal('rowan', 'Rowan', 'viewer'), null, 1],
@@ -368,6 +369,8 @@ test('an agent started with the setup code is said not to start by itself, where
     // It calls Deft with its own key and collects its waiting work itself.
     ['connected another way', personal('rowan', 'Rowan', 'viewer', { last_mcp_call_at: called }), null, 0],
     ['another runtime', agent('rowan', 'Rowan', { last_mcp_call_at: called }), null, 0],
+    ['a member\'s own', personal('rowan', 'Rowan', 'viewer', { personal_agent: 'claude', can_have_schedules: false }), null, 1],
+    ['a member\'s own, started', personal('rowan', 'Rowan', 'viewer', { personal_agent: 'codex', runtime_kind: 'codex', last_mcp_call_at: called, can_have_schedules: false }), { last_seen_at: seenAt }, 1],
   ] as const;
   for (const [what, employee, connection, times] of kinds) {
     const listed = { ...employee, trigger_subscriptions: ['member.joined'], channel_last_seen_at: connection?.last_seen_at ?? null };
@@ -377,13 +380,15 @@ test('an agent started with the setup code is said not to start by itself, where
       if (at === '/api/agent-webhooks') return { webhooks: [] };
       return at.endsWith('/heartbeats') ? { turns: [] } : at === '/api/agent-employees/rowan' ? employee : undefined;
     }, 'rowan');
-    const note = (tab: any) => tab.getByText(says, { exact: true });
+    const own = 'can_have_schedules' in employee;
+    const note = (tab: any) => tab.getByText(own ? saysOwn : says, { exact: true });
     const pages = [[`${LIST}/[id]/webhooks`, 'Create webhook'], [`${LIST}/[id]/heartbeats`, 'Reset action count'], ['settings/agent', 'Open drawer for Rowan']] as const;
     for (const [entry, ready] of pages) {
       const { tab } = await open(entry);
       await button(tab, ready).waitFor();
       if (times) await note(tab).waitFor(); else await tab.waitForTimeout(300);
       assert.equal(await note(tab).count(), times, `${what}: ${entry}`);
+      assert.equal(await tab.getByText(own ? says : saysOwn, { exact: true }).count(), 0, `${what}: ${entry} says nothing else`);
       assert.equal(await button(tab, ready).isEnabled(), true, `${what}: ${entry} stays usable`);
       await tab.close();
     }
@@ -394,6 +399,39 @@ test('an agent started with the setup code is said not to start by itself, where
   assert.equal(await tab.getByText(says, { exact: true }).count(), 1);
   await tab.getByRole('button', { name: /^Custom Agent/ }).click();
   assert.equal(await tab.getByText(says, { exact: true }).count(), 0);
+  await tab.close();
+});
+
+test('only an agent that can have schedules shows them on its Developer page and speaks of them on its Webhooks page', async () => {
+  for (const [employee, shown] of [[personal('rowan', 'Rowan', 'viewer', { can_have_schedules: true }), 1], [agent('rowan', 'Rowan', { can_have_schedules: true }), 1],
+    [personal('rowan', 'Rowan', 'viewer', { personal_agent: 'claude', can_have_schedules: false }), 0]] as const) {
+    let asked = 0;
+    const open = (entry: string) => mount(entry, 'admin', ({ path: at }) => {
+      if (at === '/api/agent-schedules') { asked += 1; return { agent: { id: 'rowan', name: 'Rowan', own_program: true, can_add: true }, rooms: [], webhooks: [], schedules: [], timezone: 'UTC' }; }
+      if (at.endsWith('/developer')) return { ...developer(employee), employee };
+      return at === '/api/agent-webhooks' ? { webhooks: [] } : at === '/api/agent-employees/rowan' ? employee : undefined;
+    }, 'rowan');
+    const page = await open(`${LIST}/[id]/developer`);
+    await page.tab.getByText('Employee slug', { exact: true }).waitFor();
+    if (shown) await button(page.tab, 'Add schedule').waitFor(); else await page.tab.waitForTimeout(300);
+    assert.deepEqual([await page.tab.getByRole('heading', { name: 'Schedules' }).count(), asked > 0], [shown, shown === 1]);
+    await page.tab.close();
+    const hooks = await open(`${LIST}/[id]/webhooks`);
+    await button(hooks.tab, 'Create webhook').waitFor();
+    if (shown) await hooks.tab.getByText(/starts that schedule instead/).waitFor(); else await hooks.tab.waitForTimeout(300);
+    assert.equal(await hooks.tab.getByText(/starts that schedule instead/).count(), shown);
+    await hooks.tab.close();
+  }
+});
+
+test('the Webhooks page says which webhooks start a schedule', async () => {
+  const hook = (id: string, schedules: string | null) => ({ id, agent_employee_id: 'fern', slug: `slug-${id}`, label: id, enabled: true, last_fired_at: null, fire_count: 0, created_at: '2026-12-01T00:00:00Z', schedules });
+  const { tab } = await mount(`${LIST}/[id]/webhooks`, 'admin', ({ path: at }) => (at === '/api/agent-webhooks' ? { webhooks: [hook('Orders', 'on'), hook('Old', 'off'), hook('Other', null)] }
+    : at === '/api/agent-employees/fern' ? agent('fern', 'Fern') : undefined), 'fern');
+  const row = (label: string) => tab.locator('.deft-soft-card').filter({ has: tab.getByText(label, { exact: true }) });
+  await row('Orders').getByText('Calls start a schedule.', { exact: true }).waitFor();
+  await row('Old').getByText('Calls start nothing now: its schedule is not on.', { exact: true }).waitFor();
+  assert.equal(await row('Other').getByText(/Calls start/).count(), 0);
   await tab.close();
 });
 
@@ -413,7 +451,7 @@ const PEOPLE = [...EMPLOYEES.map(agentPerson), person('ines', 'Ines'), person('l
 const invite = { id: 'i1', email: 'new@example.test', role: 'member', status: 'pending', expires_at: null, inviter_name: 'Viewer', user_id: null };
 
 /** `writes` answers what the page sends; `left` is what a leaving member leaves behind. */
-function people(writes: (call: Call) => unknown, left: Record<string, unknown> = {}, drive = false) {
+function people(writes: (call: Call) => unknown, left: Record<string, unknown> = {}, drive = false, leaves: string | null = null) {
   return mount('settings/members', 'admin', (call) => {
     const { method, path: at } = call;
     if (method !== 'GET') return writes(call);
@@ -423,7 +461,7 @@ function people(writes: (call: Call) => unknown, left: Record<string, unknown> =
     if (at.endsWith('/offboarding-preview')) {
       const answered = writes(call);
       return answered ?? {
-        personal_drive_with_documents: drive, cannot_hold_drive_ids: drive ? ['ines'] : [],
+        leaves_as_guest: leaves, personal_drive_with_documents: drive, cannot_hold_drive_ids: drive ? ['ines'] : [],
         revoke_now: { spaces: [], teams: [], groups: [], secondary_task_assignments: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
         needs_reassignment: { primary_open_tasks: [], led_projects: [], led_teams: [] },
         counts: { spaces: 0, teams: 0, groups: 0, primary_open_tasks: 0, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0, ...left },
@@ -473,6 +511,24 @@ test('People: a refused role change, recovery link or invite says why beside wha
   await seen(tab, 'Only the person who sent it can revoke it.');
   assert.equal(await row.getByRole('alert').count(), 1);
   await tab.close();
+});
+
+test('People: before somebody becomes a guest, it says which room they leave', async () => {
+  for (const [room, said] of [['general', 'They leave #general and see only the rooms they are in.'], [null, 'They see only the rooms they are in.']] as const) {
+    const asked: string[] = [];
+    const { tab } = await people(({ method, path: at }) => { if (method !== 'GET') asked.push(`${method} ${at}`); return undefined; }, {}, false, room);
+    await select(tab, 'Ines');
+    await adminActions(tab).locator('xpath=..').getByRole('button', { name: 'Member', exact: true }).click();
+    await button(tab, 'Guest').click();
+    const question = tab.getByRole('dialog', { name: 'Make Ines a guest?' });
+    await question.getByText(said, { exact: true }).waitFor();
+    assert.deepEqual(asked, [], 'nothing changes before the answer');
+    await question.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await question.waitFor({ state: 'detached' });
+    await tab.waitForTimeout(100);
+    assert.deepEqual(asked, ['PATCH /api/members/ines']);
+    await tab.close();
+  }
 });
 
 test('People: someone else’s personal agent has no role or Remove, one line says why; its owner’s and shared ones do', async () => {

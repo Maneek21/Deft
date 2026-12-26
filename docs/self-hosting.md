@@ -396,6 +396,26 @@ only control host-side published ports.
 For a full VPS, DNS, reverse proxy, and HTTPS runbook, see
 [`docs/self-hosting-vps-domain-https.md`](./self-hosting-vps-domain-https.md).
 
+## Workspace Name, Logo And Time Zone
+
+Owners and admins set these in **Settings → Workspace**. Each change is recorded
+in the audit log.
+
+- **Name:** 1 to 80 characters. The sidebar shows it, and everybody who is
+  online sees a new name at once. Invitation pages show it too. The workspace's
+  address does not change.
+- **Logo:** a PNG, JPEG or WebP file up to 2 MB, shown whole in a square in the
+  sidebar and on open invitations. Files are kept in `workspace-logos` in the
+  uploads volume. Without a logo, Deft's own is shown.
+- **Time zone:** the daily standup is posted at 09:00 in this time zone, and
+  meeting notes and agents use its dates. A change applies from the next check
+  for due standups, within about five minutes. Each calendar day there has one
+  standup, including the day of the change. If one was already posted that day,
+  the next comes the day after.
+
+A new workspace starts in the time zone of the browser that signs up. An older
+workspace stays on UTC until an owner or admin changes it.
+
 ## Invites And Password Recovery
 
 After the first account is created, direct signup is blocked. Add teammates from
@@ -409,7 +429,9 @@ person who is or was an owner or admin, a pending admin invite included. The sam
 applies to an agent that is or was an owner or admin: only the owner resets its
 keys, manages its API keys and webhooks, pauses or resumes it, or edits, clones or
 deletes it. Admins can manage member-level agents, except an agent on someone's own
-Claude Code or Codex: they can pause it, and only that person can change it. The first
+Claude Code or Codex: they can pause it, and only that person can change it. A
+[Claude or Codex that a member connected](agent-bridge.md#your-own-claude-and-codex)
+has fixed settings; admins can pause, resume or delete it. The first
 account stays the owner: this release has no way to hand that role to someone else, so
 create it for the person who will keep it.
 
@@ -526,7 +548,7 @@ POST https://your-domain.com/api/mcp/v1
 Create an agent employee from Settings -> Agent employees, copy the bearer token,
 and paste the generated MCP config into your runtime. Agent employee tokens act
 as that employee and are governed by the employee's trust level, approval rules,
-health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
+health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
 
 Personal tokens and agent employee tokens use the same endpoint, but they are not
 the same authority model. Use personal tokens when a human wants their own AI
@@ -637,11 +659,13 @@ already-created task. Wiki editing and version history support human correction.
 
 #### AI data flow
 
-With a provider enabled, Deft sends the messages of public and private channels
-to the configured model to sort them, each with up to six earlier messages of the
-same conversation. It sorts direct messages itself. Shortly before a meeting it
-can still send recent messages from the attendees, direct messages included, to
-prepare the meeting brief. Defty can send prompts, tasks, knowledge, tool results
+With a provider enabled, Deft sends the messages of public channels to the
+configured model to sort them, each with up to six earlier messages of the same
+conversation. It sorts messages in private channels and direct messages itself.
+To save decisions and facts as Knowledge pages, it also sends discussions from
+public channels, and from private channels Defty was added to. Shortly before a
+meeting it can send recent channel messages from the attendees to prepare the
+meeting brief; direct messages are left out. Defty can send prompts, tasks, knowledge, tool results
 and messages found in any chat the person asking can open, their direct messages
 included, when a request needs them. Catch up sends up to 100 unread
 messages of the chat it is pressed in, or the latest 50 if none are unread; direct
@@ -656,6 +680,34 @@ Without a Deft AI provider, normal chat, tasks, notes, manual knowledge editing,
 calendar, and auth remain usable. Model-driven extraction and Defty reasoning
 need a provider; deterministic capture paths may still run. A personal MCP client
 can supply its own AI independently of Deft's provider configuration.
+
+### Web search for Defty
+
+Defty can look something up on the web through [Tavily](https://tavily.com). It is off until an
+owner or admin adds the workspace's own Tavily key in **Settings → AI configuration → Web search**.
+Deft tries the key with one search, keeps it encrypted and never shows it again. The switch turns web
+search off at once, and the key can be deleted.
+
+- Defty searches only while it answers a mention or a direct message from an owner, admin or member. It
+  does not search for guests or agents, in threads it follows, or in summaries, standups, plans and
+  other background work.
+- Defty sends the words it searches for to `https://api.tavily.com`: one line of at most 200
+  characters. Deft takes out links into the workspace, ids, task keys, email addresses, anything shaped
+  like a key, and the names of the workspace, the room and the people in the workspace, guests too. When
+  nothing is left, no search is made. Defty is told to search with general words, but the model chooses them.
+- The answer says that it used the web, and when a search did not work. The person who asked, and owners
+  and admins in the room, also see the words and the pages found.
+- An answer that searched links only to the pages it found, to addresses in the question and to Deft
+  itself. Of any other address the text stays.
+- In everything Defty writes, also when somebody forwards it, a picture from another site is shown as a link
+  to it. The picture is not loaded, and the other site is asked only when someone presses the link. Where a
+  link is not possible, the description of the picture stays.
+- Results are outside text: at most 5 pages, each with its title, address and a short excerpt. After a
+  search, Defty changes nothing by itself in that answer. Tasks, messages and other proposals wait for
+  approval, document edits wait as suggestions, and it does not save memories or draft plans. Once it has
+  read something in the workspace after a result, it does not search again in that answer.
+- An answer can make at most 3 searches and a workspace 100 a day, in its own time zone. A search has
+  10 seconds. If it does not work, Defty answers without it.
 
 ## Environment Variables
 
@@ -707,9 +759,11 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE` | `60` | 1 to 10000 | Requests to addresses people give (link previews, calendar feeds) a minute |
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_HOUR` | `1000` | 1 to 100000 | The same, an hour |
 | `DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES` | `500` | 1 to 1000000 | Scheduled messages waiting at once |
-| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once |
+| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once; one on an event counts once, also when it repeats |
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
+
+Owners and admins see the storage limit in **Settings → Storage** and get one notice when more than 80% of it is used. They get the next one only after use was below 75%.
 
 ### Job notifications, imports and request limits
 
@@ -719,9 +773,91 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_WORKER_FALLBACK_POLL_MS` | `10000` | Sets the interval between fallback polls while connected, capped at 12000 ms. Without the listener the default is 1000 ms. |
 | `DEFT_WORKER_POLL_INTERVAL_MS` | Unset | An explicit positive interval takes precedence in both modes. |
 | `DEFT_IMPORT_WORKER_ENTRY` | Automatic | Production uses a verified bundle and falls back to source. Set `source` to always use source or `prebuilt` to try the bundle in development. |
-| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports. Each Drive upload counts once. |
+| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports, and previews and copies of docs for people outside. Each Drive upload counts once. |
+| `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file, or openings of one link to a copy of a doc. |
+| `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files and to copies of docs. The images of copies are counted apart, with ten times this allowance. |
 
 Forward the `Retry-After` response header through your proxy. If an uncached MCP gateway check receives HTTP 429 with `Retry-After: 1`, wait one second before retrying. Deft permits two concurrent uncached gateway scans per API process and one per source address.
+
+### Links to Drive files for people without an account
+
+Someone who can edit a drive, guests excepted, can choose **Share outside** on a
+file. That makes a link to the file's current version, which ends after 1, 7
+(the default), 30 or 90 days. A file can have 20 links at a time. Whoever has the
+link sees the workspace's name, the file's name and size and the end date, and can
+download that version. Uploading a new version does not change it.
+
+- **Address.** Links are `/f/link#<token>` on your web address. Browsers do not
+  send the part after `#`, and the page sends the token to the API in the body of
+  `POST /api/file-links/open` and `POST /api/file-links/download`. A proxy that
+  already sends `/api/*` to the API needs no change.
+- **When a link stops.** It stops when it ends or is turned off; when its file,
+  its version or its drive is deleted; when the person who made it is still a
+  member and can no longer edit the drive; and when links are turned off for the workspace. If what stopped
+  it is undone, for example the file is restored, a link that has not ended or been
+  turned off works again, and the person who restored the file is told.
+- **When someone leaves.** The links of a person who leaves the workspace keep
+  working until their end date, unless the person could no longer edit the drive
+  by then. Such a link works while its file is in the drive it was in when the
+  person left; moved to another drive it stops, and moved back it works again.
+  The people who edit the drive, owners and admins can turn it off. The question
+  before a removal says how many links stay, and how many of them don't work now
+  because their file is in the trash or blocked. The links of a person who becomes a
+  guest are turned off for good.
+- **Links that ended.** Deft clears the stored token of a link that ended, and
+  deletes a link 90 days after it ended or was turned off.
+- **Seeing and ending links.** Everyone who can edit the drive sees a file's links
+  on the file's page. Owners and admins see every link of the workspace in
+  **Settings → Links outside**, with a switch for all of them.
+- **Records.** The audit log has an entry when a link is made, copied again, kept
+  because its maker left or turned off, and for each download, with the actor type `someone_with_a_link`.
+  Deft stores no address of the person who downloads.
+- **`ENCRYPTION_KEY`.** The database holds a hash of each token and the token
+  encrypted with this key. If you change the key, links keep working but can't be
+  copied again.
+- **Limits.** Downloads through links have four slots of their own, at most two
+  for one address, apart from those of signed-in people.
+
+### Links to a copy of a doc for people without an account
+
+Someone who may share a doc, guests excepted, can choose **Share outside** in its
+Share window. Deft first shows the page as people outside will see it, with a list
+of what was left out, and then makes the link. The link shows that copy: later
+changes to the doc don't show until someone chooses **Update the copy**, which
+shows the new page first and keeps the address and the end date. Sheets have no
+such links.
+
+These links follow the rules of links to Drive files above: the same end dates,
+20 at a time for each doc, the same page when a link has stopped, and the same list
+and switch in **Settings → Links outside**. What differs:
+
+- **What is in a copy.** Text, headings, lists, tables, code and images, up to the
+  size a doc may have. People mentioned stay as plain names. Tasks, docs, files,
+  live task views, Knowledge pages and chat messages, and links and addresses that
+  lead into the workspace, are replaced by "Not part of this copy". Comments,
+  suggestions, history, author names, the drive and the folder are never in it.
+  A Figma, YouTube or Loom block is a plain link to that site.
+- **Your addresses.** Deft knows the workspace's own addresses from
+  `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`, `DEFT_PUBLIC_URL` and the address
+  the person making the link has open. A link to another address of yours, such as
+  an old domain, stays in the copy.
+- **Images.** PNG, JPEG, GIF and WebP images of the doc, at most 100, up to 10 MB
+  each and 100 MB together. Others, SVG among them, and images on other sites are
+  left out.
+- **Address.** Links are `/d-shared#<token>` on your web address, and the page uses
+  `POST /api/file-links/document` and `POST /api/file-links/document-image`. The
+  page has a strict content security policy of its own; a proxy must not replace it.
+- **When a link stops.** Also when the doc or its drive goes to the trash, and when
+  the person who made it is still a member and may no longer share the doc.
+- **When someone leaves.** The links to docs the person could still share keep
+  working until their end date, while the doc is in the drive it was in then. The
+  numbers in the question before a removal include them.
+- **What is kept.** The copy is deleted when its link is turned off, when its maker
+  becomes a guest or leaves without the right to share the doc, and within an hour of
+  its end. Copies count in the
+  workspace's storage under **Other**.
+- **Records.** The audit log has an entry when a link is made, updated, copied again,
+  kept because its maker left or turned off, and for each opening.
 
 ### Health checks and a paused start
 
@@ -1001,6 +1137,46 @@ Deft team, exists only on the hosted service.
 **Counters.** `/api/metrics` (with `METRICS_SCRAPE_TOKEN`) shows how many
 pings were sent and how many failed: `deft_telemetry_install_pings_total`.
 
+## Agent usage
+
+**Settings → Usage** shows owners and admins, for each connected agent:
+
+- the actions counted today against its daily limit, and when that count starts again (midnight UTC,
+  shown in the reader's own time);
+- the recorded actions of the last 7 and 30 days, with how many waited for approval, were refused or
+  failed. Work that only waits for an agent is not counted;
+- when it was last active.
+
+Today's number is the count the daily limit is held to. It is kept apart from the recorded actions and
+starts at 0 again after **Reset action count**, so it can differ from the other two.
+
+Of a member's own Claude or Codex, the page shows today's count and when it was last seen. An agent
+that is or was an owner or admin shows its numbers to the workspace owner only. An agent's own page
+shows the same numbers. A member who owns an agent sees that page without the log of its scheduled
+checks, and the numbers of their own Claude and Codex in **Settings → Personal AI connections**.
+Members and guests cannot open **Usage**.
+
+For Defty, the page shows answers in chat and their tokens for each of the last 30 days, in the
+workspace's time zone, and by model. Other AI work, such as summaries, writing help and sorting
+messages, is not recorded and not shown. With Claude models, the tokens in leave out what was read
+from the prompt cache.
+
+The page shows no cost. Connected agents run on their owner's plan and report nothing about it.
+
+## Storage use
+
+**Settings → Storage** shows owners and admins how much space files take and how much is free on
+the disk that holds the uploads volume. Self-hosted Deft sets no limit. If the disk can't be
+measured, the page says so and still shows what files take.
+
+The page lists the space by kind: files in drives, older versions, trash, files in chat, tasks and
+documents, clips, and other. It shows sums only, never the name of a file, drive or person. The
+sums come from the database and are kept for a minute. They leave out custom emoji and files of
+apps, so the uploads volume can hold more than the page shows.
+
+To make room, delete files from a drive and then from its **Trash** with **Delete forever**. A
+file's older versions are deleted with it. Deft empties the trash by itself after 30 days.
+
 ## Backups
 
 Deft takes no backups by itself on your own server. Schedule one of the commands below,
@@ -1029,7 +1205,9 @@ The backup command briefly stops the app and writes a timestamped recovery
 directory under `./backups`. It contains the database, persistent uploads,
 any legacy uploads found in the running container writable layer, `.env`
 (including keyrings), the standard Compose files, and the running image identity. Copy
-your own overlay and reverse-proxy files into it yourself.
+your own overlay and reverse-proxy files into it yourself. The uploads are stored
+uncompressed (`uploads.tar`), so the backup needs as much free space as the uploads
+take.
 For the production overlay:
 
 ```bash
@@ -1058,7 +1236,7 @@ docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml 
 docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/source:ro" \
   -v "$PWD/$RECOVERY:/backup" alpine:3.22 \
-  tar -C /source -czf /backup/uploads.tar.gz .
+  tar -C /source -cf /backup/uploads.tar .
 mkdir -p "$RECOVERY/legacy-container-uploads"
 if [ -n "$container_id" ]; then
   docker cp "$container_id:/app/apps/api/uploads/." "$RECOVERY/legacy-container-uploads/"
@@ -1073,10 +1251,10 @@ docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml 
 while IFS= read -r image; do
   docker image inspect "$image" --format '{{json .RepoDigests}}'
 done < "$RECOVERY/configured-images.txt" > "$RECOVERY/image-repo-digests.jsonl"
+docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml start deft
 (cd "$RECOVERY" && find . -type f ! -name SHA256SUMS -print0 \
   | sort -z | xargs -0 sha256sum > SHA256SUMS)
-chmod 600 "$RECOVERY/.env" "$RECOVERY/database.sql.gz" "$RECOVERY/uploads.tar.gz"
-docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml start deft
+chmod 600 "$RECOVERY/.env" "$RECOVERY/database.sql.gz" "$RECOVERY/uploads.tar"
 ```
 
 Store that directory together as a protected recovery artifact. `.env` contains
@@ -1108,7 +1286,9 @@ gunzip -c /secure/recovery/database.sql.gz \
 docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/target" \
   -v /secure/recovery:/backup:ro alpine:3.22 \
-  tar -C /target -xzf /backup/uploads.tar.gz
+  tar -C /target -xf /backup/uploads.tar
+# A backup made by an older release holds uploads.tar.gz instead. For that one
+# use: tar -C /target -xzf /backup/uploads.tar.gz
 docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/target" \
   -v /secure/recovery/legacy-container-uploads:/legacy:ro alpine:3.22 \
@@ -1239,6 +1419,73 @@ calendar ICS feeds. None of these is a restorable backup. Use Postgres, uploads,
 configuration backups for recovery.
 
 ## Upgrading
+
+### Moving from 171 to 172
+
+Stop the old app before you run `pnpm db:upgrade`, and start the new one after
+it. The upgrades only add tables, columns and indexes. Check that `/health`
+reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
+`schema_head` and `schema_applied`.
+
+- The first start ends agent keys, live connections and webhooks made by
+  somebody who is no longer a member: removed, or now a guest. An agent that
+  used such a key needs a new one: open **Settings → Agent employees** and
+  choose the agent. If it says **Its owner has left**, take it over first,
+  make the key, then resume it. A webhook that ended cannot be turned on
+  again: delete it, make a new one, and give the sender its new address and
+  key. The server's log says how many agents had a key or webhook end.
+- If the server's log says that the check of agent keys could not finish, see
+  that the database answers and start Deft again.
+- Three things are on after the upgrade, each with its own switch: members'
+  own Claude and Codex (**Settings → Agent employees**), links for people
+  without an account (**Settings → Links outside**) and **Download your data**
+  (**Settings → Workspace**).
+- Set the time zone in **Settings → Workspace**. An older workspace stays on
+  UTC until you do.
+- Backups now hold `uploads.tar`, not compressed. Restore them with the script
+  of this release; it also reads older backups.
+
+**Going back to 171.** Tried with a small workspace, back and forward again:
+nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
+take these steps first, on 172:
+
+1. Turn **Personal agents** off and pause the ones that are connected. Don't
+   pause other agents for this: 171.6 drops webhook calls to an agent that is
+   paused or at its daily limit. If calls already wait for such an agent,
+   resume it or raise its limit first; the query in step 3 does not show them.
+2. Turn off the task rules made for one project. On 171.6 they work in every
+   project.
+3. Choose a moment when nobody works, and leave 172 running for a minute. Then
+   run this on Deft's database. It must show no rows, or the notices of the
+   last messages are lost (the messages themselves are safe):
+
+   ```sql
+   SELECT name, status, count(*) FROM job_queue
+   WHERE status = 'running'
+      OR (status = 'pending' AND cron_key IS NULL
+          AND run_at < now() + interval '5 min')
+   GROUP BY 1, 2;
+   ```
+
+4. Stop 172, make a backup, and start 171.6 on the same database. Don't run its
+   `db:upgrade`; it refuses a newer database. `/health` then shows a newer
+   `schema_applied` than `schema_head`, which is right here.
+
+Until you are on 172 again:
+
+- An event that repeats shows only on its first date, and only to the person
+  who made it.
+- Event reminders and agent schedules do not run. Task rules that start when a
+  task is made or assigned do not run either, and no rule sends to a web
+  address. Reminders missed meanwhile come once, late.
+- A webhook that starts a schedule gives its agent only the call itself,
+  without the schedule's prompt and without a message in the room.
+- Figma, YouTube and Loom in a document show "Image not available". They stay
+  in the document.
+- Keys and webhooks that ended stay ended.
+
+To go forward again, run 172's `pnpm db:upgrade` and start it. Check the
+reminders of events that were moved meanwhile.
 
 ### Moving from 170 to 171
 

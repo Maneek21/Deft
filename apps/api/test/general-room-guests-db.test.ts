@@ -1,6 +1,7 @@
 /**
  * Owners and admins see which guests are in the workspace's general room, once:
- * they take people out with the room's own route, or keep them.
+ * they take people out with the room's own route, or keep them. A member or
+ * admin who is made a guest leaves it by themselves.
  *
  * Run: DEFT_TEST_DATABASE_URL=<disposable test db> pnpm --filter @deft/api test test/general-room-guests-db.test.ts
  */
@@ -16,7 +17,7 @@ type Role = 'owner' | 'admin' | 'member' | 'guest';
 
 test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL on a disposable test database', timeout: 180_000 }, async (t) => {
   const { db, closeDb } = await import('../src/lib/db.js');
-  const { attentionItems, notifications, orgs, orgMembers, spaceMembers, spaces, users } = await import('@deft/db/schema');
+  const { attentionItems, notifications, orgs, orgMembers, scheduledMessages, spaceMembers, spaces, users } = await import('@deft/db/schema');
   // The real Inbox, except that it cannot be reached for the people named here.
   const unreachable = new Set<string>();
   const attention = await import('../src/lib/attention.js');
@@ -54,12 +55,12 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
   };
   type Workspace = Awaited<ReturnType<typeof workspace>>;
 
-  const ask = async (org: { orgId: string }, userId: string, method: string, path: string, body?: unknown) => {
+  const ask = async (org: { orgId: string }, userId: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const app = new Hono();
     app.use('*', async (c, next) => { c.set('user', { id: userId, org_id: org.orgId, sid: userId, email: 'x@test.local' } as never); await next(); });
     app.route('/api/members', memberRoutes);
     app.route('/api/spaces', spaceRoutes);
-    const res = await app.request(path, { method, headers: { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const res = await app.request(path, { method, headers: { 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: res.status, json: await res.json() as Record<string, any> };
   };
   const read = (org: Workspace, userId: string) => ask(org, userId, 'GET', '/api/members/general-guests');
@@ -89,6 +90,16 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
       assert.equal((await keep(org, id, [ben, ana])).status, 403);
     }
     assert.equal((await names(org)).length, 2, 'a refused choice changes nothing');
+  });
+
+  await t.test('a photo comes as its short address to a client that asks for addresses, as in every list of people', async () => {
+    const org = await workspace();
+    const ana = await org.guest('Ana Guest');
+    const photo = 'data:image/png;base64,iVBORw0KGgo=';
+    await db.update(users).set({ avatar_url: photo }).where(eq(users.id, ana));
+    assert.equal((await read(org, org.ownerId)).json.guests[0].avatar_url, photo);
+    const short = await ask(org, org.ownerId, 'GET', '/api/members/general-guests', undefined, { Accept: 'application/json;avatars=address, */*' });
+    assert.match(short.json.guests[0].avatar_url, new RegExp(`^/api/avatars/${ana}/[0-9a-f]{64}$`));
   });
 
   await t.test('keeping them ends it for everybody, and a guest not decided on brings it back', async () => {
@@ -158,11 +169,84 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
     });
   });
 
-  await t.test('a member made a guest is one to decide on', async () => {
+  const setRole = (org: Workspace, userId: string, role: Role) => ask(org, org.ownerId, 'PATCH', `/api/members/${userId}`, { role });
+  const roomsOf = async (org: Workspace, userId: string) => (await db.select({ name: spaces.name }).from(spaceMembers)
+    .innerJoin(spaces, and(eq(spaces.id, spaceMembers.space_id), eq(spaces.org_id, org.orgId)))
+    .where(eq(spaceMembers.user_id, userId)).orderBy(spaces.name)).map((row) => row.name);
+  const leaves = async (org: Workspace, userId: string) =>
+    (await ask(org, org.ownerId, 'GET', `/api/members/${userId}/offboarding-preview`)).json.leaves_as_guest;
+
+  await t.test('a member or an admin made a guest leaves the general room, and only that one', async () => {
     const org = await workspace();
-    assert.deepEqual(await names(org), []);
-    assert.equal((await ask(org, org.ownerId, 'PATCH', `/api/members/${org.memberId}`, { role: 'guest' })).status, 200);
-    assert.deepEqual(await names(org), ['Priya Member']);
+    const [news, client] = [randomUUID(), randomUUID()];
+    await db.insert(spaces).values([
+      { id: news, org_id: org.orgId, name: 'news', type: 'public', is_default: true, created_by: org.ownerId },
+      { id: client, org_id: org.orgId, name: 'client room', type: 'private', created_by: org.ownerId },
+    ]);
+    for (const id of [org.memberId, org.adminId]) {
+      for (const room of [news, client]) await org.seat(id, room);
+      const later = await db.insert(scheduledMessages).values([org.generalId, client].map((spaceId) => (
+        { org_id: org.orgId, space_id: spaceId, user_id: id, content: 'Later', scheduled_for: new Date(Date.now() + 86_400_000) }
+      ))).returning({ id: scheduledMessages.id });
+      assert.equal(await leaves(org, id), 'general', 'the question names the room');
+      assert.equal((await setRole(org, id, 'guest')).status, 200);
+      assert.deepEqual(await roomsOf(org, id), ['client room', 'news']);
+      assert.equal((await ask(org, id, 'GET', `/api/spaces/${org.generalId}`)).status, 403);
+      assert.equal((await ask(org, id, 'POST', `/api/spaces/${org.generalId}/join`)).status, 403);
+      const states = await db.select({ id: scheduledMessages.id, status: scheduledMessages.status }).from(scheduledMessages).where(eq(scheduledMessages.user_id, id));
+      assert.deepEqual(later.map((row) => states.find((state) => state.id === row.id)?.status), ['cancelled', 'pending'], 'what they had scheduled for it');
+    }
+    assert.deepEqual([await names(org), await leaves(org, org.memberId)], [[], null], 'nobody to decide on');
+    await notifyOwnersOfGeneralGuests();
+    assert.equal((await notices(org)).length, 0);
+  });
+
+  await t.test('someone who puts them back decides: they stay, and leave again with the next change to guest', async () => {
+    const org = await workspace();
+    assert.equal((await setRole(org, org.memberId, 'guest')).status, 200);
+    assert.equal((await ask(org, org.adminId, 'POST', `/api/spaces/${org.generalId}/members`, { user_id: org.memberId })).status, 201);
+    assert.equal((await setRole(org, org.memberId, 'guest')).status, 200, 'the role they have');
+    assert.deepEqual([await roomsOf(org, org.memberId), await names(org)], [['general'], []]);
+    assert.equal((await setRole(org, org.memberId, 'member')).status, 200);
+    assert.equal((await setRole(org, org.memberId, 'guest')).status, 200);
+    assert.deepEqual(await roomsOf(org, org.memberId), [], 'an earlier choice was about an earlier guest');
+    assert.equal((await setRole(org, org.memberId, 'member')).status, 200);
+    assert.deepEqual(await roomsOf(org, org.memberId), ['general'], 'a member belongs in it');
+  });
+
+  await t.test('a guest who is in it already stays, and someone who is not in it just changes role', async () => {
+    const org = await workspace();
+    const [ana, away] = [await org.guest('Ana Guest'), await org.person('Away Member', 'member')];
+    assert.equal((await setRole(org, ana, 'guest')).status, 200);
+    assert.equal(await leaves(org, away), null);
+    assert.equal((await setRole(org, away, 'guest')).status, 200);
+    assert.deepEqual([await roomsOf(org, ana), await roomsOf(org, away), await names(org)], [['general'], [], ['Ana Guest']]);
+  });
+
+  await t.test('joining at the moment the role changes leaves no guest inside', async () => {
+    const org = await workspace();
+    for (let round = 0; round < 6; round += 1) {
+      const id = await org.person(`Joiner ${round}`, 'member');
+      const [, change] = await Promise.all([ask(org, id, 'POST', `/api/spaces/${org.generalId}/join`), setRole(org, id, 'guest')]);
+      assert.equal(change.status, 200);
+      assert.deepEqual(await roomsOf(org, id), [], `round ${round}`);
+    }
+  });
+
+  await t.test('someone added while their change to guest waits is added as a guest, and that is a choice', async () => {
+    const org = await workspace();
+    const id = await org.person('Between Roles', 'member');
+    const waits = (answer: Promise<unknown>) => Promise.race([answer, new Promise((resolve) => { setTimeout(resolve, 700, 'waits'); })]);
+    const { change, added } = await db.transaction(async (tx) => {
+      await lockRoomAccessChange(tx, org.orgId, id);
+      const change = setRole(org, id, 'guest');
+      assert.equal(await waits(change), 'waits');
+      const added = ask(org, org.adminId, 'POST', `/api/spaces/${org.generalId}/members`, { user_id: id });
+      assert.equal(await waits(added), 'waits');
+      return { change, added };
+    });
+    assert.deepEqual([(await change).status, (await added).status], [200, 201]);
+    assert.deepEqual([await roomsOf(org, id), await names(org)], [['general'], []]);
   });
 
   await t.test('while the maker of the room is gone, an owner takes guests out of it, and nobody else does', async () => {

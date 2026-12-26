@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { MemberJoinedEvent } from './public-spaces';
-import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from './space-socket';
+import { openingJoinHandled, spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from './space-socket';
 
 type Listener = (event?: MemberJoinedEvent) => void;
 
@@ -707,4 +707,41 @@ test('a Retry replaced by a newer read that fails gets that failure, without a r
   assert.ok(room.shown.has('missed') && thread.shown.has('missed'));
   await nothingLeftToRead(t, harness, reads, [2, 2]);
   close();
+});
+
+test('an opening chat waits for its join, and the read that follows the join has started by then', async () => {
+  const harness = socketHarness(true);
+  let opened = false;
+  // The chat's own load runs before the join is asked for, in the same commit.
+  const opening = openingJoinHandled(harness.socket, 'opening-1').then(() => { opened = true; });
+  const unsubscribe = subscribeToSpace(harness.socket, 'opening-1');
+  let reads = 0;
+  const watch = watchCatchUp(harness.socket, 'space:opening-1', async () => { reads++; return 'ok'; }, () => spaceJoined('opening-1'));
+  await flush();
+  assert.equal(opened, false, 'not before the join is handled');
+  harness.answers.shift()!();
+  await opening;
+  assert.equal(reads, 1);
+  watch.dispose();
+  unsubscribe();
+  await openingJoinHandled(socketHarness(false).socket, 'opening-1');
+  await openingJoinHandled(harness.socket, 'never-joined');
+});
+
+test('an opening chat does not wait for a slow join', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'opening-2');
+  let opened = false;
+  void openingJoinHandled(harness.socket, 'opening-2').then(() => { opened = true; });
+  await flush();
+  t.mock.timers.tick(499);
+  await flush();
+  assert.equal(opened, false);
+  t.mock.timers.tick(1);
+  await flush();
+  t.mock.timers.tick(0);
+  await flush();
+  assert.equal(opened, true);
+  unsubscribe();
 });

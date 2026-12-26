@@ -17,8 +17,12 @@
 // when it starts (`startImportWorkerEntryCheck`), so no import request pays for
 // the manifest check; an import that arrives first waits for it, and a cancel
 // ends that wait at once.
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { WorkerImportPlan, WorkerImportRequest, WorkerResponse } from './document-import-worker.js';
+import { isBuiltServer } from './built-server.js';
+import type { ImportSkipReason } from './document-import-skips.js';
+import type { WorkerImportPlan, WorkerImportRequest, WorkerProgress, WorkerResponse } from './document-import-worker.js';
 import { verifyImportWorkerBundle } from './import-worker-bundle.js';
 
 export class ImportWorkerError extends Error {
@@ -26,6 +30,8 @@ export class ImportWorkerError extends Error {
     readonly status: 400 | 408 | 413 | 500,
     readonly code: string,
     message: string,
+    /** The file of a zip the worker was reading when it ran out of memory or of that file's time. */
+    readonly stoppedOn: { key: string; reason: ImportSkipReason } | null = null,
   ) {
     super(message);
     this.name = 'ImportWorkerError';
@@ -33,15 +39,21 @@ export class ImportWorkerError extends Error {
 }
 
 const WORKER_URL = new URL('./document-import-worker.ts', import.meta.url);
+/** One file of a zip may take this long, so that a hostile one can't use up the time of all the others. */
+const ZIP_ENTRY_TIMEOUT_MS = 20_000;
+/** A zip is read again without the file that stopped it at most this often. */
+const MAX_ZIP_RETRIES = 10;
 const PREBUILT_WORKER_DIR_URL = new URL('../../dist/import-worker/', import.meta.url);
 const REPO_ROOT_URL = new URL('../../../../', import.meta.url);
 const WORKER_RESOURCE_LIMITS = {
   maxOldGenerationSizeMb: 200,
   maxYoungGenerationSizeMb: 32,
 };
+/** A zip makes much short-lived garbage, file after file: a smaller space for it saves about 20 MB and no time is lost. */
+const ZIP_YOUNG_GENERATION_MB = 8;
 
 /** Keeps only module-loader flags (`--import`, `--loader`, `--require`) from parent `execArgv` so `--test` flags never leak into the worker. */
-function workerExecArgv(): string[] {
+export function workerExecArgv(): string[] {
   const out: string[] = [];
   const argv = process.execArgv;
   for (let i = 0; i < argv.length; i += 1) {
@@ -66,8 +78,11 @@ export type ImportWorkerEntry = {
   execArgv: string[];
 };
 
+/** The flags of a worker started from its TypeScript source. The built server runs without tsx, so it has none to hand on. */
+export const sourceWorkerExecArgv = (): string[] => (isBuiltServer ? ['--import', 'tsx'] : workerExecArgv());
+
 export function sourceImportWorkerEntry(): ImportWorkerEntry {
-  return { kind: 'source', url: WORKER_URL, execArgv: workerExecArgv() };
+  return { kind: 'source', url: WORKER_URL, execArgv: sourceWorkerExecArgv() };
 }
 
 /**
@@ -183,11 +198,39 @@ function entryForImport(signal: AbortSignal | undefined): Promise<ImportWorkerEn
   });
 }
 
+const isZip = (req: WorkerImportRequest) => req.formatHint === 'notion_zip' || req.filename.toLowerCase().endsWith('.zip');
+
+/**
+ * runImportWorker, where one file of a zip that needs too much memory or time
+ * is left out (named in the report) and the others are read again without it,
+ * all within the one deadline.
+ */
+export async function runImportWorkerLeavingOutStuckFiles(
+  req: WorkerImportRequest,
+  opts: { timeoutMs?: number; entryTimeoutMs?: number; signal?: AbortSignal; entry?: ImportWorkerEntry } = {},
+): Promise<WorkerImportPlan> {
+  const deadline = Date.now() + (opts.timeoutMs ?? defaultTimeoutMs(req));
+  const skipEntries = [...(req.skipEntries ?? [])];
+  for (;;) {
+    try {
+      return await runImportWorker({ ...req, skipEntries }, { ...opts, timeoutMs: Math.max(1, deadline - Date.now()) });
+    } catch (err) {
+      if (!(err instanceof ImportWorkerError) || !err.stoppedOn || skipEntries.length >= MAX_ZIP_RETRIES) throw err;
+      skipEntries.push(err.stoppedOn);
+      await rm(join(req.tempDir, 'out'), { recursive: true, force: true });
+      await rm(join(req.tempDir, 'nested-archive.zip'), { force: true });
+    }
+  }
+}
+
+// 200 long Word files take about 25 s on a fast processor.
+const defaultTimeoutMs = (req: WorkerImportRequest) => (isZip(req) ? 180_000 : 30_000);
+
 export async function runImportWorker(
   req: WorkerImportRequest,
-  opts: { timeoutMs?: number; signal?: AbortSignal; /** Tests only: force an entry. */ entry?: ImportWorkerEntry } = {},
+  opts: { timeoutMs?: number; entryTimeoutMs?: number; signal?: AbortSignal; /** Tests only: force an entry. */ entry?: ImportWorkerEntry } = {},
 ): Promise<WorkerImportPlan> {
-  const timeoutMs = opts.timeoutMs ?? (req.formatHint === 'notion_zip' || req.filename.toLowerCase().endsWith('.zip') ? 60_000 : 30_000);
+  const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs(req);
   if (opts.signal?.aborted) {
     throw abortedError();
   }
@@ -203,7 +246,7 @@ export async function runImportWorker(
       worker = new Worker(entry.url, {
         workerData: req,
         execArgv: entry.execArgv,
-        resourceLimits: WORKER_RESOURCE_LIMITS,
+        resourceLimits: isZip(req) ? { ...WORKER_RESOURCE_LIMITS, maxYoungGenerationSizeMb: ZIP_YOUNG_GENERATION_MB } : WORKER_RESOURCE_LIMITS,
       });
     } catch {
       reject(new ImportWorkerError(500, 'IMPORT_WORKER_FAILED', 'Could not start document import worker'));
@@ -211,23 +254,27 @@ export async function runImportWorker(
     }
 
     let settled = false;
+    let reading: string | null = null;
+    let entryTimer: ReturnType<typeof setTimeout> | undefined;
+    const stoppedOn = (reason: ImportSkipReason) => (reading === null ? null : { key: reading, reason });
     const cleanup = () => {
       clearTimeout(timer);
+      clearTimeout(entryTimer);
       opts.signal?.removeEventListener('abort', onAbort);
     };
     const finishResolve = (plan: WorkerImportPlan) => {
       if (settled) return;
       settled = true;
       cleanup();
-      void worker.terminate().catch(() => undefined);
-      resolve(plan);
+      // Its memory is given back before the caller starts saving what it read.
+      void worker.terminate().catch(() => undefined).then(() => resolve(plan));
     };
     const finishReject = (err: ImportWorkerError) => {
       if (settled) return;
       settled = true;
       cleanup();
-      void worker.terminate().catch(() => undefined);
-      reject(err);
+      // The next attempt, or the next import, starts and this one's folder is removed only when the worker is gone.
+      void worker.terminate().catch(() => undefined).then(() => reject(err));
     };
 
     const onAbort = () => {
@@ -239,7 +286,18 @@ export async function runImportWorker(
       finishReject(new ImportWorkerError(408, 'IMPORT_TIMEOUT', 'The import timed out; try splitting the file into smaller parts'));
     }, timeoutMs);
 
-    worker.once('message', (msg: WorkerResponse) => {
+    worker.on('message', (msg: WorkerResponse | WorkerProgress) => {
+      if (settled) return;
+      if (msg && 'readingEntry' in msg) {
+        reading = msg.readingEntry;
+        clearTimeout(entryTimer);
+        if (reading !== null) {
+          entryTimer = setTimeout(() => {
+            finishReject(new ImportWorkerError(408, 'IMPORT_TIMEOUT', 'The import timed out; try splitting the file into smaller parts', stoppedOn('too_slow')));
+          }, opts.entryTimeoutMs ?? ZIP_ENTRY_TIMEOUT_MS);
+        }
+        return;
+      }
       if (msg && msg.ok) {
         finishResolve(msg.plan);
       } else if (msg && !msg.ok) {
@@ -251,7 +309,7 @@ export async function runImportWorker(
 
     worker.once('error', (err: Error & { code?: string }) => {
       if (err?.code === 'ERR_WORKER_OUT_OF_MEMORY') {
-        finishReject(new ImportWorkerError(413, 'TOO_LARGE', 'The uploaded file required too much memory to import'));
+        finishReject(new ImportWorkerError(413, 'TOO_LARGE', 'The uploaded file required too much memory to import', stoppedOn('too_big')));
         return;
       }
       finishReject(new ImportWorkerError(500, 'IMPORT_WORKER_FAILED', 'Document import failed unexpectedly'));
@@ -260,7 +318,7 @@ export async function runImportWorker(
     worker.once('exit', (code) => {
       if (!settled) {
         if (code !== 0) {
-          finishReject(new ImportWorkerError(413, 'TOO_LARGE', 'The uploaded file could not be processed within resource limits'));
+          finishReject(new ImportWorkerError(413, 'TOO_LARGE', 'The uploaded file could not be processed within resource limits', stoppedOn('too_big')));
         } else {
           finishReject(new ImportWorkerError(500, 'IMPORT_WORKER_FAILED', 'Import worker exited without a result'));
         }

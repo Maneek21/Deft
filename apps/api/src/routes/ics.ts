@@ -5,12 +5,13 @@ import { eq, and, isNotNull, isNull, gte, lte, inArray, sql } from 'drizzle-orm'
 import { db } from '../lib/db.js';
 import { users, icsSubscriptions, meetingBriefs, tasks, events, projects, orgMembers } from '@deft/db/schema';
 import { icsPublishTokens } from '@deft/db/ics-publish-tokens';
-import { generateICS, humanizeIcsError, newPublishToken, parseICS, extractICSCalendarName } from '../lib/ics.js';
+import { assertCalendarText, generateICS, humanizeIcsError, newPublishToken, parseICS, readICSFeed, extractICSCalendarName, type ParsedFeed } from '../lib/ics.js';
 import { syncOne } from '../workers/handlers/ics-sync.js';
 import { env } from '../lib/env.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { assignedToUserSql } from '../lib/my-tasks.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
+import { notRepeatingSql, repeatingRows, seriesDates } from '../lib/event-repeat.js';
 import { PublicFetchError, calendarFeedFetchUrl, fetchCalendarFeedText, isAllowedCalendarFeedAddress } from '../lib/public-http-fetch.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { icsFeedLimiter, type IcsFeedRateLimiter } from '../middleware/rate-limit.js';
@@ -45,6 +46,11 @@ function publicApiBase(c: { req: { url: string } }): string {
   if (configured) return configured.replace(/\/$/, '');
   return new URL(c.req.url).origin.replace(/\/$/, '');
 }
+
+const placeOf = (metadata: unknown): string | null => {
+  const place = (metadata as { location?: unknown } | null)?.location;
+  return typeof place === 'string' ? place.trim() : null;
+};
 
 // ─── Public feed ─────────────────────────────────────────────────────────────
 // GET /api/ics/feed/:token — token IS the auth. No JWT, no session.
@@ -127,6 +133,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     .where(
       and(
         liveHumanCalendarEventCondition(orgId, user.id),
+        notRepeatingSql,
         inArray(events.source, ['native', 'ics']),
         eq(events.event_type, 'calendar_event'),
         gte(events.timestamp, horizonStart),
@@ -135,6 +142,9 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     )
     .orderBy(sql`${events.source} = 'native' DESC`, eventDistanceSql)
     .limit(1000);
+  // Repeating events with a date in that time, each as one series.
+  const seriesRows = (await repeatingRows(db, and(liveHumanCalendarEventCondition(orgId, user.id), lte(events.timestamp, horizonEnd))))
+    .filter((row) => seriesDates(row, horizonStart, horizonEnd, 1).length > 0).slice(0, 1000);
 
   const appUrl = env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
   const ics = generateICS(
@@ -148,12 +158,17 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         all_day: true,
         url: `${appUrl}/tasks?task=${t.project_prefix}-${t.number}`,
       })),
+      ...seriesRows.map((e) => ({
+        uid: `native-event-${e.id}@deft`, summary: e.title ?? '(untitled)', description: e.body, location: placeOf(e.metadata), start: e.timestamp,
+        repeating: e, url: `${appUrl}/calendar`,
+      })),
       ...eventRows.map((e) => {
         const meta = (e.metadata ?? {}) as { end?: string | null; all_day?: boolean };
         return {
           uid: `${e.source}-event-${e.id}@deft`,
           summary: e.title ?? '(untitled)',
           description: e.body ?? null,
+          location: placeOf(e.metadata),
           start: e.timestamp as Date,
           end: meta.end ? new Date(meta.end) : null,
           all_day: Boolean(meta.all_day),
@@ -229,16 +244,21 @@ const updateSchema = z.object({
   is_active: z.boolean().optional(),
 });
 
+const inputError = (error: z.ZodError): string => error.issues.some((issue) => issue.path[0] === 'ics_url')
+  ? 'Enter the whole address of the calendar. It starts with https://, http:// or webcal://.'
+  : 'Invalid input';
+
 // POST /api/ics/preview
 icsRoutes.post('/preview', guarded('POST /preview', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = previewSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', detail: parsed.error.message }, 400);
+    return c.json({ error: inputError(parsed.error), code: 'VALIDATION_ERROR' }, 400);
   }
 
   try {
-    const text = await fetchICSWithLimits(parsed.data.ics_url);
+    const text = await fetchCalendarFeedText(parsed.data.ics_url);
+    assertCalendarText(text);
     const parsedEvents = parseICS(text).sort((a, b) => a.start.getTime() - b.start.getTime());
     const now = Date.now();
     const upcoming = parsedEvents
@@ -275,7 +295,7 @@ icsRoutes.post('/subscriptions', guarded('POST /subscriptions', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', detail: parsed.error.message }, 400);
+    return c.json({ error: inputError(parsed.error), code: 'VALIDATION_ERROR' }, 400);
   }
 
   let allowed: boolean;
@@ -288,6 +308,18 @@ icsRoutes.post('/subscriptions', guarded('POST /subscriptions', async (c) => {
   if (!allowed) return c.json({ error: ICS_URL_NOT_PUBLIC_MESSAGE, code: ICS_URL_NOT_PUBLIC }, 400);
 
   const url = calendarFeedFetchUrl(parsed.data.ics_url);
+
+  // Read to its end before it is kept: only a calendar is.
+  let feed: ParsedFeed;
+  try {
+    const text = await fetchCalendarFeedText(url);
+    assertCalendarText(text);
+    feed = readICSFeed(text);
+  } catch (err) {
+    if (err instanceof WorkspaceLimitError) return limitResponse(c, err);
+    logRouteFailure();
+    return c.json({ error: humanizeIcsError(err), code: 'ICS_FEED_UNREADABLE' }, 400);
+  }
 
   const [created] = await db
     .insert(icsSubscriptions)
@@ -310,7 +342,7 @@ icsRoutes.post('/subscriptions', guarded('POST /subscriptions', async (c) => {
       user_id: created.user_id,
       ics_url: created.ics_url,
       label: created.label,
-    });
+    }, feed);
   } catch (err) {
     logRouteFailure();
     await db
@@ -456,11 +488,3 @@ icsRoutes.post('/my-feed-url/regenerate', guarded('POST /my-feed-url/regenerate'
   });
   return c.json({ feed_url: `${publicApiBase(c)}/api/ics/feed/${token}` });
 }));
-
-async function fetchICSWithLimits(url: string): Promise<string> {
-  const text = await fetchCalendarFeedText(url);
-  if (/<!doctype html|<html[\s>]/i.test(text.slice(0, 500))) {
-    throw new Error('The URL returned a web page, not an ICS feed');
-  }
-  return text;
-}

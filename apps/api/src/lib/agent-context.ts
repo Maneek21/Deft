@@ -1,6 +1,12 @@
+import { employeeOwnerSql } from './agent-owner-rule.js';
+import { cutText } from './plain-text.js';
+import { nameOrderSql } from './name-order.js';
+import { signOffForAgent } from './task-sign-offs.js';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
@@ -48,9 +54,10 @@ import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
-import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
+import { eq, and, ilike, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
-import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
+import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { escapeSearchLike } from './search-like.js';
 import { messageSearchMatch } from './message-search-match.js';
@@ -61,7 +68,8 @@ import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
+import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import {
@@ -88,7 +96,10 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { withMeetingChannels } from './meeting-link.js';
+import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
+import { calendarDayInZone, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { finishedDaysAsked, workloadByPerson, workloadDays } from './team-workload.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
@@ -186,7 +197,10 @@ export async function executeToolCall(
   }
   // Compare both reads at the same instant so a minute boundary cannot look like a withheld message.
   const searchTime = new Date();
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime);
+  // Both reads search with the same query: its embedding is asked for once, by the first that needs it.
+  let embedding: ContextEmbedding | null = null;
+  const embeddingOnce: typeof startContextEmbedding = (search) => (embedding ??= startContextEmbedding(search));
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime, embeddingOnce);
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
@@ -198,7 +212,7 @@ export async function executeToolCall(
   // only to compare: its result never leaves this function.
   let withheld = false;
   try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime);
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime, embeddingOnce);
     withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
   } catch {
     withheld = false;
@@ -231,6 +245,7 @@ async function executeToolCallFor(
    */
   documentAudience: DeftyAudience | null,
   searchTime = new Date(),
+  embeddingFor = startContextEmbedding,
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
@@ -347,9 +362,9 @@ async function executeToolCallFor(
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
-  // reader in a shared conversation.
-  const projectReadConditions = async (): Promise<any[]> => {
-    const asker = visibleProjectSql(_userId);
+  // reader in a shared conversation. `listed`: the query lists the projects of this workspace.
+  const projectReadConditions = async (listed = false): Promise<any[]> => {
+    const asker = listed ? visibleListedProjectSql(_userId, orgId) : visibleProjectSql(_userId);
     if (audience) {
       const held = projectVisibleToAudienceSql(audience);
       const access = await employeeProjectAccess();
@@ -547,7 +562,7 @@ async function executeToolCallFor(
             or(publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId), sql`${spaceMembers.id} IS NOT NULL`),
             ...(audience ? [roomReadableByAudienceSql(audience, spaces.id, spaces.org_id)] : []),
             params.space_id ? eq(spaces.id, String(params.space_id)) : ilike(spaces.name, `%${escapeSearchLike(String(params.space_name))}%`)))
-          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), spaces.name, spaces.id).limit(51);
+          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), nameOrderSql(spaces.name), spaces.id).limit(51);
         const exact = rows.filter(r => r.name.toLowerCase() === String(params.space_name).toLowerCase());
         const matches = exact.length ? exact : rows;
         if (matches.length !== 1) return { result: { error: matches.length ? 'Room name is ambiguous; choose a room from list_spaces.' : 'Readable room not found.',
@@ -630,6 +645,7 @@ async function executeToolCallFor(
             agent_employee_id: agentEmployeeId,
             types: ['tasks'],
             limit: 10,
+            embedding: embeddingFor({ query: params.query, org_id: orgId, types: ['tasks'] }),
           });
           for (const row of ctx) {
             if (row.source_type === 'task') semanticIds.push(row.source_id);
@@ -891,6 +907,7 @@ async function executeToolCallFor(
             url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
           })),
           allowed_next_statuses: allowedNextStatuses(task.status, resolvedConfig),
+          sign_off: await signOffForAgent(orgId, task.id),
           comments,
           activity,
         },
@@ -905,10 +922,10 @@ async function executeToolCallFor(
       const day = params.date ? String(params.date).slice(0, 10) : today;
       const bounds = getDayBoundaries(tz, (Date.parse(day) - Date.parse(today)) / 86_400_000);
 
+      const days = { ...bounds, from: day, to: day };
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        eventOnDaysSql({ ...bounds, from: day, to: day }),
         agentEmployeeId
           ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
           : liveHumanCalendarEventCondition(orgId, _userId),
@@ -918,9 +935,14 @@ async function executeToolCallFor(
         conditions.push(ilike(events.title, `%${params.query}%`));
       }
 
-      const results = await db.select({
+      const read = (onDays: SQL) => db.select({
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
-      }).from(events).where(and(...conditions)).orderBy(events.timestamp).limit(20);
+      }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT);
+      const rows = (await eventsOnDays(days, (single, repeating) => unionAll(read(single), read(repeating)))).slice(0, 20);
+      // An employee reads as its own member of the workspace, as the condition above does.
+      const [employee] = agentEmployeeId ? await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
+        .where(and(eq(agentEmployees.id, agentEmployeeId), eq(agentEmployees.org_id, orgId))).limit(1) : [];
+      const results = await withMeetingChannels({ orgId, userId: agentEmployeeId ? employee?.user_id ?? '' : _userId }, rows);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };
@@ -1044,11 +1066,7 @@ async function executeToolCallFor(
     }
 
     case 'get_team_workload': {
-      const conditions: any[] = [
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        ...(await taskReadConditions()),
-      ];
+      const conditions: any[] = await taskReadConditions();
 
       const scopedProjectIds = Array.isArray(params.project_ids)
         ? [...new Set(params.project_ids.filter((value): value is string => typeof value === 'string' && value.length > 0))]
@@ -1068,50 +1086,21 @@ async function executeToolCallFor(
         if (proj) conditions.push(eq(tasks.project_id, proj.id));
       }
 
-      // Only include tasks that have an assignee
-      conditions.push(sql`${tasks.assignee_id} IS NOT NULL`);
-
-      const rows = await db
-        .select({
-          assignee_id: tasks.assignee_id,
-          user_name: users.name,
-          status: tasks.status,
-          count: sql<number>`count(*)`,
-        })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .innerJoin(users, eq(tasks.assignee_id, users.id))
-        .where(and(...conditions))
-        .groupBy(tasks.assignee_id, users.name, tasks.status);
-
-      // Aggregate by user into flat { user_name, todo, in_progress, in_review, done, total }
-      const workloadMap = new Map<
-        string,
-        { user_name: string; todo: number; in_progress: number; in_review: number; done: number; total: number }
-      >();
-
-      for (const row of rows) {
-        const key = row.assignee_id!;
-        if (!workloadMap.has(key)) {
-          workloadMap.set(key, {
-            user_name: row.user_name,
-            todo: 0,
-            in_progress: 0,
-            in_review: 0,
-            done: 0,
-            total: 0,
-          });
-        }
-        const entry = workloadMap.get(key)!;
-        const cnt = Number(row.count);
-        entry.total += cnt;
-        if (row.status === 'todo' || row.status === 'backlog') entry.todo += cnt;
-        else if (row.status === 'in_progress') entry.in_progress += cnt;
-        else if (row.status === 'in_review') entry.in_review += cnt;
-        else if (row.status === 'done') entry.done += cnt;
-      }
-
-      const result = [...workloadMap.values()].sort((a, b) => b.total - a.total);
+      const workload = await workloadByPerson(orgId, {
+        readable: conditions, days: await workloadDays(orgId), finishedDays: finishedDaysAsked(params.days),
+      });
+      // Active people of the workspace, as on the Team card, and agents.
+      const names = workload.size === 0 ? [] : await db.select({ id: users.id, name: users.name })
+        .from(users)
+        .leftJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId)))
+        .where(and(
+          inArray(users.id, [...workload.keys()]),
+          or(eq(orgMembers.is_active, true), eq(users.kind, 'agent'), eq(users.is_agent, true)),
+        ));
+      const result = names.map(({ id, name }) => {
+        const { todo, in_progress, in_review, open, overdue, due_this_week, done } = workload.get(id)!;
+        return { user_name: name, todo, in_progress, in_review, overdue, due_this_week, done, total: open + done };
+      }).sort((a, b) => b.total - a.total || a.user_name.localeCompare(b.user_name));
       return { result, citations };
     }
 
@@ -1120,7 +1109,7 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(projects.org_id, orgId),
         eq(projects.is_deleted, false),
-        ...(await projectReadConditions()),
+        ...(await projectReadConditions(true)),
       ];
       if (!includeArchived) {
         conditions.push(eq(projects.is_archived, false));
@@ -1252,6 +1241,10 @@ async function executeToolCallFor(
             new_value: a.new_value,
             at: a.created_at,
           })),
+          // Null too when the asker, or someone who reads the answer, may not read the updates of the project.
+          // Defty reads as the asker; any other agent reads as itself.
+          latest_update: await latestProjectUpdateText({ orgId, userId: _userId }, project.id,
+            { audience, employeeId: await answersAsDefty(orgId, agentEmployeeId) ? undefined : agentEmployeeId }),
         },
         citations,
       };
@@ -1384,7 +1377,7 @@ async function executeToolCallFor(
           .limit(20);
 
         allDecisions.forEach((d) => {
-          citations.push({ type: 'decision', id: d.id, title: d.title.slice(0, 80) });
+          citations.push({ type: 'decision', id: d.id, title: cutText(d.title, 80) });
         });
 
         const formatted = allDecisions.map((d) => ({
@@ -1449,7 +1442,7 @@ async function executeToolCallFor(
         .filter((r): r is NonNullable<typeof r> => r !== undefined);
 
       orderedRows.forEach((d) => {
-        citations.push({ type: 'decision', id: d.id, title: d.title.slice(0, 80) });
+        citations.push({ type: 'decision', id: d.id, title: cutText(d.title, 80) });
       });
 
       const formatted = orderedRows.map((d) => ({
@@ -1931,7 +1924,8 @@ async function executeToolCallFor(
     }
 
     case 'add_knowledge': {
-      if (isKnowledgePageTooLong(params.content || params.title)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
+      const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, (params.content as string) || (params.title as string) || '');
+      if (isKnowledgePageTooLong(text)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
       const spaceName = params.space_name as string;
       const [space] = await db.select({ id: spaces.id })
         .from(spaces)
@@ -1975,7 +1969,7 @@ async function executeToolCallFor(
         type: wikiType,
         title,
         slug,
-        content: (params.content as string) || title,
+        content: text,
         confidence: 1.0,
       }).returning();
 
@@ -2379,7 +2373,7 @@ async function executeToolCallFor(
     case 'wiki_search': {
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
         agentEmployeeId, conversationId, audience });
-      const pages = reader ? await searchNativeWiki(reader, params) : [];
+      const pages = reader ? await searchNativeWiki(reader, params, undefined, embeddingFor) : [];
       const citations: Citation[] = pages.map((p) => ({
         type: 'wiki',
         id: p.id,
@@ -2419,7 +2413,8 @@ async function executeToolCallFor(
 
     case 'wiki_write': {
       if (!params || typeof params !== 'object' || Array.isArray(params)) return { result: { error: 'Invalid action target' }, citations: [] };
-      const { slug: existingSlug, title, content, type: pageType, summary, related_slugs } = params;
+      const { slug: existingSlug, title, type: pageType, summary, related_slugs } = params;
+      let content = params.content;
       const optionalText = (v: unknown) => v === undefined || v === null || typeof v === 'string';
       if (![existingSlug, title, content, pageType, summary].every(optionalText) || !(related_slugs === undefined
         || related_slugs === null || (Array.isArray(related_slugs) && related_slugs.every((s) => typeof s === 'string')))) {
@@ -2463,6 +2458,7 @@ async function executeToolCallFor(
           }).from(wikiPages)
             .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false))).for('no key update');
           if (!current) return { notFoundSlug: existingSlug as string };
+          if (content) content = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, content, current.content);
           if (content && content !== current.content) {
             if (isKnowledgePageTooLong(content, current.content)) return { tooLong: true as const };
             updates.content = content;
@@ -2490,6 +2486,7 @@ async function executeToolCallFor(
         if (!title || !content || !pageType) {
           return { result: { error: 'title, content, and type are required to create a wiki page' }, citations: [] };
         }
+        content = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, content);
         if (isKnowledgePageTooLong(content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if (relatedSlugs.length > 0 && !reader) return notFound(relatedSlugs[0]!);
         const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);
@@ -2578,13 +2575,13 @@ async function executeToolCallFor(
           updated_at: agentEmployees.updated_at,
         })
         .from(agentEmployees)
-        .where(
-          status_filter === 'active'
-            ? and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, true))
-            : status_filter === 'paused'
-              ? and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, false))
-              : eq(agentEmployees.org_id, orgId),
-        )
+        .where(and(
+          eq(agentEmployees.org_id, orgId),
+          status_filter === 'active' ? eq(agentEmployees.is_active, true)
+            : status_filter === 'paused' ? eq(agentEmployees.is_active, false) : undefined,
+          // Somebody else's own Claude or Codex is not listed here.
+          sql`(NOT ${personalAgentRowSql} OR ${employeeOwnerSql(orgId)} = ${_userId})`,
+        ))
         .orderBy(desc(agentEmployees.created_at));
 
       const employees = await query;
@@ -2791,7 +2788,7 @@ async function executeToolCallFor(
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };
       return holdDocuments({
         result: { space: room.name, canvas, exists: true },
-        citations: [{ type: 'document', id: canvas.id, title: `${room.name} canvas`.slice(0, 80), url: canvas.url }],
+        citations: [{ type: 'document', id: canvas.id, title: cutText(`${room.name} canvas`, 80), url: canvas.url }],
       });
     }
 
@@ -2805,7 +2802,7 @@ async function executeToolCallFor(
       const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
       return holdDocuments({
         result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
+        citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
       });
     }
 
@@ -2819,7 +2816,7 @@ async function executeToolCallFor(
       return holdDocuments({
         result: { id: row.id, document_id: row.id, title: row.title, content: row.content, content_format: row.content_format,
           updated_at: row.updated_at, url: row.url },
-        citations: [{ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url }],
+        citations: [{ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url }],
       });
     }
 

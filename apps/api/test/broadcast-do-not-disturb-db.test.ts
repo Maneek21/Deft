@@ -23,6 +23,7 @@ import webpush from 'web-push';
 import { closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import * as socket from '../src/socket.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -63,6 +64,7 @@ async function post(actor: string, space: string, content: string, parent?: stri
   });
   const data = await res.json() as { id: string };
   assert.equal(res.status, 201, JSON.stringify(data));
+  await settleMessageAlerts(org);
   return data.id;
 }
 /** The notifications about message `id` for `user`. */
@@ -110,6 +112,7 @@ before(async () => {
   // The route still chooses recipients. Only Dot is online in this workspace.
   mock.module(new URL('../src/socket.ts', import.meta.url).href, { namedExports: {
     ...socket,
+    getOnlineUserIds: (orgId: string) => orgId === org ? [dot] : [],
     getUserStatus: (orgId: string, userId: string) => orgId === org && userId === dot ? 'online' : 'offline',
   } });
   routes = (await import('../src/routes/messages.js')).messageRoutes;

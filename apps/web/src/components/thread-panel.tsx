@@ -5,7 +5,8 @@ import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './deft
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
 
-import { formatChatInline } from '@/lib/chat-links';
+import { SentBySchedule } from '@/components/sent-by-schedule';
+import { decorateSpaceChatHtml, formatChatInline } from '@/lib/chat-links';
 
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
@@ -13,7 +14,6 @@ import { api } from '@/lib/api';
 import { agentAccessNotice, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
-import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
 import { ForwardedAnswer } from './forwarded-answer';
@@ -22,24 +22,26 @@ import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
-import { MenuKeys, MessageMenuItem } from './message-tools';
+import { MenuKeys, MessageMenuItem, useTimesInView } from './message-tools';
 import { EditBox } from './message-edit-box';
 import ConfirmDialog from './confirm-dialog';
 import { ForwardDialog } from './forward-dialog';
-import { TaskFromChat } from './task-from-chat';
+import { TaskFromChat } from './chat-parts';
 import { useMessageEdit } from '@/hooks/use-message-edit';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
 import { REMINDER_CHOICES } from '@/lib/message-reminders';
-import { stripHtml } from '@/lib/strip-html';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen, Pencil, Trash2, CheckSquare, Bookmark, Copy, Quote, Forward, Clock } from 'lucide-react';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage, type QuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
-import { RichComposer, type GoesWith } from './rich-composer';
+import { RichComposer, type SendTurn } from './rich-composer';
+import { useRoomOutbox } from '@/hooks/use-room-outbox';
+import { postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
@@ -87,6 +89,9 @@ type FileAttachment = {
   name: string;
   type: string;
   size: number;
+  /** A picture's size, once known (ProtectedImage keeps its place). */
+  width?: number;
+  height?: number;
 };
 
 type Message = {
@@ -255,7 +260,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
     </ForwardedAnswer>;
   }
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? content : renderSimpleMarkdown(content), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -265,7 +270,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(processed, broadcasts), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
@@ -281,11 +286,11 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
 export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false, fromDefty = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean; fromDefty?: boolean }) {
   // The same function while the sources say the same, also when the thread was read again: with a new one every link
   // would be drawn anew and lose the focus.
-  const sources = metadata?.is_agent_reply ? JSON.stringify(metadata.citations ?? []) : null;
+  const sources = metadata?.is_agent_reply ? JSON.stringify([metadata.citations ?? [], Boolean(metadata.web_search)]) : null;
   const resolveHref = useMemo(() => {
     if (sources === null) return undefined;
-    const citations = JSON.parse(sources) as AgentCitation[];
-    return (href: string) => resolveAgentCitationLink(href, citations);
+    const [citations, searchedWeb] = JSON.parse(sources) as [AgentCitation[], boolean];
+    return (href: string) => resolveAgentCitationLink(href, citations, searchedWeb);
   }, [sources]);
   return <>
     {renderContent(content, broadcasts, asTyped, metadata, fromDefty || metadata?.is_agent_reply === true || isForwardedAnswer(metadata), resolveHref)}
@@ -296,6 +301,7 @@ export function ThreadMessageContent({ content, metadata, broadcasts = true, asT
       tokens_in={metadata?.tokens_in}
       tokens_out={metadata?.tokens_out}
       document_edits={metadata?.document_edits}
+      web_search={metadata?.web_search}
     />
   </>;
 }
@@ -339,7 +345,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
   // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
   const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
   // A message's "…" menu: Save to Knowledge, as in the channel.
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -355,6 +361,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Leaving a thread closes its picture, so coming back never reopens it.
   useEffect(() => { setLightbox(null); }, [messageId]);
   const [loading, setLoading] = useState(true);
+  const [catchUps, setCatchUps] = useState(0);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -363,11 +370,13 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
   const listEnd = useKeepAtEnd(listRef, listContentRef);
   const isMobile = usePanelFillsScreen();
-  const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
+  // The person's replies on their way, and what is in the reply box beside the text (lib/room-outbox.ts).
+  const outbox = useRoomOutbox<OutboxRow>(sessionCacheScope, `thread:${messageId}`);
+  const { files: pendingFiles, quotes: [quotedMessage = null] } = outbox.read();
+  const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const replyIntentRef = useRef<{ scope: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const { uploadFile, uploadFiles, uploading, progress: uploadProgress, error: uploadError, setError: setUploadError } = useFileUpload();
   // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
@@ -382,9 +391,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const [forwardMsgId, setForwardMsgId] = useState<string | null>(null);
   const [createTask, setCreateTask] = useState<{ title: string; description: string; messageId: string } | null>(null);
   const taskRequest = useRef(0);
-  const [quotedMessage, setQuotedMessage] = useState<QuotedMessage | null>(null);
-  // Quotes taken away by hand, so that a reply still waiting to leave goes without the one it was sent with.
-  const removedQuotesRef = useRef(new WeakSet<QuotedMessage>());
   // They belong to the thread they were opened in. An edit does too: it waits there, with its text.
   useEffect(() => {
     taskRequest.current += 1;
@@ -392,20 +398,15 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setDeleteConfirmId(null);
     setForwardMsgId(null);
     setCreateTask(null);
-    setQuotedMessage(null);
   }, [messageId]);
   useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
-  // The times open under Remind me, maybe past the menu's edge: bring the first one into view.
-  useEffect(() => {
-    if (!reminderMenuId) return;
-    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-choices] button + button')?.scrollIntoView({ block: 'nearest' }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [reminderMenuId]);
+  useTimesInView(reminderMenuId, '[data-reminder-choices] button + button');
 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const threadMessages = useMemo(() => [shownParent, ...replies], [shownParent, replies]);
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, threadMessages, loading ? 0 : 1 + catchUps);
   // A "Sent to…"/"Queued for…" note asked inside this thread settles as in the conversation: the agent's own later
   // reply, file or approval request in this thread (lib/settled-agent-note.ts). Every reply here is in this thread.
   const roomAgent = noteRoom?.spaceId === spaceId ? noteRoom : null;
@@ -493,7 +494,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setLoadError(false);
     setCatchUpError(false);
     setReplies([]);
-    setPendingFiles([]);
     let cancelled = false;
     threadReadsRef.current.dispose();
     const reads = new ConversationReads<MessageEvent<Message>>(() => {
@@ -559,6 +559,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.replies || data.messages || [];
       setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
+      setCatchUps((count) => count + 1);
       const readSpaceId = spaceIdRef.current;
       setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
       setLoadError(false);
@@ -587,6 +588,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const eventSpaceId = spaceIdRef.current;
     setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
   }, []);
+
+  // The server accepted a reply to this thread, also one sent before the thread was closed and opened again.
+  useEffect(() => outbox.listen(() => {}, (created) => {
+    noteOwnMessage(created.id);
+    applyLive({ type: 'new', message: created as Message });
+  }), [outbox, applyLive, noteOwnMessage]);
 
   // Socket listeners
   useEffect(() => {
@@ -645,6 +652,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
+        setCatchUps((count) => count + 1);
         // The opening read already marks the thread. Later reads tell the
         // live reader how far the screen now goes.
         if (!reads.finishInitialLoad(ticket)) {
@@ -721,33 +729,43 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
   useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
-  const handleRichSend = async (html: string, text: string, goesWith: GoesWith) => {
+  const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
+    if (!user) throw new Error('Failed to send reply');
     const requestMessageId = messageId;
-    // What it was sent with, less what was removed while it waited. Anything added since is for the next reply.
-    const quote = goesWith.quote && !removedQuotesRef.current.has(goesWith.quote) ? goesWith.quote : null;
-    const pendingFilesToSend = pendingFiles.filter((file) => goesWith.files.includes(file.id));
+    const { files, quotes: [quote = null] } = outbox.read();
+    // Send pressed twice before the box was drawn again: the first press took everything.
+    if (!text.trim() && files.length === 0) return;
     const body = {
       content: `${quote ? serializeQuotedMessage(quote) : ''}${html}` || '(attached files)',
       parent_id: requestMessageId,
-      file_ids: pendingFilesToSend.map((file) => file.id),
+      file_ids: files.map((file) => file.id),
     };
-    const scope = `message:${spaceId}:thread:${requestMessageId}`;
-    if (replyIntentRef.current?.scope !== scope) replyIntentRef.current = { scope, intent: createNativeCreateIntent(scope) };
-    const intent = replyIntentRef.current.intent;
-    const intentKey = await intent.keyFor(body);
-    const response = await api.post(`/api/messages/${spaceId}`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!response.ok) {
-      throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
+    const sentAs = `sending:${turn.at}`;
+    const row = { id: sentAs, user_id: user.id, created_at: new Date().toISOString(), content: body.content };
+    const path = `/api/messages/${spaceId}`;
+    const before = outbox.begin(row, JSON.stringify(body), { quote, files, documents: [] }, [], turn.at, { ...turn, path, post: body });
+    let postedUnder = before;
+    let createdReply: Message;
+    try {
+      await turn.come();
+      const { key, kept } = outbox.leave(sentAs, []);
+      postedUnder = key;
+      const response = await postMessage(path, body, key, kept);
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
+      }
+      createdReply = await response.json() as Message;
+    } catch (error) {
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(sentAs, null);
+      outbox.fail(sentAs, deleted ? null : postedUnder);
+      throw error;
     }
-    const createdReply = await response.json() as Message;
-    intent.acknowledgeSuccess(intentKey);
+    outbox.accept(sentAs, createdReply);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
     void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
     if (activeMessageIdRef.current !== requestMessageId) return;
-    const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
-    if (quote) setQuotedMessage((current) => (current === quote ? null : current));
     setReplies((prev) => (
       prev.some((reply) => reply.id === createdReply.id) ? prev : [...prev, createdReply]
     ));
@@ -763,13 +781,13 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     }
     if (files.length === 0) return;
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
   };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -956,7 +974,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                         label={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'} onClick={pick(() => { void toggleBookmark(msg.id); })} />
                       <MessageMenuItem icon={<Copy size={16} strokeWidth={1.7} aria-hidden />} label="Copy link" onClick={pick(() => { void copyMessageLink(msg); })} />
                       <MessageMenuItem icon={<Quote size={16} strokeWidth={1.7} aria-hidden />} label="Quote"
-                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: stripHtml(msg.content).slice(0, 200) }))} />
+                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) }))} />
                       <MessageMenuItem icon={<Forward size={16} strokeWidth={1.7} aria-hidden />} label="Forward" onClick={pick(() => setForwardMsgId(msg.id))} />
                     </>}
                     <MessageMenuItem icon={<BookOpen size={16} strokeWidth={1.7} aria-hidden />} label={knowledgeSaveLabel(hasFiles)} onClick={pick(() => { void saveToKnowledge(msg, hasFiles); })} />
@@ -1016,6 +1034,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               </div>
               {/* With a mouse the dot follows the last word (or stands by the time); by touch it is the badge on the "…". */}
               <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContent}`} />
+              <SentBySchedule metadata={msg.metadata} />
 
               <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
                 // A picture that leaves the thread (its reply deleted or edited) closes its preview.
@@ -1198,9 +1217,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
-            <button type="button" onClick={() => { removedQuotesRef.current.add(quotedMessage); setQuotedMessage(null); }} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
+            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
             </button>
           </div>
@@ -1210,9 +1229,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
-          quote={quotedMessage}
+          onEmptied={outbox.emptied}
           pendingFiles={pendingFiles}
-          onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
+          onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}
           onPaste={handlePaste}
           uploading={uploading}
@@ -1242,7 +1261,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         />
       </div>
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
-      {createTask && <TaskFromChat key={createTask.messageId} spaceId={spaceId} {...createTask} onClose={() => setCreateTask(null)} />}
+      {createTask && <TaskFromChat key={createTask.messageId} spaceId={spaceId} {...createTask} onReopen={() => { if (activeMessageIdRef.current === messageId) setCreateTask(createTask); }} onClose={() => setCreateTask(null)} />}
       {deleteConfirmId && (
         <ConfirmDialog
           title="Delete message"

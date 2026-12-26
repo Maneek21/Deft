@@ -294,7 +294,8 @@ for (const width of [320, 360, 390]) {
       const rect = el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     }), 'its Close is on top');
-    assert.ok(await close.evaluate((el: HTMLElement) => document.activeElement === el), 'and has the keyboard');
+    // A dialog takes the keyboard in the frame after it is drawn.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'receipt-close');
     assert.deepEqual(errors, []);
   });
 }
@@ -343,3 +344,13 @@ for (const [width, scheme] of [[390, 'a phone'], [820, 'a touch tablet']] as con
     assert.deepEqual(errors, []);
   });
 }
+
+test('Profile, Security: on a phone nothing can be scrolled to below the page', async (t) => {
+  const row = (n: number) => ({ id: String(n).repeat(64), signed_in_at: `2026-12-0${n}T09:00:00.000Z`, expires_in_ms: 86400_000, current: n === 5, workspace: null });
+  const { page, errors } = await open(t, 'profile', { ...ME, '/api/auth/sign-ins': { sign_ins: [5, 4, 3, 2].map(row) } }, 390);
+  await page.addStyleTag({ content: 'html, body, #root { height: 100%; }' });
+  await page.getByRole('tab', { name: 'Security' }).click();
+  await page.getByRole('button', { name: 'Sign out everywhere else' }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight), 0);
+  assert.deepEqual(errors, []);
+});

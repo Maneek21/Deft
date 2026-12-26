@@ -126,8 +126,8 @@ function parseSheetVersionContent(value: unknown): ParsedSheetVersion | null {
 const sheetParagraphNode = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
 
 /** "Full text": the version, read-only (renders read-only grid for spreadsheets). */
-function VersionPreview({ scope, documentId, versionId, names }: {
-  scope: SessionScope; documentId: string; versionId: string; names: ReadonlyMap<string, string>;
+function VersionPreview({ scope, documentId, versionId, names, timeZone }: {
+  scope: SessionScope; documentId: string; versionId: string; names: ReadonlyMap<string, string>; timeZone?: string;
 }) {
   const { data, error } = useVersion(scope, documentId, versionId);
   if (error) return <p role="alert" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Could not open this version.</p>;
@@ -139,13 +139,13 @@ function VersionPreview({ scope, documentId, versionId, names }: {
     }
     return (
       <div className="flex h-[40vh] flex-col overflow-hidden rounded-lg" style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)' }}>
-        <LazySheetReadOnly snapshot={sheetEnv.sheet} computed={sheetEnv.computed ?? evaluateSheet(sheetEnv.sheet)} names={names} />
+        <LazySheetReadOnly snapshot={sheetEnv.sheet} computed={sheetEnv.computed ?? evaluateSheet(sheetEnv.sheet, { timeZone })} names={names} />
       </div>
     );
   }
   return (
     <div className="max-h-[40vh] overflow-y-auto rounded-lg px-3 py-2 text-[13px]" style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)' }}>
-      <LazyDocumentReadOnly content={data.version.content_json} />
+      <LazyDocumentReadOnly content={data.version.content_json} embedsAsLinks />
     </div>
   );
 }
@@ -160,7 +160,7 @@ const NOTHING = () => null;
  * interval, on focus, and after a Restore. The version side is read once.
  */
 function useComparison(scope: SessionScope, documentId: string, versionId: string, liveContent: LiveContent | null,
-  { withRows = true, enabled = true, slot = false, isSpreadsheet = false }: { withRows?: boolean; enabled?: boolean; slot?: boolean; isSpreadsheet?: boolean } = {}) {
+  { withRows = true, enabled = true, slot = false, isSpreadsheet = false, timeZone }: { withRows?: boolean; enabled?: boolean; slot?: boolean; isSpreadsheet?: boolean; timeZone?: string } = {}) {
   const version = useVersion(scope, documentId, versionId, { enabled, slot });
   const live = useSyncExternalStore(liveContent?.subscribe ?? NO_LIVE, liveContent?.read ?? NOTHING, NOTHING);
   const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(
@@ -184,6 +184,7 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
     const diff = diffSheetSnapshots(sheetEnv.sheet, currentSheet.data.sheet.snapshot, {
       fromComputed: sheetEnv.computed,
       toComputed: currentSheet.data.sheet.computed,
+      timeZone,
     });
     const same = sameSheetSnapshots(sheetEnv.sheet, currentSheet.data.sheet.snapshot);
     let rows = withRows
@@ -201,7 +202,7 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
       }];
     }
     return { removed: false as const, rows, same };
-  }, [sheetEnv, currentSheet.data, withRows]);
+  }, [sheetEnv, currentSheet.data, withRows, timeZone]);
 
   // Polish3 fix round 1 (review I2): the display diff only where it is shown (an open version); equality by cached
   // fingerprints, so a live change costs one traversal of the document, not one per row.
@@ -338,11 +339,11 @@ type ViewMode = 'changes' | 'full';
 const VIEW_MODES: ReadonlyArray<{ id: ViewMode; label: string }> = [{ id: 'changes', label: 'Changes' }, { id: 'full', label: 'Full text' }];
 
 /** An open version: "Changes" (the default) and "Full text", on the shared tabs (their keyboard is theirs). */
-function VersionView({ scope, documentId, versionId, liveContent, names, isSpreadsheet }: {
-  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; names: ReadonlyMap<string, string>; isSpreadsheet: boolean;
+function VersionView({ scope, documentId, versionId, liveContent, names, isSpreadsheet, timeZone }: {
+  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; names: ReadonlyMap<string, string>; isSpreadsheet: boolean; timeZone?: string;
 }) {
   const [mode, setMode] = useState<ViewMode>('changes');
-  const comparison = useComparison(scope, documentId, versionId, liveContent, { isSpreadsheet });
+  const comparison = useComparison(scope, documentId, versionId, liveContent, { isSpreadsheet, timeZone });
   const ids = useId();
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -350,7 +351,7 @@ function VersionView({ scope, documentId, versionId, liveContent, names, isSprea
       <div role="tabpanel" id={ids} aria-labelledby={segmentedTabId(ids, mode)} className="min-w-0">
         {mode === 'changes'
           ? <VersionChanges comparison={comparison} />
-          : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} names={names} />}
+          : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} names={names} timeZone={timeZone} />}
       </div>
     </div>
   );
@@ -397,7 +398,7 @@ function RestoreConfirm({ scope, documentId, versionId, liveContent, isSpreadshe
   );
 }
 
-export function DocumentHistoryPanel({ documentId, scope, names, liveContent = null, isSpreadsheet = false }: {
+export function DocumentHistoryPanel({ documentId, scope, names, liveContent = null, isSpreadsheet = false, timeZone }: {
   documentId: string;
   /** The signed-in session's cache scope: every read here is cached under it. */
   scope: SessionScope;
@@ -406,6 +407,8 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
   /** The live editor's content while the page shows it (lib/document-live-content.ts); null when read-only. */
   liveContent?: LiveContent | null;
   isSpreadsheet?: boolean;
+  /** The workspace's, for a version's TODAY() and NOW(). */
+  timeZone?: string;
 }) {
   const { mutate: mutateCache } = useSWRConfig();
   const pages = useSWRInfinite<VersionPage>(documentVersionPages(scope, documentId), fetchScopedJson, { revalidateFirstPage: true });
@@ -516,7 +519,7 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
                   <RestoreConfirm scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} isSpreadsheet={isSpreadsheet} busy={busy}
                     onRestore={() => { void restore(version); }} onCancel={() => setConfirming(null)} />
                 )}
-                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} names={names} isSpreadsheet={isSpreadsheet} /></div>}
+                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} names={names} isSpreadsheet={isSpreadsheet} timeZone={timeZone} /></div>}
               </li>
             );
           })}

@@ -34,7 +34,7 @@ deft/
 - Background jobs: PostgreSQL `job_queue` with in-process workers
 - File storage: Cloudflare R2 or local (presigned uploads)
 - AI: Anthropic Claude API (Sonnet for reasoning, Haiku for classification)
-- Email: none. Invites and password recovery are admin-generated one-time URLs (`apps/api/src/routes/invites.ts`, `POST /api/members/:id/recovery-url`), shared out-of-band. Self-hosted Deft never sends mail.
+- Email: none. Invites and password recovery are admin-generated one-time URLs (`apps/api/src/routes/invites.ts`, `POST /api/members/:id/recovery-url`), shared out-of-band. A hosted workspace also has the invitation link emailed (`apps/api/src/lib/invite-mail.ts`), and emails address confirmations, password resets and one late notice of unread messages through its hosting service (`apps/api/src/lib/hosted-mail.ts` describes every request). Self-hosted Deft never sends mail.
 - Monorepo: pnpm workspaces
 
 ## Database Design Principles
@@ -166,7 +166,7 @@ into `apps/web/src/components/ai-badge.tsx` and reused by both
 **Event-driven triggers (PostgreSQL scheduled jobs):**
 - Task overdue → DM assignee + alert lead
 - Task stalled 48h → ask for update
-- PR merged → parse `PREFIX-N` refs in title/body, move each matched task (in `todo`, `in_progress`, or `in_review`) to `done` and leave an attribution comment linking the PR. Wired into the GitHub sync path (`apps/api/src/workers/github-sync.ts` → `closeTasksForMergedPR`), which runs on a schedule (`github-sync-scan` job every 60s queues due connections; per-connection interval `DEFT_GITHUB_SYNC_INTERVAL_MIN`, default 10, `0`/`off` disables) and from the manual sync route; runs only on the `pr_opened|pr_closed → pr_merged` transition so re-syncs don't re-fire. Tasks already `done` or `cancelled` are never touched.
+- PR merged → parse `PREFIX-N` refs in title/body, move each matched task (in `todo`, `in_progress`, or `in_review`) to `done` and leave an attribution comment linking the PR. Wired into the GitHub sync path (`apps/api/src/workers/github-sync.ts` → `closeTasksForMergedPR`), which runs on a schedule (a `github-sync-scan` job, run while a connection is due and at most once a minute, queues due connections; per-connection interval `DEFT_GITHUB_SYNC_INTERVAL_MIN`, default 10, `0`/`off` disables) and from the manual sync route; runs only on the `pr_opened|pr_closed → pr_merged` transition so re-syncs don't re-fire. Tasks already `done` or `cancelled` are never touched.
 - Meeting in 15min → generate prep briefing
 - 9am daily → auto-generate standup from activity
 

@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
 import { getSocket } from '@/lib/socket';
 import { leaveSpacePath, onMemberJoined } from '@/lib/public-spaces';
+import { forgetRoomHistory } from '@/lib/room-history-cache';
 import { useAuth } from '@/lib/auth-context';
 import { X, Plus, UserMinus, Search, Users, LogOut } from 'lucide-react';
 import { AIBadge } from './ai-badge';
@@ -17,6 +18,7 @@ import { agentStateLabel, type AgentStateFacts } from '@/lib/agent-state';
 import { CreateDmModal } from './create-dm-modal';
 import { ChatLoadError } from './chat-load-error';
 import ConfirmDialog from './confirm-dialog';
+import { GuestStillNamed, useGuestStillNamed } from './guest-still-named';
 import { AppDialog } from './overlay-primitives';
 
 type Member = {
@@ -25,6 +27,8 @@ type Member = {
   email: string;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  /** Only in the list of everyone in the workspace. */
+  role?: string;
   status_emoji?: string | null;
   status_text?: string | null;
 };
@@ -107,6 +111,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
   // Only who made the channel or group message can remove someone; the server refuses everybody else.
   const canRemove = (spaces ?? []).some((space) => space.id === spaceId && space.can_remove_members);
   const [removing, setRemoving] = useState<Member | null>(null);
+  // A guest goes on seeing the tasks that name them. Asked for everyone who is not known to be no guest.
+  const removingRole = allMembers.find((m) => m.id === removing?.id)?.role;
+  const mayBeGuest = !!removing && (removing.kind ?? 'human') === 'human' && (!removingRole || removingRole === 'guest');
+  const stillNamed = useGuestStillNamed(spaceId, mayBeGuest ? removing?.id : undefined);
 
   const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
   const membersChanged = useRef(onMembersChanged);
@@ -177,6 +185,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
         if (mountedRef.current) setLeaveError(data.error || 'Could not leave this space.');
         return;
       }
+      forgetRoomHistory(spaceId);
       refreshSpaces();
       // A dismissed panel does not navigate later.
       if (!mountedRef.current) return;
@@ -422,7 +431,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
         danger
         onConfirm={() => { void removeMember(removing.id); setRemoving(null); }}
         onCancel={() => setRemoving(null)}
-      />
+        waiting={stillNamed.loading}
+      >
+        <GuestStillNamed name={removing.name} state={stillNamed} />
+      </ConfirmDialog>
     )}
     {pendingAgent && (
       <AppDialog
@@ -463,7 +475,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
           </p>
           {pendingAgentState && (
             <p style={{ color: 'var(--on-surface)' }}>
-              {pendingAgentState === 'Over budget' ? 'It is over its budget for today' : `It is ${pendingAgentState.toLowerCase()} now`}, so it will not answer yet.
+              It is {pendingAgentState.toLowerCase()} now, so it will not answer yet.
             </p>
           )}
         </div>

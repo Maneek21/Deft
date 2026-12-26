@@ -11,7 +11,8 @@
     "start": "next start",
     "lint": "node --test scripts/eslint-compat.test.mjs && eslint . --quiet",
     "lint:report": "eslint .",
-    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
+    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit",
+    "typecheck:fast": "pnpm dlx tsc-rs@0.9.0 --noEmit --incremental false"
   },
   "dependencies": {
     "@deft/doc-schema": "workspace:*",
@@ -28,6 +29,7 @@
     "@tailwindcss/postcss": "^4.3.3",
     "@tanstack/react-virtual": "3.14.28",
     "@tiptap/core": "^3.32.0",
+    "@tiptap/extension-code-block": "^3.32.0",
     "@tiptap/extension-code-block-lowlight": "^3.32.0",
     "@tiptap/extension-collaboration": "3.32.0",
     "@tiptap/extension-collaboration-caret": "3.32.0",

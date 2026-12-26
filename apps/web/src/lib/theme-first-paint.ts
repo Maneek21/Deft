@@ -13,7 +13,7 @@
 // The script is a constant, built only from the constants below: nothing from a request, a person or the environment
 // is ever put into it. That is what lets its hash be pinned (below, and in theme-first-paint.test.ts).
 
-import { HIGHLIGHTS, isCustomHighlight, isHighlight, isThemeMode, THEME_MODES, type Highlight, type ThemeMode } from '@deft/shared';
+import { HIGHLIGHTS, isCustomHighlight, isHighlight, isThemeMode, THEME_MODES, type Highlight, type ThemeMode } from '@deft/shared/appearance';
 import { CUSTOM_VARIABLES, KEPT_CUSTOM } from './custom-highlight';
 
 export type Theme = 'light' | 'dark';
@@ -31,7 +31,7 @@ export const DEVICE_DARK = '(prefers-color-scheme: dark)';
 
 /** Pages anyone can open: always the default highlight, also for a person who is signed in. */
 export const PUBLIC_PATHS = [
-  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/setup', '/setup-ai', '/two-step-setup',
+  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/confirm-email', '/stop-emails', '/setup', '/setup-ai', '/two-step-setup',
   '/welcome', '/license', '/oauth',
 ] as const;
 
@@ -59,7 +59,7 @@ export const THEME_FIRST_PAINT_SCRIPT = `(function(){var m='${DEFAULT_MODE}',a=n
   + `if(a[1])'${CUSTOM_VARIABLES.join(' ')}'.split(' ').forEach(function(n,i){r.style.setProperty(n,a[i+1])})}})()`;
 
 /** base64 of the SHA-256 of THEME_FIRST_PAINT_SCRIPT, as a Content-Security-Policy hash wants it. */
-export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'z649H8UgmyrJnuOsVYQhxtYeKLNrLPcYBEdlY0L6VVI=';
+export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'hY6PJSFR8H9ODHedUGdDTRfhTRJlaCxK8nxFvzW6jS4=';
 
 /**
  * The script-src source for the script. The page policy allows inline scripts with 'unsafe-inline' today

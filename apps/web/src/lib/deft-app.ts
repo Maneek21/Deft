@@ -205,6 +205,21 @@ export async function rememberedAppPush(app: DeftApp, account: string | null): P
 /** Somebody signed out here, and the app did not hear of it then. */
 const signedOutOf = (hash: string) => rowsToRemove().some((row) => row.hash === hash && !row.unsure);
 
+/**
+ * For "Sign out everywhere else", what `thisBrowserPush` is in a browser: the hash of this phone's row, null when it has
+ * none, undefined when that cannot be told, also after a save whose answer never came.
+ */
+export function thisAppPush(app: DeftApp, account: string | null): Promise<string | null | undefined> {
+  const hash = inTurn(async () => {
+    if (!account || rowsToRemove().some((row) => row.unsure && row.account === account)) return undefined;
+    const own = readOwnDevice();
+    if (own?.account === account) return own.hash;
+    const { subscription } = await pushState(app);
+    return subscription ? pushEndpointHash(subscription.endpoint) : null;
+  });
+  return within(hash, REQUEST_MS).catch(() => undefined);
+}
+
 /** The app's permission and this phone's own row among the person's devices. */
 export function appPushStatus(app: DeftApp, account: string | null, devices: PushDevice[]): Promise<AppPushStatus> {
   return inTurn(async () => {

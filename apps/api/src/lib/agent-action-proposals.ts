@@ -6,6 +6,7 @@ import { agentActions, agentEmployees, messages, orgs, projects, tasks } from '@
 import { HELD_AS_DESTRUCTIVE, getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
 import { db } from './db.js';
+import { RetryLaterJobError } from './queues.js';
 import { getOrgAIConfig } from './org-ai-config.js';
 import { isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
@@ -93,6 +94,18 @@ export function pendingEditLinkCondition(requestId: string | null | undefined, d
   );
 }
 
+/**
+ * The question this reply answers was answered by another reply while this one
+ * was being written. Nothing of it is saved; its job runs again soon and no
+ * longer finds the question open.
+ */
+export class PendingQuestionAnsweredError extends RetryLaterJobError {
+  constructor() {
+    super('agent-reply: the question was already answered by another reply', 1_000);
+    this.name = 'PendingQuestionAnsweredError';
+  }
+}
+
 type PersistReplyWithActionsParams = {
   orgId: string;
   spaceId: string;
@@ -100,6 +113,7 @@ type PersistReplyWithActionsParams = {
   agentUserId: string;
   content: string;
   parentId?: string | null;
+  /** The open question this reply answers. Throws PendingQuestionAnsweredError if another reply answered it first. */
   resolvePendingMessageId?: string;
   metadata: Record<string, any>;
   pendingActions: ProposedAgentAction[];
@@ -274,23 +288,25 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
   const persisted = await db.transaction(async (tx) => {
     const existingReply = params.replyGuard ? await params.replyGuard(tx) : null;
     if (existingReply) return { message: existingReply, actions: [], duplicates: [], replayed: true };
-    const resolvePendingClarifications = async (currentMessageId: string) => {
-      if (!params.resolvePendingMessageId) return;
+    // The open questions this reply answers, locked before anything else so a
+    // second reply to the same question waits here, then finds it answered.
+    const lockPendingClarifications = async (): Promise<string[]> => {
+      if (!params.resolvePendingMessageId) return [];
       const pendingScope = and(
         eq(messages.id, params.resolvePendingMessageId),
         eq(messages.org_id, params.orgId),
         eq(messages.space_id, params.spaceId),
         eq(messages.user_id, params.agentUserId),
       );
-      const [pending] = await tx.select({ metadata: messages.metadata }).from(messages)
-        .where(pendingScope).limit(1);
+      const readPending = async () => (await tx.select({ metadata: messages.metadata, is_deleted: messages.is_deleted }).from(messages)
+        .where(pendingScope).limit(1))[0];
+      const pending = await readPending();
       if (!pending || !isRecord(pending.metadata) || pending.metadata.defty_pending?.kind !== 'action_draft'
-        || typeof pending.metadata.defty_pending.request_message_id !== 'string') return;
+        || typeof pending.metadata.defty_pending.request_message_id !== 'string') return [];
       const requestScope = and(
         eq(messages.org_id, params.orgId),
         eq(messages.space_id, params.spaceId),
         eq(messages.user_id, params.agentUserId),
-        sql`${messages.id} <> ${currentMessageId}`,
         sql`${messages.metadata}->'defty_pending'->>'kind' = 'action_draft'`,
         sql`${messages.metadata}->'defty_pending'->>'request_message_id' = ${pending.metadata.defty_pending.request_message_id}`,
         sql`${messages.metadata}->>'defty_pending_resolved_at' IS NULL`,
@@ -299,12 +315,22 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       // answer consumes all of them, whether it produced a proposal, a new
       // question or no action at all. Lock them in a stable order and retire
       // them atomically with the reply so an older draft cannot be revived.
+      // The lock leaves reactions and other references to them free.
       const clarifications = await tx.select({ id: messages.id }).from(messages)
-        .where(requestScope).orderBy(messages.id).for('update');
-      if (!clarifications.length) return;
+        .where(requestScope).orderBy(messages.id).for('no key update');
+      // Read again: the wait for the lock may have been for the other reply.
+      const current = await readPending();
+      if (current && !current.is_deleted && isRecord(current.metadata)
+        && current.metadata.defty_pending?.kind === 'action_draft'
+        && current.metadata.defty_pending_resolved_at) throw new PendingQuestionAnsweredError();
+      return clarifications.map(row => row.id);
+    };
+    const openClarifications = await lockPendingClarifications();
+    const resolvePendingClarifications = async () => {
+      if (!openClarifications.length) return;
       await tx.update(messages).set({
         metadata: sql`${messages.metadata} || ${JSON.stringify({ defty_pending_resolved_at: new Date().toISOString() })}::jsonb`,
-      }).where(and(requestScope, inArray(messages.id, clarifications.map(row => row.id))));
+      }).where(and(eq(messages.org_id, params.orgId), inArray(messages.id, openClarifications)));
     };
     const moduleClaimKeys = preparedPendingActions
       .flatMap((proposal) => {
@@ -496,7 +522,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       const finalContent = duplicateOnly || limitClarification ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
       const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, limitClarification ? undefined : params.content);
       await tx.update(messages).set({ content: finalContent, metadata: coherentMetadata as never }).where(eq(messages.id, agentMessage.id));
-      await resolvePendingClarifications(agentMessage.id);
+      await resolvePendingClarifications();
       await params.beforeCommit?.(tx);
       return {
         message: { ...agentMessage, content: finalContent, metadata: coherentMetadata as never },
@@ -556,7 +582,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, params.content);
     await tx.update(messages).set({ content: finalContent, metadata: coherentMetadata as never }).where(eq(messages.id, agentMessage.id));
 
-    await resolvePendingClarifications(agentMessage.id);
+    await resolvePendingClarifications();
     await params.beforeCommit?.(tx);
     return {
       message: { ...agentMessage, content: finalContent, metadata: coherentMetadata as never },

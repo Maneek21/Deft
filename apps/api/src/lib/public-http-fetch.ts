@@ -26,7 +26,7 @@ import {
   normalizeMappedIPv4,
 } from '@deft/mcp';
 import { assertNotPaused } from './paused-start.js';
-import { takeOutgoingRequest } from './workspace-limits.js';
+import { takeOutgoingRequest, WorkspaceLimitError } from './workspace-limits.js';
 
 export const PUBLIC_FETCH_MAX_REDIRECTS = 3;
 const ALLOWED_PORTS = new Set([80, 443]);
@@ -420,3 +420,97 @@ export async function fetchCalendarFeedText(rawUrl: string): Promise<string> {
 }
 
 calendarPrivateUrlAllowlist();
+
+/**
+ * An https address that receives messages (lib/task-rule-web-sends.ts),
+ * checked when it is saved: https on port 443, no credentials, and the name
+ * resolves now and every answer is public. Every send checks it again. Like
+ * the calendar check above, it does not say why an address is refused.
+ */
+export async function isAllowedPublicHttpsAddress(rawUrl: string): Promise<boolean> {
+  try {
+    const target = parseHttpsTarget(rawUrl);
+    takeOutgoingRequest(Date.now(), { peek: true });
+    await resolvePinned(target, AbortSignal.timeout(CALENDAR_FEED_SAVE_CHECK_TIMEOUT_MS), false);
+    return true;
+  } catch (err) {
+    if (err instanceof WorkspaceLimitError) throw err;
+    return false;
+  }
+}
+
+function parseHttpsTarget(rawUrl: string): URL {
+  const { url } = parseTarget(rawUrl, undefined, NO_ENTRIES);
+  if (url.protocol !== 'https:' || targetPort(url) !== 443) throw unreachable();
+  return url;
+}
+
+/**
+ * Posts `body` to a public https address and gives the answer's status, any
+ * status: a redirect is not followed, and the answer's text is never read.
+ * The name is resolved here and the connection is made to an address checked
+ * here, so a name that changes to a private address reaches nothing. One
+ * deadline covers all of it. Throws PublicFetchError without an answer.
+ */
+export async function postPublicHttps(
+  rawUrl: string,
+  options: { body: string; headers: Record<string, string>; timeoutMs: number; userAgent: string },
+): Promise<number> {
+  assertNotPaused('a post to a public URL');
+  const signal = AbortSignal.timeout(options.timeoutMs);
+  const url = parseHttpsTarget(rawUrl);
+  takeOutgoingRequest(Date.now(), { peek: true });
+  for (const pinned of await resolvePinned(url, signal, false)) {
+    takeOutgoingRequest();
+    const answer = await postOnce(url, pinned, options, signal);
+    if (answer !== 'not_connected') return answer;
+  }
+  throw unreachable();
+}
+
+/** One post to one address. Only one that was never reached may be followed by another. */
+function postOnce(
+  url: URL, pinned: Pinned, options: { body: string; headers: Record<string, string>; userAgent: string }, signal: AbortSignal,
+): Promise<number | 'not_connected'> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new PublicFetchError('timeout'));
+    const body = Buffer.from(options.body, 'utf8');
+    const req = publicFetchDeps.request('https:', {
+      method: 'POST',
+      hostname: pinned.address,
+      family: pinned.family,
+      port: 443,
+      path: `${url.pathname}${url.search}`,
+      agent: false,
+      headers: {
+        ...options.headers,
+        host: url.host,
+        accept: '*/*',
+        'content-length': String(body.length),
+        'user-agent': options.userAgent,
+      },
+      ...(pinned.literal ? {} : { servername: bareHostname(url).replace(/\.$/, '') }),
+    });
+    let connected = false;
+    const onAbort = () => {
+      req.destroy();
+      reject(new PublicFetchError('timeout'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    req.once('socket', (socket) => { socket.once('secureConnect', () => { connected = true; }); });
+    req.once('response', (res) => {
+      signal.removeEventListener('abort', onAbort);
+      const status = res.statusCode ?? 0;
+      res.on('error', () => undefined);
+      res.destroy();
+      resolve(status);
+    });
+    req.on('error', () => {
+      signal.removeEventListener('abort', onAbort);
+      if (signal.aborted) reject(new PublicFetchError('timeout'));
+      else if (connected) reject(unreachable());
+      else resolve('not_connected');
+    });
+    req.end(body);
+  });
+}

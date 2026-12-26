@@ -36,6 +36,9 @@ const ICONS: Record<string, typeof Bell> = {
   document_access_request: Lock,
   // A document or drive shared with the reader (B4).
   document_shared: FileText,
+  // An event the reader is on, and the answers to their own.
+  event_invite: CalendarClock,
+  event_replies: CalendarClock,
 };
 
 /** Kinds that come from an agent: they carry the agents' square and slash. */

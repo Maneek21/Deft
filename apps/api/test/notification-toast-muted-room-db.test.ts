@@ -21,6 +21,7 @@ import { closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const url = safeTestDatabaseUrl();
 const org = randomUUID();
@@ -60,6 +61,7 @@ async function post(actor: string, space: string, content: string) {
   });
   const data = await res.json() as { id: string };
   assert.equal(res.status, 201, JSON.stringify(data));
+  await settleMessageAlerts(org);
   return data.id;
 }
 

@@ -25,6 +25,7 @@ import {
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   SheetEvaluator,
+  withoutNullCharacters,
   yDocToSnapshot,
   type CellRawValue,
   type ColumnFormat,
@@ -36,6 +37,7 @@ import {
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
+import { LiveSheetValues } from '@/lib/sheet-live-values';
 import { SHEET_SORT_STATE_MAX_CHARS, sheetStateFingerprint, whenEditsAcknowledged } from '@/lib/sheet-sort-fence';
 import {
   clampSelectionToView,
@@ -53,7 +55,7 @@ const DATE_FORMAT_SET = new Set<string>(DATE_FORMATS);
 /** Sanitizes a ColumnMeta patch so every Yjs write strictly conforms to server `assertStrictColumnMeta`. */
 export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<ColumnMeta>): ColumnMeta {
   const nextType = patch.type ?? existing.type;
-  const rawName = (patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
+  const rawName = withoutNullCharacters(patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
   const rawFormat = patch.format !== undefined ? patch.format : existing.format;
   let cleanFormat: ColumnFormat | undefined;
   if (rawFormat && typeof rawFormat === 'object') {
@@ -81,7 +83,7 @@ export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<Col
     for (const item of sourceOpts) {
       if (cleanOptions.length >= SHEET_LIMITS.maxSelectOptions) break;
       const id = item.id.trim().slice(0, 64);
-      const label = item.label.trim().slice(0, SHEET_LIMITS.maxLabelChars);
+      const label = withoutNullCharacters(item.label).trim().slice(0, SHEET_LIMITS.maxLabelChars);
       if (!id || !label || seen.has(id)) continue;
       seen.add(id);
       cleanOptions.push({
@@ -115,6 +117,12 @@ function livingRowsAndCols(ydoc: Y.Doc): { rows: Set<string>; cols: Set<string> 
     rows: new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray().filter((id) => deletedRows.get(id) !== true)),
     cols: new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray().filter((id) => deletedCols.get(id) !== true)),
   };
+}
+
+/** Where in the stored list a new row or column goes to become number `at` of those in the sheet. */
+function placeInList(list: Y.Array<string>, living: Set<string>, at: number): number {
+  const next = [...living][Math.max(0, at)];
+  return next === undefined ? list.length : list.toArray().indexOf(next);
 }
 
 /** Why the sheet does not take these values: one is too long, or too many cells would be filled. */
@@ -432,10 +440,11 @@ export function useSheetModel(args: {
   canEdit: boolean;
   userId?: string | null;
   userColor?: string;
+  /** The workspace's, for TODAY() and NOW(). */
+  timeZone?: string;
 }): SheetModel {
-  const { documentId, ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor } = args;
+  const { documentId, ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor, timeZone } = args;
 
-  const evaluatorRef = useRef<SheetEvaluator | null>(null);
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
   const lastCutRef = useRef<CutStep | null>(null);
 
@@ -449,7 +458,7 @@ export function useSheetModel(args: {
       }
     }
     snapshot ??= createEmptySnapshot();
-    const computed = initialComputed ?? new SheetEvaluator(snapshot).evaluateAll();
+    const computed = initialComputed ?? new SheetEvaluator(snapshot).evaluateAll({ timeZone });
     return {
       snapshot, computed, filters: [], sort: null, remoteMoves: 0,
       visibleRowIndices: computeVisibleRowIndices(snapshot, computed, [], null),
@@ -477,22 +486,19 @@ export function useSheetModel(args: {
   // Sync static read-only snapshot updates
   useEffect(() => {
     if (ydoc || !initialSnapshot) return;
-    const computed = initialComputed ?? new SheetEvaluator(initialSnapshot).evaluateAll();
+    const computed = initialComputed ?? new SheetEvaluator(initialSnapshot).evaluateAll({ timeZone });
     setView((prev) => updateView(prev, { snapshot: initialSnapshot, computed }, true));
-  }, [ydoc, initialSnapshot, initialComputed]);
+  }, [ydoc, initialSnapshot, initialComputed, timeZone]);
 
   // Bind live Y.Doc + UndoManager
   useEffect(() => {
     if (!ydoc) return;
 
-    const rebuildFromDoc = (remote: boolean) => {
+    const live = new LiveSheetValues(ydoc, timeZone);
+    const rebuildFromDoc = (remote: boolean, change?: Y.Transaction) => {
       try {
-        const nextSnap = yDocToSnapshot(ydoc);
-        const ev = evaluatorRef.current ?? new SheetEvaluator();
-        evaluatorRef.current = ev;
-        ev.loadSnapshot(nextSnap);
-        const nextComputed = ev.evaluateAll();
-        setView((prev) => updateView(prev, { snapshot: nextSnap, computed: nextComputed }, remote));
+        const values = live.read(change);
+        setView((prev) => updateView(prev, values, remote));
         const metaMap = ydoc.getMap('deft_meta');
         setSizeWarning(metaMap.get('size_warning') === true);
       } catch {
@@ -524,7 +530,7 @@ export function useSheetModel(args: {
     um.on('stack-item-popped', syncUndoFlags);
     syncUndoFlags();
 
-    const onUpdate = (_update: Uint8Array, origin: unknown) => rebuildFromDoc(origin !== LOCAL_UNDO_ORIGIN && origin !== um);
+    const onUpdate = (_update: Uint8Array, origin: unknown, _doc: Y.Doc, change: Y.Transaction) => rebuildFromDoc(origin !== LOCAL_UNDO_ORIGIN && origin !== um, change);
     ydoc.on('update', onUpdate);
 
     return () => {
@@ -535,7 +541,7 @@ export function useSheetModel(args: {
       undoManagerRef.current = null;
       lastCutRef.current?.stop();
     };
-  }, [ydoc]);
+  }, [ydoc, timeZone]);
 
   const rowIndexMap = useMemo(() => new Map(snapshot.rows.map((id, i) => [id, i])), [snapshot.rows]);
   const colIndexMap = useMemo(() => new Map(snapshot.cols.map((id, i) => [id, i])), [snapshot.cols]);
@@ -622,7 +628,10 @@ export function useSheetModel(args: {
   const cutCells = useCallback(
     (held: Record<string, CellRawValue | null>): CellBatchResult => {
       const um = undoManagerRef.current;
-      if (!canEdit || !ydoc || !um) return CANNOT_EDIT;
+      if (!canEdit || !ydoc || !um) {
+        lastCutRef.current?.stop();
+        return CANNOT_EDIT;
+      }
       const { res, cut } = cutCellsInYDoc(ydoc, um, held, () => { lastCutRef.current = null; });
       lastCutRef.current?.stop();
       lastCutRef.current = cut;
@@ -653,7 +662,7 @@ export function useSheetModel(args: {
 
   const setCellInputIfUnchanged = useCallback(
     (rowId: string, colId: string, input: string, was: CellRawValue | null) => {
-      const parsed = parseUserInputToRaw(input, snapshot.colMeta[colId]);
+      const parsed = parseUserInputToRaw(withoutNullCharacters(input), snapshot.colMeta[colId]);
       const finalVal = typeof parsed === 'string' && parsed.startsWith('=')
         ? a1ToCanonical(parsed, snapshot.rows, snapshot.cols)
         : parsed;
@@ -688,13 +697,14 @@ export function useSheetModel(args: {
     (atIndex: number) => {
       if (!canEdit || !ydoc) return;
       const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-      if (rowsArr.length >= SHEET_LIMITS.maxRows) {
+      const { rows: living } = livingRowsAndCols(ydoc);
+      if (living.size >= SHEET_LIMITS.maxRows) {
         setNotice(`Spreadsheets support up to ${SHEET_LIMITS.maxRows.toLocaleString()} rows.`);
         return;
       }
       const existing = new Set(rowsArr.toArray());
       const newId = generateRowId(existing);
-      const pos = Math.max(0, Math.min(rowsArr.length, atIndex));
+      const pos = placeInList(rowsArr, living, atIndex);
       ydoc.transact(() => {
         rowsArr.insert(pos, [newId]);
       }, LOCAL_UNDO_ORIGIN);
@@ -716,17 +726,18 @@ export function useSheetModel(args: {
       if (!canEdit || !ydoc) return;
       const colsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
       const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
-      if (colsArr.length >= SHEET_LIMITS.maxCols) {
+      const { cols: living } = livingRowsAndCols(ydoc);
+      if (living.size >= SHEET_LIMITS.maxCols) {
         setNotice(`Spreadsheets support up to ${SHEET_LIMITS.maxCols} columns.`);
         return;
       }
       const existing = new Set(colsArr.toArray());
       const newId = generateColId(existing);
-      const pos = Math.max(0, Math.min(colsArr.length, atIndex));
+      const pos = placeInList(colsArr, living, atIndex);
       ydoc.transact(() => {
         colsArr.insert(pos, [newId]);
         colMetaMap.set(newId, {
-          name: columnIndexToLetter(pos),
+          name: columnIndexToLetter(Math.max(0, Math.min(living.size, atIndex))),
           type: 'auto',
           width: SHEET_LIMITS.defaultColWidth,
         });
@@ -761,7 +772,7 @@ export function useSheetModel(args: {
    * sheet_rows via client-side delete-and-reinsert, preventing concurrent sort
    * duplication and preserving sheet_deleted_rows tombstones. */
   const sortSheetPermanently = useCallback(
-    async (colId: string, direction: 'asc' | 'desc', preserveHeaderRow = true) => {
+    async (colId: string, direction: 'asc' | 'desc', preserveHeaderRow?: boolean) => {
       if (!canEdit || !documentId) return;
       try {
         // The fence: the sheet state this person holds, sent once the live server has acknowledged their own

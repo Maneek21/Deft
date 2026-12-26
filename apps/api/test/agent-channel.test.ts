@@ -68,6 +68,7 @@ import {
   dispatchAgentEmployeeTask,
   publishTaskChannelEventForAssignee,
 } from '../src/lib/dispatch-agent-task.js';
+import { drainTaskEffects } from './fixtures/drain-task-effects.js';
 
 const app = new Hono();
 app.route('/api/agent-channel/v1', agentChannelRoutes);
@@ -2157,6 +2158,7 @@ test('human task assistance and cancellation publish actor-aware lifecycle event
     body: JSON.stringify({ status: 'cancelled' }),
   });
   assert.equal(cancel.status, 200, await cancel.text());
+  await drainTaskEffects(orgId);
 
   const events = await db.select().from(agentChannelEvents).where(and(
     eq(agentChannelEvents.agent_employee_id, employeeId),

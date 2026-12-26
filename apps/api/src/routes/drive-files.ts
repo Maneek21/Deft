@@ -31,12 +31,13 @@ import { logAuditEvent } from '../lib/audit.js';
 import { db } from '../lib/db.js';
 import { roleAtLeast } from '../lib/document-access.js';
 import {
-  DriveFileChangedError, DriveFileStreamError, deliverWithRelease, discardDriveFile, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
+  DriveFileChangedError, DriveFileStreamError, deliverWithRelease, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
   writeDriveFileStream,
 } from '../lib/drive-file-store.js';
+import { fileHasWorkingLink, fileLinksEnabled } from '../lib/drive-file-links.js';
 import {
   DriveFileRefusal, addDriveFileVersion, canSeeDriveFileHistory, cleanDriveFileName, createDriveFile,
-  deleteDriveFileForever, downloadContentType, driveFileForViewer, driveFileProcessing, driveFileStorageKey, driveFileVersion,
+  deleteDriveFileForever, discardUnrecordedFile, downloadContentType, driveFileForViewer, driveFileProcessing, driveFileStorageKey, driveFileVersion,
   listDriveFileTrash, listDriveFileVersions, listDriveFiles, listFavoriteDriveFiles, listRecentDriveFiles, precheckNewVersion, precheckUpload,
   restoreDriveFile, starDriveFile, trashDriveFile, unstarDriveFile, updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
@@ -50,7 +51,7 @@ import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
-import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { WorkspaceLimitError, isDiskFullError, limitResponse, storageFullError } from '../lib/workspace-limits.js';
 
 export const driveFileRoutes = new Hono();
 export const mcpDriveUploadRoutes = new Hono();
@@ -78,10 +79,11 @@ const notFound: Refusal = { status: 404, code: 'NOT_FOUND', message: 'File not f
  * How a thrown error is answered. Anything that throws while it is being classified (a Proxy,
  * a getter that throws) is 'internal': a 500 that names nothing (Sol tester, 8 Dec).
  */
-export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'limit' | 'stream' | 'busy' | 'closed' | 'internal' {
+export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'limit' | 'full' | 'stream' | 'busy' | 'closed' | 'internal' {
   try {
     if (error instanceof DriveFileRefusal) return 'refusal';
     if (error instanceof WorkspaceLimitError) return 'limit';
+    if (isDiskFullError(error)) return 'full';
     if (error instanceof DriveFileStreamError) return 'stream';
     if (isLockTimeout(error)) return 'busy';
     // The reader went away (the file page cancels an image preview it no longer shows) and the
@@ -93,7 +95,7 @@ export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'l
 }
 
 /** The answer for a thrown error: a refusal, a limit, a closed request (499) or a 500 that names nothing. */
-function failed(c: Context, error: unknown, what: string): Response {
+export function failed(c: Context, error: unknown, what: string): Response {
   const kind = failureKind(c.req.raw.signal, error);
   try {
     if (kind === 'refusal') {
@@ -101,6 +103,8 @@ function failed(c: Context, error: unknown, what: string): Response {
       return refuse(c, { status: refusal.status, code: refusal.code, message: refusal.message });
     }
     if (kind === 'limit') return limitResponse(c, error as WorkspaceLimitError);
+    // The disk itself is full: the same words as a chat upload's (routes/upload.ts).
+    if (kind === 'full') return limitResponse(c, storageFullError(null));
     if (kind === 'stream') {
       const stream = error as DriveFileStreamError;
       if (stream.code === 'TOO_LARGE') return refuse(c, { status: 413, code: 'SIZE_MISMATCH', message: 'The file is larger than its Content-Length' });
@@ -138,11 +142,14 @@ function busy(c: Context): Response {
   return refuse(c, { status: 503, code: 'FILE_BUSY', message: 'The file is busy. Try again in a moment.' });
 }
 
-// GET /api/drive-files/capabilities: whether files in drives are on, the size limit and whether the PDF viewer is on. Always answered.
-driveFileRoutes.get('/capabilities', (c) => c.json({
+// GET /api/drive-files/capabilities: whether files in drives are on, the size limit, whether the PDF viewer is on and
+// whether the workspace allows links outside. Always answered.
+driveFileRoutes.get('/capabilities', async (c) => c.json({
   files_enabled: driveFilesEnabled(), max_file_bytes: MAX_ATTACHMENT_BYTES,
   // The PDF viewer (lib/pdf-viewer-flag.ts): on unless DEFT_PDF_VIEWER_ENABLED is 'false' or '0', and only with files on.
   pdf_viewer: driveFilesEnabled() && pdfViewerEnabled(),
+  // Unknown reads as off: only the offer to share depends on it, and the API decides again.
+  links_outside: driveFilesEnabled() && await fileLinksEnabled(db, c.get('user').org_id).catch(() => false),
 }));
 
 // Switched off: nothing else exists.
@@ -178,7 +185,8 @@ function uploadHeaders(c: Context): { size: number; name: string; type: string }
 /**
  * Streams the body to a new storage key and checks what it is
  * (driveFileProcessing: refused types are a 415). The caller records it
- * with `record`; when that fails, the stored bytes are removed.
+ * with `record`; when that fails, the stored bytes are removed unless they
+ * were recorded after all.
  */
 async function receive<T>(c: Context, header: { size: number; name: string; type: string },
   record: (upload: StoredUpload) => Promise<T>): Promise<T> {
@@ -191,7 +199,7 @@ async function receive<T>(c: Context, header: { size: number; name: string; type
     }));
     return await record({ storageKey, size: streamed.size, declaredMimeType: header.type.split(';', 1)[0]!.trim().toLowerCase(), processing });
   } catch (error) {
-    await discardDriveFile(storageKey);
+    await discardUnrecordedFile(c.get('user').org_id, storageKey).catch(() => undefined);
     throw error;
   }
 }
@@ -452,6 +460,19 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
+/** The headers every download of a drive file is sent with, here and through a file link (routes/drive-file-links.ts). */
+export function driveFileDownloadHeaders(file: Parameters<typeof downloadContentType>[0] & { size_bytes: number }, name: string): Record<string, string> {
+  return {
+    'Content-Type': downloadContentType(file),
+    'Content-Length': String(file.size_bytes),
+    'Content-Disposition': attachmentDisposition(name),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': DOWNLOAD_CSP,
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+}
+
 // GET /api/drive-files/:id/content[?version=<version id>][&purpose=preview]: download the current version (view) or an older
 // one (edit, never a guest). Audited as drive_file.download either way; `purpose=preview` (the file page's image preview) is
 // recorded in the entry and changes nothing else.
@@ -509,16 +530,8 @@ driveFileRoutes.get('/:id/content', async (c) => {
       metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId,
         purpose },
     });
-    const headers = {
-      'Content-Type': downloadContentType(delivery.file),
-      'Content-Length': String(delivery.file.size_bytes),
-      'Content-Disposition': attachmentDisposition(versionNumber && versionNumber !== viewer.file.version_count
-        ? versionedName(viewer.file.name, versionNumber) : viewer.file.name),
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': DOWNLOAD_CSP,
-      'Cross-Origin-Resource-Policy': 'same-origin',
-    };
+    const headers = driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
+      ? versionedName(viewer.file.name, versionNumber) : viewer.file.name);
     // Nobody reads the body of this answer, so there is none to hold the slot.
     if (c.req.method === 'HEAD') {
       await stream.cancel().catch(() => undefined);
@@ -546,6 +559,12 @@ function versionedName(name: string, version: number): string {
 // ---------------------------------------------------------------------------
 // Changes
 
+/** After a restore or a move, which have committed: failing to ask never makes them fail. */
+const linksWorkAgain = (orgId: string, fileId: string) => fileHasWorkingLink(orgId, fileId).catch(() => false);
+
+// `links_work_again`, in the answer to a move to another drive and to a restore: people without an account can download the
+// file again through its links (lib/drive-file-links.ts), which the person who did it is told.
+
 // PATCH /api/drive-files/:id { name?, drive_id?, folder_id? }: rename and/or move (edit; a move needs edit on both drives).
 driveFileRoutes.patch('/:id', async (c) => {
   try {
@@ -569,8 +588,10 @@ driveFileRoutes.patch('/:id', async (c) => {
       patch.folderId = body.folder_id as string | null;
     }
     if (Object.keys(patch).length === 0) return refuse(c, { status: 400, code: 'VALIDATION_ERROR', message: 'Nothing to change' });
-    const file = await updateDriveFile(user, c.req.param('id'), patch);
-    return c.json({ file });
+    const id = c.req.param('id');
+    const worked = patch.driveId === undefined || await fileHasWorkingLink(user.org_id, id);
+    const file = await updateDriveFile(user, id, patch);
+    return c.json({ file, links_work_again: !worked && await linksWorkAgain(user.org_id, id) });
   } catch (error) {
     return failed(c, error, 'change the file');
   }
@@ -589,8 +610,9 @@ driveFileRoutes.delete('/:id', async (c) => {
 // POST /api/drive-files/:id/restore: bring the file back from the trash (edit).
 driveFileRoutes.post('/:id/restore', async (c) => {
   try {
-    const file = await restoreDriveFile(c.get('user'), c.req.param('id'));
-    return c.json({ file });
+    const user = c.get('user');
+    const file = await restoreDriveFile(user, c.req.param('id'));
+    return c.json({ file, links_work_again: await linksWorkAgain(user.org_id, file.id) });
   } catch (error) {
     return failed(c, error, 'restore the file');
   }

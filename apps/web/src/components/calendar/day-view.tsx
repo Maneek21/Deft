@@ -1,11 +1,12 @@
 'use client';
 
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, plural, type ItemTint } from '@/lib/calendar';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, startOnDay, useColumnWidth, useTouchFloor } from './time-columns';
+import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, isAboveHours, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
-import { MapPin, ExternalLink, FileText } from 'lucide-react';
+import { eventKey } from '@/lib/event-repeat';
+import { Bell, MapPin, ExternalLink, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
 import { RecordKey } from '@/components/record-key';
@@ -59,13 +60,14 @@ export function DayView({
   const timedEvents: { event: NonNullable<typeof bucket>['events'][0]; startMin: number; durationMin: number }[] = [];
   const allTasks = bucket?.tasks || [];
   const allNotes = bucket?.notes || [];
+  const allReminders = bucket?.reminders || [];
 
   if (bucket) {
     for (const e of bucket.events) {
-      if (isAllDayEvent(e) || !e.metadata?.start) {
+      if (isAboveHours(e)) {
         allDayEvents.push(e);
       } else {
-        timedEvents.push({ event: e, ...eventSpan(e.metadata) });
+        timedEvents.push({ event: e, ...eventSpan(e.metadata, dateKey) });
       }
     }
   }
@@ -77,9 +79,9 @@ export function DayView({
   // opens the day's event list (lib/day-event-layout.ts).
   const { boxes: placements, more } = layoutDayEventsCapped(timedEvents, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
 
-  // Polish3 D8: "All day" holds all-day events (and the day's tasks); documents have their own "Documents" section with
-  // their count. Each shows only when it has items. DOCS-UI verify V19: each shows at most ALL_DAY_LIMIT items, then
-  // "+N more", which opens the day's list. The time grid below always keeps the height.
+  // Polish3 D8: "All day" holds all-day events (and the day's tasks); reminders and documents have their own sections
+  // with their count. Each shows only when it has items. DOCS-UI verify V19: each shows at most ALL_DAY_LIMIT items,
+  // then "+N more", which opens the day's list. The time grid below always keeps the height.
   const allDayCount = allDayEvents.length + allTasks.length;
   const hasAllDay = allDayCount > 0;
   const hasNotes = allNotes.length > 0;
@@ -88,6 +90,10 @@ export function DayView({
   const hiddenAllDay = allDayCount - shownEvents.length - shownTasks.length;
   const shownNotes = allNotes.slice(0, ALL_DAY_LIMIT);
   const hiddenNotes = allNotes.length - shownNotes.length;
+  const hasReminders = allReminders.length > 0;
+  const shownReminders = allReminders.slice(0, ALL_DAY_LIMIT);
+  const hiddenReminders = allReminders.length - shownReminders.length;
+  const sections = [hasAllDay, hasReminders, hasNotes].filter(Boolean).length;
   // Each all-day row is a target: 44 px tall on coarse pointers and narrow screens, as the event boxes are.
   const allDayRowStyle = touchFloor ? { minHeight: 44 } : undefined;
   const moreButton = (count: number, label: string, testId: string) => (
@@ -102,20 +108,23 @@ export function DayView({
 
   return (
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-      {(hasAllDay || hasNotes) && (
-      // On a desktop the two sections sit side by side; on a phone, one above the other.
-      <div className={`flex-shrink-0 border-b ${hasAllDay && hasNotes ? 'md:grid md:grid-cols-2' : ''}`} style={{ borderColor: 'var(--ghost-border)' }}>
+      {sections > 0 && (
+      // On a desktop the sections sit side by side; on a phone, one above the other.
+      <div className={`flex-shrink-0 border-b ${['', '', 'md:grid md:grid-cols-2', 'md:grid md:grid-cols-3'][sections]}`} style={{ borderColor: 'var(--ghost-border)' }}>
       {/* All-day section */}
       {hasAllDay && (
         <div data-testid="day-all-day" className="min-w-0 p-3 space-y-1.5">
           <span className="deft-label">All day</span>
 
           {shownEvents.map((e) => (
-            <div key={e.id} className="flex min-w-0 items-center gap-2">
+            <div key={eventKey(e)} className="flex min-w-0 items-center gap-2">
               <button type="button" className="flex min-w-0 items-center gap-2 py-1 text-left cursor-pointer hover:opacity-80"
                 style={allDayRowStyle} onClick={() => onEventClick?.(e)}>
                 <span aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventTint(e.source).fg }} />
                 <span className="min-w-0 truncate text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{e.title}</span>
+                {e.metadata?.start && eventTimeOnDay(e, dateKey) !== 'All day' && (
+                  <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{eventTimeOnDay(e, dateKey)}</span>
+                )}
               </button>
               {e.url && (
                 <a href={e.url} target="_blank" rel="noopener noreferrer" aria-label="Open source event"
@@ -141,6 +150,25 @@ export function DayView({
           ))}
 
           {hiddenAllDay > 0 && moreButton(hiddenAllDay, moreAllDayLabel(hiddenAllDay), 'day-all-day-more')}
+        </div>
+      )}
+
+      {/* Reminders section */}
+      {hasReminders && (
+        <div data-testid="day-reminders" className="min-w-0 p-3 space-y-1.5">
+          <span className="deft-label">
+            Reminders <span aria-hidden>{'\u00B7'}</span> {allReminders.length}
+          </span>
+
+          {shownReminders.map((r) => (
+            <div key={r.id} className="flex min-w-0 items-center gap-2 py-1">
+              <Bell size={14} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: ITEM_COLORS.reminder }} />
+              <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{formatEventTime(r.remind_at)}</span>
+              <span className="min-w-0 break-words text-[13px] line-clamp-2" style={{ color: 'var(--on-surface)' }}>{r.message}</span>
+            </div>
+          ))}
+
+          {hiddenReminders > 0 && moreButton(hiddenReminders, `${hiddenReminders} more ${hiddenReminders === 1 ? 'reminder' : 'reminders'}`, 'day-reminders-more')}
         </div>
       )}
 
@@ -202,14 +230,13 @@ export function DayView({
 
           {timedEvents.map(({ event: e, durationMin }, index) => {
             const startTime = formatEventTime(e.metadata.start);
-            const endTime = e.metadata.end ? formatEventTime(e.metadata.end) : null;
             const tint = getEventTint(e.source);
             const place = placements[index];
             // Folded into a "+N more" box (a group with more events than fit side by side).
             if (!place) return null;
-            const timeText = `${startTime}${endTime ? ` – ${endTime}` : ''}`;
+            const timeText = eventTimeRange(e);
             const name = eventName(e.title, timeText, e.metadata);
-            const shortStart = durationMin >= START_TIME_FROM_MIN ? shortTime(startTime) : null;
+            const shortStart = durationMin >= START_TIME_FROM_MIN && eventDayKey(e) === dateKey ? shortTime(startTime) : null;
             // A narrow box keeps 2 px above and below, so its title gets the lines.
             const narrowLines = narrowTitleLines(place.height, shortStart ? 18 : 4);
             // A wide box's side padding; a narrow one keeps 4 px beside its edge.
@@ -222,7 +249,7 @@ export function DayView({
             // Polish3 D8 (b): a box too short for the title and the time on two lines reads on one (title · time).
             if (place.height < TWO_LINE_MIN_HEIGHT) {
               return (
-                <button type="button" key={e.id} data-testid="day-event" data-compact="" aria-label={name} title={name}
+                <button type="button" key={eventKey(e)} data-testid="day-event" data-compact="" aria-label={name} title={name}
                   className="deft-cal-item absolute flex items-center rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                   style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                   onClick={() => onEventClick?.(e)}>
@@ -245,7 +272,7 @@ export function DayView({
             // and the count come after: what has no room wraps into a column outside the box, whole or not at all.
             const titleLines = Math.max(1, Math.floor((place.height - 23) / 18));
             return (
-              <button type="button" key={e.id} data-testid="day-event" aria-label={name} title={name}
+              <button type="button" key={eventKey(e)} data-testid="day-event" aria-label={name} title={name}
                 className="deft-cal-item absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                 style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>
@@ -280,7 +307,7 @@ export function DayView({
 
           {more.map((box) => {
             const first = timedEvents[box.indices[0]!]!.event;
-            const label = moreEventsLabel(box.indices.length, formatEventTime(first.metadata.start));
+            const label = moreEventsLabel(box.indices.length, startOnDay(first, dateKey));
             // Its size follows the plan's 44 px target rule: at least 44 px wide everywhere (the column cap,
             // and minWidth below), and 44 px tall on coarse pointers and narrow screens (the layout's touch
             // floor). On a fine pointer its height follows the event boxes' desktop floor, like every other target.

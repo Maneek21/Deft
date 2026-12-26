@@ -130,7 +130,7 @@ test('a room puts each receipt under its message, oldest first, with what the se
   // Chat and thread both draw them with what still waits.
   for (const path of ['../components/space-chat.tsx', '../components/thread-panel.tsx']) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-    assert.match(source, /useRoomReceipts\(spaceId\)/, path);
+    assert.match(source, /useRoomReceipts\(spaceId, [^,]*\b\w*[mM]essages\b/, path);
     assert.match(source, /roomActions\(pendingByMessage\?\.\[msgId\], receiptsFor\(msgId\), retainedFailures\(msgId\)\)/, path);
     // After a decision the receipts list is read again (refreshApprovals), marked stale first so a read already out
     // cannot answer for it (lib/room-approvals-read.ts, 170 retest).

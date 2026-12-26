@@ -1,13 +1,16 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Video, VideoOff } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Video, VideoOff, ScreenShare, ScreenShareOff } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
 import { chatPlace } from '@/lib/chat-place';
 import {
   callStatusText,
+  firstName,
   HUDDLE_CANT_CONNECT_HELP,
   huddlePlace,
+  SCREEN_ENDING_NOTE,
+  SCREEN_LIMIT_NOTE,
   videoAllowed,
   videoLimitMessage,
   type CallConnection,
@@ -43,6 +46,17 @@ type OverlayProps = {
   onToggleExpanded: () => void;
   onLeave: () => void;
   onToggleCamera: () => void;
+  screen?: {
+    /** Who shares their screen, from the call's room state: their picture is a screen, everyone else's a camera. */
+    sharer: string | null;
+    /** You do, and it is being sent. */
+    mine: boolean;
+    /** You stopped, and the call has not confirmed it yet. */
+    ending?: boolean;
+    /** This browser can share a screen (phones cannot). */
+    supported: boolean;
+    onToggle: () => void;
+  };
 };
 
 /** `place` is written as it is said: "#launch" for a channel, the other people for a message between people. */
@@ -61,6 +75,16 @@ type CallView = {
   cameraOn: boolean;
   /** Why the camera can't be turned on, or null when it can. */
   cameraBlockedReason: string | null;
+  /** One line under the people: why the camera or the screen can't be used, or when the camera comes back. */
+  note: string | null;
+  /** Your screen is being shared. */
+  sharingScreen: boolean;
+  /** Somebody else's shared screen. The stream is null until the picture arrives. */
+  watching: { userId: string; name: string; firstName: string; stream: MediaStream | null } | null;
+  /** Null where this browser can't share a screen. */
+  onToggleScreen: (() => void) | null;
+  /** Why sharing can't be started, or null when it can. */
+  screenBlockedReason: string | null;
   videoFor: (userId: string) => MediaStream | null;
   anyVideo: boolean;
   onToggleMute: () => void;
@@ -79,18 +103,38 @@ export function HuddleOverlay(props: OverlayProps) {
 
 export function HuddleOverlayView({
   place, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
-  cameraOn, localVideo, remoteVideos, onToggleMute, onToggleExpanded, onLeave, onToggleCamera,
+  cameraOn, localVideo, remoteVideos, onToggleMute, onToggleExpanded, onLeave, onToggleCamera, screen,
 }: ViewProps) {
   // The server lists each person once; a stale or out-of-order roster still gets one tile (and one React key) each.
   const participants = roster.filter((p, i) => roster.findIndex(q => q.user_id === p.user_id) === i);
+  const sharingScreen = screen?.mine ?? false;
+  const sharer = participants.find(p => p.user_id === screen?.sharer && p.user_id !== selfUserId);
+  const sharerName = sharer && (orgMembers.find(m => m.id === sharer.user_id)?.name || sharer.user_name || 'User');
+  const watching = sharer && sharerName && !sharingScreen
+    ? { userId: sharer.user_id, name: sharerName, firstName: firstName(sharerName), stream: remoteVideos.get(sharer.user_id) ?? null }
+    : null;
+  const tooMany = !videoAllowed(participants.length);
+  // Turning the camera off is always allowed; turning it on is for calls of up to four.
+  const cameraBlockedReason = cameraOn ? null
+    : tooMany ? videoLimitMessage(participants.length)
+      : sharingScreen ? 'Stop sharing your screen to turn on your camera.'
+        : screen?.ending ? SCREEN_ENDING_NOTE : null;
   const videoFor = (userId: string): MediaStream | null => {
+    // The picture of whoever shares is their screen, shown on its own.
+    if (userId === screen?.sharer || (sharingScreen && userId === selfUserId)) return null;
     if (userId === selfUserId) return cameraOn ? localVideo : null;
     return remoteVideos.get(userId) ?? null;
   };
   const call: CallView = {
     place, participants, orgMembers, speakingMap, muted, duration, connection, selfUserId, cameraOn,
-    // Turning the camera off is always allowed; turning it on is for calls of up to four.
-    cameraBlockedReason: !cameraOn && !videoAllowed(participants.length) ? videoLimitMessage(participants.length) : null,
+    cameraBlockedReason,
+    note: tooMany && cameraBlockedReason && screen?.supported ? `${cameraBlockedReason} ${SCREEN_LIMIT_NOTE}`
+      : cameraBlockedReason ?? (sharingScreen ? 'Your camera comes back when you stop sharing.' : null),
+    sharingScreen, watching,
+    onToggleScreen: screen?.supported || sharingScreen ? screen!.onToggle : null,
+    screenBlockedReason: sharingScreen ? null
+      : tooMany ? `${videoLimitMessage(participants.length)} ${SCREEN_LIMIT_NOTE}`
+        : watching ? `${watching.firstName} is sharing already` : null,
     videoFor,
     anyVideo: participants.some(p => videoFor(p.user_id) !== null),
     onToggleMute, onToggleCamera, onLeave,
@@ -125,7 +169,8 @@ export function HuddleOverlayView({
             className="md:hidden fixed left-0 right-0 bottom-0 z-[61] rounded-t-2xl flex flex-col motion-safe:animate-[huddleSlideUp_200ms_cubic-bezier(0.16,1,0.3,1)]"
             style={{
               background: 'var(--surface-container)',
-              maxHeight: call.anyVideo ? '90dvh' : '75dvh',
+              // A phone held sideways gives a shared screen all of its height.
+              maxHeight: call.watching ? 'max(90dvh, min(100dvh, 480px))' : call.anyVideo ? '90dvh' : '75dvh',
               paddingBottom: 'max(env(safe-area-inset-bottom), 8px)',
               boxShadow: 'var(--shadow-dialog)',
             }}
@@ -143,7 +188,8 @@ export function HuddleOverlayView({
         <div
           ref={panel}
           data-huddle-view="panel-laptop"
-          className="hidden md:block fixed right-4 z-[60] overflow-y-auto rounded-xl"
+          // In a low window (a phone held sideways) a shared screen covers the strip: the panel has all of its buttons.
+          className={`hidden md:block fixed right-4 overflow-y-auto rounded-xl ${call.watching ? 'z-[61] [@media(max-height:520px)]:!bottom-2 [@media(max-height:520px)]:!max-h-[calc(100dvh-16px)]' : 'z-[60]'}`}
           // --call-room is the strip's height with 8px on either side.
           style={{ bottom: `calc(${CALL_BOTTOM} + var(--call-room, 64px) - 8px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - var(--call-room, 64px) - 8px)`, boxShadow: 'var(--shadow-pop)' }}
         >
@@ -166,11 +212,13 @@ export function HuddleOverlayView({
             paddingRight: 'max(env(safe-area-inset-right, 0px), 8px)',
           }}
         >
+          <ShareBar call={call} onWatch={onToggleExpanded} />
           <CompactBarMobile call={call} onToggleExpanded={onToggleExpanded} />
         </div>
       )}
 
       <div ref={laptopStrip} data-huddle-view="compact-laptop" className="hidden md:block fixed right-4 z-[60]" style={{ bottom: CALL_BOTTOM }}>
+        <ShareBar call={call} onWatch={expanded ? undefined : onToggleExpanded} />
         <CompactBarDesktop call={call} expanded={expanded} onToggleExpanded={onToggleExpanded} />
       </div>
 
@@ -236,7 +284,15 @@ function CantConnectHelp({ call }: { call: CallView }) {
 
 // ═══ Video ═══
 
-function VideoView({ stream, mirrored, label }: { stream: MediaStream; mirrored: boolean; label: string }) {
+function VideoView({ stream, mirrored = false, label, whole = false, onShape }: {
+  stream: MediaStream;
+  mirrored?: boolean;
+  label: string;
+  /** Show all of the picture, with room beside it, instead of filling the tile. */
+  whole?: boolean;
+  /** Told the picture's width divided by its height, now and when it changes. Must not change between renders. */
+  onShape?: (shape: number) => void;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -245,6 +301,14 @@ function VideoView({ stream, mirrored, label }: { stream: MediaStream; mirrored:
     el.play().catch(() => {});
     return () => { if (el.srcObject === stream) el.srcObject = null; };
   }, [stream]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !onShape) return;
+    const tell = () => { if (el.videoWidth && el.videoHeight) onShape(el.videoWidth / el.videoHeight); };
+    tell();
+    el.addEventListener('resize', tell);
+    return () => el.removeEventListener('resize', tell);
+  }, [onShape]);
   // Muted: the call's sound plays through the hook's audio elements, never twice.
   return (
     <video
@@ -253,29 +317,92 @@ function VideoView({ stream, mirrored, label }: { stream: MediaStream; mirrored:
       playsInline
       muted
       data-huddle-video={label}
-      className="absolute inset-0 w-full h-full object-cover"
+      className={`absolute inset-0 w-full h-full ${whole ? 'object-contain' : 'object-cover'}`}
       style={mirrored ? { transform: 'scaleX(-1)' } : undefined}
     />
   );
 }
 
-/** Tiles for a call with video: each person's camera, or their avatar while it's off. */
-function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'landscape' }) {
+/** On one line: a long name is cut, never what it is about. */
+function WhoShares({ name }: { name: string }) {
   return (
-    <div data-huddle-grid="video" className="grid grid-cols-2 gap-2">
+    <span className="flex min-w-0" title={name}>
+      <span className="min-w-0 truncate">{name}</span>
+      <span className="flex-shrink-0 whitespace-pre"> is sharing their screen</span>
+    </span>
+  );
+}
+
+/** Somebody else's screen: as large as --screen-room allows, never cropped, with who shares it. */
+function SharedScreen({ watching }: { watching: NonNullable<CallView['watching']> }) {
+  const [shape, setShape] = useState(16 / 9);
+  return (
+    <div role="group" aria-label={`${watching.name}'s screen`} className="min-w-0 flex-1">
+      <p role="status" className="mb-2 flex items-center gap-1.5 text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
+        <ScreenShare size={14} className="flex-shrink-0" aria-hidden />
+        <WhoShares name={watching.firstName} />
+      </p>
+      <div
+        className="relative w-full overflow-hidden rounded-lg"
+        style={{ aspectRatio: shape, maxHeight: 'max(140px, var(--screen-room))', background: 'var(--surface-container-low)' }}
+      >
+        {watching.stream ? (
+          <VideoView stream={watching.stream} label="screen" whole onShape={setShape} />
+        ) : (
+          <p className="absolute inset-0 flex items-center justify-center text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+            Waiting for the picture…
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** On the call strip, so on every page: that you share your screen, with Stop; or who else does, with the way to see it. */
+function ShareBar({ call, onWatch }: { call: CallView; onWatch?: () => void }) {
+  const { sharingScreen, watching } = call;
+  if (!sharingScreen && !(watching && onWatch)) return null;
+  return (
+    <div
+      // As wide as the strip it stands on, however long the name is.
+      className="mb-2 flex w-0 min-w-full items-center gap-2 rounded-xl py-2 pl-3 pr-2"
+      style={{ background: 'var(--surface-container)', border: `1px solid ${sharingScreen ? 'var(--danger)' : 'var(--ghost-border)'}`, boxShadow: 'var(--shadow-pop)' }}
+    >
+      <ScreenShare size={16} className="flex-shrink-0" aria-hidden style={{ color: sharingScreen ? 'var(--danger)' : 'var(--on-surface-variant)' }} />
+      <p role="status" className="min-w-0 flex-1 text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>
+        {sharingScreen ? "You're sharing your screen" : <WhoShares name={watching!.firstName} />}
+      </p>
+      {sharingScreen ? (
+        <button type="button" onClick={call.onToggleScreen!} aria-label="Stop sharing your screen" className="deft-btn deft-btn-danger flex-shrink-0">Stop</button>
+      ) : (
+        <button type="button" onClick={onWatch} aria-label={`Watch ${watching!.firstName}'s screen`} className="deft-btn deft-btn-secondary flex-shrink-0">Watch</button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Tiles for a call with video: each person's camera, or their avatar while it's off. With a shared screen they are
+ * small: in one row below it, or in a column beside it.
+ */
+function VideoGrid({ call, aspect, small }: { call: CallView; aspect: 'portrait' | 'landscape'; small?: 'row' | 'column' }) {
+  return (
+    <div data-huddle-grid="video" className={`grid ${small === 'row' ? 'grid-cols-4' : small === 'column' ? 'w-32 max-h-[calc(max(140px,var(--screen-room))+28px)] flex-shrink-0 content-start overflow-y-auto' : 'grid-cols-2'} gap-2`}>
       {call.participants.map((p) => {
         const member = call.orgMembers.find(m => m.id === p.user_id);
         const name = member?.name || p.user_name || 'User';
         const isSelf = p.user_id === call.selfUserId;
         const stream = call.videoFor(p.user_id);
         const speaking = call.speakingMap.get(p.user_id);
-        const label = `${name}${isSelf ? ' (you)' : ''}, camera ${stream ? 'on' : 'off'}${p.muted ? ', muted' : ''}`;
+        const picture = p.user_id === call.watching?.userId ? 'sharing their screen'
+          : isSelf && call.sharingScreen ? 'sharing your screen' : `camera ${stream ? 'on' : 'off'}`;
+        const label = `${name}${isSelf ? ' (you)' : ''}, ${picture}${p.muted ? ', muted' : ''}`;
         return (
           <div
             key={p.user_id}
             role="group"
             aria-label={label}
-            className={`relative overflow-hidden rounded-lg ${aspect === 'portrait' ? 'aspect-[3/4]' : 'aspect-video'}`}
+            className={`relative overflow-hidden rounded-lg ${small ? 'h-[72px]' : aspect === 'portrait' ? 'aspect-[3/4]' : 'aspect-video'}`}
             style={{
               background: 'var(--surface-container-low)',
               boxShadow: speaking ? 'inset 0 0 0 3px var(--status-green)' : undefined,
@@ -285,13 +412,13 @@ function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'lan
               <VideoView stream={stream} mirrored={isSelf} label={isSelf ? 'self' : p.user_id} />
             ) : (
               <div className="absolute inset-0 flex items-center justify-center">
-                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} silent />
+                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={small ? 32 : 48} fontSize={small ? 12 : 16} silent />
               </div>
             )}
             <div className="absolute left-1.5 bottom-1.5 right-1.5 flex items-center gap-1 min-w-0" aria-hidden>
               <span className="text-[11px] font-medium truncate px-1.5 py-0.5 rounded"
                 style={{ background: 'rgba(0,0,0,0.55)', color: 'white' }}>
-                {isSelf ? 'You' : name.split(' ')[0]}
+                {isSelf ? 'You' : firstName(name)}
               </span>
               {p.muted && (
                 <span className="flex items-center justify-center w-5 h-5 rounded-full flex-shrink-0" style={{ background: 'var(--danger-fill)' }}>
@@ -304,6 +431,10 @@ function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'lan
       })}
     </div>
   );
+}
+
+function screenLabel(sharing: boolean): string {
+  return sharing ? 'Stop sharing' : 'Share screen';
 }
 
 function cameraLabel(cameraOn: boolean): string {
@@ -426,10 +557,14 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
 
       <CantConnectHelp call={call} />
 
+      {call.sharingScreen && <div className="px-3 flex-shrink-0"><ShareBar call={call} /></div>}
+
       {/* Participants — video tiles when anyone's camera is on, else the avatar grid */}
-      {call.anyVideo ? (
-        <div className="flex-1 overflow-y-auto px-3 py-2">
-          <VideoGrid call={call} aspect="portrait" />
+      {call.anyVideo || call.watching ? (
+        // --screen-room: what the sheet's other parts leave of its height.
+        <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-3 py-2 [--screen-room:calc(90dvh-330px)]">
+          {call.watching && <SharedScreen key={call.watching.userId} watching={call.watching} />}
+          <VideoGrid call={call} aspect="portrait" small={call.watching ? 'row' : undefined} />
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto px-4 py-3"
@@ -452,7 +587,7 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
                 {/* The avatar says the whole name, muted and speaking. */}
                 <span aria-hidden className="text-[12px] truncate max-w-full text-center font-medium"
                   style={{ color: speaking ? 'var(--status-done-fg)' : 'var(--on-surface)' }}>
-                  {name.split(' ')[0]}
+                  {firstName(name)}
                 </span>
               </div>
             );
@@ -460,9 +595,9 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
         </div>
       )}
 
-      {call.cameraBlockedReason && (
+      {call.note && (
         <p className="px-4 pb-1 text-[11px] text-center flex-shrink-0" style={{ color: 'var(--outline)' }}>
-          {call.cameraBlockedReason}
+          {call.note}
         </p>
       )}
 
@@ -489,6 +624,19 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
           activeColor="var(--status-done-fg)"
           disabled={call.cameraBlockedReason !== null}
         />
+        {call.onToggleScreen && (
+          <ControlTile
+            icon={call.sharingScreen ? <ScreenShareOff size={20} /> : <ScreenShare size={20} />}
+            label={screenLabel(call.sharingScreen)}
+            pressed={call.sharingScreen}
+            title={call.screenBlockedReason ?? undefined}
+            onClick={call.onToggleScreen}
+            active={call.sharingScreen}
+            activeBg="var(--danger-subtle)"
+            activeColor="var(--danger)"
+            disabled={call.screenBlockedReason !== null}
+          />
+        )}
         <ControlTile
           icon={<PhoneOff size={20} />}
           label="Leave"
@@ -649,7 +797,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',
-        width: call.anyVideo ? 400 : 360,
+        width: call.watching ? 'min(960px, calc(100vw - 32px))' : call.anyVideo ? 400 : 360,
       }}
     >
       <div className="flex items-center justify-between px-4 py-3"
@@ -675,9 +823,14 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
 
       <CantConnectHelp call={call} />
 
-      {call.anyVideo ? (
-        <div className="p-3 max-h-[360px] overflow-y-auto">
-          <VideoGrid call={call} aspect="landscape" />
+      {call.anyVideo || call.watching ? (
+        <div
+          className={`p-3 ${call.watching ? 'flex gap-2 [@media(max-height:520px)]:![--screen-room:calc(100dvh-210px)]' : 'max-h-[360px] overflow-y-auto'}`}
+          // What the window leaves above the strip, less the panel's other parts and one notice above the panel.
+          style={{ '--screen-room': `calc(100dvh - ${CALL_BOTTOM} - var(--call-room, 64px) - 306px)` } as CSSProperties}
+        >
+          {call.watching && <SharedScreen key={call.watching.userId} watching={call.watching} />}
+          <VideoGrid call={call} aspect="landscape" small={call.watching ? 'column' : undefined} />
         </div>
       ) : (
         <div className="p-4 max-h-[240px] overflow-y-auto"
@@ -699,7 +852,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
                 </div>
                 <span aria-hidden className="text-[11px] truncate max-w-[72px] text-center"
                   style={{ color: speaking ? 'var(--status-done-fg)' : 'var(--on-surface-variant)' }}>
-                  {name.split(' ')[0]}
+                  {firstName(name)}
                 </span>
               </div>
             );
@@ -707,9 +860,9 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
         </div>
       )}
 
-      {call.cameraBlockedReason && (
+      {call.note && (
         <p className="px-4 pb-2 text-[11px] text-center" style={{ color: 'var(--outline)' }}>
-          {call.cameraBlockedReason}
+          {call.note}
         </p>
       )}
 
@@ -732,6 +885,18 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
           title={call.cameraBlockedReason ?? cameraLabel(cameraOn)}>
           {cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
         </button>
+
+        {call.onToggleScreen && (
+          <button type="button" onClick={call.onToggleScreen}
+            className="p-2.5 rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ background: call.sharingScreen ? 'var(--danger-subtle)' : 'var(--surface-container-high)', color: call.sharingScreen ? 'var(--danger)' : 'var(--on-surface)' }}
+            aria-label={screenLabel(call.sharingScreen)}
+            aria-pressed={call.sharingScreen}
+            disabled={call.screenBlockedReason !== null}
+            title={call.screenBlockedReason ?? screenLabel(call.sharingScreen)}>
+            {call.sharingScreen ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
+          </button>
+        )}
 
         <button type="button" onClick={call.onLeave}
           className="p-2.5 rounded-full transition-colors hover:opacity-90"

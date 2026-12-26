@@ -168,7 +168,7 @@ test('first-workspace signup: setup token in hosted mode, one workspace under co
   await t.test('the route runs against the empty copies, not the shared tables', async () => {
     await freshInstall({});
     const res = await app.request('/api/auth/has-workspace');
-    assert.deepEqual(await res.json(), { hasWorkspace: false });
+    assert.deepEqual(await res.json(), { hasWorkspace: false, open_signup: true });
   });
 
   await t.test('self-hosted: the first signup needs no token and becomes the owner; the next is refused', async () => {
@@ -176,6 +176,7 @@ test('first-workspace signup: setup token in hosted mode, one workspace under co
     const first = await signup(person());
     assert.equal(first.status, 201, first.text);
     assert.ok(first.json.accessToken && first.json.refreshToken, 'a session is issued');
+    assert.deepEqual(await (await app.request('/api/auth/has-workspace')).json(), { hasWorkspace: true });
     assert.equal(await orgCount(), 1);
     const owners = await admin.query(
       `SELECT user_id, org_id, is_active FROM "${schema}".org_members WHERE role = 'owner'`);
@@ -188,6 +189,15 @@ test('first-workspace signup: setup token in hosted mode, one workspace under co
     assert.equal(second.json.code, 'SINGLE_ORG_LIMIT');
     assert.equal(await orgCount(), 1);
     assert.equal(await humanCount(), 1);
+  });
+
+  await t.test('a new workspace takes the time zone the sign-up sends, and UTC when it sends none that can be used', async () => {
+    for (const [timezone, expected] of [['Asia/Kolkata', 'Asia/Kolkata'], [undefined, 'UTC'], ['Mars/Olympus', 'UTC'], ['+05:30', 'UTC'], [7, 'UTC']] as const) {
+      await freshInstall({});
+      const res = await signup(person({ timezone }));
+      assert.equal(res.status, 201, res.text);
+      assert.deepEqual((await admin.query(`SELECT timezone FROM "${schema}".orgs`)).rows, [{ timezone: expected }]);
+    }
   });
 
   // 170: a new account starts on "match my device", so only people who were here before are asked about dark.

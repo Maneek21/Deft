@@ -12,24 +12,34 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { db } from './db.js';
-import { reviewableActionSql } from './agent-action-review-gate.js';
+import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
+import { readReviewGateScope, reviewableActionSql, type ReviewGateScope } from './agent-action-review-gate.js';
 import { actionReviewerCandidateSql, withActionRequesterSql } from './agent-action-requester.js';
 
 export const SPECIAL_APPROVAL_ACTIONS = ['app_run_invoke', 'app_record_mirror_nominate'] as const;
 
 type Viewer = { id: string; org_id: string; role?: string };
 
-/** CASE keeps the full gate behind the cheaper candidate check. */
-export function pendingApprovalSql(viewer: Viewer, teamMembers?: string[]): SQL {
+/** The workspace's actions that wait for a decision, whoever reviews them. */
+export const waitingApprovalSql = (orgId: string): SQL => and(
+  eq(agentActions.org_id, orgId),
+  eq(agentActions.approval_status, 'pending'),
+  inArray(agentActions.approval_tier, ['quick', 'full']),
+)!;
+
+/**
+ * CASE keeps the full gate behind the cheaper candidate check. `scope` (read
+ * on the same snapshot from the actions the statement lists) leaves out the
+ * checks they do not need, and an action outside it is not listed.
+ */
+export function pendingApprovalSql(viewer: Viewer, teamMembers?: string[], scope?: ReviewGateScope): SQL {
   return and(
-    eq(agentActions.org_id, viewer.org_id),
-    eq(agentActions.approval_status, 'pending'),
-    inArray(agentActions.approval_tier, ['quick', 'full']),
+    waitingApprovalSql(viewer.org_id),
     withActionRequesterSql((requester) => and(
       teamMembers ? inArray(requester.id, teamMembers) : undefined,
       sql`(CASE WHEN ${actionReviewerCandidateSql(viewer.id, viewer.org_id, requester.id)}
-        THEN ${reviewableActionSql(viewer, undefined, requester)} ELSE false END)`,
-    )!),
+        THEN ${reviewableActionSql(viewer, scope, requester)} ELSE false END)`,
+    )!, scope && !scope.employeeActions ? 'defty' : 'any'),
   )!;
 }
 
@@ -39,16 +49,18 @@ export async function reviewableApprovalCountsByEmployee(
 ): Promise<Map<string, number>> {
   const counts = new Map<string, number>();
   if (employeeIds && employeeIds.length === 0) return counts;
-  const rows = await db
-    .select({ employee_id: agentActions.agent_employee_id, count: sql<number>`count(*)::int` })
-    .from(agentActions)
-    .where(and(
-      pendingApprovalSql(viewer),
-      employeeIds
-        ? inArray(agentActions.agent_employee_id, [...employeeIds])
-        : sql`${agentActions.agent_employee_id} IS NOT NULL`,
-    ))
-    .groupBy(agentActions.agent_employee_id);
+  const ofEmployee = employeeIds
+    ? inArray(agentActions.agent_employee_id, [...employeeIds])
+    : sql`${agentActions.agent_employee_id} IS NOT NULL`;
+  const rows = await db.transaction(async (tx) => {
+    const scope = await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${and(waitingApprovalSql(viewer.org_id), ofEmployee)}`);
+    if (scope.empty) return [];
+    return tx
+      .select({ employee_id: agentActions.agent_employee_id, count: sql<number>`count(*)::int` })
+      .from(agentActions)
+      .where(and(pendingApprovalSql(viewer, undefined, scope), ofEmployee))
+      .groupBy(agentActions.agent_employee_id);
+  }, ONE_SNAPSHOT);
   for (const row of rows) if (row.employee_id) counts.set(row.employee_id, Number(row.count));
   return counts;
 }

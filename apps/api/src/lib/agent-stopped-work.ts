@@ -11,7 +11,9 @@
  *   team, a room, the workspace, a person made a guest), bounded to one batch
  *   with any overflow handed immediately to the sweep job;
  * - in the attention maintenance sweep, every 15 minutes, for every other way
- *   access is lost (a task made private, a document no longer shared).
+ *   access is lost (a task made private, a document no longer shared);
+ * - after a workspace turned personal agents off, for everything they have
+ *   waiting (cancelPersonalAgentWork), in batches of their own.
  *
  * Lock order: the agent (account, membership, employee row), then its open
  * requests by id (claimed or not), then proposals by id. A claim, a reply and
@@ -19,7 +21,7 @@
  * so each of them either commits before the change or finds the row closed.
  */
 import { and, eq, inArray, isNotNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
-import { agentActions, agentChannelEvents, agentEmployees, jobQueue, orgMembers, triggers, users, type notifications } from '@deft/db/schema';
+import { agentActions, agentChannelEvents, agentEmployees, jobQueue, orgMembers, users, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
 import { APP_RUN_APPROVAL_ACTION, type PostgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
 import {
@@ -33,6 +35,7 @@ import {
   ASKING_EVENT_KINDS,
 } from './agent-channel-authority.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { personalAgentRowSql, personalAgentsOnSql } from './personal-agent-rule.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS, UNKNOWN_ASKER_REASON } from './lost-room-action-cancellation.js';
 import { actionRequesterIdSql, bindRequesterSql, boundRequester } from './agent-action-requester.js';
 import { reviewsActionSql } from './agent-action-review-gate.js';
@@ -53,6 +56,10 @@ export const STOPPED_AGENT_WORK_SWEEP_JOB = 'stopped-agent-work-sweep';
 const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending'];
 /** Rows closed per statement; anything past one batch hands off immediately to the sweep job. */
 const BATCH = 500;
+/** Personal agents whose work one batch stops, after the workspace turned them off. */
+const AGENT_BATCH = 100;
+/** Batches one call runs; the sweep goes on from there. */
+const MAX_PASSES = 20;
 
 type Scope = { orgId?: string; employeeId?: string; askerId?: string; removedFromSpaceId?: string; commentId?: string };
 
@@ -319,10 +326,15 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
  * Lock affected agents in canonical order (account -> membership -> employee
  * row) before locking any open requests or proposals, matching `manageAgent`
  * and `endAgentsOfDepartedInTx` so member removal, access settings and `/ack`
- * never wait on each other in opposite orders.
+ * never wait on each other in opposite orders. `alsoEmployeeIds` adds agents
+ * to the ones the rest of the scope finds.
  */
-export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string }): Promise<void> {
-  const agents = scope.employeeId
+export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string; employeeIds?: string[]; alsoEmployeeIds?: string[] }, beforeWait: () => Promise<void> = async () => {}): Promise<void> {
+  const agents = scope.employeeIds
+    ? scope.employeeIds.length === 0 ? [] : await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.org_id, scope.orgId), inArray(agentEmployees.id, scope.employeeIds)))
+    : scope.employeeId
     ? await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
         .from(agentEmployees)
         .where(and(eq(agentEmployees.org_id, scope.orgId), eq(agentEmployees.id, scope.employeeId)))
@@ -331,6 +343,7 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
         .where(and(
           eq(agentEmployees.org_id, scope.orgId),
           or(
+            scope.alsoEmployeeIds?.length ? inArray(agentEmployees.id, scope.alsoEmployeeIds) : undefined,
             scope.askerId ? eq(agentEmployees.user_id, scope.askerId) : undefined,
             scope.askerId ? and(eq(agentEmployees.created_by, scope.askerId), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND)) : undefined,
             sql`EXISTS (SELECT 1 FROM agent_channel_events open_ev
@@ -353,12 +366,15 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
     agents.map((agent) => agent.user_id).filter((uid): uid is string => Boolean(uid) && uid !== scope.askerId),
   )].sort();
   if (accountIds.length > 0) {
+    await beforeWait();
     await tx.select({ id: users.id }).from(users).where(inArray(users.id, accountIds)).orderBy(users.id).for('no key update');
+    await beforeWait();
     await tx.select({ id: orgMembers.id }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, scope.orgId), inArray(orgMembers.user_id, accountIds)))
       .orderBy(orgMembers.user_id).for('no key update');
   }
   const employeeIds = [...new Set(agents.map((agent) => agent.id))].sort();
+  await beforeWait();
   await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, scope.orgId), inArray(agentEmployees.id, employeeIds)))
     .orderBy(agentEmployees.id).for('no key update');
@@ -380,26 +396,70 @@ export type StoppedAgentWork = {
 // Deliveries can still be waiting for a worker to create the channel
 // event or proposal. Retire their leases too, so a later resume cannot
 // revive an old webhook, mention, assignment or trigger.
-async function stopQueuedDeliveries(tx: Tx, orgId: string, employeeId: string) {
-  const owned = tx.select({ id: triggers.id }).from(triggers)
-    .where(and(eq(triggers.org_id, orgId), eq(triggers.agent_employee_id, employeeId)));
+async function stopQueuedDeliveries(tx: Tx, orgId: string, employeeIds: string[], limit?: number) {
+  const waiting = tx.select({ id: jobQueue.id }).from(jobQueue).where(queuedDeliverySql(orgId, employeeIds)).orderBy(jobQueue.id);
   const jobs = await tx.update(jobQueue).set({
     status: 'completed', completed_at: new Date(), error: STOPPED_WORK_DETAIL,
     lock_token: null, locked_by: null, lock_expires_at: null,
-  }).where(and(
-    eq(jobQueue.org_id, orgId), eq(jobQueue.queue, 'agent-jobs'), inArray(jobQueue.status, ['pending', 'running']),
-    or(
-      and(eq(jobQueue.name, 'employee-trigger'), sql`${jobQueue.data}->>'employee_id' = ${employeeId}`),
-      and(inArray(jobQueue.name, ['agent-employee-message', 'agent-employee-task']), sql`${jobQueue.data}->>'employeeId' = ${employeeId}`),
-      and(eq(jobQueue.name, 'agent-employee-trigger'), inArray(sql`${jobQueue.data}->>'triggerId'`, owned)),
-    ),
-  )).returning({ id: jobQueue.id });
+  }).where(limit ? inArray(jobQueue.id, waiting.limit(limit).for('update')) : queuedDeliverySql(orgId, employeeIds)).returning({ id: jobQueue.id });
   return jobs.map(job => job.id);
 }
 
-type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
+/** Deliveries to these agents that a worker has not turned into a request yet. */
+function queuedDeliverySql(orgId: string, employeeIds: string[]) {
+  const theirs = (column: SQL) => inArray(column, employeeIds);
+  return and(
+    eq(jobQueue.org_id, orgId), eq(jobQueue.queue, 'agent-jobs'), inArray(jobQueue.status, ['pending', 'running']),
+    or(
+      and(eq(jobQueue.name, 'employee-trigger'), theirs(sql`${jobQueue.data}->>'employee_id'`)),
+      and(inArray(jobQueue.name, ['agent-employee-message', 'agent-employee-task']), theirs(sql`${jobQueue.data}->>'employeeId'`)),
+      and(eq(jobQueue.name, 'agent-employee-trigger'), sql`${jobQueue.data}->>'triggerId' in (select owned.id from triggers owned
+        where owned.org_id = ${orgId} and ${theirs(sql`owned.agent_employee_id`)})`),
+    ),
+  )!;
+}
+
+const openWorkOf = (orgId: string, employeeIds: string[]) => ({
+  events: and(eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, employeeIds), inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES)),
+  actions: and(eq(agentActions.org_id, orgId), inArray(agentActions.agent_employee_id, employeeIds), eq(agentActions.approval_status, 'pending')),
+});
+
+/** On agent_employees: personal agents of a workspace that has them off, read at that moment, that still have something waiting. */
+const switchedOffWithWorkSql = () => and(
+  personalAgentRowSql, sql`not ${personalAgentsOnSql(agentEmployees.org_id)}`,
+  sql`(exists (select 1 from agent_channel_events open_event where open_event.org_id = ${agentEmployees.org_id} and open_event.agent_employee_id = ${agentEmployees.id}
+      and open_event.status in (${sql.join(OPEN_EVENT_STATUSES.map((status) => sql`${status}`), sql`, `)}))
+    or exists (select 1 from agent_actions open_action where open_action.org_id = ${agentEmployees.org_id} and open_action.agent_employee_id = ${agentEmployees.id}
+      and open_action.approval_status = 'pending' and open_action.action not in (${sql.join(OWN_LIFECYCLE_ACTIONS.map((action) => sql`${action}`), sql`, `)}))
+    or exists (select 1 from job_queue open_job where open_job.org_id = ${agentEmployees.org_id} and open_job.queue = 'agent-jobs' and open_job.status in ('pending', 'running')
+      and open_job.name in ('agent-employee-message', 'agent-employee-task') and open_job.data->>'employeeId' = ${agentEmployees.id}))`,
+)!;
+
+/**
+ * Held by each batch that cancels the work of personal agents (shared), before
+ * any row, and by the switch when it turns them on (alone). So no batch that
+ * read them as off is still cancelling once they are on.
+ */
+export async function lockPersonalAgentWork(tx: Tx, orgId: string, hold: 'batch' | 'switch'): Promise<void> {
+  const key = sql`hashtextextended(${`personal-agent-work:${orgId}`}, 0)`;
+  await tx.execute(hold === 'switch' ? sql`SELECT pg_advisory_xact_lock(${key})` : sql`SELECT pg_advisory_xact_lock_shared(${key})`);
+}
+
+/** From here in this transaction, a wait for a lock fails once `until` has come. Each wait counts anew, so this is said again before the next one. */
+export async function waitForLocksUntil(tx: Tx, until: number): Promise<void> {
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(Math.max(1, Math.ceil(until - Date.now())))}, true)`);
+}
+
+/** Whether personal agents of this workspace, which has them off, still have something waiting. */
+export async function personalAgentWorkWaits(reader: Reader, orgId: string): Promise<boolean> {
+  const [waiting] = await reader.select({ id: agentEmployees.id }).from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), switchedOffWithWorkSql())).limit(1);
+  return Boolean(waiting);
+}
+
+type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false; personalOff?: false })
+  | { orgId: string; personalOff: true; until?: number; takeover?: false; employeeId?: never; askerId?: never; commentId?: never; oneBatch?: never }
   | {
-    orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never;
+    orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never; personalOff?: false;
     approvalResolver: Pick<PostgresAppRunApprovalResolver, 'expireOnTakeoverInTx'>;
   };
 
@@ -411,30 +471,35 @@ type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false 
  * `finishStoppedAgentWork`.
  */
 export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promise<StoppedAgentWork> {
-  await lockAffectedAgentsInTx(tx, scope);
+  const waitNoLonger = async () => { if (scope.personalOff && scope.until !== undefined) await waitForLocksUntil(tx, scope.until); };
+  await waitNoLonger();
+  if (scope.personalOff) await lockPersonalAgentWork(tx, scope.orgId, 'batch');
+  const switchedOff = scope.personalOff ? (await tx.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, scope.orgId), switchedOffWithWorkSql())).orderBy(agentEmployees.id).limit(AGENT_BATCH)).map((row) => row.id) : null;
+  if (switchedOff?.length === 0) return { orgId: scope.orgId, requests: 0, messageEventIds: [], tasks: [], actionIds: [], notices: [], hasMore: false };
+  await lockAffectedAgentsInTx(tx, switchedOff ? { orgId: scope.orgId, employeeIds: switchedOff } : scope, waitNoLonger);
+  await waitNoLonger();
 
   // A takeover ends the old account's entire queue, even for sources the
   // new account can also see. This includes deliveries without an asker.
-  const jobs = scope.takeover ? await stopQueuedDeliveries(tx, scope.orgId, scope.employeeId) : [];
-  const eventFilter = scope.takeover ? and(
-    eq(agentChannelEvents.org_id, scope.orgId), eq(agentChannelEvents.agent_employee_id, scope.employeeId),
-    inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
-  ) : stoppedEventSql(scope);
+  // Turning personal agents off ends all of theirs.
+  const ended = switchedOff ?? (scope.takeover ? [scope.employeeId] : null);
+  const jobs = ended ? await stopQueuedDeliveries(tx, scope.orgId, ended, switchedOff ? BATCH : undefined) : [];
+  const eventFilter = ended ? openWorkOf(scope.orgId, ended).events : stoppedEventSql(scope);
   // A guest can still open the original room or document while losing
   // the right to decide. Keep the proposal if a manager can take it.
   // Read the changed membership in this transaction. A workspace-wide
   // pass also picks up proposals from before this check was added.
-  const checkReviewers = !scope.takeover && (scope.askerId
+  const checkReviewers = !scope.takeover && !ended && (scope.askerId
     ? (await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
         eq(orgMembers.org_id, scope.orgId), eq(orgMembers.user_id, scope.askerId),
         eq(orgMembers.role, 'guest'), eq(orgMembers.is_active, true),
       )).limit(1)).length > 0
     : !scope.employeeId && !scope.commentId);
-  const actionFilter = scope.takeover ? and(
-    eq(agentActions.org_id, scope.orgId), eq(agentActions.agent_employee_id, scope.employeeId),
-    eq(agentActions.approval_status, 'pending'),
-  ) : checkReviewers ? or(stoppedActionSql(scope), withoutReviewerSql(scope.orgId)) : stoppedActionSql(scope);
+  const actionFilter = ended ? and(openWorkOf(scope.orgId, ended).actions, switchedOff ? notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS) : undefined)
+    : checkReviewers ? or(stoppedActionSql(scope), withoutReviewerSql(scope.orgId)) : stoppedActionSql(scope);
 
+  await waitNoLonger();
   const waitingEventsRes = scope.employeeId && !scope.takeover
     ? await tx.execute(sql`
         with agent_ctx as materialized (${agentPolicyCteSql(sql`${scope.orgId}`, sql`${scope.employeeId}`)})
@@ -516,6 +581,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     )`,
   }).from(agentActions)
     .where(actionFilter).orderBy(agentActions.id).for('update');
+  await waitNoLonger();
   const waitingActions = await (scope.takeover ? selectActions : selectActions.limit(BATCH + 1));
   const moreActions = !scope.takeover && waitingActions.length > BATCH;
   const actionBatch = moreActions ? waitingActions.slice(0, BATCH) : waitingActions;
@@ -537,15 +603,15 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     if (isUnknown) unknownActionRows.push(row.action);
     else knownActionRows.push(row.action);
   }
-  const closed = new Set<string>([
-    ...expiredRuns,
-    ...await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON),
-    ...await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON),
-  ]);
-  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: !scope.takeover || Boolean(row.delivery_id || row.action.message_id) }] : []));
+  await waitNoLonger();
+  const closedKnown = await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON);
+  await waitNoLonger();
+  const closedUnknown = await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON);
+  const closed = new Set<string>([...expiredRuns, ...closedKnown, ...closedUnknown]);
+  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: !ended || Boolean(row.delivery_id || row.action.message_id) }] : []));
 
-  const hasMore = moreEvents || moreActions;
-  if (hasMore) {
+  const hasMore = moreEvents || moreActions || (switchedOff !== null && (switchedOff.length === AGENT_BATCH || jobs.length === BATCH));
+  if (hasMore && !switchedOff) {
     await enqueue(
       QUEUE_NAMES.SCHEDULED_JOBS,
       STOPPED_AGENT_WORK_SWEEP_JOB,
@@ -631,6 +697,24 @@ export async function closeDeletedMessageProposalsInTx(tx: Tx, orgId: string, me
   return closePendingActionsInTx(tx, orgId, rows, DELETED_MESSAGE_REASON);
 }
 
+/**
+ * After a workspace turned personal agents off: cancel what waits for them,
+ * each batch in a transaction of its own. The switch is read again in every
+ * batch, so nothing is cancelled once they are on again. What a stopped or
+ * failed call leaves over, the sweep cancels in the same way. With `until`, no
+ * batch begins after that time (but one always runs), and none waits longer for a lock.
+ */
+export async function cancelPersonalAgentWork(orgId: string, until?: number): Promise<number> {
+  let count = 0;
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, personalOff: true, until }));
+    await finishStoppedAgentWork(work);
+    count += work.requests;
+    if (!work.hasMore || (until !== undefined && Date.now() >= until)) break;
+  }
+  return count;
+}
+
 /** The sweep: what no access change closed at once, one batch per workspace and pass. Returns the number of requests and proposals closed. */
 export async function sweepStoppedAgentWork(scope?: { orgId?: string }): Promise<number> {
   const orgIds = new Set<string>();
@@ -641,10 +725,12 @@ export async function sweepStoppedAgentWork(scope?: { orgId?: string }): Promise
       await db.selectDistinct({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents).where(stoppedEventSql({})).limit(100),
       await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(or(stoppedActionSql({}), deletedMessageActionSql({}))).limit(100),
       await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(withoutReviewerSql()).limit(100),
+      await db.selectDistinct({ org_id: agentEmployees.org_id }).from(agentEmployees).where(switchedOffWithWorkSql()).limit(100),
     ]) for (const row of rows) orgIds.add(row.org_id);
   }
   let count = 0;
   for (const orgId of orgIds) {
+    count += await cancelPersonalAgentWork(orgId);
     const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, oneBatch: true }));
     await finishStoppedAgentWork(work);
     const proposals = await db.transaction((tx) => closeDeletedMessageProposalsInTx(tx, orgId));

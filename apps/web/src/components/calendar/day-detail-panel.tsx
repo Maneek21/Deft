@@ -1,7 +1,8 @@
 'use client';
 
-import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventTint, getEventSourceLabel, isAllDayEvent, daySummary, plural } from '@/lib/calendar';
+import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventTint, getEventSourceLabel, eventTimeRange, briefFor, daySummary, plural } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
+import { eventKey } from '@/lib/event-repeat';
 import { plainAutomationText } from '@/components/automation-text';
 import { meetingPrepText } from '@/lib/meeting-prep-text';
 import { X, ExternalLink, MapPin, Users, FileText, Bell } from 'lucide-react';
@@ -92,15 +93,13 @@ export function DayDetailPanel({
           {events.length > 0 && (
             <Section title="Events" color={ITEM_COLORS.event}>
               {events.map((e) => {
-                const startTime = formatEventTime(e.metadata?.start || e.timestamp);
-                const endTime = e.metadata?.end ? formatEventTime(e.metadata.end) : null;
-                const brief = briefs?.get(e.id);
+                const brief = briefFor(briefs, e);
                 const briefText = brief?.brief_text;
                 const attendeeCount = e.metadata?.attendees?.length || 0;
 
                 return (
                   <div
-                    key={e.id}
+                    key={eventKey(e)}
                     className={`${CARD} relative space-y-2 transition hover:brightness-95`}
                   >
                     <div className="flex items-start gap-2">
@@ -113,7 +112,7 @@ export function DayDetailPanel({
                           {e.title}
                         </button>
                         <p className="deft-num mt-1 text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
-                          {isAllDayEvent(e) ? 'All day' : `${startTime}${endTime ? ` - ${endTime}` : ''}`}
+                          {eventTimeRange(e)}
                         </p>
                         <p className="deft-label mt-0.5">
                           {getEventSourceLabel(e)}

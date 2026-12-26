@@ -20,7 +20,12 @@ export function straightApostrophes(value: string): string {
   return value.replace(/[\u2018\u2019\u02BC\uFF07]/g, "'");
 }
 
+/** The first `maxLength` characters, never ending in half an emoji: PostgreSQL's JSON refuses one. */
+export function cutText(value: string, maxLength: number): string {
+  return value.slice(0, maxLength).replace(/[\ud800-\udbff]$/, '');
+}
+
 export function truncatePlainText(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
-  return `${value.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+  return `${cutText(value, Math.max(0, maxLength - 3)).trimEnd()}...`;
 }

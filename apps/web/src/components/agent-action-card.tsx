@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { ReceiptViewer } from './receipt-viewer';
 import { ExternalDecisionCard } from './external-decision-card';
-import { AppRunInspector } from './apps/app-run-inspector';
+import { partOnDemand } from '@/lib/load-part';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
 import { neutralDocumentEditParams } from './documents/document-edit-preview';
@@ -42,6 +42,7 @@ import { stripHtml } from '@/lib/strip-html';
 import { externalDecisionViewModelFromAgentAction } from '@/lib/external-decision-ui';
 import {
   approvalAudience,
+  guestsLosePage,
   approvalErrorText,
   approvalLevel,
   getAgentActionDisplayStatus,
@@ -58,6 +59,9 @@ import {
   retriesImport,
   stricterLevel,
 } from '@/lib/agent-action-presentation';
+
+/** The receipts of an app's run, with the code that checks them: fetched when they are opened. */
+const AppRunInspector = partOnDemand(() => import('./apps/app-run-inspector').then((part) => part.AppRunInspector));
 
 /** How often a waiting card reads the names of its tasks again: as often as a room reads its approvals. */
 const TASK_NAMES_READ_MS = 30_000;
@@ -705,10 +709,11 @@ export function AgentActionCard({
       {getAppRunInspectorLabel(resolvedStatus, appRunReference.runState)}
     </button>
   ) : null;
-  const appRunInspector = isAppRunAction ? (
+  const appRunInspector = isAppRunAction && showAppRunInspector && appRunReference?.runId ? (
     <AppRunInspector
-      runId={showAppRunInspector ? appRunReference?.runId ?? null : null}
+      runId={appRunReference.runId}
       onClose={() => setShowAppRunInspector(false)}
+      onReopen={() => setShowAppRunInspector(true)}
     />
   ) : null;
 
@@ -1052,6 +1057,7 @@ export function AgentActionCard({
   ].filter(Boolean).join(' ');
   const time = action.created_at ? <ApprovalTime at={action.created_at} /> : null;
   const audience = approvalAudience(action);
+  const closes = guestsLosePage(action);
   const chips = disclosed ? [presentation.badge, ...presentation.chips.map((chip) => chip.label), isAppRunAction ? presentation.sourceLabel : null]
     .filter((label, index, all): label is string => Boolean(label) && all.indexOf(label) === index) : [];
   const shownBlocks = special ? [] : view === 'compact' ? compactContent.blocks : content.blocks;
@@ -1094,6 +1100,7 @@ export function AgentActionCard({
       {reviewAbove}
       {notShown && <CardNotice icon={<Lock size={14} strokeWidth={1.9} />}>{notShown}</CardNotice>}
       {content.unnamed && <CardNotice icon={<CircleHelp size={14} strokeWidth={1.9} />}>{noPlace}</CardNotice>}
+      {closes && <CardNotice icon={<Lock size={14} strokeWidth={1.9} />}>{closes}</CardNotice>}
       {connected && <CardNotice icon={<Plug size={14} strokeWidth={1.9} />}>{RUNS_OUTSIDE}</CardNotice>}
       {retiredEmailAction && <p role="status" className="text-[13px]">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
 

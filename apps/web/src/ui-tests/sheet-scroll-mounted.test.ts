@@ -307,7 +307,8 @@ test('scrolling is free in a filtered sheet', async (t) => {
   await cell('B5').click();
   await wheel('down');
   await shows('B50');
-  assert.equal(await selected(), 'B5');
+  // The fifth row shown is row 9 of the sheet, which holds the fifth even number.
+  assert.equal(await selected(), 'B9');
   await page.keyboard.press('ArrowDown');
   await shows('B6');
 });
@@ -519,4 +520,35 @@ test('where the first digit does not reach the date field, the typing goes on as
   await page.keyboard.type('026-12-25');
   await page.keyboard.press('Enter');
   assert.equal(await at(2, 2), '2026-12-25');
+});
+
+test('copy, cut and paste work on the focused cell when the browser sends them to the page', async (t) => {
+  const { page, cell, at, settle } = await open(t, SHEET);
+  // As Firefox does while no text is selected. Returns what is on the clipboard then, and whether the sheet took the event.
+  const send = (type: string, text = '') => page.evaluate(([name, given]: string[]) => {
+    const clipboardData = new DataTransfer();
+    if (given) clipboardData.setData('text/plain', given);
+    const taken = !document.body.dispatchEvent(new ClipboardEvent(name!, { clipboardData, bubbles: true, cancelable: true }));
+    return { taken, text: clipboardData.getData('text/plain') };
+  }, [type, text]);
+
+  await cell('B5').click();
+  assert.deepEqual(await send('copy'), { taken: true, text: 'Tea' });
+  await cell('D2').click();
+  assert.equal((await send('paste', 'one\ttwo')).taken, true);
+  await settle();
+  assert.deepEqual([await at(1, 3), await at(1, 4)], ['one', 'two']);
+  await cell('B5').click();
+  assert.deepEqual(await send('cut'), { taken: true, text: 'Tea' });
+  await settle();
+  assert.equal(await at(4, 1), null);
+
+  // Outside the sheet they are left alone, and a cell takes a real paste once.
+  await page.getByLabel('Before', { exact: true }).click();
+  assert.equal((await send('paste', 'no')).taken, false);
+  await page.evaluate(() => navigator.clipboard.writeText('real'));
+  await cell('C3').click();
+  await page.keyboard.press('ControlOrMeta+v');
+  await settle();
+  assert.equal(await at(2, 2), 'real');
 });

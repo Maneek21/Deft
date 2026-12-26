@@ -27,7 +27,7 @@
 //   that the briefing's recipient can open (visibleDocumentIdSql for the
 //   recipient, never the link's creator), with up to 1,500 characters of its
 //   current content.
-import { and, asc, desc, eq, inArray, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import { automationRuns, events, meetingBriefs, orgMembers, users } from '@deft/db/schema';
 import { documentEventLinks, documents } from '@deft/db/documents';
 import { jsonToText } from '@deft/doc-schema';
@@ -39,6 +39,7 @@ import {
 } from './documents.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from './people-visibility.js';
 import { getOrgTimezone } from './task-dates.js';
+import { dayOfSeries, eventRepeat, lastSeriesDate, LATEST, seriesDateOn, seriesDates } from './event-repeat.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, 'select'>;
@@ -149,7 +150,7 @@ export function withAttendees(json: JSONContent, names: string[]): JSONContent {
   return { ...json, content };
 }
 
-export type CreateMeetingNotesInput = { orgId: string; userId: string; eventId: string; driveId?: string; folderId?: string | null };
+export type CreateMeetingNotesInput = { orgId: string; userId: string; eventId: string; driveId?: string; folderId?: string | null; date?: string };
 
 /**
  * "Notes for this meeting": the document (as the caller sees it) and the
@@ -166,6 +167,11 @@ export async function createMeetingNotes(input: CreateMeetingNotesInput): Promis
       .where(and(eq(events.id, input.eventId), liveHumanCalendarEventCondition(orgId, userId)))
       .limit(1);
     if (!event) throw eventNotFound();
+    // Notes of a repeating event are for one date of it: the one named, else the next.
+    const repeats = eventRepeat(event.metadata) !== null;
+    const day = !repeats ? null : input.date ? seriesDateOn(event, input.date)
+      : seriesDates(event, new Date(), LATEST, 1)[0] ?? lastSeriesDate(event);
+    if (repeats && !day) throw eventNotFound();
     // Native and invitation events store the all-day flag as `allDay`, ICS sync as `all_day` (workers/handlers/ics-sync.ts).
     const meta = event.metadata as Record<string, unknown> | null;
     const allDay = meta?.allDay === true || meta?.all_day === true;
@@ -173,21 +179,21 @@ export async function createMeetingNotes(input: CreateMeetingNotesInput): Promis
     const template = await templateContentInTx(tx, userId, orgId, { builtin: 'meeting_notes' });
     const { document, finish } = await createDocumentInTx(tx, {
       orgId, userId, driveId: input.driveId, folderId: input.folderId,
-      title: meetingNotesTitle(event.title, event.timestamp, timeZone, allDay),
+      title: meetingNotesTitle(event.title, day?.start ?? event.timestamp, timeZone, allDay),
       json: withAttendees(template.json, names),
     });
     await linkTemplateFilesInTx(tx, orgId, userId, document.id, template.linkFileIds);
     // The event's key is checked here, after the drive locks: an event deleted since it was read is a 404.
-    await linkInTx(tx, { orgId, userId, documentId: document.id, eventId: event.id });
+    await linkInTx(tx, { orgId, userId, documentId: document.id, eventId: event.id, eventDate: day?.date ?? null });
     return { document: await viewerDocumentInTx(tx, userId, orgId, document.id), finish };
   });
 }
 
 /** Inserts the link; a refused event key (the event was deleted meanwhile) is a 404 and rolls the create back. */
-async function linkInTx(tx: Tx, link: { orgId: string; userId: string; documentId: string; eventId: string }): Promise<void> {
+async function linkInTx(tx: Tx, link: { orgId: string; userId: string; documentId: string; eventId: string; eventDate: string | null }): Promise<void> {
   try {
     await tx.insert(documentEventLinks).values({
-      org_id: link.orgId, document_id: link.documentId, event_id: link.eventId, created_by: link.userId,
+      org_id: link.orgId, document_id: link.documentId, event_id: link.eventId, event_date: link.eventDate, created_by: link.userId,
     });
   } catch (error) {
     if (pgCode(error) === '23503') throw eventNotFound();
@@ -203,11 +209,23 @@ function pgCode(error: unknown): string | undefined {
   return typeof cause === 'string' ? cause : undefined;
 }
 
-export type LinkedDocument = { id: string; title: string };
+export type LinkedDocument = { id: string; title: string; event_date?: string | null };
+
+/**
+ * The documents to show on `event`, one entry of the calendar: on a date of a
+ * repeating event those of that date, and on its first those linked before it repeated.
+ */
+export function documentsOfDate(
+  linked: LinkedDocument[], event: { timestamp: Date; metadata: unknown; event_date?: string; series?: { start: string } },
+): Array<{ id: string; title: string }> {
+  const first = event.series && dayOfSeries(event, new Date(event.series.start));
+  return linked.filter((document) => event.event_date === undefined || (document.event_date ?? first) === event.event_date)
+    .map(({ id, title }) => ({ id, title }));
+}
 
 /** The documents linked to `eventIds` that `userId` can open. Exported for its planning test (`.toSQL()`). */
 export function linkedDocumentsQuery(userId: string, orgId: string, eventIds: string[], reader: Reader = db) {
-  return reader.select({ event_id: documentEventLinks.event_id, id: documents.id, title: documents.title })
+  return reader.select({ event_id: documentEventLinks.event_id, id: documents.id, title: documents.title, event_date: documentEventLinks.event_date })
     .from(documentEventLinks)
     .innerJoin(documents, and(eq(documents.org_id, documentEventLinks.org_id), eq(documents.id, documentEventLinks.document_id)))
     .where(and(
@@ -225,13 +243,14 @@ export async function linkedDocumentsByEvent(userId: string, orgId: string, even
   if (ids.length === 0) return byEvent;
   for (const row of await linkedDocumentsQuery(userId, orgId, ids)) {
     const list = byEvent.get(row.event_id) ?? [];
-    list.push({ id: row.id, title: row.title });
+    list.push({ id: row.id, title: row.title, ...(row.event_date ? { event_date: row.event_date } : {}) });
     byEvent.set(row.event_id, list);
   }
   return byEvent;
 }
 
-export type MeetingForNotes = { id: string; org_id: string; title: string | null; timestamp: Date };
+/** `event_date`: which date of a repeating event it is. */
+export type MeetingForNotes = { id: string; org_id: string; title: string | null; timestamp: Date; event_date?: string };
 
 /**
  * The most recent document linked to an earlier event of the meeting's
@@ -239,18 +258,22 @@ export type MeetingForNotes = { id: string; org_id: string; title: string | null
  * open. Exported for its planning test (`.toSQL()`).
  */
 export function previousMeetingNotesQuery(meeting: MeetingForNotes, title: string, recipientId: string, reader: Reader = db) {
+  // Notes of one date of a repeating event count from that date.
+  const heldAt = sql`coalesce(CASE WHEN ${documentEventLinks.event_date} IS NOT NULL THEN ${documentEventLinks.event_date}::date::timestamp END, ${events.timestamp})`;
   return reader.select({ id: documents.id, title: documents.title, content_json: documents.content_json })
     .from(documentEventLinks)
     .innerJoin(events, and(eq(events.id, documentEventLinks.event_id), eq(events.org_id, documentEventLinks.org_id)))
     .innerJoin(documents, and(eq(documents.org_id, documentEventLinks.org_id), eq(documents.id, documentEventLinks.document_id)))
     .where(and(
       eq(documentEventLinks.org_id, meeting.org_id),
-      ne(events.id, meeting.id),
-      lt(events.timestamp, meeting.timestamp),
+      meeting.event_date
+        ? sql`(${events.id} <> ${meeting.id} OR ${documentEventLinks.event_date} IS NULL OR ${documentEventLinks.event_date} < ${meeting.event_date})`
+        : ne(events.id, meeting.id),
+      sql`${heldAt} < ${meeting.timestamp.toISOString()}::timestamp`,
       sql`lower(btrim(${events.title})) = lower(${title})`,
       visibleDocumentIdSql(recipientId, meeting.org_id, sql`${documentEventLinks.document_id}`),
     ))
-    .orderBy(desc(events.timestamp), desc(documentEventLinks.created_at), desc(documents.id))
+    .orderBy(desc(heldAt), desc(documentEventLinks.created_at), desc(documents.id))
     .limit(1);
 }
 

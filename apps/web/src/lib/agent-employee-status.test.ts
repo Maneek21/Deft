@@ -79,7 +79,7 @@ test('Claude Code and Codex use the status Deft read for this viewer, even with 
     const own = { ...base, runtime_kind, last_mcp_call_at: new Date(NOW).toISOString(), last_heartbeat_at: new Date(NOW).toISOString() };
     for (const [state, label] of [
       ['setup_required', 'Not started'], ['offline', 'Offline'], ['paused', 'Paused'], ['stopped', 'Stopped'],
-      ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached'], ['over_budget', 'Over budget'],
+      ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached'],
       ['signed_out', 'Signed out'], ['not_installed', 'Not installed'], ['backlogged', 'Waiting'],
       ['restricted', 'Private'], ['working', 'Working'], ['ready', 'Online'],
     ] as const) {
@@ -90,6 +90,8 @@ test('Claude Code and Codex use the status Deft read for this viewer, even with 
       assert.equal(status.tone === 'green', state === 'ready');
       assert.match(status.detail, /From the server/);
     }
+    const spent = { ...own, program_status: { state: 'over_budget', title: 'Casey', detail: 'It used its budget' } };
+    assert.doesNotMatch(JSON.stringify([agentEmployeeLifecycle(spent, NOW), agentConnectionStatus(spent, NOW)]), /budget|green/);
     assert.notEqual(agentEmployeeLifecycle(own, NOW).tone, 'green', 'a partial record cannot prove the program is running');
   }
 });

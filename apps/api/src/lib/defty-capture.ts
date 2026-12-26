@@ -9,12 +9,14 @@ import { approveAction } from './agent-approval-resolver.js';
 import { ensureDeftyEmployee } from './ensure-defty-membership.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canAddTasksToProjectSql } from './project-visibility.js';
 import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
 import { raiseApprovalAttention } from './speed-inbox-refresh.js';
+import { actionNamesWorkIntentSql } from './work-intents.js';
 
 type ResolvedProject = { id: string; name: string };
 type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled';
@@ -740,7 +742,7 @@ async function queueDeftyKnowledgeUpdateCapture(params: {
     return { queued: false, skippedReason: 'knowledge_update_version_missing' };
   }
   const updatedBody = preferUpdate
-    ? `${targetPage.content}\n\n## Update ${new Date().toISOString().slice(0, 10)}\n\n${updateText}`
+    ? `${targetPage.content}\n\n## Update ${calendarDayInZone(await getOrgTimezone(orgId))}\n\n${updateText}`
     : updateText;
 
   const dedupeKey = dedupeKeyOverride
@@ -1057,7 +1059,7 @@ export async function queueDeftyKnowledgeCapture(params: {
       .where(and(
         eq(agentActions.org_id, orgId),
         eq(agentActions.source, 'defty_capture'),
-        sql`${agentActions.params}->>'work_intent_id' = ${existingIntent.id}`,
+        actionNamesWorkIntentSql(existingIntent.id),
       ))
       .limit(1);
     if (existingAction) {
@@ -1452,7 +1454,7 @@ export async function queueDeftyCreateTaskCapture(params: {
       .where(and(
         eq(agentActions.org_id, orgId),
         eq(agentActions.source, 'defty_capture'),
-        sql`${agentActions.params}->>'work_intent_id' = ${existingIntent.id}`,
+        actionNamesWorkIntentSql(existingIntent.id),
       ))
       .limit(1);
     if (existingAction) {

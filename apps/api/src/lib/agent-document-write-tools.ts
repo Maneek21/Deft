@@ -26,7 +26,7 @@
 //   the trust level (the workspace's, orgs.trust_level; for an agent
 //   employee, the lower of that and its own), the asker's role, the drive,
 //   the asker's setting, whether another person has the document open,
-//   whether a guest can open it (Defty's own edits only), the model's `mode`
+//   whether a guest can open it (not for a person's own call), the model's `mode`
 //   (requestOverride: it can only lower the landing) and the asker's own
 //   triggering message (askerMessageText, passed by the caller: never
 //   document text, a tool result or the model's arguments);
@@ -60,7 +60,8 @@ import { agentActions, agentEmployees, orgs } from '@deft/db/schema';
 import { documents, documentSuggestions, documentVersions, drives } from '@deft/db/documents';
 import { blockHash, EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
-import { readCurrentDocument } from '../collab/server.js';
+import { topLevelBlockIds } from '../collab/block-ids.js';
+import { readCurrentDocument, readFromLiveDocument } from '../collab/server.js';
 import type { executeAction as ExecuteActionFn, executeActionDirect as ExecuteActionDirectFn } from './agent-actions.js';
 import { isDestructiveAction, type TrustLevel } from './agent-approval.js';
 import { getActiveAgentToolPolicy, stoppedAgentMessage } from './agent-tool-policy.js';
@@ -79,7 +80,9 @@ import {
 import {
   changedSinceReadReply, DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
-import { createDocumentInTx, DocumentRefusal } from './documents.js';
+import { ownerOfPersonalAccount } from './agent-owner-rule.js';
+import { createDocumentInTx, createPlaceRefusal, DocumentRefusal } from './documents.js';
+import { lockActorInTx } from './drive-locks.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
@@ -169,13 +172,13 @@ export function chatEditLanding(input: EditLandingInput, params: unknown): ChatE
 
 /**
  * Rule 4a's answer for the landing: whether a guest can open the document,
- * asked for Defty's own edits only. An agent employee's edit and a person's
- * own call land as they did; a caller that names neither is Defty.
+ * asked for the edits of Defty and of every agent employee. A person's own
+ * call lands as their own setting says.
  */
-async function guestCanOpenForDefty(
-  i: { orgId: string; agentEmployeeId?: string | null; agentUserId?: string | null; personOwnCall?: boolean }, documentId: string, reader?: Tx,
+async function guestCanOpenForAgent(
+  i: { orgId: string; personOwnCall?: boolean }, documentId: string, reader?: Tx,
 ): Promise<boolean> {
-  if (i.agentEmployeeId || i.agentUserId || i.personOwnCall === true) return false;
+  if (i.personOwnCall === true) return false;
   return guestCanOpenDocument(i.orgId, documentId, reader);
 }
 
@@ -274,6 +277,35 @@ export async function liveDocumentState(orgId: string, documentId: string): Prom
     .update(nodes.map((node) => `${typeof node.attrs?.id === 'string' ? node.attrs.id : ''}:${blockHash(node)}`).join('\u0000'))
     .digest('hex');
   return { revision: row.revision, json, blockIds, contentHash };
+}
+
+/**
+ * liveDocumentState's `blockIds`, or null where it is null. Read from the
+ * ids alone when they can tell (topLevelBlockIds): from the live copy when
+ * the document is open here, else from its stored state.
+ */
+export async function liveBlockIds(orgId: string, documentId: string): Promise<Set<string> | null> {
+  const [row] = await db.select({ id: documents.id }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
+  if (!row) return null;
+  const live = readFromLiveDocument(documentId, orgId, ({ document }) => ({ ids: topLevelBlockIds(document) }));
+  if (live?.ids) return live.ids;
+  if (!live) {
+    const stored = await readCurrentDocument(documentId, orgId);
+    if (!stored) return null;
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, stored);
+      const ids = topLevelBlockIds(doc);
+      if (ids) return ids;
+    } catch {
+      return null;
+    } finally {
+      doc.destroy();
+    }
+  }
+  const state = await liveDocumentState(orgId, documentId);
+  return state ? new Set(state.blockIds) : null;
 }
 
 /** M8 consult O-F2: true when the edit `input` would leave `json`'s content as it is (block by block, ids aside). */
@@ -411,7 +443,7 @@ export async function decideDocumentEdit(i: {
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
     agentEditModeFor(i.orgId, i.askerId),
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
-    guestCanOpenForDefty(i, call.documentId),
+    guestCanOpenForAgent(i, call.documentId),
   ]);
   const landing = chatEditLanding({
     trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
@@ -496,7 +528,7 @@ export async function decideSheetEdit(i: {
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
     agentEditModeFor(i.orgId, i.askerId),
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
-    guestCanOpenForDefty(i, call.documentId),
+    guestCanOpenForAgent(i, call.documentId),
   ]);
   const landing = chatEditLanding({
     trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
@@ -514,7 +546,7 @@ export async function decideSheetEdit(i: {
   const current = await readCurrentSheet(i.orgId, call.documentId);
   if (!current) return { kind: 'refuse', reply: { error: 'This spreadsheet can\'t be edited right now', code: 'INVALID_CONTENT' } };
   try {
-    applySheetOpsToSnapshot(current.snapshot, call.ops, 'preview');
+    applySheetOpsToSnapshot(current.snapshot, call.ops, 'preview', current.timeZone);
   } catch (error) {
     if (error instanceof SheetEditRefused) {
       return { kind: 'refuse', reply: { error: error.message, code: error.code } };
@@ -576,7 +608,7 @@ export function _setBeforeDirectEditWriteHookForTest(hook: ((documentId: string)
  * row locked, after the writer's checks): the workspace's trust and, for an
  * employee, the lower of that and its own, read now; the asker's role,
  * setting and the drive, read now; whether another person is in the document;
- * whether a guest can open it (Defty's own edits); and the same request (the
+ * whether a guest can open it (not for a person's own call); and the same request (the
  * model's mode, the asker's own message, the call). A downgrade that
  * committed before this read leaves the edit a suggestion; one that commits
  * after it orders after the edit.
@@ -588,7 +620,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
   agentUserId?: string | null;
   /** M8: lowers the trust read (the employee's credential). */
   trustCeiling?: TrustLevel | null;
-  /** M8: a person's own call. With neither this nor an employee, the edit is Defty's (rule 4a). */
+  /** M8: a person's own call. Any other is an agent's, which rule 4a holds to suggestions. */
   personOwnCall?: boolean;
   /** M8: the employee's work item still authorizes the edit (read in this transaction); false refuses as unprompted. */
   stillAuthorized?: ((tx: Tx) => Promise<boolean>) | null;
@@ -625,7 +657,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
     requestOverride: i.requestOverride,
     askerMessageText: i.askerMessageText,
     otherHumansOpen: await otherHumansOpen({ orgId: i.orgId, documentId: i.documentId, askerId: i.askerId }, tx),
-    guestCanOpen: await guestCanOpenForDefty(i, i.documentId, tx),
+    guestCanOpen: await guestCanOpenForAgent(i, i.documentId, tx),
   }, i.params);
 }
 
@@ -1409,7 +1441,7 @@ export function directDocumentEditRefs(
 // ---------------------------------------------------------------------------
 // create_document's executor (lib/agent-actions.ts)
 
-type CreateOutcome = { success: true; result: { document_id: string; url: string } } | { success: false; result: null; error: string };
+type CreateOutcome = { success: true; result: { document_id: string; url: string } } | { success: false; result: { terminal_refusal: true } | null; error: string };
 
 const optionalId = (value: unknown): string | undefined | null =>
   value === undefined || value === null || value === '' ? undefined : typeof value === 'string' ? value : null;
@@ -1417,6 +1449,30 @@ const optionalId = (value: unknown): string | undefined | null =>
 /** The Markdown as a document; empty Markdown is an empty document. */
 function markdownDocument(markdown: string): JSONContent {
   return markdown.trim() ? markdownToJson(markdown) as JSONContent : structuredClone(EMPTY_DOCUMENT) as JSONContent;
+}
+
+/** The owner of a member's own agent may not create where it did. The transaction that made the document ends with it. */
+class OwnerMayNotCreate extends DocumentRefusal {}
+
+/**
+ * When `creatorId` is a member's own agent: `lock` holds its owner's rows,
+ * first, as every drive write takes them, and `check` asks, once the document
+ * is made and under the drive's lock, whether its owner, read then, may create
+ * in that very place. For everyone else both do nothing.
+ */
+async function ownerMayCreateToo(orgId: string, creatorId: string) {
+  const listed = await ownerOfPersonalAccount(db, orgId, creatorId);
+  return {
+    lock: async (tx: Tx) => { if (listed) await lockActorInTx(tx, { id: listed, org_id: orgId }); },
+    check: async (tx: Tx, made: typeof documents.$inferSelect) => {
+      const ownerId = await ownerOfPersonalAccount(tx, orgId, creatorId);
+      if (ownerId === undefined) return;
+      const place = { orgId, driveId: made.drive_id, folderId: made.folder_id, parentDocumentId: made.parent_document_id };
+      const refused = ownerId === null || ownerId !== listed
+        ? `${made.parent_document_id ? 'Document' : 'Drive'} not found` : await createPlaceRefusal(tx, { ...place, userId: ownerId });
+      if (refused) throw new OwnerMayNotCreate(404, 'NOT_FOUND', refused);
+    },
+  };
 }
 
 /**
@@ -1446,7 +1502,7 @@ export async function createDocumentFromParams(i: {
   /** M8 fix round 2 (I4 a), internal only: the document's icon, set in the same transaction. */
   icon?: string | null;
 }): Promise<
-  { ok: true; documentId: string } | { ok: false; error: string; code: string }
+  { ok: true; documentId: string } | { ok: false; error: string; code: string; ownerRefused?: true }
 > {
   const title = typeof i.params.title === 'string' ? i.params.title.trim() : '';
   if (!title) return { ok: false, error: 'title is required', code: 'VALIDATION_ERROR' };
@@ -1466,6 +1522,7 @@ export async function createDocumentFromParams(i: {
   if (i.placement && (driveId || folderId || parentDocumentId)) {
     return { ok: false, error: 'A placed document takes no drive, folder or parent page', code: 'VALIDATION_ERROR' };
   }
+  const owner = await ownerMayCreateToo(i.orgId, i.creatorId);
   if (requestedKind === 'spreadsheet') {
     if (i.placement) return { ok: false, error: 'Spreadsheets cannot be created as placed notes', code: 'VALIDATION_ERROR' };
     if (typeof i.params.markdown === 'string' && i.params.markdown.trim().length > 0) {
@@ -1475,6 +1532,7 @@ export async function createDocumentFromParams(i: {
     if (!built.ok) return built;
     try {
       const { document, finish } = await db.transaction(async (tx) => {
+        await owner.lock(tx);
         const created = await createDocumentInTx(tx, {
           orgId: i.orgId,
           userId: i.creatorId,
@@ -1488,11 +1546,13 @@ export async function createDocumentFromParams(i: {
         if (i.icon) {
           await tx.update(documents).set({ icon: i.icon }).where(and(eq(documents.id, created.document.id), eq(documents.org_id, i.orgId)));
         }
+        await owner.check(tx, created.document);
         return created;
       });
       await finish();
       return { ok: true, documentId: document.id };
     } catch (error) {
+      if (error instanceof OwnerMayNotCreate) return { ok: false, error: error.message, code: error.code, ownerRefused: true };
       if (error instanceof DocumentRefusal) return { ok: false, error: error.message, code: error.code };
       throw error;
     }
@@ -1500,6 +1560,7 @@ export async function createDocumentFromParams(i: {
   const json = i.json ?? markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
   try {
     const { document, finish } = await db.transaction(async (tx) => {
+      await owner.lock(tx);
       // A workspace or chat placement: F15's placement code, which reads and links the images by the same rule and
       // creates through the same creator (createDocumentInTx), in this transaction.
       if (i.placement) {
@@ -1517,11 +1578,13 @@ export async function createDocumentFromParams(i: {
       if (i.icon) {
         await tx.update(documents).set({ icon: i.icon }).where(and(eq(documents.id, created.document.id), eq(documents.org_id, i.orgId)));
       }
+      await owner.check(tx, created.document);
       return created;
     });
     await finish();
     return { ok: true, documentId: document.id };
   } catch (error) {
+    if (error instanceof OwnerMayNotCreate) return { ok: false, error: error.message, code: error.code, ownerRefused: true };
     if (error instanceof DocumentRefusal) return { ok: false, error: error.message, code: error.code };
     if (error instanceof ToolImageChanged) return { ok: false, error: error.message, code: 'IMAGE_CHANGED' };
     throw error;
@@ -1532,7 +1595,8 @@ export async function createAgentDocument(i: {
   orgId: string; actionId: string; creatorId: string; agentEmployeeId?: string | null; params: Record<string, any>;
 }): Promise<CreateOutcome> {
   const created = await createDocumentFromParams({ orgId: i.orgId, creatorId: i.creatorId, params: i.params });
-  if (!created.ok) return { success: false, result: null, error: created.error };
+  // The owner's refusal is final; any other one leaves the proposal to be approved again.
+  if (!created.ok) return { success: false, result: created.ownerRefused ? { terminal_refusal: true } : null, error: created.error };
   const documentId = created.documentId;
 
   const result = { document_id: documentId, url: `/d/${documentId}` };

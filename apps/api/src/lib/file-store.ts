@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, rename, stat as fsStat, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { makeDirectory, syncDirectory } from './sync-directory.js';
 import { uploadsRoot } from './uploads-root.js';
 import { isDiskFullError, reserveStorage, storageFullError } from './workspace-limits.js';
@@ -22,6 +23,11 @@ function isMissing(error: unknown): boolean {
     && error !== null
     && 'code' in error
     && error.code === 'ENOENT';
+}
+
+/** The stored bytes are not the ones recorded: missing, another size or another hash. */
+export class StoredFileChangedError extends Error {
+  constructor() { super('Stored file changed'); this.name = 'StoredFileChangedError'; }
 }
 
 /** Where a storage key lives under an uploads folder. A key is one plain file name; anything else is refused. */
@@ -92,6 +98,76 @@ export class LocalFileStore implements FileStore {
       options.signal?.throwIfAborted();
       return Buffer.concat(chunks, size);
     } finally { await handle.close(); }
+  }
+
+  /**
+   * Opens `key` and checks, before any byte is sent, that it is exactly
+   * `expectedBytes` long and hashes to `expectedSha256` (one bounded pass over
+   * the open file); then answers a web stream of the same open file from its
+   * start, which checks again as it goes (holding back its last chunk until
+   * the check passes) and errors, cutting the response short, if the bytes
+   * changed meanwhile. StoredFileChangedError when the first check fails or
+   * the file is missing.
+   */
+  async openVerified(key: string, expectedBytes: number, expectedSha256: string | null,
+    signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    let handle: Awaited<ReturnType<typeof open>>;
+    try {
+      handle = await open(this.pathFor(key), 'r');
+    } catch (error) {
+      if (isMissing(error)) throw new StoredFileChangedError();
+      throw error;
+    }
+    try {
+      const info = await handle.stat();
+      if (info.size !== expectedBytes) throw new StoredFileChangedError();
+      if (expectedSha256 !== null) {
+        const hash = createHash('sha256');
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        let position = 0;
+        for (;;) {
+          signal?.throwIfAborted();
+          const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, position);
+          if (bytesRead === 0) break;
+          hash.update(buffer.subarray(0, bytesRead));
+          position += bytesRead;
+          if (position > expectedBytes) break;
+        }
+        if (position !== expectedBytes || `sha256:${hash.digest('hex')}` !== expectedSha256) throw new StoredFileChangedError();
+      }
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      throw error;
+    }
+    // Buffered by bytes (64 KiB), not by chunks: a reader that stops reading never makes the whole file sit in memory.
+    const source = Readable.toWeb(handle.createReadStream({ start: 0, highWaterMark: 64 * 1024, autoClose: true }), {
+      strategy: new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 }),
+    }) as unknown as ReadableStream<Uint8Array>;
+    const hash = createHash('sha256');
+    let size = 0;
+    // The last chunk is held back until every byte is checked, so a file that
+    // changed after the first pass never reaches its full length: the response
+    // is cut short instead of completing.
+    let held: Uint8Array | null = null;
+    return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > expectedBytes) {
+          controller.error(new StoredFileChangedError());
+          return;
+        }
+        hash.update(chunk);
+        if (held) controller.enqueue(held);
+        held = chunk;
+      },
+      flush(controller) {
+        if (size !== expectedBytes || (expectedSha256 !== null && `sha256:${hash.digest('hex')}` !== expectedSha256)) {
+          controller.error(new StoredFileChangedError());
+          return;
+        }
+        if (held) controller.enqueue(held);
+      },
+    }));
   }
 
   async stat(key: string): Promise<StoredFileStat | null> {

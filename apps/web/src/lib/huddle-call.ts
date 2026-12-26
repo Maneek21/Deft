@@ -75,6 +75,38 @@ export function videoLimitMessage(people: number): string {
   return `Video works in calls of up to ${HUDDLE_VIDEO_MAX_PEOPLE} people. This call has ${people}.`;
 }
 
+/** Added to videoLimitMessage where the browser can share a screen. */
+export const SCREEN_LIMIT_NOTE = 'The same goes for sharing your screen.';
+export const SCREEN_TURNED_OFF =
+  `Your screen is no longer shared because sharing works in calls of up to ${HUDDLE_VIDEO_MAX_PEOPLE} people.`;
+export const SCREEN_FAILED = 'Deft could not share your screen. Try again.';
+export const SCREEN_NO_PICTURE = 'Your browser gave no picture of what you chose. Try again, or choose something else.';
+export const SCREEN_END_UNKNOWN =
+  "Your screen is no longer sent, but Deft couldn't tell the others yet. Until it can, they don't see your camera. To try again, turn your camera off and on.";
+export const SCREEN_ENDING_NOTE = 'You can turn on your camera in a moment.';
+
+/** What to say when the browser gives no screen; null when the person closed the chooser. */
+export function screenErrorMessage(name: string, message: string): string | null {
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    // Chrome's words for "Cancel". Firefox and Safari use one text for that and for every refusal.
+    if (/^permission denied( by user)?\.?$/i.test(message.trim())) return null;
+    if (/by system/i.test(message)) {
+      return "Your computer doesn't let this browser record the screen. Allow it in your system settings, then try again.";
+    }
+    if (/policy/i.test(message)) return 'Screen sharing is not allowed on this page. Ask whoever runs your Deft.';
+    return 'Nothing was chosen, or your browser or computer did not allow it.';
+  }
+  if (name === 'NotFoundError') {
+    return 'Your browser found no screen to share. Check in your system settings that it may record the screen, then try again.';
+  }
+  return SCREEN_FAILED;
+}
+
+/** The first word of a name, whatever spaces stand around it. */
+export function firstName(name: string): string {
+  return name.trim().split(/\s+/)[0] || 'User';
+}
+
 type VideoTrackLike = { readyState: string; muted: boolean; enabled: boolean };
 
 /** True when a stream carries a video track that is playing: live, enabled and receiving (not muted). */
@@ -83,8 +115,9 @@ export function hasLiveVideo(stream: { getVideoTracks(): VideoTrackLike[] } | nu
   return stream.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted && t.enabled);
 }
 
-/** The error toast's title: a camera problem leaves the call running, so it is not "Huddle unavailable". */
-export function huddleErrorTitle(source: 'microphone' | 'camera' | 'connection' | 'server' | 'state'): string {
+/** The error toast's title: a camera or screen problem leaves the call running, so it is not "Huddle unavailable". */
+export function huddleErrorTitle(source: 'microphone' | 'camera' | 'screen' | 'connection' | 'server' | 'state'): string {
+  if (source === 'screen') return 'Screen not shared';
   return source === 'camera' ? 'Camera unavailable' : 'Huddle unavailable';
 }
 

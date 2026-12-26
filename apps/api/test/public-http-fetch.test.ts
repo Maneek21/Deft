@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { request as httpsRequest } from 'node:https';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { after, before, beforeEach, test } from 'node:test';
+import { createServer as createTlsServer } from 'node:tls';
 import { gzipSync } from 'node:zlib';
 import { Hono } from 'hono';
 import {
@@ -11,6 +14,7 @@ import {
   fetchPublicHttpText,
   isAllowedCalendarFeedAddress,
   isPublicFetchAddress,
+  postPublicHttps,
   publicFetchDeps,
 } from '../src/lib/public-http-fetch.js';
 import { db } from '../src/lib/db.js';
@@ -373,13 +377,14 @@ test('saving a feed refuses an inward or unusable address before storing it', as
   assert.equal(inserted.length, 0, 'nothing is stored');
   assert.equal(requests.length, 0, 'nothing is fetched');
 
-  // A public address passes the check and reaches the insert; still nothing fetched.
-  for (const url of ['https://pub.test/feed', 'webcal://pub.test/feed', ' http://down.test/feed ']) {
-    const before = inserted.length;
+  // A public address passes the check, is read once and reaches the insert.
+  for (const [n, url] of ['https://pub.test/feed', 'webcal://pub.test/feed'].entries()) {
     await save(url);
-    assert.equal(inserted.length, before + 1, url);
+    assert.deepEqual([inserted.length, requests.length], [n + 1, n + 1], url);
   }
-  assert.equal(requests.length, 0);
+  // One that cannot be read is not stored.
+  assert.deepEqual(await save(' http://down.test/feed '), { status: 400, body: { error: 'Could not reach the feed URL.', code: 'ICS_FEED_UNREADABLE' } });
+  assert.equal(inserted.length, 2);
 
   // The fetch rule itself is unchanged: a public feed still fetches, an inward one is refused.
   assert.equal(await fetchCalendarFeedText('webcal://pub.test/feed'), ICS);
@@ -414,4 +419,52 @@ test('saving a feed on a hosted workspace at its outside-request limit is refuse
   assert.ok(res.headers.get('retry-after'));
   assert.deepEqual(lookups, [], 'the name is not looked up');
   assert.equal(requests.length, 0);
+});
+
+test('a post tries the second address only when the first never had a secure connection', async (t) => {
+  // TLS with a key both sides know, so that the test needs no certificate.
+  const shared = { ciphers: 'PSK-AES256-GCM-SHA384:@SECLEVEL=0', maxVersion: 'TLSv1.2' as const };
+  const psk = Buffer.from(randomUUID());
+  const received: string[] = [];
+  const secure = (name: string, answer: string | null) => createTlsServer({ ...shared, pskCallback: () => psk }, (socket) => {
+    socket.on('error', () => undefined);
+    let text = '';
+    socket.on('data', (chunk) => {
+      text += chunk;
+      if (!text.endsWith('{"n":1}')) return;
+      received.push(name);
+      if (answer) socket.end(answer);
+      else socket.destroy();
+    });
+  });
+  const servers = {
+    'hangs up before TLS': createTcpServer((socket) => { socket.on('error', () => undefined); socket.once('data', () => socket.destroy()); }),
+    'hangs up after the message': secure('first', null),
+    answers: secure('second', 'HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n'),
+  };
+  const ports: Record<string, number> = { 'refuses the connection': closedPort };
+  for (const [name, one] of Object.entries(servers)) {
+    one.listen(0, '127.0.0.1');
+    await once(one, 'listening');
+    ports[name] = (one.address() as AddressInfo).port;
+    t.after(() => new Promise((resolve) => one.close(resolve)));
+  }
+  let first = '';
+  publicFetchDeps.request = (protocol, options) => {
+    requests.push({ protocol, ...options });
+    return httpsRequest({
+      ...options, ...shared, pskCallback: () => ({ psk, identity: 'test' }), checkServerIdentity: () => undefined,
+      hostname: '127.0.0.1', family: 4, port: ports[options.hostname === PUBLIC_DOWN ? first : 'answers'],
+    });
+  };
+  const post = () => postPublicHttps('https://multi.test/hook', { body: '{"n":1}', headers: {}, timeoutMs: 5_000, userAgent: 'test' });
+  for (first of ['refuses the connection', 'hangs up before TLS']) {
+    requests.length = received.length = 0;
+    assert.equal(await post(), 204, first);
+    assert.deepEqual([requests.map((one) => one.hostname), received], [[PUBLIC_DOWN, PUBLIC_A], ['second']], first);
+  }
+  first = 'hangs up after the message';
+  requests.length = received.length = 0;
+  await refused(post());
+  assert.deepEqual([requests.map((one) => one.hostname), received], [[PUBLIC_DOWN], ['first']], 'the message may have arrived, so it is not sent again');
 });

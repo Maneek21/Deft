@@ -65,6 +65,14 @@ export const SESSION_EXEMPT_ROUTES: ReadonlyArray<{ methods?: readonly string[];
   { methods: ['PUT'], path: '/api/mcp-drive-upload/:uploadId' },
   // Incoming channel webhooks: the token in the path is the credential.
   { methods: ['POST'], path: '/api/hooks/:id/:token' },
+  // Download links for files in drives: the token in the body is the credential.
+  { methods: ['POST'], path: '/api/file-links/open' },
+  { methods: ['POST'], path: '/api/file-links/download' },
+  // A person's download of their own data: the pass in the form is the credential.
+  { methods: ['POST'], path: '/api/member-exports/download' },
+  // The same for links to a copy of a document.
+  { methods: ['POST'], path: '/api/file-links/document' },
+  { methods: ['POST'], path: '/api/file-links/document-image' },
   { methods: ['GET', 'HEAD'], path: '/api/ics/feed/:token' },
   // Browser error reports (routes/telemetry.ts): signed in or not, changes nothing.
   { methods: ['POST'], path: '/api/telemetry/client-error' },

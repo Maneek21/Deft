@@ -60,6 +60,8 @@ export function SheetToolbar({
   onExportCsv,
   onImportCsvFile,
   csvBusy,
+  onExportExcel,
+  onImportExcelFile,
 }: {
   canEdit: boolean;
   canComment?: boolean;
@@ -85,8 +87,11 @@ export function SheetToolbar({
   onExportCsv?: () => void;
   onImportCsvFile?: (file: File) => void;
   csvBusy?: boolean;
+  onExportExcel?: () => void;
+  onImportExcelFile?: (file: File) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const excelInputRef = useRef<HTMLInputElement>(null);
   const nearCellLimit = populatedCount >= SHEET_LIMITS.warnPopulatedCells;
 
   return (
@@ -184,6 +189,7 @@ export function SheetToolbar({
             className="deft-btn deft-btn-secondary"
           >
             <Download size={13} />
+            <span className="sm:hidden">CSV</span>
             <span className="hidden sm:inline">Export CSV</span>
           </button>
         )}
@@ -198,6 +204,7 @@ export function SheetToolbar({
               className="deft-btn deft-btn-secondary"
             >
               <Upload size={13} />
+              <span className="sm:hidden">CSV</span>
               <span className="hidden sm:inline">Import CSV</span>
             </button>
             <input
@@ -212,6 +219,37 @@ export function SheetToolbar({
               }}
             />
           </>
+        )}
+
+        {onExportExcel && (
+          // Kept together, so a narrow toolbar never leaves one of them alone on a line.
+          <div className="flex items-center gap-1.5">
+            <button type="button" onClick={onExportExcel} aria-label="Export Excel" className="deft-btn deft-btn-secondary">
+              <Download size={13} />
+              <span className="sm:hidden">Excel</span>
+              <span className="hidden sm:inline">Export Excel</span>
+            </button>
+            {canEdit && onImportExcelFile && (
+              <>
+                <button type="button" onClick={() => excelInputRef.current?.click()} aria-label="Import Excel" className="deft-btn deft-btn-secondary">
+                  <Upload size={13} />
+                  <span className="sm:hidden">Excel</span>
+                  <span className="hidden sm:inline">Import Excel</span>
+                </button>
+                <input
+                  ref={excelInputRef}
+                  type="file"
+                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) onImportExcelFile(file);
+                  }}
+                />
+              </>
+            )}
+          </div>
         )}
 
         {(sort || filters.length > 0) && (

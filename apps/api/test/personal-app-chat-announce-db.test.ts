@@ -15,13 +15,14 @@ import test, { after, before, mock } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import * as linkPreview from '../src/lib/link-preview.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 mock.module(new URL('../src/lib/link-preview.ts', import.meta.url).href, { namedExports: {
   ...linkPreview,
   fetchLinkPreview: async (url: string) => ({ url, title: 'Example page' }),
 } });
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
 const { setupSocket } = await import('../src/socket.js');
 const { messageRoutes } = await import('../src/routes/messages.js');
 const { humanMessagePost, humanSendMessage } = await import('../src/lib/mcp-tools/human.js');
@@ -68,7 +69,11 @@ async function open(user: string, name: string, joined: string[] = []) {
   for (const id of joined) await new Promise((resolve) => socket.emit('space:join', id, resolve));
   return page;
 }
-const settle = () => new Promise((resolve) => setTimeout(resolve, 250));
+/** The queued notices are sent, and everything has reached the open pages. */
+const settle = async () => {
+  await settleMessageAlerts(org);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+};
 
 const ctx = (user = ana, role = 'member') => ({
   org_id: org, user_id: user, role, principal_kind: 'human', token_id: 'announce-test',
@@ -215,23 +220,27 @@ for (const item of cases) {
   test(`${item.name}: the same as when typed`, { skip: unavailable }, async () => {
     const typed = await ways.web!({ space: yard, content: item.content() });
     await settle();
-    item.check(heard(typed.id), await notices(typed.id));
+    // Read before the next post: a room keeps one notice of its plain messages, which names the newest.
+    const told = await notices(typed.id);
+    item.check(heard(typed.id), told);
     for (const tool of ['message_post', 'send_message']) {
       const posted = await ways[tool]!({ space: yard, content: item.content() });
       await settle();
       assert.deepEqual(heard(posted.id), heard(typed.id), `${tool}: live events`);
-      assert.deepEqual(await notices(posted.id), await notices(typed.id), `${tool}: notices`);
+      assert.deepEqual(await notices(posted.id), told, `${tool}: notices`);
     }
   });
 }
 
 test('a guest\'s @all from an app is plain text, as when typed', { skip: unavailable }, async () => {
   const typed = await ways.web!({ space: yard, content: '@all hello', user: gil, role: 'guest' });
+  await settle();
+  const before = await notices(typed.id);
   const posted = await ways.message_post!({ space: yard, content: '@all hello', user: gil, role: 'guest' });
   await settle();
   assert.deepEqual(heard(posted.id), heard(typed.id));
   const told = await notices(posted.id);
-  assert.deepEqual(told, await notices(typed.id));
+  assert.deepEqual(told, before);
   assert.ok(told.length > 0 && told.every((row) => row.type === 'message'));
 });
 
@@ -258,12 +267,14 @@ test('a thread reply: the reply, the new count and the thread notices, once each
 test('a reply that mentions the author of its thread tells them once', { skip: unavailable }, async () => {
   const { id: root } = await ways.web!({ space: yard, content: 'Root', user: ben });
   const reply = await ways.send_message!({ space: yard, content: `<@${ben}|Ben Example> yes`, parent: root });
+  await settle();
   assert.deepEqual((await notices(reply.id)).map((row) => row.title), ['Ana Example mentioned you']);
 });
 
 test('someone named by a typed mention gets the one notice of its publication', { skip: unavailable }, async () => {
   for (const way of ['web', 'message_post', 'send_message']) {
     const { id } = await ways[way]!({ space: yard, content: `[[deft:person:${nat}]] look` });
+    await settle();
     assert.deepEqual((await notices(id)).filter((row) => row.name === 'Nat Example'), [], `${way}: nothing before the publication`);
     const [job] = (await q("SELECT data FROM job_queue WHERE org_id=$1 AND name='native-mention-publish' AND data->'source'->>'id'=$2", [org, id])).rows;
     await handleNativeMentionPublication(job.data);
@@ -275,19 +286,23 @@ test('someone named by a typed mention gets the one notice of its publication', 
 test('send_message to a person: a new room reaches their page, and the next message uses it', { skip: unavailable }, async () => {
   const kim = await person('Kim Example');
   const page = await open(kim, 'kim');
+  // One at a time: the room's one notice names the message just told.
+  const toldOf = async (id: string) => assert.deepEqual((await notices(id)).map((row) => [row.name, row.title, row.metadata.is_direct_message]), [['Kim Example', 'Ana Example sent you a message', true]]);
   const first = answer(await humanSendMessage({ user_id: kim, content: 'Hello Kim', idempotency_key: randomUUID() }, ctx()));
   await settle();
+  await toldOf(first.id);
   // The signal names a room the page does not know, so it reads its rooms and numbers again.
   assert.deepEqual(page.events.filter(({ event }) => event === 'message:unread').map(({ data }) => data.space_id), [first.space_id]);
   assert.ok(!pages.find((other) => other.name === 'out')!.events.some(({ event, data }) => event === 'message:unread' && data.message_id === first.id));
   const second = answer(await humanSendMessage({ user_id: kim, content: 'Me again', idempotency_key: randomUUID() }, ctx()));
   await settle();
+  await toldOf(second.id);
   assert.equal(second.space_id, first.space_id);
   const typed = await ways.web!({ space: first.space_id, content: 'Typed' });
   await settle();
+  await toldOf(typed.id);
   for (const { id } of [first, second, typed]) {
     assert.deepEqual(heard(id).kim, ['message:unread mention=false', 'notification:new message']);
-    assert.deepEqual((await notices(id)).map((row) => [row.name, row.title, row.metadata.is_direct_message]), [['Kim Example', 'Ana Example sent you a message', true]]);
   }
 });
 
@@ -326,10 +341,81 @@ test('a failure while announcing leaves the message saved and answered, and logs
 });
 
 test('nobody hears of a message in an archived room', { skip: unavailable }, async () => {
+  await settle();
   const shed = await room([ana, ben], 'private', true);
   const before = pages.map((page) => page.events.length);
   const result = await humanMessagePost({ space_id: shed, content: 'Anyone?', idempotency_key: randomUUID() }, ctx());
   await settle();
   assert.deepEqual(pages.map((page) => page.events.length), before);
+  assert.equal((await q("SELECT 1 FROM job_queue WHERE org_id=$1 AND name='message-alerts' AND data->>'spaceId'=$2", [org, shed])).rowCount, 0);
   if (!result.isError) assert.deepEqual(await notices(answer(result).id), []);
+});
+
+test('the notices of a message from an app are queued with it, and sent after the message shows', { skip: unavailable }, async (t) => {
+  const order: string[] = [];
+  const to = io.to.bind(io);
+  t.mock.method(io, 'to', (target: string) => {
+    const real = to(target);
+    return new Proxy(real, { get: (all, key) => (key === 'emit' ? (event: string, data: unknown) => {
+      if (event === 'message:new' || event === 'notification:new') order.push(event);
+      return all.emit(event, data as never);
+    } : Reflect.get(all, key).bind?.(all) ?? Reflect.get(all, key)) });
+  });
+  for (const tool of ['message_post', 'send_message']) {
+    await settle();
+    order.length = 0;
+    const { id } = await ways[tool]!({ space: yard, content: 'The gate is shut' });
+    const jobs = (await q("SELECT status FROM job_queue WHERE org_id=$1 AND name='message-alerts' AND data->>'messageId'=$2", [org, id])).rows;
+    assert.deepEqual(jobs, [{ status: 'pending' }], tool);
+    assert.deepEqual(await notices(id), [], `${tool}: answered before anybody is told`);
+    await settle();
+    assert.ok((await notices(id)).length > 0, tool);
+    assert.equal(order[0], 'message:new', tool);
+  }
+});
+
+test('a message from an app that could not be saved leaves no notice behind, and one whose notices could not be queued is not saved', { skip: unavailable }, async () => {
+  const count = async () => (await q("SELECT (SELECT count(*) FROM messages WHERE org_id=$1)::int AS messages, (SELECT count(*) FROM job_queue WHERE org_id=$1 AND name='message-alerts')::int AS jobs", [org])).rows[0];
+  const before = await count();
+  await q(`CREATE FUNCTION refuse_alerts_${org.replaceAll('-', '')}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF NEW.name = 'message-alerts' AND NEW.org_id = '${org}' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$`);
+  await q(`CREATE TRIGGER refuse_alerts BEFORE INSERT ON job_queue FOR EACH ROW EXECUTE FUNCTION refuse_alerts_${org.replaceAll('-', '')}()`);
+  try {
+    const result = await humanMessagePost({ space_id: yard, content: 'Lost?', idempotency_key: randomUUID() }, ctx()).catch(() => ({ isError: true }));
+    assert.equal(result.isError, true);
+  } finally {
+    await q('DROP TRIGGER refuse_alerts ON job_queue');
+    await q(`DROP FUNCTION refuse_alerts_${org.replaceAll('-', '')}()`);
+  }
+  assert.deepEqual(await count(), before);
+});
+
+test('notices taken up while the message of an app is still being shown wait for it', { skip: unavailable }, async (t) => {
+  await settle();
+  const order: string[] = [];
+  const to = io.to.bind(io);
+  t.mock.method(io, 'to', (target: string) => {
+    const real = to(target);
+    const note = (event: string) => { if (event === 'message:new' || event === 'notification:new') order.push(event); };
+    return new Proxy(real, { get: (all, key) => (key === 'emit'
+      ? (event: string, data: unknown) => { note(event); return all.emit(event, data as never); }
+      : typeof Reflect.get(all, key) === 'function' ? Reflect.get(all, key).bind(all) : Reflect.get(all, key)) });
+  });
+  // The room is looked at once more before the message shows: that takes a while here.
+  const select = db.select.bind(db) as (...args: unknown[]) => unknown;
+  let slow = 0;
+  t.mock.method(db, 'select', (...args: unknown[]) => {
+    if (Object.keys((args[0] as object) ?? {}).join() !== 'is_archived') return select(...args);
+    slow += 1;
+    return { from: () => ({ where: () => ({ limit: async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); return [{ is_archived: false }]; } }) }) };
+  });
+  const posting = ways.message_post!({ space: yard, content: 'The gate is open again' });
+  // Taken up as soon as they are queued, before the message shows.
+  const giveUp = Date.now() + 5_000;
+  let handled = 0;
+  while (handled === 0 && Date.now() < giveUp) handled = await settleMessageAlerts(org);
+  const { id } = await posting;
+  assert.equal(slow, 1);
+  assert.ok((await notices(id)).length > 0);
+  assert.equal(order[0], 'message:new');
 });

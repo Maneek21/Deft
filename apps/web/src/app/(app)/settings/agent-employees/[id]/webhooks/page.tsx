@@ -18,6 +18,8 @@ import type { AgentContact } from '@/lib/agent-bridge-setup';
 import { useSetupCodeNote } from '@/hooks/use-agent-states';
 import { Copy, Loader2, Plus, Trash2, Webhook, AlertCircle } from 'lucide-react';
 
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+
 type Webhook = {
   id: string;
   agent_employee_id: string;
@@ -27,6 +29,8 @@ type Webhook = {
   last_fired_at: string | null;
   fire_count: number;
   created_at: string;
+  /** Whether calls start a schedule, start nothing while its schedules are off, or no schedule uses it. */
+  schedules: 'on' | 'off' | null;
 };
 
 type Agent = PersonalAgentFacts & AgentContact & { id: string; name: string; is_active: boolean; management?: AgentManagement };
@@ -130,6 +134,7 @@ export default function WebhooksPage() {
           <code className="mx-1">x-deft-webhook-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>,
           fires the agent&apos;s <code>trigger_kind=&quot;webhook&quot;</code> playbook over the payload.
           Requests without a valid signature are refused.
+          {agent && agent.can_have_schedules !== false && <> A webhook chosen in one of the agent&apos;s schedules starts that schedule instead.</>}
         </p>
         {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
       </div>
@@ -158,8 +163,8 @@ export default function WebhooksPage() {
           </div>
           <div className="mt-2 space-y-2 text-xs">
             <KV label="Slug" value={createdSecret.slug} onCopy={() => copy('slug', createdSecret.slug)} />
-            <KV label="POST URL" value={`${typeof window !== 'undefined' ? window.location.origin : ''}${createdSecret.post_url}`}
-              onCopy={() => copy('URL', `${window.location.origin}${createdSecret.post_url}`)} />
+            <KV label="POST URL" value={`${API_URL}${createdSecret.post_url}`}
+              onCopy={() => copy('URL', `${API_URL}${createdSecret.post_url}`)} />
             <KV label="HMAC key" value={createdSecret.hmacKey} onCopy={() => copy('HMAC key', createdSecret.hmacKey)} mono />
           </div>
           <button
@@ -233,6 +238,11 @@ export default function WebhooksPage() {
                       {w.fire_count} fires{w.last_fired_at ? ` · last ${new Date(w.last_fired_at).toLocaleString()}` : ' · never fired'} ·
                       created {new Date(w.created_at).toLocaleDateString()}
                     </div>
+                    {w.schedules && (
+                      <p className="mt-1 text-xs text-[var(--on-surface)]">
+                        {w.schedules === 'on' ? 'Calls start a schedule.' : 'Calls start nothing now: its schedule is not on.'}
+                      </p>
+                    )}
                   </div>
                   {!personalNote && (
                     <button

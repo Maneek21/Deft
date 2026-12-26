@@ -93,11 +93,12 @@ import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { docFavorites, docFolderLinks, documents, driveMembers, drives, type DocRole, type DriveMemberRow, type DriveRow } from '@deft/db/documents';
 import { auditLog, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { DOC_ROLE_RANK, canHoldDocumentAccess, driveRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged, type DocumentAccessChange } from '../lib/document-access-events.js';
 import { emitDocumentEvent } from '../lib/document-events.js';
-import { driveTrash, driveTree } from '../lib/documents.js';
+import { driveFolderTrash, driveTrash, driveTree } from '../lib/documents.js';
 import { chatHasFolderInTx } from '../lib/chat-folder-links.js';
 import { driveAccess, lockAccountInTx, lockActorInTx, type DriveAccess } from '../lib/drive-locks.js';
 import { notesMovePending } from '../lib/drives-move/pending.js';
@@ -833,7 +834,8 @@ driveRoutes.patch('/:id/members/:memberId', async (c) => {
 driveRoutes.delete('/:id/members/:memberId', async (c) => {
   try {
     const user = c.get('user');
-    const outcome = await db.transaction(async (tx) => {
+    // Again after a deadlock: the same person may be leaving the workspace at this moment, which ends this row too.
+    const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
       await lockActorInTx(tx, user);
       const access = await locked(tx, user, c.req.param('id'), 'manage');
       const row = await lockedMember(tx, access, c.req.param('memberId'));
@@ -844,7 +846,7 @@ driveRoutes.delete('/:id/members/:memberId', async (c) => {
         });
       }
       return { access, loss: await accessLossInTx(tx, memberChange(user.org_id, access.drive.id, row)) };
-    });
+    }));
     await finishAccessLoss(outcome.loss.change, outcome.loss.result);
     if (outcome.access.adminPath) await tellMembersOfAdminChange(user, outcome.access.drive, 'removed');
     return c.json({ success: true });
@@ -992,8 +994,8 @@ driveRoutes.get('/:id/tree', async (c) => {
   }
 });
 
-// GET /api/drives/:id/trash (needs edit): documents deleted in the last 30
-// days (lib/documents.ts driveTrash). The access check doesn't see deleted
+// GET /api/drives/:id/trash (needs edit): documents and folders deleted in the
+// last 30 days (lib/documents.ts driveTrash, driveFolderTrash). The access check doesn't see deleted
 // documents, so the drive role is the gate. The role and the list come from
 // one snapshot (READ_SNAPSHOT).
 driveRoutes.get('/:id/trash', async (c) => {
@@ -1003,10 +1005,12 @@ driveRoutes.get('/:id/trash', async (c) => {
       const access = await driveAccess(tx, user, c.req.param('id'));
       const refused = refuse(access, 'edit');
       if (refused) return { ok: false as const, refused };
-      return { ok: true as const, items: await driveTrash(tx, user.org_id, access!.drive.id) };
+      return {
+        ok: true as const, items: await driveTrash(tx, user.org_id, access!.drive.id), folders: await driveFolderTrash(tx, user.org_id, access!.drive.id),
+      };
     }, READ_SNAPSHOT);
     if (!result.ok) return answer(c, result.refused);
-    return c.json({ items: result.items });
+    return c.json({ items: result.items, folders: result.folders });
   } catch {
     return failed(c, 'load the drive’s trash');
   }

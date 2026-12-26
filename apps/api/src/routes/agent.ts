@@ -1,8 +1,10 @@
+import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
-import { actionReviewerSql } from '../lib/agent-action-requester.js';
+import { actionRequesterIdSql, actionReviewerSql } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
-import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
+import { captureActionSql, readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
+import { readActionRuleScope, type ActionRuleScope } from '../lib/agent-action-rule-scope.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
 import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { reconcileApprovalReplyText } from '../lib/agent-approval-copy.js';
@@ -14,7 +16,7 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
-import { contentVisibleActionIds, withContentVisible } from '../lib/action-content.js';
+import { contentVisibleActionIds, listWithContent, withContentVisible } from '../lib/action-content.js';
 import { eq, and, asc, desc, sql, inArray, isNull, notInArray } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
@@ -51,6 +53,7 @@ import {
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from '../lib/agent-actions.js';
 import { logAuditEvent } from '../lib/audit.js';
+import { startTaskRules } from '../lib/task-rules.js';
 import {
   approveAction as resolveApproveAction,
   approvalEmployeeContext,
@@ -65,12 +68,14 @@ import {
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, dismissalSql, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { actionsInRoomSql } from '../lib/agent-action-placement.js';
+import { pendingApprovalSql, waitingApprovalSql } from '../lib/pending-approval-audience.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { emitOrgTaskEvent, getIO } from '../socket.js';
+import { QUEUED_WORK_ACTIONS } from '../lib/agent-usage.js';
 import { formatApprovalConfirmation } from '../lib/agent-action-confirmation.js';
 import { recordActionApproverDecision, resolveAttentionBySource } from '../lib/attention.js';
 import {
@@ -78,6 +83,7 @@ import {
   executeClaimedApproval,
   finalizeApprovalOutcome,
   recoverInterruptedApproval,
+  approvalSweepDueSql,
   recoverInterruptedApprovals,
   tryWithApprovalLease,
   type ApprovalFinaliserHooks,
@@ -86,6 +92,7 @@ import {
 import { WIKI_PROPOSAL_REFUSALS, wikiProposalRefusal, wikiProposalRefusalCode } from '../lib/wiki-proposal-target.js';
 import {
   isModuleWriteActionName,
+  moduleActionCandidateSql,
   redactActionContent,
   redactReceiptContent,
   visibleModuleActionSql,
@@ -353,10 +360,10 @@ async function resolutionActor(
   return row?.approved_by_user_id ? { actorUserId: row.approved_by_user_id } : {};
 }
 
-function visibleActionSql(user: { id: string; org_id: string; role?: string }) {
+function visibleActionSql(user: { id: string; org_id: string; role?: string }, scope?: ActionRuleScope) {
   return and(
-    visibleCaptureActionSql(user),
-    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
+    scope && !scope.gate.captures ? sql`NOT ${captureActionSql()}` : visibleCaptureActionSql(user),
+    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }, scope),
   );
 }
 
@@ -919,44 +926,42 @@ async function withReviewAuthority<T extends { id: string }>(
 // The UI uses the `proposer` field + `employee_name` to show a source badge.
 agentRoutes.get('/actions/pending', async (c) => {
   const user = c.get('user');
-  const requested = await db
-    .select({
-      id: agentActions.id,
-      user_id: agentActions.user_id,
-      action: agentActions.action,
-      params: agentActions.params,
-      source: agentActions.source,
-      approval_tier: agentActions.approval_tier,
-      created_at: agentActions.created_at,
-      agent_employee_id: agentActions.agent_employee_id,
-      mcp_connection_id: agentActions.mcp_connection_id,
-      employee_name: agentEmployees.name,
-      employee_slug: agentEmployees.slug,
-      employee_avatar: agentEmployees.avatar_url,
-    })
-    .from(agentActions)
-    .leftJoin(
-      agentEmployees,
-      and(
-        eq(agentActions.agent_employee_id, agentEmployees.id),
-        eq(agentEmployees.org_id, user.org_id),
-      ),
-    )
-    .where(
-      and(
-        eq(agentActions.org_id, user.org_id),
-        eq(agentActions.approval_status, 'pending'),
-        // Auto-tier rows are routing/queue entries (chat_mention, heartbeat,
-        // trigger, task assignment) that BYOA runtimes pull via MCP. Not
-        // user-actionable — exclude from approvals view.
-        inArray(agentActions.approval_tier, ['quick', 'full']),
-        reviewableActionSql(user),
-      ),
-    )
-    .orderBy(desc(agentActions.created_at))
-    .limit(50);
+  // Asked by every open page, so the rules are planned only for the kinds of action waiting here, and what a reader
+  // may read of them is asked only of those listed. All on one snapshot.
+  const { rows: requested, answers } = await listWithContent(user, async (tx) => {
+    // Auto-tier rows are routing/queue entries (chat_mention, heartbeat,
+    // trigger, task assignment) that BYOA runtimes pull via MCP. Not
+    // user-actionable — excluded from approvals view (waitingApprovalSql).
+    const scope = await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${waitingApprovalSql(user.org_id)}`);
+    return scope.empty ? [] : tx
+      .select({
+        id: agentActions.id,
+        user_id: agentActions.user_id,
+        action: agentActions.action,
+        params: agentActions.params,
+        source: agentActions.source,
+        approval_tier: agentActions.approval_tier,
+        created_at: agentActions.created_at,
+        agent_employee_id: agentActions.agent_employee_id,
+        mcp_connection_id: agentActions.mcp_connection_id,
+        employee_name: agentEmployees.name,
+        employee_slug: agentEmployees.slug,
+        employee_avatar: agentEmployees.avatar_url,
+      })
+      .from(agentActions)
+      .leftJoin(
+        agentEmployees,
+        and(
+          eq(agentActions.agent_employee_id, agentEmployees.id),
+          eq(agentEmployees.org_id, user.org_id),
+        ),
+      )
+      .where(pendingApprovalSql(user, undefined, scope))
+      .orderBy(desc(agentActions.created_at))
+      .limit(50);
+  }, { reviewed: true });
   // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
-  const rows = (await withContentVisible(user, requested, { reviewed: true })).map((row) => {
+  const rows = requested.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
     return shown;
   });
@@ -964,7 +969,7 @@ agentRoutes.get('/actions/pending', async (c) => {
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
   const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(({ mcp_connection_id: _connection, ...row }) => redactActionContent(row));
-  return c.json({ actions: await withApprovalReviewFacts(user, await withReviewAuthority(user, rowsWithSources)) });
+  return c.json({ actions: await withApprovalReviewFacts(user, await withReviewAuthority(user, rowsWithSources), answers) });
 });
 
 // P4-4 — Pending actions keyed by message, scoped to a space.
@@ -1050,26 +1055,29 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
   return c.json(await withApprovalReviewFacts(user, await withReviewAuthority(user, normalizedRows as Array<{ id: string }>)));
 });
 
+/** The most messages one read of a room's receipts names (apps/web/src/lib/room-receipt-messages.ts). */
+const SETTLED_MESSAGES_PER_READ = 150;
 const settledBySpaceSchema = z.object({
   space_id: z.string().min(1),
   since: z.string().datetime({ offset: true }).optional(),
+  message_ids: z.string().transform((ids) => [...new Set(ids.split(',').filter(Boolean))])
+    .pipe(z.array(z.string().max(100)).max(SETTLED_MESSAGES_PER_READ)).optional(),
 });
-
-/** Work queued for a connected agent, not something an agent did. */
-const QUEUED_WORK_ACTIONS = ['chat_mention', 'heartbeat_tick', 'trigger_dispatch', 'task_assigned', 'delegation_self_report'];
 
 // The finished actions of a room, each with its receipt, so a receipt stays
 // with its message. For every reader of the room who may see the action at
 // all (`visibleActionSql`), not only for the person who reviewed it. A capture
 // is never listed in a room, as in pending-by-space. A proposal that somebody
-// dismissed is listed too, so a line of it stays where its card was.
+// dismissed is listed too, so a line of it stays where its card was. With
+// `message_ids`, separated by commas, only those placed at these messages of
+// the room; a page names the ones it shows.
 agentRoutes.get('/actions/settled-by-space', async (c) => {
   const user = c.get('user');
-  const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since') });
+  const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since'), message_ids: c.req.query('message_ids') });
   if (!query.success) {
-    return c.json({ error: 'space_id is required, and since must be a date and time', code: 'VALIDATION_ERROR' }, 400);
+    return c.json({ error: 'space_id is required, since must be a date and time, and message_ids at most 150 ids', code: 'VALIDATION_ERROR' }, 400);
   }
-  const { space_id: spaceId, since } = query.data;
+  const { space_id: spaceId, since, message_ids: messageIds } = query.data;
   // An empty list rather than a 403, as in pending-by-space.
   if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
@@ -1079,7 +1087,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
   const settledInRoom = sql`(
     SELECT a.id, msg.id AS message_id, dismissal.user_id AS dismissed_by,
       CASE a.approval_status WHEN 'rejected' THEN dismissal.at ELSE a.executed_at END AS settled_at
-    FROM ${actionsInRoomSql(user.org_id, spaceId)}
+    FROM ${actionsInRoomSql(user.org_id, spaceId, messageIds)}
     LEFT JOIN LATERAL ${dismissalSql('a')} dismissal ON a.approval_status = 'rejected'
     WHERE (a.approval_status = 'rejected' OR (a.approval_status = 'approved' AND a.error IS NULL
         AND (a.message_id IS NOT NULL OR a.approved_by_user_id IS NOT NULL)))
@@ -1087,45 +1095,53 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
       AND a.action NOT IN (${sql.join(QUEUED_WORK_ACTIONS.map((name) => sql`${name}`), sql`, `)})
     OFFSET 0
   ) placed`;
-  const rows = await db
-    .select({
-      id: agentActions.id,
-      message_id: sql<string>`placed.message_id`,
-      dismissed_by: sql<string | null>`placed.dismissed_by`,
-      user_id: agentActions.user_id,
-      action: agentActions.action,
-      params: agentActions.params,
-      result: agentActions.result,
-      error: agentActions.error,
-      source: agentActions.source,
-      approval_tier: agentActions.approval_tier,
-      approval_status: agentActions.approval_status,
-      created_at: agentActions.created_at,
-      executed_at: agentActions.executed_at,
-      agent_employee_id: agentActions.agent_employee_id,
-      employee_name: agentEmployees.name,
-      employee_slug: agentEmployees.slug,
-      employee_avatar: agentEmployees.avatar_url,
-      // Whether this reader is one of its reviewers, so only they are sent back to its review.
-      viewer_can_approve: actionReviewerSql(sql`${user.id}`),
-    })
-    .from(agentActions)
-    .innerJoin(settledInRoom, eq(agentActions.id, sql`placed.id`))
-    .leftJoin(agentEmployees, and(
-      eq(agentActions.agent_employee_id, agentEmployees.id),
-      eq(agentEmployees.org_id, user.org_id),
-    ))
-    .where(and(
-      eq(agentActions.org_id, user.org_id),
-      since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`,
-      visibleActionSql(user),
-    ))
-    .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))
-    .limit(200);
+  const settledInTime = since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`;
+  // Most rooms have none, and the access rules below take long to plan: they are asked only when there is one, and
+  // only for the kinds of action there are.
+  const settled = await db.execute(sql`SELECT 1 FROM ${settledInRoom} WHERE ${settledInTime} LIMIT 1`);
+  if (settled.rows.length === 0) return c.json([]);
+  const { rows, answers } = await listWithContent(user, async (tx) => {
+    const scope = await readActionRuleScope(tx, sql`FROM ${settledInRoom} JOIN ${agentActions} ON ${agentActions.id} = placed.id WHERE ${settledInTime}`);
+    return !scope ? [] : tx
+      .select({
+        id: agentActions.id,
+        message_id: sql<string>`placed.message_id`,
+        dismissed_by: sql<string | null>`placed.dismissed_by`,
+        user_id: agentActions.user_id,
+        action: agentActions.action,
+        params: agentActions.params,
+        result: agentActions.result,
+        error: agentActions.error,
+        source: agentActions.source,
+        approval_tier: agentActions.approval_tier,
+        approval_status: agentActions.approval_status,
+        created_at: agentActions.created_at,
+        executed_at: agentActions.executed_at,
+        agent_employee_id: agentActions.agent_employee_id,
+        employee_name: agentEmployees.name,
+        employee_slug: agentEmployees.slug,
+        employee_avatar: agentEmployees.avatar_url,
+        // Whether this reader is one of its reviewers, so only they are sent back to its review.
+        viewer_can_approve: actionReviewerSql(sql`${user.id}`, undefined, actionRequesterIdSql(undefined, scope.gate.employeeActions ? 'any' : 'defty')),
+      })
+      .from(agentActions)
+      .innerJoin(settledInRoom, eq(agentActions.id, sql`placed.id`))
+      .leftJoin(agentEmployees, and(
+        eq(agentActions.agent_employee_id, agentEmployees.id),
+        eq(agentEmployees.org_id, user.org_id),
+      ))
+      .where(and(
+        eq(agentActions.org_id, user.org_id),
+        settledInTime,
+        visibleActionSql(user, scope),
+      ))
+      .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))
+      .limit(200);
+  });
 
   // The same hiding as the other lists: a draft's text only for the person who asked,
   // and D-003 last, so it always wins.
-  const shown = (await withContentVisible(user, rows)).map(({ dismissed_by: dismissedBy, ...row }) => {
+  const shown = rows.map(({ dismissed_by: dismissedBy, ...row }) => {
     const dismissed = row.approval_status === 'rejected';
     // Others in the room never had a proposal that was dismissed. They read that there was one, not what it held.
     const hadIt = !dismissed || row.viewer_can_approve || row.user_id === user.id || dismissedBy === user.id;
@@ -1136,7 +1152,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
     });
     return rest;
   });
-  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown)));
+  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown, answers)));
 });
 
 // Block 3.8 — Agent trace export. Downloads the full tool-call tree
@@ -1254,10 +1270,12 @@ agentRoutes.get('/actions/recent', async (c) => {
 
   const visibilityConditions = [
     eq(agentActions.org_id, user.org_id),
+    // Wider than the rules below, which decide: it only spares hidden rows their lookups.
+    moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
     visibleActionSql(user),
   ];
 
-  const rows = await db
+  const { rows, answers } = await listWithContent(user, async (tx) => tx
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
@@ -1281,15 +1299,15 @@ agentRoutes.get('/actions/recent', async (c) => {
     ))
     .where(and(...visibilityConditions))
     .orderBy(desc(agentActions.created_at))
-    .limit(limit);
+    .limit(limit));
 
   return c.json({
-    actions: await withApprovalReviewFacts(user, (await withContentVisible(user, rows)).map((r) => {
+    actions: await withApprovalReviewFacts(user, rows.map((r) => {
       // M7 fix round 3: a document draft's text only for the person who asked.
       // D-003 last, so it always wins: content the reader may not read is redacted.
       const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(r, user.id));
       return shown;
-    })),
+    }), answers),
   });
 });
 
@@ -1646,6 +1664,11 @@ export function recoverInterruptedApprovalsNow() {
     onResolverRecovered: publishSettledApprovalResolution,
     resumeResolverModuleAction: resumeApprovedModuleActionForMaintenance,
   });
+}
+
+/** Whether that pass has any approval to look at. */
+export function interruptedApprovalsDueSql() {
+  return approvalSweepDueSql({ isResolverAction: isApprovalResolverAction, resolverActionNames: APPROVAL_RESOLVER_ACTION_NAMES });
 }
 
 async function loadOrgAction(actionId: string, orgId: string) {
@@ -2181,6 +2204,10 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.status,
             new_value: beforeState?.status,
           });
+          await startTaskRules(tx, {
+            orgId: user.org_id, actorUserId: user.id,
+            changes: [{ taskId: targetId!, start: 'task.status_changed', status: beforeState?.status }],
+          });
           await logUndo('task', beforeState);
           return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
         }
@@ -2205,17 +2232,22 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.assignee_id ?? null,
             new_value: oldAssigneeId,
           });
+          if (oldAssigneeId) {
+            await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId: targetId!, start: 'task.assigned' }] });
+          }
           await logUndo('task', beforeState);
           return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['assignee_id'] });
         }
 
         case 'post_message': {
           const [deleted] = await tx.update(messages).set({ is_deleted: true })
-            .where(and(eq(messages.id, targetId), eq(messages.org_id, user.org_id)))
+            .where(and(eq(messages.id, targetId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
             .returning({ space_id: messages.space_id });
           await logUndo('message', { is_deleted: true });
           return () => {
-            if (deleted) getIO()?.to(`space:${deleted.space_id}`).emit('message:deleted', { id: targetId, space_id: deleted.space_id });
+            if (!deleted) return;
+            getIO()?.to(`space:${deleted.space_id}`).emit('message:deleted', { id: targetId, space_id: deleted.space_id });
+            void roomMessageDeleted({ orgId: user.org_id, spaceId: deleted.space_id, messageId: targetId! });
           };
         }
       }
@@ -2240,21 +2272,19 @@ agentRoutes.get('/actions', async (c) => {
   // button only when there's something to show. We materialize has_receipt
   // via EXISTS rather than DISTINCT-on to keep one row per action regardless
   // of how many receipts are attached (future-proofing for re-execution).
-  const rows = await db.execute(sql`
+  type Listed = { id: string; action: string; params?: unknown; user_id?: string | null };
+  const { rows, answers } = await listWithContent(user, async (tx) => (await tx.execute(sql`
     SELECT agent_actions.*,
            EXISTS (SELECT 1 FROM action_receipts r WHERE r.action_id = agent_actions.id) AS has_receipt
     FROM agent_actions
     WHERE agent_actions.org_id = ${user.org_id}
-      AND ${visibleActionSql(user)}
+      AND ${and(moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }), visibleActionSql(user))}
     ORDER BY agent_actions.created_at DESC
     LIMIT 100
-  `);
-  const rawRows = ((rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[])) as Array<{
-    id: string; action: string; params?: unknown; user_id?: string | null;
-  }>;
+  `)).rows as Listed[]);
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
-  return c.json(await withApprovalReviewFacts(user, (await withContentVisible(user, rawRows)).map((row) => redactActionContent(documentTextParamsForViewer(row, user.id)))));
+  return c.json(await withApprovalReviewFacts(user, rows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id))), answers));
 });
 
 // One action as it is now, with its facts and its receipt, to the people the

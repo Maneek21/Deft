@@ -8,7 +8,8 @@
 // Delete (U9b); the page owns those writes, and DeleteDocumentDialog is the
 // document page's own confirmation. Files in drives (lib/drive-files.ts) are
 // rows too: their type icon and size, a link to their page (/f/:id) and a
-// menu with Download, Move… and Delete. With `isStarred` and `onToggleStar`
+// menu with Download, Move… and Delete. A folder's name opens and closes it, as
+// its arrow does, and for editors its menu has Rename, Move… and Delete. With `isStarred` and `onToggleStar`
 // (Drive Home), a document's or file's menu adds or removes it from the
 // caller's Favourites (no item while that is unknown: `isStarred` gives null),
 // and a starred row shows a star by its name.
@@ -42,8 +43,8 @@ type Row = { key: string; node: DriveTreeNode; depth: number; path: string[] | n
 const nextNameSort = (sort: DriveSort): DriveSort => (sort === 'name-asc' ? 'name-desc' : sort === 'name-desc' ? 'drive' : 'name-asc');
 
 export function DriveTable({
-  title, nodes, names, kinds, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileDelete, onUploadInto, onDropInto,
-  isStarred, onToggleStar,
+  title, nodes, names, kinds, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileShare, onFileDelete, onUploadInto, onDropInto,
+  onFolderRename, onFolderMove, onFolderDelete, isStarred, onToggleStar,
 }: {
   /** The drive's label: the treegrid's accessible name. */
   title: string;
@@ -53,10 +54,12 @@ export function DriveTable({
   sort: DriveSort; onSort: (s: DriveSort) => void; query: string;
   /** For editors: the row menu's "Move…" and "Delete" (without them it shows Open and Copy link only). */
   onMove?: (id: string) => void; onDelete?: (id: string) => void;
-  /** A file row's menu: Download for everyone; Move… and Delete for editors. */
-  onFileDownload?: (id: string) => void; onFileMove?: (id: string) => void; onFileDelete?: (id: string) => void;
+  /** A file row's menu: Download for everyone; Move…, Share outside and Delete for editors (sharing: not guests). */
+  onFileDownload?: (id: string) => void; onFileMove?: (id: string) => void; onFileShare?: (id: string) => void; onFileDelete?: (id: string) => void;
   /** For editors while files in drives are on: a folder row's "Upload files here", and files dropped on a folder row. */
   onUploadInto?: (folderId: string) => void; onDropInto?: (folderId: string, transfer: DataTransfer) => void;
+  /** For editors: a folder row's menu. */
+  onFolderRename?: (folderId: string) => void; onFolderMove?: (folderId: string) => void; onFolderDelete?: (folderId: string) => void;
   /** Drive Home's Favourites: whether a document or file is starred, and the row menu's toggle. */
   isStarred?: (kind: 'document' | 'file', id: string) => boolean | null; onToggleStar?: (kind: 'document' | 'file', id: string) => void;
 }): JSX.Element {
@@ -140,14 +143,19 @@ export function DriveTable({
     return [{ label: state ? 'Remove from Favourites' : 'Add to Favourites', onSelect: () => onToggleStar(node.type as 'document' | 'file', node.id) }];
   };
 
-  const menuItems: AppMenuItem[] = !menu ? [] : menu.type === 'folder' ? [
-    ...(canEdit && onUploadInto ? [{ label: 'Upload files here', onSelect: () => onUploadInto(menu.id) }] : []),
-  ] : menu.type === 'file' ? [
+  const folderItems = (id: string): AppMenuItem[] => (!canEdit ? [] : [
+    ...(onUploadInto ? [{ label: 'Upload files here', onSelect: () => onUploadInto(id) }] : []),
+    ...(onFolderRename ? [{ label: 'Rename', onSelect: () => onFolderRename(id) }] : []),
+    ...(onFolderMove ? [{ label: 'Move…', onSelect: () => onFolderMove(id) }] : []),
+    ...(onFolderDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onFolderDelete(id) }] : []),
+  ]);
+  const menuItems: AppMenuItem[] = !menu ? [] : menu.type === 'folder' ? folderItems(menu.id) : menu.type === 'file' ? [
     { label: 'Open', onSelect: () => openDocument(menu.id) },
     ...(onFileDownload ? [{ label: 'Download', onSelect: () => onFileDownload(menu.id) }] : []),
     { label: 'Copy link', onSelect: () => copyLink(menu) },
     ...starItem(menu),
     ...(canEdit && onFileMove ? [{ label: 'Move…', onSelect: () => onFileMove(menu.id) }] : []),
+    ...(canEdit && onFileShare ? [{ label: 'Share outside', onSelect: () => onFileShare(menu.id) }] : []),
     ...(canEdit && onFileDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onFileDelete(menu.id) }] : []),
   ] : [
     { label: 'Open', onSelect: () => openDocument(menu.id) },
@@ -256,6 +264,12 @@ export function DriveTable({
                       <Link href={hrefOf(node)} data-open={node.id} data-row-kind={node.type} tabIndex={-1} title={label(node)} className="deft-row-link truncate text-[14px]" style={{ color: 'var(--on-surface)' }}>
                         {label(node)}
                       </Link>
+                    ) : expandable ? (
+                      // The row and the arrow say whether it is open.
+                      <button type="button" tabIndex={-1} title={label(node)} onClick={() => setOpen(node.id, !open)}
+                        className="deft-row-link truncate text-left text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>
+                        {label(node)}
+                      </button>
                     ) : (
                       <span title={label(node)} className="truncate text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>{label(node)}</span>
                     )}
@@ -288,7 +302,7 @@ export function DriveTable({
                 <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>—</span>
               ) : null}</div>
               <div role="gridcell" className="flex justify-end">
-                {(node.type !== 'folder' || (canEdit && onUploadInto)) && (
+                {(node.type !== 'folder' || folderItems(node.id).length > 0) && (
                   <button
                     type="button"
                     data-row-actions=""

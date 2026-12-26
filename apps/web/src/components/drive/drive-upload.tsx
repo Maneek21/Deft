@@ -30,8 +30,8 @@ const SWITCHED_OFF = 'Files aren’t switched on in this workspace.';
  * blip doesn't hide files, and the API refuses every file route when files are
  * off whatever the page believes.
  */
-export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: number; pdfViewer: boolean; failed: boolean; loading: boolean; retry: () => void } {
-  const { data, error, mutate } = useSWR<{ files_enabled?: boolean; max_file_bytes?: number; pdf_viewer?: boolean }>(DRIVE_FILES_CAPABILITIES_KEY, fetchJson, {
+export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: number; pdfViewer: boolean; linksOutside: boolean; failed: boolean; loading: boolean; retry: () => void } {
+  const { data, error, mutate } = useSWR<{ files_enabled?: boolean; max_file_bytes?: number; pdf_viewer?: boolean; links_outside?: boolean }>(DRIVE_FILES_CAPABILITIES_KEY, fetchJson, {
     revalidateOnFocus: true, errorRetryCount: 4,
     shouldRetryOnError: (err) => !(err instanceof HttpError && err.status === 404),
   });
@@ -42,6 +42,8 @@ export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: numbe
     maxBytes: typeof data?.max_file_bytes === 'number' && data.max_file_bytes > 0 ? data.max_file_bytes : FALLBACK_MAX_BYTES,
     // The PDF viewer (DEFT_PDF_VIEWER_ENABLED): off unless the API says exactly true.
     pdfViewer: on && data?.pdf_viewer === true,
+    // Links outside (lib/file-links.ts): an owner or admin can turn them off for the workspace.
+    linksOutside: on && data?.links_outside === true,
     failed: data === undefined && error !== undefined && !gone,
     loading: data === undefined && error === undefined,
     retry: () => { void mutate(); },

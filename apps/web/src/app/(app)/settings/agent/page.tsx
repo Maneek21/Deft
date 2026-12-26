@@ -78,10 +78,8 @@ type Employee = PersonalAgentFacts & AgentContact & {
   role: string;
   trust_level: string;
   is_active: boolean;
-  /** With the daily figures, what says an agent is stopped, paused or over budget. */
+  /** True once Deft has stopped the agent after repeated errors. */
   unhealthy?: boolean | null;
-  daily_budget_cents?: number | null;
-  daily_cost_cents?: number | null;
   avatar_url?: string | null;
   trigger_subscriptions?: string[] | null;
   last_heartbeat_at?: string | null;

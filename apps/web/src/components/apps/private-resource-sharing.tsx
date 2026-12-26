@@ -197,9 +197,13 @@ function SharedResourceView({grantId}:{grantId:string}) {
   };
   const cite=async()=>{
     const request=++generation.current,session=api.getAccessToken();setBusy(true);setError(null);
-    try{const response=await api.get(`/api/app-resource-access/grants/${grantId}/citation`);if(!response.ok)throw new Error(await sharingApiError(response,'Citation unavailable.'));
+    const reference=async()=>{const response=await api.get(`/api/app-resource-access/grants/${grantId}/citation`);if(!response.ok)throw new Error(await sharingApiError(response,'Citation unavailable.'));
       const r=object(await response.json());if(r.schema_version!=='deft.app_resource_access_citation.v1'||r.grant_id!==grantId||r.href!==`/private-app-resources/shared/${grantId}`)throw new Error('Citation unavailable.');
-      if(!current(request,session))return;await navigator.clipboard.writeText(`[Shared App record](${r.href})`);
+      if(!current(request,session))throw new Error('Citation unavailable.');return new Blob([`[Shared App record](${r.href})`],{type:'text/plain'});};
+    // Safari allows a copy only during the press itself, so the clipboard is asked at once and gets the text when it is there.
+    try{const text=reference();text.catch(()=>{});
+      // An older browser has no ClipboardItem and gets the text when it is there.
+      const copy=typeof ClipboardItem==='undefined'?text.then(t=>t.text()).then(t=>navigator.clipboard.writeText(t)):navigator.clipboard.write([new ClipboardItem({'text/plain':text})]);copy.catch(()=>{});await text;await copy;
       if(current(request,session))setError('Generic reference copied. Every viewer must have current access.');
     }catch(e){if(current(request,session))setError(e instanceof Error?e.message:'Citation unavailable.');}
     finally{if(current(request,session))setBusy(false);}

@@ -11,11 +11,10 @@ test('OAuth consent names the settings page where members can revoke access', ()
   assert.ok(consent.includes(`Settings → ${destination.name}`), `Expected Settings → ${destination.name}`);
 });
 
-test('members and guests see personal settings without admin destinations; a member, who may lead a project, also finds Project recovery', () => {
-  for (const role of ['member', 'guest'] as const) {
+test('members and guests see personal settings without admin destinations; members also see Download your data, Task templates and Project recovery', () => {
+  for (const [role, more] of [['member', ['/settings/your-data', '/settings/library', '/settings/projects']], ['guest', []]] as const) {
     const items = getSettingsNavGroups(role).flatMap((group) => group.items);
-    assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/documents', '/settings/appearance', '/settings/mcp-access', '/settings/calendar',
-      ...(role === 'member' ? ['/settings/projects'] : []), '/license']);
+    assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/documents', '/settings/appearance', '/settings/mcp-access', '/settings/calendar', ...more, '/license']);
   }
 });
 
@@ -54,6 +53,11 @@ test('Documents is in Your account after Profile for every role; Drives is in Wo
       assert.equal(workspace[workspace.indexOf('/settings/members') + 1], '/settings/drives', `${role}: Drives after People`);
     }
   }
+});
+
+test('Links outside says what its links give, a file or a copy of a doc', () => {
+  const item = getSettingsNavGroups('owner').flatMap((group) => group.items).find(({ href }) => href === '/settings/links')!;
+  assert.equal(item.description, 'Links that let people without an account download a file or read a copy of a doc.');
 });
 
 test('Appearance is in Your account after Documents, for every role, guests included', () => {

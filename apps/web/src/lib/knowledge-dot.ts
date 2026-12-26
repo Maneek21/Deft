@@ -96,6 +96,20 @@ export function knowledgeMarksByMessage(sources: readonly KnowledgeSource[] | un
   return marks;
 }
 
+/** `next`, with the marks (and, when nothing changed, the whole record) that `before` already had. */
+export function sameKnowledgeMarks(before: Record<string, KnowledgeMark>, next: Record<string, KnowledgeMark>): Record<string, KnowledgeMark> {
+  const ids = Object.keys(next);
+  let same = ids.length === Object.keys(before).length;
+  const marks: Record<string, KnowledgeMark> = {};
+  for (const id of ids) {
+    const [was, now] = [before[id], next[id]!];
+    const kept = was && was.slug === now.slug && was.title === now.title && was.updated === now.updated && was.more === now.more;
+    marks[id] = kept ? was : now;
+    if (!kept) same = false;
+  }
+  return same ? before : marks;
+}
+
 /** The sources without a page that was just removed, so its dot goes at once. */
 export function withoutKnowledgePage(sources: readonly KnowledgeSource[] | undefined, pageId: string): KnowledgeSource[] {
   return listOf(sources).filter((source) => source?.page_id !== pageId);

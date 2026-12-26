@@ -21,9 +21,24 @@ export async function currentPushDevice(
   serviceWorker: ServiceWorkerContainer,
   devices: Array<{ id: string; endpoint_hash: string }>,
 ) {
+  const hash = await browserPushHash(serviceWorker);
+  return hash === null ? null : devices.find((device) => device.endpoint_hash === hash)?.id ?? null;
+}
+
+/** What Deft knows this browser's notification subscription by, or null when it has none. */
+async function browserPushHash(serviceWorker: ServiceWorkerContainer): Promise<string | null> {
   const registration = await serviceWorker.getRegistration('/deft-sw.js');
   const subscription = await registration?.pushManager.getSubscription();
   if (!subscription) return null;
-  const hash = await pushEndpointHash(subscription.endpoint);
-  return devices.find((device) => device.endpoint_hash === hash)?.id ?? null;
+  return pushEndpointHash(subscription.endpoint);
+}
+
+/** The same for the browser the page is open in; undefined when that cannot be told. */
+export async function thisBrowserPush(): Promise<string | null | undefined> {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+  try {
+    return await browserPushHash(navigator.serviceWorker);
+  } catch {
+    return undefined;
+  }
 }

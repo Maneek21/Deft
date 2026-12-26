@@ -10,7 +10,9 @@
  * (defty-audience.ts), with the same checks.
  *
  * Outside any request nothing changes, and in the owner's own direct message
- * the agent keeps its normal access, within what the owner may see too.
+ * the agent keeps its normal access, within what the owner may see too. A
+ * member's personal agent is held to its owner there and everywhere else
+ * (personal-access.ts).
  *
  * What this does not do: it limits what the server hands out, not what the
  * agent says. An agent can repeat something it learned earlier in another
@@ -18,13 +20,16 @@
  */
 import { createHash } from 'node:crypto';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
+import { agentActions, agentChannelEvents, agentEmployees, messages } from '@deft/db/schema';
 import { db } from '../db.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
 import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql, closeExpiredRequests, expiredAcceptedEventSql } from '../agent-work-lease.js';
-import { documentCommentAudience, fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
+import { documentCommentAudience, fullWorkspaceViewForAudienceSql, NOT_ONE_ROOM, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
+import type { DeftyAudience } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
+import { loadPersonalAgent, PERSONAL_TOOL_REFUSAL, personalToolAllowed, type PersonalAgent } from './personal-access.js';
+import { requestDocumentSql, requestSpaceSql, requestTaskSql } from './request-space.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
@@ -122,6 +127,7 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
 
 /** The refusal for the read tool `toolName` with these readers, or null when it runs. */
 export function roomLookupRefusal(toolName: string, room: RoomReads | undefined): string | null {
+  if (room?.personal && !personalToolAllowed(toolName)) return PERSONAL_TOOL_REFUSAL;
   if (!room || room.lookups === 'all') return null;
   const place = READ_TOOL_PLACES[toolName] ?? WRITE_TOOL_PLACES[toolName] ?? 'direct';
   if (place === 'members') return room.lookups === 'members' ? null : ROOM_GUEST_REFUSAL;
@@ -157,6 +163,18 @@ function requestInHandSql(alias: string, includeExpired = false): SQL {
       OR (${acceptedAutonomousEventSql(alias)} ${includeExpired ? sql`` : sql`AND NOT ${expiredAcceptedEventSql(alias)}`})))`;
 }
 
+/** A request and the place its answer goes to. */
+const requestColumns = {
+  id: agentChannelEvents.id,
+  actor_user_id: sql<string | null>`coalesce(${agentChannelEvents.actor_user_id}, (
+    SELECT source.user_id FROM messages source WHERE source.org_id = ${agentChannelEvents.org_id}
+      AND ${agentChannelEvents.source_kind} = 'message' AND source.id = ${agentChannelEvents.source_id}))`,
+  message_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'message' THEN ${agentChannelEvents.source_id} END`,
+  document_id: requestDocumentSql,
+  space_id: requestSpaceSql,
+  task_id: requestTaskSql,
+};
+
 type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'named_event_id'>;
 
 /**
@@ -167,20 +185,10 @@ type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 
  */
 export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined> {
   const candidates = await db.select({
+    ...requestColumns,
     expired: expiredAcceptedEventSql(),
-    id: agentChannelEvents.id,
-    actor_user_id: sql<string | null>`coalesce(${agentChannelEvents.actor_user_id}, (
-      SELECT source.user_id FROM messages source WHERE source.org_id = ${agentChannelEvents.org_id}
-        AND ${agentChannelEvents.source_kind} = 'message' AND source.id = ${agentChannelEvents.source_id}))`,
-    message_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'message' THEN ${agentChannelEvents.source_id} END`,
-    // A decision on what a comment asked for names the comment alone, so its document is looked up.
-    document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${agentChannelEvents.payload}->>'document_id'), ''), (
-      SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${agentChannelEvents.source_id} AND comment.org_id = ${agentChannelEvents.org_id}), '') END`,
     agent_user_id: agentEmployees.user_id,
     owner_id: currentEmployeeOwnerSql(ctx.org_id),
-    // A blank column never hides the room the payload names.
-    space_id: sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`,
-    task_id: sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`,
   }).from(agentChannelEvents)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, agentChannelEvents.agent_employee_id), eq(agentEmployees.org_id, agentChannelEvents.org_id)))
     .where(and(
@@ -190,7 +198,8 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
     ));
   const inHand = candidates.filter(r => !r.expired);
   if (candidates.length !== inHand.length) await closeExpiredRequests(ctx.org_id, ctx.employee_id);
-  if (!inHand[0]) return undefined;
+  const personal = await loadPersonalAgent(ctx.org_id, ctx.employee_id);
+  if (!inHand[0]) return personal ? personalReads(ctx.org_id, personal, undefined) : undefined;
   const { agent_user_id: agentUserId, owner_id: ownerId } = inHand[0];
   const named = inHand.filter((request) => request.id === ctx.named_event_id);
   const requests = named.length > 0 ? named : inHand;
@@ -202,14 +211,50 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
     await roomAudienceForSpaces(ctx.org_id, requests.map((request) => request.space_id), agentUserId),
     ...await Promise.all([...taskIds].map((taskId) => taskAudience(ctx.org_id, taskId, agentUserId))),
   ]);
+  const requesterIds = [...new Set(requests.flatMap(r => r.actor_user_id ? [r.actor_user_id] : []))];
+  const request = requests.length === 1 ? requests[0] : undefined;
+  if (personal) return { ...await personalReads(ctx.org_id, personal, audience), requesterIds, request, requests };
   if (!audience) return undefined;
   const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full,
     EXISTS (SELECT 1 FROM spaces dm WHERE dm.org_id = ${ctx.org_id} AND dm.id = ${audience.conversationId}
       AND dm.type = 'dm') AS direct`)).rows as Array<{ full: boolean; direct: boolean }>;
   const lookups = view?.full !== true ? 'none'
     : view.direct && ownerId && audience.readerIds.includes(ownerId) && audience.readerIds.every((id) => id === agentUserId || id === ownerId) ? 'all' : 'members';
-  const requesterIds = [...new Set(requests.flatMap(r => r.actor_user_id ? [r.actor_user_id] : []))];
-  return { audience, lookups, requesterIds, request: requests.length === 1 ? requests[0] : undefined };
+  return { audience, lookups, requesterIds, request, requests };
+}
+
+/**
+ * A personal agent's readers: its owner as well as whoever reads the answer.
+ * Nobody known, so nothing at all, once its owner may not use it. `lookups`
+ * is never `all`: the tools that would open can't be held to its owner.
+ */
+async function personalReads(orgId: string, personal: PersonalAgent, place: DeftyAudience | undefined): Promise<RoomReads> {
+  // `ownerId` is an active owner, admin or member, or null (agent-owner-rule.ts).
+  const own: DeftyAudience = {
+    orgId, conversationId: NOT_ONE_ROOM, askerId: personal.userId, shared: true, agentProjectScopes: [],
+    readerIds: personal.ownerId ? [personal.userId, personal.ownerId].sort() : [], narrowReaderIds: personal.ownerId ? [personal.userId] : [],
+  };
+  const audience = !personal.ownerId ? own : place?.readerIds.includes(personal.ownerId) ? place : combineAudiences([place, own])!;
+  const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full`)).rows as Array<{ full: boolean }>;
+  return { personal, audience, lookups: view?.full === true ? 'members' : 'none' };
+}
+
+/** Who reads the answer a stored proposal of a personal agent belongs to, now: its request's place, or the message it cites. */
+export async function loadActionReads(
+  orgId: string, employeeId: string, personal: PersonalAgent, action: { eventId: string | null; messageId: string | null },
+): Promise<RoomReads> {
+  const [event] = action.eventId ? await db.select(requestColumns).from(agentChannelEvents)
+    .where(and(eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId), eq(agentChannelEvents.id, action.eventId))) : [];
+  const [message] = !event && action.messageId ? await db.select({ spaceId: messages.space_id }).from(messages)
+    .where(and(eq(messages.org_id, orgId), eq(messages.id, action.messageId))) : [];
+  const spaceId = event?.space_id ?? message?.spaceId;
+  const place = combineAudiences([
+    event && event.document_id !== null ? await documentCommentAudience(orgId, event.document_id, personal.userId) : undefined,
+    await roomAudienceForSpaces(orgId, [spaceId], personal.userId),
+    event && !spaceId && event.task_id ? await taskAudience(orgId, event.task_id, personal.userId) : undefined,
+  ]);
+  const requesterIds = event?.actor_user_id ? [event.actor_user_id] : personal.ownerId ? [personal.ownerId] : [];
+  return { ...await personalReads(orgId, personal, place), requesterIds, request: event, requests: event ? [event] : [] };
 }
 
 /**

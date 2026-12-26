@@ -1,5 +1,5 @@
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { workIntents } from '@deft/db/schema';
+import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { agentActions, workIntents } from '@deft/db/schema';
 import { db } from './db.js';
 
 type WorkIntentExecutor = Pick<typeof db, 'update'>;
@@ -8,6 +8,18 @@ function getWorkIntentIdFromParams(params: unknown): string | null {
   if (!params || typeof params !== 'object') return null;
   const value = (params as Record<string, unknown>).work_intent_id;
   return typeof value === 'string' && value.trim() ? value : null;
+}
+
+/**
+ * The action's stored params name this intent. `@>` says the same as the text
+ * comparison (the server writes the id as text) and is what the index
+ * agent_action_capture_params_idx answers, in a query that also asks for
+ * `source = 'defty_capture'`. The text comparison stays, so `@>` can only
+ * leave rows out.
+ */
+export function actionNamesWorkIntentSql(workIntentId: string | SQLWrapper): SQL {
+  return sql`(${agentActions.params} @> jsonb_build_object('work_intent_id', ${workIntentId}::text)
+    AND ${agentActions.params}->>'work_intent_id' = ${workIntentId})`;
 }
 
 /**

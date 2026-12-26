@@ -50,6 +50,34 @@ const refused: Array<[string, string, string]> = [
   ['LIKE predicate can raise on a backslash', 'CREATE INDEX tasks_like ON tasks (id) WHERE title LIKE title;', 'narrowing'],
   ['zero-argument function in an index predicate', 'CREATE INDEX tasks_bad ON tasks(id) WHERE fail_restore() IS TRUE;', 'narrowing'],
   ['subquery in an index predicate', 'CREATE INDEX tasks_sub ON tasks (id) WHERE id = (SELECT 1);', 'narrowing'],
+  ...([
+    ['the text of a jsonb key', "metadata ->> 'kind' = 'a'"],
+    ['the text of a jsonb key compared as jsonb', "metadata ->> 'kind' = 'true'::jsonb"],
+    ['a jsonb path', "metadata #> '{a,b}' = 'true'::jsonb"],
+    ['the text of a jsonb path', "metadata #>> '{a,b}' = 'a'"],
+    ['a cast of the jsonb field itself', "(metadata -> 'done')::boolean = 'true'::jsonb"],
+    ['a cast of the column', "metadata::jsonb -> 'done' = 'true'::jsonb"],
+    ['a cast to another type', "metadata -> 'done' = 'true'::boolean"],
+    ['a comparison without the cast', "metadata -> 'done' = 'true'"],
+    ['another comparison of a jsonb field', "metadata -> 'done' > 'true'::jsonb"],
+    ['a jsonb field without a comparison', "metadata -> 'done'"],
+    ['a jsonb field that is only looked for', "metadata -> 'done' IS NOT NULL"],
+    ['a second jsonb operator', "metadata -> 'a' -> 'b' = 'true'::jsonb"],
+    ['an operator after the jsonb value', "metadata -> 'a' = 'true'::jsonb -> 'b'"],
+    ['a jsonb array element', "metadata -> 0 = 'true'::jsonb"],
+    ['a jsonb key from a column', "metadata -> title = 'true'::jsonb"],
+    ['NOT before a jsonb field', "NOT metadata -> 'done' = 'true'::jsonb"],
+    ['another function of a jsonb field', "jsonb_array_length(metadata -> 'repeat') = '1'"],
+    ['jsonb_typeof of a column', "jsonb_typeof(metadata) = 'object'"],
+    ['jsonb_typeof of two keys', "jsonb_typeof(metadata -> 'a' -> 'b') = 'object'"],
+    ['jsonb_typeof of the text of a key', "jsonb_typeof(metadata ->> 'repeat') = 'object'"],
+    ['jsonb_typeof without a comparison', "jsonb_typeof(metadata -> 'repeat') IS NOT NULL"],
+    ['jsonb_typeof with another comparison', "jsonb_typeof(metadata -> 'repeat') <> 'object'"],
+    ['a cast of jsonb_typeof', "jsonb_typeof(metadata -> 'repeat')::integer = '1'"],
+    ['jsonb_typeof of another schema', "other.jsonb_typeof(metadata -> 'repeat') = 'object'"],
+    ['a function around an accepted form', "f(metadata -> 'done' = 'true'::jsonb)"],
+    ['a condition with a function beside an accepted form', "metadata -> 'done' = 'true'::jsonb AND f(title) = 'a'"],
+  ].map(([name, where]) => [`index predicate: ${name}`, `CREATE INDEX tasks_json ON tasks (id) WHERE ${where};`, 'narrowing'] as [string, string, string])),
   ['schema with an embedded unique index', 'CREATE SCHEMA extra CREATE UNIQUE INDEX tasks_title_unique ON public.tasks(title);', 'unsupported'],
   ['schema with an embedded grant', 'CREATE SCHEMA extra GRANT SELECT ON TABLE public.users TO PUBLIC;', 'unsupported'],
   ['schema with an owner clause', 'CREATE SCHEMA extra AUTHORIZATION postgres;', 'unsupported'],
@@ -79,6 +107,9 @@ const additive = `
   CREATE INDEX tasks_open ON tasks (org_id, created_at DESC NULLS LAST) INCLUDE (title) WHERE (status IN ('todo', 'doing') AND done IS NOT TRUE);
   CREATE INDEX tasks_title_trgm ON tasks USING gin (title gin_trgm_ops);
   CREATE INDEX tasks_nested ON tasks (org_id) WHERE ((status = 'todo') OR (priority >= 2 AND archived IS NULL));
+  CREATE INDEX tasks_answered ON tasks (org_id) WHERE metadata -> 'is_agent_reply' = 'true'::jsonb;
+  CREATE INDEX tasks_repeating ON tasks (org_id) WHERE jsonb_typeof(metadata -> 'repeat') = 'object';
+  CREATE INDEX tasks_both ON tasks (org_id) WHERE done IS NULL AND (metadata -> 'a' = '1'::jsonb OR jsonb_typeof(metadata -> 'b') = 'array');
   ALTER FUNCTION public.deft_app_consent_valid(jsonb, text) SET search_path = pg_catalog, public, pg_temp;
   ALTER TABLE tasks ADD COLUMN doc_kind text NOT NULL DEFAULT 'a';
   CREATE TRIGGER tasks_doc_kind_immutable BEFORE UPDATE OF doc_kind ON tasks FOR EACH ROW EXECUTE FUNCTION tasks_doc_kind_immutable();
@@ -86,6 +117,17 @@ const additive = `
 test('accepts additive fixture with new-table constraints and old-table optional columns', () => {
   assert.deepEqual(findAddOnlyViolations(additive), []);
 });
+test('the two upgrades that index rows by a jsonb key pass', () => {
+  for (const file of ['0.3.0-preview.172.15-event-dates-and-reminders.sql', '0.3.0-preview.172.17-agent-usage-indexes.sql']) {
+    assert.deepEqual(findAddOnlyViolations(readFileSync(new URL(`../upgrades/${file}`, import.meta.url), 'utf8')), [], file);
+  }
+});
+test('the upgrade that indexes the params of captures as a plain column passes, and an expression on them does not', () => {
+  const sql = readFileSync(new URL('../upgrades/0.3.0-preview.172.23-agent-action-lookup-indexes.sql', import.meta.url), 'utf8');
+  assert.deepEqual(findAddOnlyViolations(sql), []);
+  assert.ok(findAddOnlyViolations("CREATE INDEX x ON agent_actions ((params->>'work_intent_id')) WHERE source = 'defty_capture';").some((v) => v.rule === 'narrowing'));
+});
+
 test('comments, quoted names and stored routine bodies are not executed SQL', () => {
   assert.deepEqual(findAddOnlyViolations(`
     -- DROP TABLE tasks;

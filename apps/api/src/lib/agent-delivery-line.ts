@@ -217,7 +217,11 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
     const changeEvent = line.is_deleted ? 'message:new' as const : 'message:edited' as const;
     return { state, change: { event: changeEvent, line: changed! } };
   });
-  if (notice) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
+  if (notice) {
+    const { syncNotificationToAttention } = await import('./attention.js');
+    await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[agent-delivery-line] notice attention copy failed'));
+    emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
+  }
   if (change?.event === 'message:deleted') {
     const { space_id, parent_id } = change.line;
     const room = getIO()?.to(`space:${space_id}`);

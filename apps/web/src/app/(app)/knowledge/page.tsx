@@ -1,5 +1,6 @@
 'use client';
 import { NativeMentionTextarea } from '@/components/native-mention-textarea';
+import { isComposingKey } from '@/lib/composing-key';
 import { NativeMentionMarkdown } from '@/components/native-mention-markdown';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
@@ -31,7 +32,7 @@ import {
   WIKI_TYPES, WIKI_TYPE_VISUALS, linkCountLabel, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
-import { canWriteMemoryScope } from '@deft/shared';
+import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
@@ -1248,6 +1249,7 @@ export default function KnowledgePage() {
                     )}
                     <div data-wiki-meta className="deft-label deft-num flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="inline-flex items-center gap-1.5"><WikiTypeTile type={detail.type} size={18} />{wikiTypeVisual(detail.type).label}</span>
+                      {detail.type === 'decision' && <DecisionState reversed={isDecisionReversed(detail)} />}
                       <MemoryRouteBadge page={detail} />
                       <span>v{detail.version}</span>
                       <ConfidenceMark value={detail.confidence} />
@@ -1847,7 +1849,7 @@ export default function KnowledgePage() {
                 value={askQuery}
                 onChange={e => setAskQuery(e.target.value)}
                 onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) {
                     e.preventDefault();
                     void askKnowledge();
                   }

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions } from '../../../native-mentions.js';
 import { projects, spaces } from '@deft/db/schema';
-import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
+import { visibleTaskCondition } from '../../../task-visibility.js';
+import { finishedDaysAsked, workloadByPerson, workloadDays } from '../../../team-workload.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { getTeamContext, getTeamProfile, listTeamSummaries } from '../../team-context.js';
 import { readableSpaceSql } from '../../../space-membership.js';
@@ -239,25 +240,25 @@ export async function humanMemberGet(args: { user_id?: string; email?: string },
 export async function humanTeamWorkload(args: { days?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:tasks');
   if (scopeError) return scopeError;
-  const days = Math.min(Math.max(1, args.days ?? 7), 90);
+  const days = finishedDaysAsked(args.days);
   // A guest sees the workload of the people who share a space with them only.
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-  const rows = await db.execute(sql`
-    SELECT u.id AS user_id, u.name, count(t.id)::int AS open_tasks
+  const people = await db.execute(sql`
+    SELECT u.id, u.name
     FROM users u
     JOIN org_members om ON om.user_id = u.id AND om.org_id = ${ctx.org_id} AND om.is_active = true
-    LEFT JOIN tasks t ON t.assignee_id = u.id
-      AND t.org_id = ${ctx.org_id}
-      AND t.is_deleted = false
-      AND t.status NOT IN ('done', 'cancelled')
-      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
     WHERE u.is_agent = false
       AND ${personVisibleSql(viewer, sql`u.id`)}
-    GROUP BY u.id, u.name
-    ORDER BY open_tasks DESC, u.name ASC
-    LIMIT 50
+    ORDER BY u.name ASC, u.id ASC
   `);
-  return textResult({ days, workload: (rows as any).rows ?? [] });
+  const counted = await workloadByPerson(ctx.org_id, {
+    readable: [visibleTaskCondition(ctx.user_id, ctx.org_id)], days: await workloadDays(ctx.org_id), finishedDays: days,
+  });
+  const workload = ((people as any).rows as Array<{ id: string; name: string }>).map(({ id, name }) => {
+    const own = counted.get(id);
+    return { user_id: id, name, open_tasks: own?.open ?? 0, overdue: own?.overdue ?? 0, due_this_week: own?.due_this_week ?? 0, done: own?.done ?? 0 };
+  }).sort((a, b) => b.open_tasks - a.open_tasks).slice(0, 50);
+  return textResult({ days, workload });
 }
 
 export async function humanTeamList(

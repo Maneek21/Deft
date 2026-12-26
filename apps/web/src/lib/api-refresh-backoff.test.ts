@@ -20,6 +20,7 @@ import {
   subscribeRefreshWaiting,
 } from './api';
 import { identityCheckFailure } from './auth-context';
+import { onUncaughtUnsentWrite } from './unsent-write';
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -215,6 +216,49 @@ test('every network request gets its own timeout, so a long wait for refresh can
   assert.ok(meSignals[0] && meSignals[1], 'each request carries a timeout');
   assert.notEqual(meSignals[0], meSignals[1], 'the retried request gets a fresh timeout');
   assert.equal(meSignals[1]!.aborted, false);
+});
+
+test('a post with a limit gives up when the server does not answer, and is not sent again by itself', async (t) => {
+  installBrowserGlobals(t, '/chat');
+  const originalFetch = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = ((_input, init) => new Promise((_, refuse) => {
+    posts += 1;
+    init?.signal?.addEventListener('abort', () => refuse(init.signal!.reason), { once: true });
+  })) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-p1'), token('refresh-p1'));
+  // Keeps the process up: the timer of a signal does not.
+  const up = setTimeout(() => {}, 5_000);
+  t.after(() => clearTimeout(up));
+  await assert.rejects(api.post('/api/messages/s1', { content: 'x' }, { requestTimeoutMs: 20 }), { name: 'TimeoutError' });
+  assert.equal(posts, 1);
+});
+
+test('a read and a change that wait for the same refresh fail apart: only the change is one that was not sent', async (t) => {
+  installBrowserGlobals(t, '/tasks');
+  const originalFetch = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (!String(input).endsWith('/api/auth/refresh')) return new Response(null, { status: 401 });
+    refreshes += 1;
+    throw new TypeError('Failed to fetch');
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-n1'), token('refresh-n1'));
+  const page = new EventTarget();
+  let told = 0;
+  t.after(onUncaughtUnsentWrite(page as unknown as Window, () => { told += 1; }));
+  const uncaught = (reason: unknown) => page.dispatchEvent(Object.assign(new Event('unhandledrejection'), { reason }));
+
+  const [change, read] = await Promise.all([api.patch('/api/auth/me', { timezone: 'UTC' }), api.get('/api/spaces')]
+    .map((request) => request.then(() => assert.fail('it does not answer'), (error: unknown) => error)));
+  assert.equal(refreshes, 1, 'one refresh for both');
+  assert.ok(read instanceof SessionRefreshUnavailableError && change instanceof SessionRefreshUnavailableError);
+  uncaught(read);
+  assert.equal(told, 0, 'the change was caught where it was made');
+  uncaught(change);
+  assert.equal(told, 1);
 });
 
 test('the back-off is shared with other tabs through storage', async (t) => {

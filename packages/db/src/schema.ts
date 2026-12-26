@@ -4222,7 +4222,7 @@ export const duplicateFlags = pgTable('duplicate_flags', {
 export const auditLog = pgTable('audit_log', {
   ...id(),
   ...orgId(),
-  actor_type: text('actor_type').notNull(), // 'user' | 'agent'
+  actor_type: text('actor_type').notNull(), // 'user' | 'agent' | 'someone_with_a_link'
   actor_id: text('actor_id').notNull(),
   action: text('action').notNull(),
   entity_type: text('entity_type').notNull(),

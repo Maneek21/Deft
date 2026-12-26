@@ -10,7 +10,8 @@ import {
 } from '@deft/db/schema';
 import { eq, and } from 'drizzle-orm';
 import { generateWeeklyDigest } from '../../services/weekly-digest.js';
-import { emitToUser } from '../../socket.js';
+import { syncNotificationToAttention } from '../../lib/attention.js';
+import { emitVisibleNotifications } from '../../lib/notification-delivery.js';
 import type { JobData } from '../types.js';
 
 export async function handleWeeklyDigest(job: JobData): Promise<void> {
@@ -75,9 +76,10 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
             })
             .returning();
 
-          // Emit via socket
+          // Live, if they still lead the workspace: writing it takes a while.
           if (notification) {
-            emitToUser(notification.org_id, manager.userId, 'notification:new', notification);
+            await syncNotificationToAttention(notification, { deliver: false }).catch(() => console.warn('[weekly-digest] notice attention copy failed'));
+            await emitVisibleNotifications([notification]).catch(() => console.warn('[weekly-digest] live notice failed'));
           }
 
           console.log(`[weekly-digest] Generated digest for manager ${logId(manager.userId)} in org ${logId(org.id)}`

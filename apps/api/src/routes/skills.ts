@@ -22,7 +22,8 @@ import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { AgentSetGrew, type AgentManagementRefusal, type AgentManagementTx, manageAgents, type ManagementActor, PERSONAL_AGENT_CHANGE_REFUSAL } from '../lib/agent-management.js';
-import { isGuestRole } from '../lib/guest-org-memory.js';
+import { skillNamedSql } from '../lib/guest-names.js';
+import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
@@ -33,7 +34,7 @@ export const skillsRoutes = new Hono();
 
 /**
  * Organisation skills are written by the workspace's own people. A guest
- * cannot create, edit or delete one, nor read one (readableSkills).
+ * cannot create, edit or delete one, nor read one (lib/guest-names.ts).
  * `user.role` is the caller's live org role (lib/web-sessions.ts verifyWebAccess).
  */
 function refuseGuestSkillWrite(c: Context): Response | null {
@@ -42,12 +43,6 @@ function refuseGuestSkillWrite(c: Context): Response | null {
     return c.json({ error: 'Guests cannot create, edit or delete skills', code: 'FORBIDDEN' }, 403);
   }
   return null;
-}
-
-/** The skills the caller may read: the bundled ones and, unless they are a guest, their workspace's own. */
-function readableSkills(user: { org_id: string; role?: string }) {
-  const bundled = and(isNull(skills.org_id), eq(skills.source, 'bundled'));
-  return isGuestRole(user.role) ? bundled : or(isNull(skills.org_id), eq(skills.org_id, user.org_id));
 }
 
 // ─── Schemas ──────────────────────────────────────────────────────────
@@ -81,7 +76,12 @@ skillsRoutes.get('/', async (c) => {
     const user = c.get('user');
     const sourceFilter = c.req.query('source');
 
-    const visibility = readableSkills(user);
+    // Visibility: bundled + marketplace (org_id NULL) plus rows for this org.
+    const visibility = or(
+      isNull(skills.org_id),
+      eq(skills.org_id, user.org_id),
+    );
+    const named = skillNamedSql(await peopleViewer(user.org_id, user.id));
 
     // Always exclude marketplace skills — self-hosted v1 only exposes bundled + org.
     const noMarketplace = ne(skills.source, 'marketplace');
@@ -92,8 +92,9 @@ skillsRoutes.get('/', async (c) => {
           noMarketplace,
           eq(skills.source, sourceFilter as 'bundled' | 'org'),
           eq(skills.is_deleted, false),
+          named,
         )
-      : and(visibility, noMarketplace, eq(skills.is_deleted, false));
+      : and(visibility, noMarketplace, eq(skills.is_deleted, false), named);
 
     const rows = await db
       .select()
@@ -195,8 +196,9 @@ skillsRoutes.get('/:slug', async (c) => {
     const slugOrId = c.req.param('slug');
 
     const visibilityAndNotMarketplace = and(
-      readableSkills(user),
+      or(isNull(skills.org_id), eq(skills.org_id, user.org_id)),
       ne(skills.source, 'marketplace'),
+      skillNamedSql(await peopleViewer(user.org_id, user.id)),
     );
 
     // Try id match first (cheap if it isn't one).
@@ -243,6 +245,7 @@ skillsRoutes.get('/:slug/stats', async (c) => {
   try {
     const user = c.get('user');
     const slugOrId = c.req.param('slug');
+    const viewer = await peopleViewer(user.org_id, user.id);
 
     // Resolve to a single skill (same precedence as GET /:slug). Marketplace hidden in v1.
     const candidates = await db
@@ -252,8 +255,9 @@ skillsRoutes.get('/:slug/stats', async (c) => {
         and(
           or(eq(skills.id, slugOrId), eq(skills.slug, slugOrId)),
           eq(skills.is_deleted, false),
-          readableSkills(user),
+          or(isNull(skills.org_id), eq(skills.org_id, user.org_id)),
           ne(skills.source, 'marketplace'),
+          skillNamedSql(viewer),
         ),
       );
     const order: Array<'org' | 'bundled'> = ['org', 'bundled'];
@@ -272,7 +276,9 @@ skillsRoutes.get('/:slug/stats', async (c) => {
     const [agentRow] = await db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(agentEmployeeSkills)
-      .where(eq(agentEmployeeSkills.skill_id, target.id));
+      .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
+      .where(and(eq(agentEmployeeSkills.skill_id, target.id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false),
+        personVisibleSql(viewer, agentEmployees.user_id)));
 
     return c.json({
       installed_on_agents: Number(agentRow?.cnt ?? 0),

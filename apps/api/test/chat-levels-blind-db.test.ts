@@ -9,6 +9,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -44,6 +45,7 @@ async function call(actor: Name, method: string, path: string, body?: unknown, r
 async function post(actor: Name, content: string, space = channel): Promise<string> {
   const response = await call(actor, 'POST', `/api/messages/${space}`, { content });
   assert.equal(response.status, 201, response.text);
+  await settleMessageAlerts(orgId);
   return response.json.id;
 }
 

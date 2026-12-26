@@ -70,3 +70,6 @@ export const clipFiles = new MovedFolderStore(join(uploadsRoot(), 'clips'), join
 
 /** Custom emoji images, by the file name in `custom_emoji.image_url` (emoji-image.ts emojiStoredFilename). */
 export const emojiFiles = new MovedFolderStore(join(uploadsRoot(), 'emoji'), join(previousUploadsRoot(), 'emoji'));
+
+/** Workspace logos, by the file name in `orgs.logo_url` (workspace-identity.ts). */
+export const workspaceLogoFiles = new LocalFileStore(join(uploadsRoot(), 'workspace-logos'));

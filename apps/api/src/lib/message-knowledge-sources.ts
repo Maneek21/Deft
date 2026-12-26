@@ -40,11 +40,22 @@ export async function messageKnowledgeSources(
 ): Promise<MessageKnowledgeSource[]> {
   const ids = [...new Set(messageIds)].slice(0, MESSAGE_KNOWLEDGE_IDS_PER_READ);
   if (ids.length === 0) return [];
+  // Few messages are a source of any page: the statements below, which carry the access rules and take long to plan,
+  // are sent only for the messages, and the kinds of link, that this finds.
+  const linked = await db.execute<{ via: 'citation' | 'origin' | 'receipt'; message_id: string }>(sql`
+    SELECT 'citation' AS via, source_id AS message_id FROM wiki_citations
+      WHERE (org_id = ${orgId} OR org_id IS NULL) AND source_type = 'message' AND source_id = ANY(${sql.param(ids)}::text[])
+    UNION SELECT 'origin', origin_message_id FROM wiki_pages
+      WHERE org_id = ${orgId} AND is_deleted = false AND origin_message_id = ANY(${sql.param(ids)}::text[])
+    UNION SELECT 'receipt', source_message_id FROM work_intents
+      WHERE org_id = ${orgId} AND status = 'converted' AND source_message_id = ANY(${sql.param(ids)}::text[])`);
+  const linkedBy = (via: 'citation' | 'origin' | 'receipt') => linked.rows.filter((row) => row.via === via).map((row) => row.message_id);
+  const [citedIds, originIds, receiptIds] = [linkedBy('citation'), linkedBy('origin'), linkedBy('receipt')];
   const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   const readableOrUnset = (spaceIdColumn: SQLWrapper) => sql`(${spaceIdColumn} IS NULL OR ${spaceIdColumn} IN (${readableSpaces}))`;
-  const sourceMessage = (messageId: AnyColumn) => and(
+  const sourceMessage = (messageId: AnyColumn, among: string[]) => and(
     eq(messages.id, messageId),
-    inArray(messages.id, ids),
+    inArray(messages.id, among),
     eq(messages.org_id, orgId),
     eq(messages.space_id, spaceId),
     eq(messages.is_deleted, false),
@@ -59,26 +70,26 @@ export async function messageKnowledgeSources(
   );
 
   const [cited, origins, receipts] = await Promise.all([
-    db.select(columns)
+    citedIds.length === 0 ? [] : db.select(columns)
       .from(wikiCitations)
       .innerJoin(wikiPages, eq(wikiPages.id, wikiCitations.page_id))
-      .innerJoin(messages, sourceMessage(wikiCitations.source_id))
+      .innerJoin(messages, sourceMessage(wikiCitations.source_id, citedIds))
       .where(and(
         eq(wikiCitations.source_type, 'message'),
         or(eq(wikiCitations.org_id, orgId), isNull(wikiCitations.org_id)),
         readableOrUnset(wikiCitations.source_space_id),
         livePage,
       )),
-    db.select(columns)
+    originIds.length === 0 ? [] : db.select(columns)
       .from(wikiPages)
-      .innerJoin(messages, sourceMessage(wikiPages.origin_message_id))
+      .innerJoin(messages, sourceMessage(wikiPages.origin_message_id, originIds))
       .where(and(readableOrUnset(wikiPages.origin_space_id), livePage)),
-    db.select({
+    receiptIds.length === 0 ? [] : db.select({
       ...columns,
       updated: sql<boolean>`(${workIntents.proposed_action} = 'wiki_update' OR ${workIntents.metadata}->>'update_kind' = 'wiki_content')`,
     })
       .from(workIntents)
-      .innerJoin(messages, sourceMessage(workIntents.source_message_id))
+      .innerJoin(messages, sourceMessage(workIntents.source_message_id, receiptIds))
       .innerJoin(wikiPages, and(receiptNamesPage, livePage))
       .where(and(eq(workIntents.org_id, orgId), eq(workIntents.status, 'converted'), readableOrUnset(workIntents.space_id))),
   ]);

@@ -3476,7 +3476,7 @@ export async function cleanDuplicatePilotAgents(orgId: string) {
       .set({ is_active: false, is_deleted: true, deleted_at: now, updated_at: now })
       .where(inArray(agentEmployees.id, staleEmployeeIds));
     const pending: PendingAccessLoss[] = [];
-    for (const userId of staleUserIds) pending.push(...await endDriveAccessOnDepartureInTx(tx, orgId, userId));
+    for (const userId of staleUserIds) pending.push(...await endDriveAccessOnDepartureInTx(tx, orgId, userId, []));
     return pending;
   });
   await finishDriveLosses(losses);

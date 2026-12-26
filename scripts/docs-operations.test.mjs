@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join, dirname, delimiter } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -22,7 +22,7 @@ case "$*" in
   'exec '*'/app/apps/api/uploads'*) if [ "\${LEGACY_UPLOADS:-0}" = 1 ]; then printf present; fi ;;
   'cp '*'/app/apps/api/uploads/.'*) printf 'legacy attachment' > "\${@: -1}/legacy.txt" ;;
   *'tar -C /source'*) for mount in "$@"; do
-      case "$mount" in *:/backup) tar -czf "\${mount%:/backup}/uploads.tar.gz" --files-from /dev/null ;; esac
+      case "$mount" in *:/backup) tar -cf "\${mount%:/backup}/uploads.tar" --files-from /dev/null ;; esac
     done ;;
 esac
 `;
@@ -129,9 +129,38 @@ test('restore uses the chosen target, restores data, and checks services without
     const log = f.log();
     assert(log.includes('psql -v ON_ERROR_STOP=1 -U postgres deft'));
     assert(log.includes('chosen-project_uploads:/target'));
+    assert(log.includes('tar -C /target -xf /backup/uploads.tar\n'));
     assert(log.includes('run --rm doctor'));
     assert(log.includes('run --rm smoke'));
     assert(!log.includes('run --rm init'));
+  } finally { f.cleanup(); }
+});
+
+test('restore reads the compressed uploads of an older backup, and asks when it finds both or none', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.run(backup, ['--leave-stopped']).status, 0);
+    const recovery = join(f.dir, 'backups', readdirSync(join(f.dir, 'backups'))[0]);
+    const again = (target) => {
+      const sums = spawnSync(bash, ['-c', 'find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS'], { cwd: recovery });
+      assert.equal(sums.status, 0);
+      return f.run(restore, [], {
+        RECOVERY: posix(recovery), DEFT_RESTORE_IMAGE: `ghcr.io/maneek21/deft@sha256:${'a'.repeat(64)}`, RESTORE_DIR: target, RESTORE_PROJECT: target,
+      });
+    };
+    writeFileSync(join(recovery, 'uploads.tar.gz'), 'older');
+    const both = again('both');
+    assert.notEqual(both.status, 0);
+    assert.match(both.stdout, /both uploads\.tar and uploads\.tar\.gz/);
+    renameSync(join(recovery, 'uploads.tar'), join(f.dir, 'aside.tar'));
+    const older = again('older');
+    assert.equal(older.status, 0, older.stderr + older.stdout);
+    assert(f.log().includes('tar -C /target -xzf /backup/uploads.tar.gz\n'));
+    rmSync(join(recovery, 'uploads.tar.gz'));
+    const none = again('none');
+    assert.notEqual(none.status, 0);
+    assert.match(none.stdout, /neither uploads\.tar nor uploads\.tar\.gz/);
+    assert(!existsSync(join(f.dir, 'both')) && !existsSync(join(f.dir, 'none')));
   } finally { f.cleanup(); }
 });
 
@@ -185,4 +214,18 @@ test('the restore rehearsal publishes on this machine only, whatever the saved .
   if (!hasCompose) return;
   delete settings.DEFT_IMAGE;
   assert.deepEqual(publishedPorts(readFileSync('.env.example', 'utf8'), settings), ['127.0.0.1:3400', '127.0.0.1:3401', '127.0.0.1:55432']);
+});
+
+test('the demo overlay steps set up the database before the checks', () => {
+  const steps = readFileSync('deploy/demo/README.md', 'utf8');
+  const at = (service) => steps.indexOf(`run --rm ${service}`);
+  assert.ok(at('init') > steps.indexOf('up -d --build') && at('init') < at('doctor'), 'init comes after up and before doctor');
+});
+
+test('the HTTPS guide says that Deft is down while an upgrade prepares the image', () => {
+  const plan = readFileSync('scripts/selfhost-upgrade.ts', 'utf8');
+  assert.ok(plan.indexOf("'Stop app writes'") < plan.indexOf("'Build target app and upgrade tool images'"));
+  const guide = readFileSync('docs/self-hosting-vps-domain-https.md', 'utf8').replace(/\s+/g, ' ');
+  assert.doesNotMatch(guide, /prepares the image before downtime/);
+  assert.match(guide, /stops Deft, takes a complete backup, builds or pulls the image/);
 });

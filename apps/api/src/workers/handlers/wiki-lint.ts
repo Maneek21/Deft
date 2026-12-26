@@ -8,39 +8,42 @@ import { db } from '../../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog } from '@deft/db/schema';
 import { eq, and, sql, lt, desc, gt, inArray, type SQL } from 'drizzle-orm';
 import { llm } from '../../lib/llm.js';
+import { lowConfidencePageSql } from '../../lib/wiki-low-confidence.js';
 import { getOrgAIConfig } from '../../lib/org-ai-config.js';
 
 export async function handleWikiLint(job: JobData): Promise<void> {
   console.log('[wiki-lint] Starting daily wiki health check');
 
-  // The notes of this run have the time it started, so the pages that come back stand above them in Activity.
-  const startedAt = String((await db.execute(sql`SELECT localtimestamp::text AS now`)).rows[0]!.now);
+  const orgsWith = async (isDeleted: boolean) => new Set((await db.selectDistinct({ org_id: wikiPages.org_id })
+    .from(wikiPages)
+    .where(eq(wikiPages.is_deleted, isDeleted))).map((row) => row.org_id));
+  const withDeletedPages = await orgsWith(true);
+  const withPages = await orgsWith(false);
 
-  // First bring back what earlier versions of this check removed, also in an org with no page left
   let totalRestored = 0;
-  const orgsWithDeletedPages = await db.selectDistinct({ org_id: wikiPages.org_id })
-    .from(wikiPages)
-    .where(eq(wikiPages.is_deleted, true));
-  for (const { org_id } of orgsWithDeletedPages) {
-    try {
-      totalRestored += await restoreRemovedPages(org_id);
-    } catch (err) {
-      console.error(`[wiki-lint] Error restoring pages of org ${logId(org_id)}:`);
-    }
-  }
-
-  // Run lint for each org that has wiki pages
-  const orgIds = await db.selectDistinct({ org_id: wikiPages.org_id })
-    .from(wikiPages)
-    .where(eq(wikiPages.is_deleted, false));
-
   let totalOrphaned = 0;
   let totalStale = 0;
   let totalLowConfidence = 0;
   let totalContradictions = 0;
 
-  for (const { org_id } of orgIds) {
+  for (const org_id of new Set([...withDeletedPages, ...withPages])) {
     try {
+      // The notes about an org have the time its own check started, so the pages that come back stand above them in
+      // Activity, and an org whose turn is late has no notes older than its check.
+      const startedAt = String((await db.execute(sql`SELECT localtimestamp::text AS now`)).rows[0]!.now);
+
+      // First bring back what earlier versions of this check removed, also in an org with no page left
+      let restored = 0;
+      if (withDeletedPages.has(org_id)) {
+        try {
+          restored = await restoreRemovedPages(org_id);
+          totalRestored += restored;
+        } catch (err) {
+          console.error(`[wiki-lint] Error restoring pages of org ${logId(org_id)}:`);
+        }
+      }
+      if (restored === 0 && !withPages.has(org_id)) continue;
+
       const results = await lintOrg(org_id, startedAt);
       totalOrphaned += results.orphaned;
       totalStale += results.stale;
@@ -53,6 +56,9 @@ export async function handleWikiLint(job: JobData): Promise<void> {
 
   console.log(`[wiki-lint] Complete — restored: ${logNumber(totalRestored)}, orphaned: ${logNumber(totalOrphaned)}, stale: ${logNumber(totalStale)}, low-confidence: ${logNumber(totalLowConfidence)}, contradictions: ${logNumber(totalContradictions)}`);
 }
+
+/** The most notes one statement writes. */
+const NOTES_AT_ONCE = 500;
 
 /** The most pages that come back in one org in one run; the others follow in the next runs. */
 const RESTORE_LIMIT = 500;
@@ -137,16 +143,18 @@ async function lintOrg(orgId: string, startedAt: string): Promise<{
       inArray(sql`${wikiOpsLog.details}->>'issue'`, ['orphaned', 'stale', 'low_confidence']),
       gt(wikiOpsLog.created_at, sql`NOW() - INTERVAL '90 days'`),
     ))).map((note) => `${note.issue}:${note.pageId}`));
-  const writeNote = async (pageId: string, issue: 'orphaned' | 'stale' | 'low_confidence', message: string) => {
-    if (noted.has(`${issue}:${pageId}`)) return;
-    await db.insert(wikiOpsLog).values({
-      org_id: orgId,
-      operation: 'lint',
-      page_id: pageId,
-      details: { issue, message },
-      performed_by: 'system',
-      created_at: sql`${startedAt}::timestamp`,
-    });
+  const writeNotes = async <Page extends { id: string }>(issue: 'orphaned' | 'stale' | 'low_confidence', pages: Page[], message: (page: Page) => string) => {
+    const fresh = pages.filter((page) => !noted.has(`${issue}:${page.id}`));
+    for (let at = 0; at < fresh.length; at += NOTES_AT_ONCE) {
+      await db.insert(wikiOpsLog).values(fresh.slice(at, at + NOTES_AT_ONCE).map((page) => ({
+        org_id: orgId,
+        operation: 'lint' as const,
+        page_id: page.id,
+        details: { issue, message: message(page) },
+        performed_by: 'system',
+        created_at: sql`${startedAt}::timestamp`,
+      })));
+    }
   };
 
   // 1. Find orphaned pages — no inbound or outbound links
@@ -168,9 +176,7 @@ async function lintOrg(orgId: string, startedAt: string): Promise<{
   const orphanRows = (orphanedPages as any).rows ?? orphanedPages;
   if (Array.isArray(orphanRows) && orphanRows.length > 0) {
     orphaned = orphanRows.length;
-    for (const page of orphanRows) {
-      await writeNote(page.id, 'orphaned', `Page "${page.title}" has no links to or from other pages`);
-    }
+    await writeNotes('orphaned', orphanRows as { id: string; title: string }[], (page) => `Page "${page.title}" has no links to or from other pages`);
   }
 
   // 2. Find stale pages — not updated in 90+ days AND confidence < 0.7
@@ -184,26 +190,20 @@ async function lintOrg(orgId: string, startedAt: string): Promise<{
       lt(wikiPages.confidence, 0.7),
     ));
 
-  for (const page of stalePages) {
-    stale++;
-    await writeNote(page.id, 'stale', `Page "${page.title}" is stale (not updated in 90+ days, confidence ${page.confidence})`);
-  }
+  stale = stalePages.length;
+  await writeNotes('stale', stalePages, (page) => `Page "${page.title}" is stale (not updated in 90+ days, confidence ${page.confidence})`);
 
-  // 3. Flag low-confidence pages (< 0.5) for review, except reversed decisions:
-  // reversing a decision sets confidence=0.2 and adds the 'reversed' tag, so it is low on purpose.
+  // 3. Flag low-confidence pages for review, except reversed decisions (lib/wiki-low-confidence.ts)
   const lowConfPages = await db.select({ id: wikiPages.id, title: wikiPages.title, confidence: wikiPages.confidence })
     .from(wikiPages)
     .where(and(
       eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
-      lt(wikiPages.confidence, 0.5),
-      sql`NOT COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`,
+      lowConfidencePageSql,
     ));
 
-  for (const page of lowConfPages) {
-    lowConfidence++;
-    await writeNote(page.id, 'low_confidence', `Page "${page.title}" has low confidence (${page.confidence}) — consider reviewing`);
-  }
+  lowConfidence = lowConfPages.length;
+  await writeNotes('low_confidence', lowConfPages, (page) => `Page "${page.title}" has low confidence (${page.confidence}) — consider reviewing`);
 
   // 4. Contradiction detection — compare linked pages for conflicting claims
   try {

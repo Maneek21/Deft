@@ -44,6 +44,8 @@ Signing out: the page calls `push.disable` at once, then deletes this device wit
 
 Removed on another device: at its next start, or at the next sign-in of its person, the page sees that the hash of its endpoint is in neither list, forgets the subscription and calls `push.disable`. Notifications stay off here too. When it is in `expired`, the page calls `push.enable`. The app then asks the phone for its device token again: with a new one it makes a new subscription, which the page saves; with the same one it answers with the subscription it has. The page saves that one too: the server had given it up, perhaps only for a fault of the relay.
 
+"Sign out everywhere else" (`POST /api/auth/sign-ins/end-others`) deletes every device of the account but the one whose hash the page sends. In the app that is the hash of this phone's endpoint, and nothing is sent when it is not certain: then all devices stay.
+
 A renewal, which is every save that no person asked for with Enable, also sends `renews`: the hash of the endpoint this phone had. The server then changes that row in one step. If it is gone, somebody has removed the phone meanwhile: the server saves nothing and answers `409` with the code `DEVICE_REMOVED`, and the page does the same as above.
 
 An answer to `POST /api/push/subscribe` can be lost after the server saved the device. So the page notes the endpoint before it asks, and at its next start or at a sign-out it either finds the device on the server or deletes it.

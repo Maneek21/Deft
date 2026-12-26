@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 test('ordinary configured two-member group handle delivers one mention to each member', async () => {
@@ -35,6 +36,7 @@ test('ordinary configured two-member group handle delivers one mention to each m
     assert.equal(posted.status, 201, await posted.clone().text());
     const result = await posted.json();
     const message = result.message ?? result;
+    await settleMessageAlerts(org);
     const notifications = await c.query("SELECT user_id, link FROM notifications WHERE org_id=$1 AND type='mention' ORDER BY user_id", [org]);
     assert.deepEqual(notifications.rows.map(row => row.user_id).sort(), [amina, noah].sort());
     for (const row of notifications.rows) assert.equal(row.link, `/chat?space=${room}&message=${message.id}`);

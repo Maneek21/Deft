@@ -317,7 +317,9 @@ test('Enter in a search input flushes the typed value and activates the adjacent
     {kind:'button',id:'search',label:'Search',icon:'search'},
   ]}},event=>{events.push(event);});
   const input=(container as unknown as Element).querySelectorAll('input[data-focus-key]')[0]!;
-  input.value='quarterly plan';input.fire('input');input.fire('keydown',{key:'Enter'});
+  input.value='quarterly plan';input.fire('input');input.fire('keydown',{key:'Enter',keyCode:229});
+  assert.deepEqual(events,[],'the Enter that accepts a word from an input method does not search (Safari tells it by the key code alone)');
+  input.fire('keydown',{key:'Enter'});
   assert.deepEqual(events,[{kind:'input',node_id:'query',value:'quarterly plan'},{kind:'click',node_id:'search'}],
    'Enter flushes the pending search text before activating the search control');
  }finally{clearExperienceView(container);for(const[key,descriptor]of saved)if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}

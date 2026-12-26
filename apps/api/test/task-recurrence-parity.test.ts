@@ -20,6 +20,7 @@ function resetMocks() {
   txSelectQueue = [];
   insertedTasks.length = 0;
   insertedLabels.length = 0;
+  startedFor.length = 0;
   nextTaskNum = 42;
 }
 
@@ -101,6 +102,19 @@ mock.module('../src/lib/task-numbering.js', {
   },
 });
 
+// The task rules the next copy starts (task-rules-start-db.test.ts covers them on the database).
+const startedFor: string[] = [];
+mock.module('../src/lib/task-rules.js', {
+  namedExports: {
+    newTaskChanges: (made: Array<{ id: string }>) => made.map(({ id }) => id),
+    startTaskRules: async (tx: unknown, input: { changes: string[] }) => {
+      assert.equal(tx, mockTx, 'in the transaction that makes the copy');
+      startedFor.push(...input.changes);
+      return [];
+    },
+  },
+});
+
 const {
   isRecurrenceTerminalStatus,
   spawnNextRecurringTaskIfNeeded,
@@ -151,6 +165,7 @@ describe('task recurrence parity across REST, MCP, reviewed writes, and bulk upd
       assert.equal(res.created, true, `expected recurrence spawn on ${terminalStatus}`);
       assert.equal(res.nextTaskId, 'task-clone-1');
       assert.equal(insertedTasks.length, 1);
+      assert.deepEqual(startedFor, ['task-clone-1'], 'the copy starts the task rules');
       const clone = insertedTasks[0]!;
       assert.equal(clone.status, 'todo');
       assert.equal(clone.number, 42);

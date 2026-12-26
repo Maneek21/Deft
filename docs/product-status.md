@@ -67,7 +67,7 @@ An agent employee can normally post, reply and send direct messages without appr
 
 Tool inputs and results and proposed parameters on a Defty message are delivered only to the person who asked and to owners and admins. No trust level auto-runs a call classed as destructive, and each step of a Defty plan carries a destructive flag and needs its own approval when destructive. The action lists, receipts, dashboard activity and inbox show a Defty action only to its requester and to owners and admins. Employee activity text, diagnostics and plan step text are limited to the people who may read them; other members see the status without the text.
 
-Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. Passive task-candidate extraction from chat is disabled by default; operators can enable it with `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`.
+Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. Passive task-candidate extraction from chat is disabled by default; operators can enable it with `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`.
 
 The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals but cannot approve or reject them. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
 

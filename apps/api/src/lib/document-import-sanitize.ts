@@ -12,6 +12,7 @@
 //   cleanly on Unicode-safe boundaries, and assigns fresh block IDs per part.
 import {
   EMPTY_DOCUMENT,
+  embedLinkParagraph,
   ensureBlockIds,
   getDocumentSchema,
   jsonToText,
@@ -389,6 +390,9 @@ export function sanitizeImportedJson(
       }
       case 'image': {
         nodeCount += 1;
+        // An imported file never makes an embed: it reads as the plain link it was exported as.
+        const embedLink = embedLinkParagraph(node);
+        if (embedLink) return [embedLink];
         const alt = clampString(node.attrs?.alt, SANITIZE_LIMITS.maxAltChars);
         const title = clampString(node.attrs?.title, SANITIZE_LIMITS.maxAltChars);
         const rawFileId = typeof node.attrs?.fileId === 'string' ? node.attrs.fileId.trim() : '';

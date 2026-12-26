@@ -359,6 +359,15 @@ test('the window of a project does not open again by itself when the person come
   await page.getByRole('button', { name: 'Paste tasks' }).click();
   assert.equal(await box(page).inputValue(), 'Line 3');
 });
+test('Save as template belongs to the project it was opened for: another project does not take it over', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board');
+  await page.getByRole('button', { name: 'Project actions' }).click();
+  await page.getByRole('menuitem', { name: 'Save as template' }).click();
+  await dialog(page, /template/i).waitFor();
+  await go(page, '/tasks?project=p2&view=board');
+  await ended(page, 'Print shop');
+  await gone(dialog(page, /template/i));
+});
 test('while lines are being made the window closes and opens again, and the work goes on', async (t) => {
   const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 150, failTitles: ['Line 20'] } });
   const pasting = dialog(page, 'Paste task titles');

@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useRef, type CSSProperties } from 'react';
+import Link from 'next/link';
 import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, startOnDay, useColumnWidth, useTouchFloor } from './time-columns';
+import { CalEvent, DayBucket, buildWeekDates, calNoteHref, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, isAboveHours, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
+import { eventKey } from '@/lib/event-repeat';
 
 const ALL_DAY_MIN = 32;
 /** A box this short (up to 45 minutes) has room for one line of title above its time. */
@@ -42,25 +44,27 @@ export function WeekView({
   const dayColumns = week.map((date) => {
     const key = toDateKey(date);
     const bucket = buckets.get(key);
-    const allDay: { id: string; title: string; type: 'event' | 'task' | 'note'; tint: ItemTint; event?: CalEvent }[] = [];
+    const allDay: { id: string; title: string; type: 'event' | 'task' | 'note' | 'reminder'; tint: ItemTint; event?: CalEvent; href?: string; time?: string }[] = [];
     const timed: TimedItem[] = [];
 
     if (bucket) {
       for (const e of bucket.events) {
         const tint = getEventTint(e.source);
-        if (isAllDayEvent(e)) {
-          allDay.push({ id: e.id, title: e.title, type: 'event', tint, event: e });
-        } else if (e.metadata?.start) {
-          timed.push({ id: e.id, title: e.title, ...eventSpan(e.metadata), tint, event: e });
+        if (isAboveHours(e)) {
+          const time = eventTimeOnDay(e, key);
+          allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e, time: e.metadata?.start && time !== 'All day' ? time : undefined });
         } else {
-          allDay.push({ id: e.id, title: e.title, type: 'event', tint, event: e });
+          timed.push({ id: eventKey(e), title: e.title, ...eventSpan(e.metadata, key), tint, event: e });
         }
       }
       for (const t of bucket.tasks) {
-        allDay.push({ id: t.id, title: t.title, type: 'task', tint: ITEM_TINTS.task });
+        allDay.push({ id: t.id, title: t.title, type: 'task', tint: ITEM_TINTS.task, href: `/tasks?task=${t.project_prefix}-${t.number}` });
+      }
+      for (const r of bucket.reminders) {
+        allDay.push({ id: r.id, title: r.message, type: 'reminder', tint: ITEM_TINTS.reminder, time: formatEventTime(r.remind_at) });
       }
       for (const n of bucket.notes) {
-        allDay.push({ id: n.id, title: n.title || 'Untitled', type: 'note', tint: ITEM_TINTS.note });
+        allDay.push({ id: n.id, title: n.title || 'Untitled', type: 'note', tint: ITEM_TINTS.note, href: calNoteHref(n) });
       }
     }
 
@@ -118,22 +122,29 @@ export function WeekView({
               // The wash runs from the header through the all-day band into the column.
               style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN, background: col.key === selectedDay ? 'var(--day-chosen-bg)' : undefined }}>
               {col.allDay.slice(0, 3).map((item) => {
-                const { event } = item;
+                const { event, href, time } = item;
                 // The source's tint and a 1px line of its colour all round (no edge bar), and its dot where there is room.
                 // The left padding keeps the room the bar had, so the title starts where it did.
                 const fill = { '--cal-fg': item.tint.fg, '--cal-bg': item.tint.bg, color: 'var(--on-surface)' } as CSSProperties;
-                const shape = 'deft-cal-item @container block w-full truncate rounded-[var(--radius-sm)] pl-1.5 pr-1 py-0.5 text-[11px] leading-4';
+                const shape = 'deft-control hover:brightness-95 deft-cal-item @container block w-full truncate rounded-[var(--radius-sm)] pl-1.5 pr-1 py-0.5 text-[11px] leading-4';
                 const dot = <span aria-hidden="true" data-cal-dot="" className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: item.tint.fg }} />;
+                const clock = time && <><span className="deft-num" style={{ color: 'var(--on-surface-variant)' }}>{time}</span>{' '}</>;
                 return event ? (
-                  <button type="button" key={item.id} data-testid="week-all-day-event" title={item.title}
-                    className={`deft-control text-left cursor-pointer hover:brightness-95 ${shape}`} style={fill}
+                  <button type="button" key={item.id} data-testid="week-all-day-event" title={time ? `${time}, ${item.title}` : item.title}
+                    className={`text-left cursor-pointer ${shape}`} style={fill}
                     onClick={() => onEventClick?.(event)}>
-                    {dot}{item.title}
+                    {dot}{clock}{item.title}
                   </button>
-                ) : (
-                  <div key={item.id} title={item.title} className={shape} style={fill}>
+                ) : href ? (
+                  <Link key={item.id} href={href} title={item.title} className={shape} style={fill}>
                     {dot}{item.title}
-                  </div>
+                  </Link>
+                ) : (
+                  // A reminder: the day's list has the whole of it.
+                  <button type="button" key={item.id} aria-label={`Reminder, ${time}, ${item.title}`} title={`${time}, ${item.title}`}
+                    className={`text-left cursor-pointer ${shape}`} style={fill} onClick={() => onShowDayList?.(col.key)}>
+                    {dot}{clock}{item.title}
+                  </button>
                 );
               })}
               {col.allDay.length > 3 && (
@@ -195,9 +206,9 @@ export function WeekView({
                 // Folded into a "+N more" box.
                 if (!place) return null;
                 const start = formatEventTime(item.event.metadata.start);
-                const time = `${start}${item.event.metadata.end ? ` – ${formatEventTime(item.event.metadata.end)}` : ''}`;
+                const time = eventTimeRange(item.event);
                 const name = eventName(item.title, time, item.event.metadata);
-                const hasStart = item.durationMin >= START_TIME_FROM_MIN;
+                const hasStart = item.durationMin >= START_TIME_FROM_MIN && eventDayKey(item.event) === col.key;
                 const narrowLines = narrowTitleLines(place.height, hasStart ? 16 : 2);
                 return (
                   <button type="button" key={item.id} data-testid="week-event" aria-label={name} title={name}
@@ -234,7 +245,7 @@ export function WeekView({
               })}
 
               {more.map((box) => {
-                const label = moreEventsLabel(box.indices.length, formatEventTime(col.timed[box.indices[0]!]!.event.metadata.start));
+                const label = moreEventsLabel(box.indices.length, startOnDay(col.timed[box.indices[0]!]!.event, col.key));
                 return (
                   <button key={`more-${box.indices.join('-')}`} type="button" data-testid="week-event-more"
                     aria-label={label} title={label}

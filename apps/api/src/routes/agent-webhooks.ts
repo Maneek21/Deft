@@ -10,7 +10,8 @@
  * Surface B (public, no auth, HMAC-gated):
  *   POST   /api/agent-webhooks/:slug  — external trigger. Enqueues an
  *     employee-trigger with trigger_kind='webhook' so the agent's
- *     existing trigger playbook runs over the payload.
+ *     existing trigger playbook runs over the payload. A webhook that a
+ *     schedule uses starts that schedule instead (lib/agent-schedules.ts).
  *
  * The slug in surface B is a short opaque id (nanoid-ish, not the
  * employee slug) so knowing the employee name doesn't help an attacker
@@ -38,6 +39,8 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { encrypt, decrypt } from '../lib/encryption.js';
 import { requireOrgAdmin } from '../lib/org-admin-guard.js';
 import { manageAgent } from '../lib/agent-management.js';
+import { queueWebhookRuns, webhookSchedulesSql, webhookStartsSchedule } from '../lib/agent-schedules.js';
+import { outsideDataFrom, type OutsideData } from '../lib/agent-schedule-outside-data.js';
 
 export const agentWebhookRoutes = new Hono();
 
@@ -152,6 +155,7 @@ agentWebhookRoutes.get('/', async (c) => {
         last_fired_at: agentWebhooks.last_fired_at,
         fire_count: agentWebhooks.fire_count,
         created_at: agentWebhooks.created_at,
+        schedules: webhookSchedulesSql(),
       })
       .from(agentWebhooks)
       .where(
@@ -274,15 +278,19 @@ publicAgentWebhookRoutes.post(
       return c.json({ error: 'Invalid webhook authentication', code: 'UNAUTHORIZED' }, 401);
     }
 
-    const payload = rawBody
-      ? (() => {
-          try {
-            return JSON.parse(rawBody);
-          } catch {
-            return {};
-          }
-        })()
-      : {};
+    let json: { value: unknown } | null = null;
+    try {
+      if (rawBody) json = { value: JSON.parse(rawBody) };
+    } catch {
+      // Not JSON.
+    }
+    // The database holds no NUL.
+    const payload = json ? json.value : rawBody ? rawBody.replaceAll('\u0000', '') : {};
+
+    // What a schedule's run is given, read before the transaction below holds the webhook, and only for a schedule that is on.
+    let read: OutsideData | null | undefined;
+    const outside = () => read === undefined ? read = outsideDataFrom(rawBody, json) : read;
+    if (await webhookStartsSchedule(hook)) outside();
 
     // A "Post messages only" employee is never woken (lib/agent-posting-only.ts);
     // the webhook still answers as before, so its sender sees no difference.
@@ -304,6 +312,8 @@ publicAgentWebhookRoutes.post(
         .where(and(eq(agentWebhooks.id, hook.id), eq(agentWebhooks.org_id, hook.org_id), eq(agentWebhooks.enabled, true)))
         .returning({ id: agentWebhooks.id });
       if (!live) return false;
+      // A webhook that a schedule uses posts that schedule's prompt instead (lib/agent-schedules.ts).
+      if (await queueWebhookRuns(tx, hook, outside)) return true;
       if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
         employee_id: hook.agent_employee_id,
         org_id: hook.org_id,

@@ -1250,6 +1250,29 @@ test('OAuth human MCP read tools match user-scoped wiki task and calendar visibi
   assert.equal(otherSpace.space.id, PRIVATE_SPACE_ID, 'private space is visible to members');
 });
 
+test('App tools are listed only once the workspace has an App; a call to one runs either way', async () => {
+  const client = await registerClient();
+  const token = await issueOAuthToken(client.client_id, ['read:workspace', 'read:modules']);
+  const listed = async () => {
+    const res = await jsonPost('/api/mcp/v1', { jsonrpc: '2.0', id: 21, method: 'tools/list', params: {} }, token.access_token);
+    return (((await res.json()) as any).result.tools as Array<{ name: string }>).map((tool) => tool.name);
+  };
+  assert.equal((await listed()).includes('module_list'), false);
+  const call = await jsonPost('/api/mcp/v1', { jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'module_list', arguments: {} } }, token.access_token);
+  const { result } = (await call.json()) as any;
+  assert.notEqual(result.isError, true);
+  assert.deepEqual(JSON.parse(result.content[0].text).modules, []);
+
+  const installed = randomUUID();
+  await withClient((client) => client.query(`INSERT INTO module_installations(id,org_id,module_id,slug,source,installed_by_actor_type,installed_by_actor_id,updated_by_actor_type,updated_by_actor_id)
+    VALUES($1,$2,'test.listed','test-listed','sideloaded','user',$3,'user',$3)`, [installed, ORG_ID, USER_ID]));
+  try {
+    assert.equal((await listed()).includes('module_list'), true, 'the same connection sees it on its next list');
+  } finally {
+    await withClient((client) => client.query('DELETE FROM module_installations WHERE id = $1', [installed]));
+  }
+});
+
 test('OAuth tools/list read catalog only advertises callable tools', async () => {
   const client = await registerClient();
   const token = await issueOAuthToken(client.client_id, ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'read:calendar']);

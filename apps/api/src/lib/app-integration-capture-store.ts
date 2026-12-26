@@ -7,6 +7,7 @@ import type {AppRunTransaction as Tx} from './app-run-repository.js';
 import type {AppIntegrationSourceCaller} from './app-integration-source.js';
 import type {AppIntegrationCapturePolicy,AppIntegrationCapturePorts} from './app-integration-capture.js';
 import {createNativeKnowledge} from './native-context-create.js';
+import {picturesAsLinks} from './defty-pictures.js';
 import {reserveKnowledgeCaptureBudget} from './native-knowledge-budget.js';
 import {APP_RUNTIME_SESSION_RESUME_GRACE_MS} from './app-runtime-contract.js';
 
@@ -153,7 +154,7 @@ export function createAppIntegrationCaptureStore(input:{
    }
    if(!extracted.capture){await tx.update(claims).set({state:'skipped',updated_at:new Date(now())}).where(eq(claims.id,claim_id));return {state:'skipped'};}
    let page_id=current?.page_id,version=(current?.page_version??0)+1;
-   const content=`Source: ${evidence.sender??'Unknown sender'} (${evidence.received_at??'date unavailable'}). Partial observed source; attachment text not processed.\n\n${extracted.content}`;
+   const content=picturesAsLinks(`Source: ${evidence.sender??'Unknown sender'} (${evidence.received_at??'date unavailable'}). Partial observed source; attachment text not processed.\n\n${extracted.content}`,current?.content);
    if(current){
     const [page]=await tx.select().from(wikiPages).where(and(eq(wikiPages.org_id,caller.org_id),eq(wikiPages.id,current.page_id),eq(wikiPages.version,current.page_version),eq(wikiPages.is_deleted,false))).limit(1).for('update');
     if(!page)throw denied();

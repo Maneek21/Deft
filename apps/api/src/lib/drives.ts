@@ -23,8 +23,8 @@
 // with a replacement, handed to the replacement as a private drive
 // (endDriveAccessOnDepartureInTx, handOverPersonalDriveInTx; spec 5.2, F6).
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { docFolderLinks, documents, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
+import { and, eq, exists, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { docFolderLinks, documents, documentShares, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
 import { auditLog, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
@@ -33,6 +33,8 @@ import { asStoredNotificationType } from './notification-types.js';
 import { adminListedDriveCondition, canHoldDocumentAccess, driveWithoutManagerCondition, visibleDriveCondition } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentUpdated } from './document-access-events.js';
+import { endMemberFileLinksInTx, type StayingLink } from './drive-file-links.js';
+import { endMemberExportsInTx } from './member-exports.js';
 import { lockAccountInTx } from './drive-locks.js';
 
 /** The pool by default, or a caller's transaction. */
@@ -46,6 +48,40 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
     .where(and(eq(documents.org_id, orgId), eq(documents.drive_id, driveId), eq(documents.is_deleted, false)))
     .orderBy(documents.id);
   return rows.map((row) => row.id);
+}
+
+/**
+ * Locks, in id order, the drives with a grant or a share that names `userId`,
+ * before those end for someone invited back. A sub-page made meanwhile takes
+ * its page's shares over (lib/documents.ts) under the same lock: it is either
+ * there to be cleaned too, or it waits and takes over none.
+ */
+export async function lockNamedDrivesInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.select({ id: drives.id }).from(drives).where(and(eq(drives.org_id, orgId), or(
+    exists(tx.select({ id: driveMembers.id }).from(driveMembers)
+      .where(and(eq(driveMembers.org_id, orgId), eq(driveMembers.drive_id, drives.id), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId)))),
+    exists(tx.select({ id: documentShares.id }).from(documentShares).innerJoin(documents, eq(documents.id, documentShares.document_id))
+      .where(and(eq(documentShares.org_id, orgId), eq(documents.drive_id, drives.id), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId)))),
+  ))).orderBy(drives.id).for('update');
+}
+
+/**
+ * Ends what names `userId` alone in the drives of `orgId`: their membership of
+ * drives, and the documents shared with them. Like rooms and teams, these end
+ * on leaving, and someone invited back, perhaps with another role, starts
+ * without them. Access through a chat ends with the chat. Only the row on
+ * their own personal drive stays: the freeze ends what it gives, and a
+ * handover moves it.
+ */
+export async function endNamedDocumentAccessInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.delete(driveMembers).where(and(
+    eq(driveMembers.org_id, orgId), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId),
+    notExists(tx.select({ id: drives.id }).from(drives)
+      .where(and(eq(drives.id, driveMembers.drive_id), eq(drives.kind, 'personal'), eq(drives.owner_user_id, userId)))),
+  ));
+  await tx.delete(documentShares).where(and(
+    eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId),
+  ));
 }
 
 /**
@@ -63,13 +99,19 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
  * chat's folder in it, as deleting a drive removes them, so that chat can
  * link another drive or folder. That is a loss
  * of its own, naming the drive and its documents; the person's own loss
- * follows. A removal that
+ * follows, with every drive and document they were named on
+ * (endNamedDocumentAccessInTx). A removal that
  * handed the drive to a replacement (routes/members.ts
  * reassignMemberOwnership) left nothing to freeze; a drive frozen before
- * stays frozen. The caller finishes the returned losses after commit
+ * stays frozen. Of the links outside they made, `staying` keep working until
+ * their end date (lib/drive-file-links.ts stayingLinks, which the caller
+ * asked before it changed anything; an agent makes none), and the others are
+ * turned off for good. The caller finishes the returned losses after commit
  * (finishDriveLosses).
  */
-export async function endDriveAccessOnDepartureInTx(tx: Tx, orgId: string, userId: string): Promise<PendingAccessLoss[]> {
+export async function endDriveAccessOnDepartureInTx(
+  tx: Tx, orgId: string, userId: string, staying: readonly StayingLink[],
+): Promise<PendingAccessLoss[]> {
   const now = new Date();
   const frozen = await tx.update(drives).set({ frozen_at: now, updated_at: now })
     .where(and(
@@ -83,7 +125,10 @@ export async function endDriveAccessOnDepartureInTx(tx: Tx, orgId: string, userI
     await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.drive_id, drive.id)));
     losses.push(await accessLossInTx(tx, { orgId, driveId: drive.id, documentIds: await liveDocumentIds(tx, orgId, drive.id) }));
   }
+  await endNamedDocumentAccessInTx(tx, orgId, userId);
   losses.push(await accessLossInTx(tx, { orgId, userIds: [userId] }));
+  await endMemberFileLinksInTx(tx, orgId, userId, 'maker_left', staying);
+  await endMemberExportsInTx(tx, orgId, userId, 'left');
   return losses;
 }
 

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import createDOMPurify from 'dompurify';
+import { onlyKnownAddresses } from '../../../api/src/lib/web-answer-links.js';
 import { isExternalHttpHref, sanitizeHtml, sanitizeInlineStyle, type SanitizeWindowLike } from './sanitize';
+import { standupHtml } from '../app/(app)/dashboard/lib/standup-html';
 import { decorateSpaceChatHtml, formatChatInline, linkifyChatTaskReferences } from './chat-links';
 import { escapeChatCode, splitChatMarkdownBlocks } from './chat-markdown-blocks';
 import { broadcastMentionOptions, supportsChatBroadcasts } from './mention-suggestions';
@@ -152,6 +154,13 @@ test('chat preserves task IDs and broadcasts in links and code while decorating 
   assert.equal(root.querySelector('pre')?.innerHTML, '@all #OPS-5');
   assert.equal(root.querySelector('p > span')?.textContent, '@all');
   assert.equal(root.querySelector('a[href="/tasks?task=OPS-4"]')?.textContent, 'OPS-4');
+});
+
+test('a task key becomes a link when its prefix has digits, and a date or a number does not', () => {
+  const hrefs = (html: string) => Array.from(parse(sanitizeHtml(html, win)).querySelectorAll('a'), node => node.getAttribute('href'));
+  assert.deepEqual(hrefs(decorateSpaceChatHtml('<p>#BCN-11 #B2B-3 #3D-7 #2026-12 #ABCDEFG-1</p>', false, win.document)),
+    ['/tasks?task=BCN-11', '/tasks?task=B2B-3', '/tasks?task=3D-7']);
+  assert.deepEqual(hrefs(linkifyChatTaskReferences('BCN-11 B2B-3 2026-12 ABCDEFG-1')), ['/tasks?task=BCN-11', '/tasks?task=B2B-3']);
 });
 
 test('agent chats omit broadcast suggestions and highlighting while channels keep both', () => {
@@ -457,6 +466,26 @@ test('in an answer a picture from another site is a link with its description, o
   assert.equal(answer('<img src="https://pics.test/1.png" alt="<b onclick=x()>bold</b>">'), pictureLink('https://pics.test/1.png', '[Image] &lt;b onclick=x()&gt;bold&lt;/b&gt;'));
 });
 
+test('in an answer a description that names another site is followed by the site of the link', () => {
+  assert.equal(answer('<img src="https://pics.test/1.png" alt="bank.test">'), pictureLink('https://pics.test/1.png', '[Image] bank.test (pics.test)'));
+  assert.equal(answer('<img src="https://pics.test/1.png" alt="pics.test">'), pictureLink('https://pics.test/1.png', '[Image] pics.test'));
+});
+
+test('in the standup a picture in Markdown is a link, like one in HTML, and code stays code', () => {
+  const standup = (text: string) => answer(standupHtml(text));
+  const cat = pictureLink('https://pics.test/1_a*b*.png', '[Image] a *cat*'.replaceAll('*', ''));
+  assert.equal(standup('![a *cat*](https://pics.test/1_a*b*.png "Title")\n\nMore'), `<p>${cat}</p><p>More</p>`);
+  assert.equal(standup('## Done\n- **One** ![](https://pics.test/2.png)'), '<h2 style="font-size:14px;font-weight:600;margin:10px 0 4px">Done</h2><br>'
+    + `<ul style="list-style:disc;padding-left:20px;margin:4px 0"><li><strong>One</strong> ${pictureLink('https://pics.test/2.png', '[Image] pics.test')}</li></ul>`);
+  assert.equal(standup('See ![a cat][r] and ![r].\n\n[r]: https://pics.test/3.png'),
+    `<p>See ${pictureLink('https://pics.test/3.png', '[Image] a cat')} and ${pictureLink('https://pics.test/3.png', '[Image] r')}.</p>`);
+  assert.equal(standup('[![a cat](https://pics.test/1.png)](https://pages.test/)'), `<p>${pictureLink('https://pages.test/', '[Image] a cat')}</p>`);
+  assert.equal(standup('Two <img src="https://pics.test/4.png" alt="a dog"> ![ours](/api/files/1.png)'),
+    `<p>Two ${pictureLink('https://pics.test/4.png', '[Image] a dog')} <img src="/api/files/1.png" alt="ours"></p>`);
+  assert.equal(standup('![a cat](data:image/png;base64,AAAA)'), '<p>[Image] a cat</p>');
+  assert.equal(standup('Use `![a cat](https://pics.test/1.png)`'), '<p>Use <code>![a cat](https://pics.test/1.png)</code></p>');
+});
+
 test('in an answer a name and password, an international name, a port and a bare "www." are named by their site', () => {
   for (const [address, site] of [['https://user:password@pics.test/1.png', 'pics.test'], ['https://bücher.test/1.png', 'xn--bcher-kva.test'],
     ['https://pics.test:65535/1.png', 'pics.test'], ['https://www./1.png', 'www.'], ['https://www.pics.test/1.png', 'pics.test']] as const) {
@@ -479,10 +508,16 @@ test('in an answer a picture inside a link leaves its words in that link', () =>
 });
 
 test('in an answer a picture whose address cannot be a link leaves its words', () => {
-  for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png', 'https://pics.test\\1.png', '']) {
+  for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'blob:https://pics.test/1', 'blob:https://deft.example/1', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png', 'https://pics.test\\1.png', '']) {
     assert.equal(answer(`<img src="${address}" alt="a cat"> <img src="${address}">`), '[Image] a cat [Image]', address);
   }
   assert.equal(answer('<img alt="a cat">'), '[Image] a cat');
+});
+
+test('after a web search only a picture at an address that was found is a link in the answer', () => {
+  const left = onlyKnownAddresses('<p><img src="https://pages.test/1.png" alt="found"> <img src="https://pics.test/1.png" alt="not found"> <img src="//pics.test/2.png"></p>',
+    { pages: new Set(['https://pages.test/1.png']), ownHosts: ['deft.example'] });
+  assert.equal(answer(left), `<p>${pictureLink('https://pages.test/1.png', 'found')} not found pics.test</p>`);
 });
 
 test('in an answer a picture of this Deft is shown', () => {

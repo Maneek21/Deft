@@ -1,14 +1,19 @@
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, createSecretKey, randomUUID, type KeyObject } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type Placeholder } from 'drizzle-orm';
 import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
+import { userTwoStep } from '@deft/db/two-step';
 import { webSessionRenewals } from '@deft/db/web-session-renewals';
 import { db } from './db.js';
 import { env } from './env.js';
-import { OrgMembershipError, requireActiveOrgMembership } from './org-membership.js';
-import { roleMustHaveSecondStep, SecondStepRequiredError, secondStepPolicy, sessionMeetsSecondStep } from './two-step-policy.js';
+import { isHostedMode } from './hosted-mode.js';
+import { activeOrgMembershipWhere, OrgMembershipError } from './org-membership.js';
+import {
+  hostedSecondStepRoles, roleMustHaveSecondStep, SecondStepRequiredError, secondStepPolicy,
+  secondStepPolicyForEnrolment, sessionMeetsSecondStep,
+} from './two-step-policy.js';
 import { isProtectedMembership, linkMakerStillCounts } from './membership-guard.js';
 import { canSignIn } from './account-sign-in.js';
 
@@ -28,8 +33,22 @@ export function emitWebSessionRevocations(sessionIds: readonly string[]) {
   for (const sessionId of sessionIds) webSessionEvents.emit('revoked', sessionId);
 }
 
+/** One key object for each secret: making it costs more than checking a signature. */
+const secretKeys = new Map<string, KeyObject>();
+function keyOf(secret: string): KeyObject | string {
+  // An empty secret stays what it is: jsonwebtoken refuses it.
+  if (!secret) return secret;
+  let key = secretKeys.get(secret);
+  if (!key) {
+    if (secretKeys.size >= 4) secretKeys.clear();
+    key = createSecretKey(Buffer.from(secret));
+    secretKeys.set(secret, key);
+  }
+  return key;
+}
+
 function claims(token: string, purpose: 'web-access' | 'web-refresh') {
-  const value = claimsSchema.parse(jwt.verify(token, purpose === 'web-access' ? env.JWT_SECRET : env.JWT_REFRESH_SECRET, { algorithms: ['HS256'] }));
+  const value = claimsSchema.parse(jwt.verify(token, keyOf(purpose === 'web-access' ? env.JWT_SECRET : env.JWT_REFRESH_SECRET), { algorithms: ['HS256'] }));
   if (value.purpose !== purpose) throw new Error('Invalid token purpose');
   return value;
 }
@@ -103,19 +122,52 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
   return pair;
 }
 
-export async function verifyWebAccess(token: string) {
+type SessionReader = Pick<typeof db, 'select'>;
+/** The session check's statement, for one session's values or for placeholders of the same names. */
+function sessionCheck(reader: SessionReader, hosted: boolean, claim: Record<'sid' | 'id' | 'org_id', string | Placeholder>) {
+  // Keep the session even when membership has ended, so we can distinguish
+  // an unavailable session from an inactive member before checking two-step.
+  const query = reader.select({
+    revoked_at: webSessions.revoked_at,
+    expires_at: webSessions.expires_at,
+    created_at: webSessions.created_at,
+    role: orgMembers.role,
+    confirmed_at: hosted ? userTwoStep.confirmed_at : sql<null>`null`,
+  }).from(webSessions)
+    .leftJoin(orgMembers, activeOrgMembershipWhere(webSessions.org_id, webSessions.user_id))
+    .where(and(eq(webSessions.id, claim.sid), eq(webSessions.user_id, claim.id), eq(webSessions.org_id, claim.org_id)))
+    .limit(1);
+  return hosted ? query.leftJoin(userTwoStep, and(
+    eq(userTwoStep.user_id, webSessions.user_id), inArray(orgMembers.role, [...hostedSecondStepRoles]),
+  )) : query;
+}
+// The text of the statement, hosted or not, is built once; every check still
+// asks the database. No name: it is not a prepared statement on the server,
+// so a connection pooler may stand in between.
+const buildSessionCheck = (hosted: boolean) => sessionCheck(db, hosted, {
+  sid: sql.placeholder('sid'), id: sql.placeholder('id'), org_id: sql.placeholder('org_id'),
+}).prepare('');
+const builtSessionChecks = new Map<boolean, ReturnType<typeof buildSessionCheck>>();
+function builtSessionCheck(hosted: boolean) {
+  const built = builtSessionChecks.get(hosted) ?? buildSessionCheck(hosted);
+  builtSessionChecks.set(hosted, built);
+  return built;
+}
+
+/** `reader`: the caller's transaction, to ask on its own connection. */
+export async function verifyWebAccess(token: string, reader: SessionReader = db) {
   const payload = claims(token, 'web-access');
-  const [session] = await db.select().from(webSessions).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id))).limit(1);
+  const hosted = isHostedMode();
+  const [session] = await (reader === db
+    ? builtSessionCheck(hosted).execute({ sid: payload.sid, id: payload.id, org_id: payload.org_id })
+    : sessionCheck(reader, hosted, payload));
   if (!session || session.revoked_at || session.expires_at.getTime() <= Date.now()) throw new Error('Session unavailable');
-  const membership = await requireActiveOrgMembership(payload.org_id, payload.id);
-  // Hosted mode: an owner or admin holds a normal session only with two-step
-  // verification. This also covers a role change made after the session was
-  // issued. Self-hosted requests take no extra query.
-  if (roleMustHaveSecondStep(membership.role)) {
-    const policy = await secondStepPolicy(db, payload.id, membership.role);
+  if (!session.role) throw new OrgMembershipError();
+  if (roleMustHaveSecondStep(session.role)) {
+    const policy = secondStepPolicyForEnrolment(session.role, session.confirmed_at);
     if (!sessionMeetsSecondStep(policy, session.created_at)) throw new SecondStepRequiredError(policy.requirement === 'code' ? 'code' : 'enrolment');
   }
-  return { ...payload, role: membership.role };
+  return { ...payload, role: session.role };
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -185,14 +237,18 @@ export async function revokeWebSession(token: string) {
 /** Who made a recovery link: a member's id, or OPERATOR_RECOVERY_ISSUER for a
  * link made on the server by `make-recovery-url`. Links made before this
  * claim existed carry null. */
-type PasswordChangeAuthority = { expectedPasswordHash: string } | { resetToken: string; passwordVersion: number; orgId: string; issuedBy: string | null };
+type PasswordChangeAuthority = { expectedPasswordHash: string } | { resetToken: string; passwordVersion: number; orgId: string; issuedBy: string | null }
+  /** An emailed reset link (lib/password-reset-mail.ts): uses the link up under the account's lock, or throws. */
+  | { mailLink: (tx: Tx, account: typeof users.$inferSelect) => Promise<void> };
 export const OPERATOR_RECOVERY_ISSUER = 'operator';
 export async function changeWebPassword(userId: string, passwordHash: string, authority: PasswordChangeAuthority) {
   const sessions = await db.transaction(async (tx) => {
     const [user] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
     // Only a person's account takes a password (lib/account-sign-in.ts).
     if (!user || !canSignIn(user.kind)) throw new WebCredentialsChangedError('Credentials changed');
-    if ('resetToken' in authority) {
+    if ('mailLink' in authority) {
+      await authority.mailLink(tx, user);
+    } else if ('resetToken' in authority) {
       if (user.password_version !== authority.passwordVersion) throw new WebCredentialsChangedError('Reset link superseded');
       const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, authority.orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).for('share');
       if (!membership) throw new OrgMembershipError('Reset membership is no longer active');

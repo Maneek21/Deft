@@ -272,3 +272,21 @@ test('sending never contacts an endpoint that now resolves internally, and pins 
   const all = await new Promise<unknown[]>((resolve) => agent.options.lookup('rebind.example.test', { all: true }, (...args) => resolve(args)));
   assert.deepEqual(all, [null, [{ address: '93.184.216.34', family: 4 }]]);
 });
+
+test('a send ends within its time limit, and the other devices are still sent to', { skip: !databaseUrl, timeout: 10_000 }, async (t) => {
+  setHosted(t, false);
+  await client.query('DELETE FROM web_push_subscriptions WHERE org_id=$1', [orgId]);
+  fakeDns(t, { 'one.example.test': '93.184.216.34', 'two.example.test': '93.184.216.35' });
+  assert.equal((await subscribe('https://one.example.test/send/1')).status, 201);
+  assert.equal((await subscribe('https://two.example.test/send/1')).status, 201);
+  const limit = (await import('../src/lib/web-push.js') as { pushSendLimit?: { ms: number } }).pushSendLimit;
+  const usual = limit?.ms;
+  if (limit) limit.ms = 100;
+  t.after(() => { if (limit) limit.ms = usual!; });
+  t.mock.method(webpush, 'sendNotification', (subscription: { endpoint: string }) => subscription.endpoint.includes('one.')
+    ? new Promise(() => {}) : Promise.resolve({ statusCode: 201, body: '', headers: {} }));
+  const outcome = await Promise.race([
+    sendPushTest({ orgId, userId }), new Promise((late) => { setTimeout(late, 3_000, 'still sending').unref(); }),
+  ]);
+  assert.deepEqual(outcome, { sent: 1, configured: true });
+});

@@ -13,6 +13,8 @@ import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { enrichOAuthAuditActions } from '../../../oauth-audit-receipts.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
 import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
+import { withMeetingChannels } from '../../../meeting-link.js';
+import { notRepeatingSql, rawRow, rawTime, repeatingEvents } from '../../../event-repeat.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { Context } from 'hono';
 import { approvalEmployeeStateSql } from '../../../approval-review-facts.js';
@@ -221,12 +223,17 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       SELECT events.id, events.title, events.body, events.source, events.event_type, events.timestamp, events.url, events.metadata
       FROM events
       WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
+        AND ${notRepeatingSql}
         AND events.timestamp >= now() - interval '2 hours'
         AND events.timestamp <= now() + interval '7 days'
       ORDER BY events.timestamp ASC
       LIMIT ${Math.min(limit, 20)}
     `);
-    digest.upcoming_events = (eventRows as any).rows ?? [];
+    const now = Date.now();
+    const repeating = await repeatingEvents(db, liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), () => ({ from: new Date(now - 2 * 3_600_000), to: new Date(now + 7 * 86_400_000) }));
+    digest.upcoming_events = await withMeetingChannels({ orgId: ctx.org_id, userId: ctx.user_id }, [...((eventRows as any).rows ?? []), ...repeating.map((event) =>
+      rawRow(event, ['id', 'title', 'body', 'source', 'event_type', 'timestamp', 'url', 'metadata']))]
+      .sort((a, b) => rawTime(a) - rawTime(b)).slice(0, Math.min(limit, 20)));
   }
 
   const unreadCount = Array.isArray(digest.unread_messages) ? digest.unread_messages.length : 0;

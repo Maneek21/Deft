@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { uiTestParts } from './run-ui-tests.mjs';
 
 // Checks that the path classifiers in ci.yml and security.yml stay in step.
 // Run by the core part of Type Check.
@@ -101,4 +102,15 @@ test('Test API covers the full shard range and the conditional Sheets-off run', 
   const gate = ciJob('test');
   assert.match(gate, /^    name: Test API$/m);
   assert.match(gate, /^    needs: \[test-shard, test-sheets-off, changes\]$/m);
+});
+
+test('Shared UI runs every part, and one failed part fails the job Type Check reads', () => {
+  const job = ciJob('typecheck-ui');
+  const parts = JSON.parse(job.match(/^        part: (\[.*\])$/m)[1]);
+  assert.deepEqual(parts, uiTestParts().map((_, index) => index + 1));
+  const selector = '${{ matrix.part }}/' + parts.length;
+  assert.ok(job.includes(`    name: Shared UI (part ${selector})\n`));
+  assert.ok(job.includes(`        run: node scripts/run-ui-tests.mjs ${selector}\n`));
+  assert.match(job, /^      fail-fast: false$/m);
+  assert.doesNotMatch(job, /continue-on-error|^ +(exclude|include):/m);
 });

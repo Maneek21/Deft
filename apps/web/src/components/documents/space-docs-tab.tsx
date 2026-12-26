@@ -23,6 +23,7 @@
 // session (keys.ts).
 
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
@@ -42,6 +43,7 @@ import { useToast } from '../toast';
 import { type DocRole } from './document-card';
 import { membersKey } from './document-keys';
 import { driveTreeKey, drivesKey, fetchScoped, spaceDocumentsPages, spaceFolderTreeKey, type SessionScope } from './keys';
+import { SkeletonRows } from './skeleton-rows';
 
 /** The chat's folder (GET /api/spaces/:id/documents): its drive's name is null for someone who can't view the drive. */
 export type LinkedFolderInfo = {
@@ -426,7 +428,7 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, my
             <label htmlFor={`${ids}-name`} className={label} style={{ color: 'var(--on-surface)' }}>Folder name</label>
             <input id={`${ids}-name`} className="deft-input" value={folderName} maxLength={200} disabled={busy}
               onChange={(event) => { setFolderName(event.target.value); setError(null); }}
-              onKeyDown={(event) => { if (event.key === 'Enter' && !busy && !blocked) { event.preventDefault(); void link(); } }} />
+              onKeyDown={(event) => { if (event.key === 'Enter' && !busy && !blocked && !isComposingKey(event)) { event.preventDefault(); void link(); } }} />
           </div>
         </>
       )}
@@ -594,23 +596,6 @@ function LinkedFolderHome({ scope, spaceId, folder, action, onChanged, onStale }
           {createError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{createError}</p>}
         </div>
       )}
-    </div>
-  );
-}
-
-export function SkeletonRows() {
-  return (
-    <div className="mx-auto flex w-full max-w-[760px] min-w-0 flex-col pt-3" aria-busy="true" aria-label="Loading documents" data-testid="space-docs-loading">
-      {[0, 1, 2].map((row) => (
-        <div key={row} className="flex min-h-[52px] items-center gap-3 px-2">
-          <div className="skeleton h-4 w-4 flex-shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <div className="skeleton h-3.5 w-3/5" />
-            <div className="skeleton h-3 w-2/5" />
-          </div>
-          <div className="skeleton h-5 w-16 flex-shrink-0 rounded-full" />
-        </div>
-      ))}
     </div>
   );
 }

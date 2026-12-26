@@ -58,7 +58,7 @@ export function CopyOnce({
         <button
           type="button"
           onClick={copy}
-          className="px-3 py-2 rounded-lg text-[12px] font-medium"
+          className="px-3 py-2 rounded-lg text-[12px] font-medium max-[720px]:min-h-11 pointer-coarse:min-h-11"
           style={{
             background: copied ? 'var(--accent-success, #16a34a)' : 'var(--accent-fill)',
             color: 'white',

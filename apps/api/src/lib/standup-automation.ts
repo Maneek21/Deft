@@ -1,5 +1,5 @@
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import {
   automationRuns,
   messages,
@@ -14,7 +14,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { claimAutomationRun, failAutomationRun, updateAutomationRun } from './automation-runs.js';
-import { localClockAt, standupRunKey } from './automation-schedule.js';
+import { isStandupDue, localClockAt, standupRunKeyFor } from './automation-schedule.js';
 import {
   parseGroundedDraft,
   renderStandupDraft,
@@ -82,7 +82,7 @@ function fallbackDraft(evidence: StandupEvidence[]): StandupDraft {
   };
 }
 
-async function gatherStandupEvidence(orgId: string, now: Date, today: string) {
+async function gatherStandupEvidence(orgId: string, now: Date, today: string, reader: Pick<typeof db, 'select'> = db) {
   const since = new Date(now.getTime() - 24 * 60 * 60_000);
   // The standup is an org-wide artifact: it is posted to the default channel
   // and shown on every member's dashboard. Only tasks every member may see
@@ -91,7 +91,7 @@ async function gatherStandupEvidence(orgId: string, now: Date, today: string) {
     unrestrictedTaskCondition(),
     eq(projects.is_deleted, false),
   );
-  const completedRows = await db
+  const completedRows = await reader
     .select({
       task_id: tasks.id,
       number: tasks.number,
@@ -114,7 +114,7 @@ async function gatherStandupEvidence(orgId: string, now: Date, today: string) {
     ))
     .orderBy(desc(taskActivity.created_at));
 
-  const activeRows = await db
+  const activeRows = await reader
     .select({
       task_id: tasks.id,
       number: tasks.number,
@@ -136,7 +136,7 @@ async function gatherStandupEvidence(orgId: string, now: Date, today: string) {
     .orderBy(desc(tasks.updated_at))
     .limit(12);
 
-  const overdueRows = await db
+  const overdueRows = await reader
     .select({
       task_id: tasks.id,
       number: tasks.number,
@@ -158,7 +158,7 @@ async function gatherStandupEvidence(orgId: string, now: Date, today: string) {
     .orderBy(tasks.due_date)
     .limit(8);
 
-  const chatRows = await db
+  const chatRows = await reader
     .select({
       space_id: spaces.id,
       space_name: spaces.name,
@@ -251,33 +251,62 @@ async function synthesizeStandup(
   }
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * Claims today's run in the workspace's time zone. The zone is read and the
+ * run claimed while the workspace row is locked, as a change of zone locks it
+ * (routes/workspace.ts), so two scans on either side of a change find each
+ * other's run.
+ */
+async function claimStandupRun(input: { orgId: string; requestedByUserId?: string; now: Date; whenDue?: boolean }) {
+  const { orgId, now } = input;
+  return db.transaction(async (tx) => {
+    const [org] = await tx.select({ name: orgs.name, timezone: orgs.timezone, created_at: orgs.created_at }).from(orgs)
+      .where(eq(orgs.id, orgId)).limit(1).for('no key update');
+    if (!org) throw new Error('Org not found');
+    const timezone = org.timezone || 'UTC';
+    const local = localClockAt(now, timezone);
+    if (!local) throw new Error(`Invalid org timezone: ${org.timezone}`);
+    // The scan read the zone before this workspace's turn came; it may have changed since.
+    if (input.whenDue && !isStandupDue(now, timezone, org.created_at).due) return null;
+
+    // On a workspace's first day a scheduled standup with nothing to report is
+    // not posted. Nothing is claimed, so a person can still ask for one.
+    if (!input.requestedByUserId
+      && localClockAt(org.created_at, timezone)?.dateKey === local.dateKey
+      && (await gatherStandupEvidence(orgId, now, local.dateKey, tx)).length === 0) return null;
+
+    // Today's run started less than two days ago, and so did any that took today's date in another zone.
+    const recent = await tx.select({ idempotency_key: automationRuns.idempotency_key, scheduled_for: automationRuns.scheduled_for })
+      .from(automationRuns).where(and(
+        eq(automationRuns.org_id, orgId),
+        eq(automationRuns.kind, 'standup'),
+        gte(automationRuns.scheduled_for, new Date(now.getTime() - 2 * DAY_MS)),
+        lte(automationRuns.scheduled_for, new Date(now.getTime() + 2 * DAY_MS)),
+      )).orderBy(desc(automationRuns.scheduled_for));
+    const claim = await claimAutomationRun({
+      orgId,
+      kind: 'standup',
+      idempotencyKey: standupRunKeyFor(orgId, local, timezone, recent),
+      scheduledFor: now,
+      context: { date_key: local.dateKey, requested_by: input.requestedByUserId ?? null },
+    }, tx);
+    return { org, local, claim };
+  });
+}
+
 export async function generateDailyStandup(input: {
   orgId: string;
   requestedByUserId?: string;
   now?: Date;
+  /** For the scheduled scan: nothing is posted before the standup time of the workspace's current zone. */
+  whenDue?: boolean;
 }) {
   const now = input.now ?? new Date();
-  const [org] = await db.select({ name: orgs.name, timezone: orgs.timezone, created_at: orgs.created_at }).from(orgs)
-    .where(eq(orgs.id, input.orgId)).limit(1);
-  if (!org) throw new Error('Org not found');
-  const local = localClockAt(now, org.timezone || 'UTC');
-  if (!local) throw new Error(`Invalid org timezone: ${org.timezone}`);
-
-  // On a workspace's first day a scheduled standup with nothing to report is
-  // not posted. Nothing is claimed, so a person can still ask for one.
-  if (!input.requestedByUserId
-    && localClockAt(org.created_at, org.timezone || 'UTC')?.dateKey === local.dateKey
-    && (await gatherStandupEvidence(input.orgId, now, local.dateKey)).length === 0) {
-    return { standup: null, run: null, alreadyExisted: false };
-  }
-
-  const claim = await claimAutomationRun({
-    orgId: input.orgId,
-    kind: 'standup',
-    idempotencyKey: standupRunKey(input.orgId, local.dateKey),
-    scheduledFor: now,
-    context: { date_key: local.dateKey, requested_by: input.requestedByUserId ?? null },
-  });
+  const claimed = await claimStandupRun({ ...input, now });
+  if (!claimed) return { standup: null, run: null, alreadyExisted: false };
+  const { org, local, claim } = claimed;
   if (!claim.claimed) {
     const [existing] = claim.run.result_entity_id
       ? await db.select().from(standups).where(eq(standups.id, claim.run.result_entity_id)).limit(1)

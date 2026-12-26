@@ -63,3 +63,9 @@ test('an empty token is no token; token characters arrive unchanged', () => {
   assert.equal(takeSetupTokenFromAddress(malformed.location, malformed.history), '100%');
   assert.deepEqual(malformed.replaced, [[null, '', '/signup']]);
 });
+
+test('the sign-up says which time zone the browser is in', () => {
+  assert.deepEqual(signupRequestBody('Ada', 'ada@example.test', 'a-long-password', 'Analytical', undefined, 'Asia/Kolkata'), {
+    name: 'Ada', email: 'ada@example.test', password: 'a-long-password', org_name: 'Analytical', timezone: 'Asia/Kolkata',
+  });
+});

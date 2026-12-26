@@ -71,6 +71,11 @@ export function requiresWorkspaceEvidence(request: string): boolean {
   return Boolean(summaryTarget && /^(?:the\s+)?[A-Z][A-Za-z0-9&.'’-]*/u.test(summaryTarget));
 }
 
+/** The person named the web, so an answer from a web search needs no workspace record. */
+export function asksForTheWeb(request: string): boolean {
+  return /\b(?:web|internet|online|google)\b/iu.test(request);
+}
+
 /** Chat proposals are governed by Deft review, not invented organizational approvers. */
 export function hasUnverifiedApprovalRoles(text: string): boolean {
   const role = /\b(?:relevant\s+)?internal\s+stakeholders?\b|\bproject[ -]leads?\b|\baccount\s+managers?\b/iu;

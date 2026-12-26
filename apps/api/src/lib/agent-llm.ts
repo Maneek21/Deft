@@ -21,7 +21,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
-import { anthropicClientAddress, requireAiProviderAddress } from './ai-provider-address.js';
+import { anthropicClientAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { anthropicCallFields, modelForCall } from './anthropic-model.js';
 import { assertNotPaused } from './paused-start.js';
 import { AiProviderError } from './ai-provider-error.js';
@@ -40,9 +40,17 @@ type ProviderAgentResult = Omit<AgentMessageResult, 'model'>;
 export type CreateAgentMessageParams = {
   resolved: ResolvedReasonProvider;
   system: string;
+  /**
+   * The start of `system` that stays the same between turns. The Anthropic
+   * cache marker goes at its end, so what follows (the current time) does not
+   * keep it from being reused. Without it the marker covers all of `system`.
+   */
+  stableSystem?: string;
   messages: Anthropic.MessageParam[];
   tools: Anthropic.Tool[];
   maxTokens: number;
+  /** Chat sorting disables reasoning and needs no extra reasoning tokens. */
+  useExactOutputLimit?: boolean;
   abortSignal?: AbortSignal;
   /** Trusted private-turn opt-in; ordinary callers retain existing transport. */
   privateResponseBytes?: number;
@@ -132,6 +140,24 @@ export function isOpenAIReasoningModel(model: string): boolean {
 
 // ─── Anthropic (native passthrough + prompt caching) ───
 
+/** Claude models known to offer the one-hour prompt cache; any other keeps the default of five minutes. */
+const KEEPS_CACHE_FOR_AN_HOUR = /^claude-(?:(?:opus|sonnet|haiku)-(?:4-[5-9]|5)|(?:fable|mythos)-5)(?!\d)/;
+
+/**
+ * The messages with a cache marker on the last block that can carry one
+ * (thinking blocks and empty text cannot). Only the copy is marked: a marker
+ * left in the caller's history would add up over the steps of one answer.
+ */
+function withCachedEnd(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  const last = messages.at(-1);
+  if (!last) return messages;
+  const blocks: Anthropic.ContentBlockParam[] = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
+  const at = blocks.map((block) => block.type === 'tool_result' || block.type === 'tool_use' || (block.type === 'text' && block.text.trim() !== '')).lastIndexOf(true);
+  if (at < 0) return messages;
+  const marked = { ...blocks[at]!, cache_control: { type: 'ephemeral' } } as Anthropic.ContentBlockParam;
+  return [...messages.slice(0, -1), { ...last, content: blocks.map((block, i) => (i === at ? marked : block)) } as Anthropic.MessageParam];
+}
+
 async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) throw new Error('Anthropic API key not configured (org or env)');
   // SDK environment headers are outside the immutable private credential review.
@@ -145,14 +171,25 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
     ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
   });
 
-  // Two cache breakpoints: end of system, end of tools list — both stable
-  // across iterations within a turn, so re-reads cost 10%.
+  // Three cache breakpoints (the API allows four): end of the tools list, end
+  // of the stable part of system, and, when tools can lead to another call,
+  // the last message, so that call re-reads the conversation before it.
+  const stable = p.stableSystem && p.system.startsWith(p.stableSystem) ? p.stableSystem : p.system;
+  const changing = p.system.slice(stable.length);
+  // Tools and instructions that come back with the next question are kept for
+  // an hour instead of five minutes: written at 2x instead of 1.25x the input
+  // price, which pays from about one question in two hours. Entries kept longer
+  // must come first, so both get it and the last message stays at five minutes.
+  const fixed: Anthropic.CacheControlEphemeral = p.tools.length > 0 && stable === p.stableSystem
+    && KEEPS_CACHE_FOR_AN_HOUR.test(p.resolved.model) && !isCustomAiProviderAddress('anthropic', anthropic.baseURL)
+    ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
   const cachedSystem: Anthropic.TextBlockParam[] = [
-    { type: 'text', text: p.system, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: stable, cache_control: fixed },
+    ...(changing ? [{ type: 'text' as const, text: changing }] : []),
   ];
   const cachedTools: Anthropic.Tool[] =
     p.tools.length > 0
-      ? [...p.tools.slice(0, -1), { ...p.tools[p.tools.length - 1]!, cache_control: { type: 'ephemeral' } }]
+      ? [...p.tools.slice(0, -1), { ...p.tools[p.tools.length - 1]!, cache_control: fixed }]
       : p.tools;
 
   const response = await anthropic.messages.create(
@@ -164,10 +201,11 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
       ...anthropicCallFields(p.resolved.model),
       max_tokens: p.maxTokens,
       system: cachedSystem,
-      messages: p.messages,
+      messages: p.tools.length > 0 ? withCachedEnd(p.messages) : p.messages,
       tools: cachedTools,
     },
-    p.abortSignal ? { signal: p.abortSignal } : undefined,
+    // The SDK's own timeout covers neither the wait before its retry nor the answer's body.
+    { signal: providerDeadlineSignal(p, 120_000) },
   );
 
   return {
@@ -253,7 +291,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
     input: toResponsesInput(p.messages),
     // Reasoning tokens count against this budget — keep headroom above the
     // caller's output target so tool-calling turns aren't starved.
-    max_output_tokens: Math.max(p.maxTokens, 16384),
+    max_output_tokens: p.useExactOutputLimit ? p.maxTokens : Math.max(p.maxTokens, 16384),
     store: false,
   };
   if (p.resolved.reasoningEffort) body.reasoning = { effort: p.resolved.reasoningEffort };
@@ -274,7 +312,10 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
 
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${t.slice(0, 500)}`);
+    // The machine code can follow a long message. Keep the error bounded.
+    const detail = res.status === 400 && t.length > 500 && /\bmodel_not_found\b/.test(t)
+      ? 'model_not_found' : t.slice(0, 500);
+    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${detail}`);
   }
 
   const data = await res.json();

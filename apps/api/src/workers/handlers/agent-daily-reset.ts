@@ -5,12 +5,20 @@ import { db } from '../../lib/db.js';
 import { sql } from 'drizzle-orm';
 import { refreshDeliveryLines } from '../../lib/agent-delivery-line.js';
 
-/** A calendar date per key lets the running job schedule its successor without drift. */
-export async function ensureAgentDailyReset() {
-  const next = new Date();
+function nextMidnightUtc(now = new Date()): Date {
+  const next = new Date(now);
   next.setUTCHours(24, 0, 0, 0);
-  await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'agent-daily-reset',
-    `agent-daily-reset:${next.toISOString().slice(0, 10)}`, {}, next);
+  return next;
+}
+
+/** A calendar date per key lets the running job schedule its successor without drift. */
+export function agentDailyResetKey(now = new Date()): string {
+  return `agent-daily-reset:${nextMidnightUtc(now).toISOString().slice(0, 10)}`;
+}
+
+export async function ensureAgentDailyReset() {
+  const now = new Date();
+  await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'agent-daily-reset', agentDailyResetKey(now), {}, nextMidnightUtc(now));
 }
 
 export async function handleAgentDailyReset(_job?: JobData): Promise<void> {

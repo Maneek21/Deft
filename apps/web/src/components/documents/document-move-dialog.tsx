@@ -41,7 +41,8 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
   documentId: string;
   scope: SessionScope;
   currentDriveId: string;
-  onMoved: () => void;
+  /** `linksWorkAgain`: its links for people outside had stopped, and the move made them work again. */
+  onMoved: (linksWorkAgain: boolean) => void;
   onClose: () => void;
 }) {
   const drives = useSWR<{ drives: DriveListItem[] }>(drivesListKey(scope), fetchScopedJson);
@@ -58,7 +59,7 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
     if (!chosen || busy) return;
     setBusy(true);
     setError(null);
-    const outcome = await sendWrite(() => api.post(`/api/documents/${encodeURIComponent(documentId)}/move`, {
+    const outcome = await sendWrite<{ links_work_again?: boolean }>(() => api.post(`/api/documents/${encodeURIComponent(documentId)}/move`, {
       drive_id: chosen.id, folder_id: folderId || null, parent_document_id: null,
     }), 'Could not move the document');
     setBusy(false);
@@ -66,7 +67,7 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
       setError(outcome.refusal.status === 403 ? 'You need edit access to this document and to both drives to move it.' : outcome.refusal.message);
       return;
     }
-    onMoved();
+    onMoved(outcome.body.links_work_again === true);
     onClose();
   };
 

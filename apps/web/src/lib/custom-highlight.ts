@@ -3,7 +3,7 @@
 // out: globals.css maps them for `data-accent="#…"`, and the browser keeps them beside the HEX, so the first paint
 // needs no maths (theme-first-paint.ts).
 
-import { isCustomHighlight, type CustomHighlight } from '@deft/shared';
+import { isCustomHighlight, type CustomHighlight } from '@deft/shared/appearance';
 
 /** The ten values, in the order they are kept. The names are those of the variables on <html>. */
 export const CUSTOM_VARIABLES = (['light', 'dark'] as const).flatMap((mode) =>

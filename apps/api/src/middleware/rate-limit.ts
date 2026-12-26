@@ -155,12 +155,26 @@ function withAuditBypass(limiter: MiddlewareHandler): MiddlewareHandler {
   };
 }
 
-// Per-IP for unauthenticated routes (signup, logout, forgot-password,
-// reset-password, app-developer). Refresh has its own per-session limiter.
+// Per-IP for unauthenticated routes (signup, logout, reset-password,
+// app-developer). Refresh has its own per-session limiter, forgot-password its own below.
 // 10 requests / minute is enough for a human and brutal on a brute-forcer.
 export const authLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
   limit: AUTH_LIMIT_PER_MINUTE,
+  standardHeaders: 'draft-7',
+  keyGenerator: ipKey,
+  handler: (c) => c.json({
+    error: 'Too many requests. Try again in a minute.',
+    code: 'RATE_LIMITED',
+  }, 429),
+}));
+
+// Asking for a password reset. Apart from authLimiter, so that these requests never use up the sign-ups, sign-outs
+// and new passwords of others behind the same address. On a hosted workspace only ten an hour from one address are
+// acted on (lib/password-reset-mail.ts).
+export const forgotPasswordLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: 30,
   standardHeaders: 'draft-7',
   keyGenerator: ipKey,
   handler: (c) => c.json({
@@ -360,10 +374,21 @@ export const uploadLimiter = withAuditBypass(rateLimiter({
 
 export function registerUploadLimits(app: Hono) {
   app.use('/api/upload/*', uploadLimiter);
+  app.use('/api/workspace/logo', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
   app.use('/api/documents/import', uploadLimiter);
   app.use('/api/documents/:id/export', uploadLimiter);
+  app.use('/api/documents/:id/sheet/import-xlsx', uploadLimiter);
+  app.use('/api/documents/:id/sheet/import-xlsx/preview', uploadLimiter);
+  app.use('/api/documents/:id/sheet/export.xlsx', uploadLimiter);
+  // Links to a copy of a document: each of these reads the document and its pictures and makes the copy.
+  app.post('/api/documents/:id/outside-links/preview', uploadLimiter);
+  app.post('/api/documents/:id/outside-links', uploadLimiter);
+  app.put('/api/documents/:id/outside-links/:linkId/copy', uploadLimiter);
   // Hono's wildcard also matches the bare upload path. A second mount charges it twice.
   app.use('/api/drive-files/*', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
+  // Not the list of imports, nor an undo: neither sends a file.
+  app.post('/api/task-imports', uploadLimiter);
+  app.post('/api/task-imports/check', uploadLimiter);
 }
 
 // Per-user for asking for access to a document. The answer never says whether
@@ -377,6 +402,15 @@ export const accessRequestLimiter = withAuditBypass(rateLimiter({
     error: 'You have asked for access too many times. Try again in a minute.',
     code: 'RATE_LIMITED',
   }, 429),
+}));
+
+// Profile photos (routes/avatars.ts): as many a minute as other reads, counted on their own.
+export const avatarLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: DEFAULT_LIMIT_PER_MINUTE,
+  standardHeaders: 'draft-7',
+  keyGenerator: userOrIpKey,
+  handler: (c) => c.json({ error: 'Too many requests.', code: 'RATE_LIMITED' }, 429),
 }));
 
 // Default — covers everything else. Per-user for authed, per-IP for public.
@@ -542,6 +576,45 @@ export function createIcsFeedRateLimiter(options: IcsFeedRateLimiterOptions = {}
 }
 
 export const icsFeedLimiter = createIcsFeedRateLimiter();
+
+export interface FileLinkRateLimits {
+  /** Every request to the open file-link routes, per client address. */
+  address: MiddlewareHandler;
+  /** The images of copies of documents, which one page asks for many of: ten times as many per client address, counted apart. */
+  images: MiddlewareHandler;
+  /** Counts a download, or an opening of a copy, of one link; a 429 when it has had too many this minute. */
+  takeDownload: (c: Context, linkId: string) => Response | null;
+}
+
+// Download links for files in drives (routes/drive-file-links.ts), open to
+// anyone. Addresses are kept in memory only, for the window.
+export function createFileLinkRateLimits(options: {
+  addressLimit?: number; linkLimit?: number; windowMs?: number; maxBuckets?: number; now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+} = {}): FileLinkRateLimits {
+  const addressLimit = resolvePositiveOption(options.addressLimit, positiveIntFromEnv('DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE', isProduction ? 60 : 600));
+  const linkLimit = resolvePositiveOption(options.linkLimit, positiveIntFromEnv('DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE', isProduction ? 30 : 300));
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? ipKey;
+  const byAddress = new Map<string, FixedWindowBucket>();
+  const byLink = new Map<string, FixedWindowBucket>();
+  const imagesByAddress = new Map<string, FixedWindowBucket>();
+  const take = (c: Context, store: Map<string, FixedWindowBucket>, key: string, limit: number): Response | null => {
+    if (shouldBypassRateLimitForAudit(c)) return null;
+    const at = now();
+    const bucket = incrementFixedWindowBucket(store, key, at, windowMs, maxBuckets);
+    if (bucket.count <= limit) return null;
+    c.header('Retry-After', String(Math.max(1, Math.ceil((bucket.windowStart + windowMs - at) / 1000))));
+    return c.json({ error: 'Too many requests. Try again in a minute.', code: 'RATE_LIMITED' }, 429);
+  };
+  return {
+    address: async (c, next) => take(c, byAddress, await resolveIp(c), addressLimit) ?? next(),
+    images: async (c, next) => take(c, imagesByAddress, await resolveIp(c), addressLimit * 10) ?? next(),
+    takeDownload: (c, linkId) => take(c, byLink, linkId, linkLimit),
+  };
+}
 
 export interface AuthRefreshRateLimits {
   sessionPerMinute: number;
@@ -713,4 +786,13 @@ export const oauthTokenGlobalLimiter = withAuditBypass(rateLimiter({
   standardHeaders: 'draft-7',
   keyGenerator: () => 'oauth-token-global',
   handler: oauthLimitResponse,
+}));
+
+// Ending sign-ins (routes/sign-ins.ts), per person: the list itself is not counted.
+export const signInChangeLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  keyGenerator: userOrIpKey,
+  handler: (c) => c.json({ error: 'Too many requests. Try again in a minute.', code: 'RATE_LIMITED' }, 429),
 }));

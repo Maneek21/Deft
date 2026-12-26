@@ -32,6 +32,7 @@ import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
+import { drainTaskEffects } from './fixtures/drain-task-effects.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const skip = !safeTestDatabaseUrl();
@@ -369,6 +370,7 @@ test("a task notice names its sender only to someone who can see them", { skip }
   // Jordan shares no chat with the guest; Sam does.
   await commentAs(f.ownerId, taskId, '<p>@Gale Guest please check</p>');
   await send(f.ownerId, 'PATCH', `/api/tasks/${taskId}`, { status: 'in_progress' });
+  await drainTaskEffects(f.orgId);
   const fromHidden = await taskNotices(taskId, galeId);
   assert.equal(fromHidden.length, 3, JSON.stringify(fromHidden));
   for (const [, title] of fromHidden) assert.match(title, /^A collaborator /);

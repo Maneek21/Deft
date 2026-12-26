@@ -1,3 +1,4 @@
+import { writeAiConfig } from '../lib/personal-agent-rule.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { ModelRouteSchema } from '@deft/shared';
@@ -252,7 +253,7 @@ orgRoutes.put('/ai-config', async (c) => {
     } else {
       next.transcription = { provider: parsed.data.transcription.provider };
     }
-    await db.update(orgs).set({ ai_config: next }).where(eq(orgs.id, user.org_id));
+    await writeAiConfig(user.org_id, next, db);
   }
 
   const masked = await getOrgAIConfigMasked(user.org_id);

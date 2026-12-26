@@ -75,15 +75,39 @@ async function forward(message_id: string, more: object = {}) {
 const MARKED = { forwarded: true, forwarded_answer: true };
 
 test('an answer of Defty keeps the mark, in Markdown and in HTML, with and without the metadata of a reply', async () => {
-  for (const content of [MARKDOWN, HTML]) for (const metadata of [null, { is_agent_reply: true, model: 'm' }]) {
+  for (const content of [MARKDOWN, HTML]) for (const metadata of [null, { is_agent_reply: true, model: 'm', web_search: {} }]) {
     const sent = await forward(await say(defty, content, metadata));
     assert.deepEqual(sent.metadata, MARKED);
     assert.ok(sent.content.startsWith(`<blockquote>${content}</blockquote>`));
   }
 });
 
-test('a reply of another agent is an answer too', async () => {
-  assert.deepEqual((await forward(await say(agent, MARKDOWN, { is_agent_reply: true }))).metadata, MARKED);
+test('a reply of a connected agent is no answer of Defty', async () => {
+  assert.deepEqual((await forward(await say(agent, MARKDOWN, { is_agent_reply: true }))).metadata, { forwarded: true });
+});
+
+test('where a message came from is looked up only for someone who can read its room', async () => {
+  const closed = randomUUID(), source = await say(defty, MARKDOWN);
+  await db.insert(spaces).values({ id: closed, org_id: orgId, name: `fwd-${closed}`, type: 'private', created_by: agent });
+  const [hidden] = await db.insert(messages).values({ org_id: orgId, space_id: closed, user_id: agent, content: HTML, metadata: { forwarded_from: { message_id: source } } }).returning();
+  const { default: pg } = await import('pg');
+  const query = pg.Client.prototype.query;
+  let lookups = 0;
+  pg.Client.prototype.query = function (this: object, ...args: unknown[]) {
+    const values = (args[1] ?? (args[0] as { values?: unknown[] })?.values) as unknown;
+    if (Array.isArray(values) && values.includes(source)) lookups += 1;
+    return (query as (...all: unknown[]) => unknown).apply(this, args);
+  } as never;
+  try {
+    assert.equal((await call('POST', '/messages/forward', { message_id: hidden!.id, target_space_id: other })).status, 404);
+    assert.equal(lookups, 0);
+    await db.insert(spaceMembers).values({ space_id: closed, user_id: maya });
+    assert.deepEqual((await forward(hidden!.id)).metadata, MARKED);
+    assert.ok(lookups > 0);
+  } finally {
+    pg.Client.prototype.query = query;
+    await db.delete(spaceMembers).where(eq(spaceMembers.space_id, closed));
+  }
 });
 
 test('a second forward keeps the mark', async () => {
@@ -114,4 +138,22 @@ test('a client cannot remove the mark with an edit', async () => {
   const { id } = await forward(await say(defty, MARKDOWN), { metadata: {}, forwarded_answer: false });
   const edited = await call('PATCH', `/messages/${id}`, { content: '<p>Changed</p>', metadata: {}, forwarded_answer: false });
   assert.deepEqual([edited.status, edited.body.metadata], [200, MARKED]);
+});
+
+test('a forward from before the mark is one too when its stored source was an answer of Defty', async () => {
+  const old = (message_id: string) => say(maya, `<blockquote>${MARKDOWN}</blockquote><p><em>Forwarded from #room by Defty</em></p>`,
+    { forwarded_from: { message_id, space_id: room, space_name: 'room' } });
+  const marked = async (id: string) => (await call('GET', `/messages/${room}`)).body.messages.find((message: any) => message.id === id).metadata.forwarded_answer;
+  const fromAnswer = await old(await say(defty, MARKDOWN, { is_agent_reply: true }));
+  const again = await old(fromAnswer);
+  for (const id of [fromAnswer, again]) {
+    assert.equal(await marked(id), true);
+    assert.equal((await call('GET', `/messages/${id}/thread`)).body.parent.metadata.forwarded_answer, true);
+    assert.deepEqual((await forward(id)).metadata, MARKED);
+  }
+  // A person's message, one that is gone, and a row that does not say where it came from.
+  for (const id of [await old(await say(maya, MARKDOWN)), await old('gone'), await say(maya, MARKDOWN, { forwarded: true })]) {
+    assert.equal(await marked(id), undefined);
+    assert.deepEqual((await forward(id)).metadata, { forwarded: true });
+  }
 });

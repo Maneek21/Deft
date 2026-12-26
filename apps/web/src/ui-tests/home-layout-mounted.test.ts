@@ -93,7 +93,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark' } = {}) {
+async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark', role = 'member' } = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   // Code handed to the page keeps the names esbuild gives its functions.
@@ -108,6 +108,7 @@ async function open(t: any, width: number, height: number, { saved = '', down = 
   await page.evaluate((data: any) => { (window as any).__deftTestData = data; }, { spaces: SPACES, people: PEOPLE });
   // While this is set the approvals queue answers with an error.
   await page.evaluate((value: boolean) => { (window as any).__deftDown = value; }, down);
+  await page.evaluate((value: string) => { (window as any).__deftTestUser = { role: value }; }, role);
   if (saved) await page.evaluate(([key, value]: string[]) => localStorage.setItem(key!, value!), [LAYOUT_KEY, saved]);
   // A test changes what the server answers through window.__deftHome.
   await page.evaluate((home: Record<string, unknown>) => { (window as any).__deftHome = home; }, { ...HOME, ...answers });
@@ -669,4 +670,54 @@ for (const touch of [false, true]) test(`F7, 1280 px${touch ? ' by touch' : ''}:
   assert.ok(seen >= 5, `Tab went through the rows: ${seen}`);
   assert.ok(await hidden(page, 'Needs you') > 1, 'the card is short: its rows scroll');
   assert.deepEqual(errors, []);
+});
+
+const TEAM = [
+  { user_id: 'u1', name: 'Priyanka Venkataraman', overdue: 11, due_this_week: 11, active: 111 }, { user_id: 'u2', name: 'Leo Marchetti', overdue: 88, due_this_week: 88, active: 888 },
+  { user_id: 'u3', name: 'Tomas Lindqvist', overdue: 0, due_this_week: 3, active: 4 },
+];
+const TEAM_ANSWERS = {
+  '/api/manager/team-workload': { today: '2026-12-14', yesterday: '2026-12-13', week_end: '2026-12-21', people: TEAM },
+  '/api/manager/team-health': { snapshot: { created_at: '2026-12-14T06:00:00.000Z', team_data: { healthCards: [{ userId: 'u1', name: TEAM[0]!.name, status: 'red', activeTasks: 1 }, { userId: 'u2', name: TEAM[1]!.name, status: 'yellow', activeTasks: 1 }] } } },
+};
+for (const [width, height] of [[1440, 900], [1280, 800], [1190, 820], [390, 844]] as const) test(`${width} px: the Team card has room for the names at its smallest size, and its headings stay on one line`, async (t) => {
+  const saved = JSON.stringify({ version: 2, placements: [place('team', 0, 0, 3, 3), place('calendar', 3, 0, 4, 6), place('agent', 7, 0, 4, 4)] });
+  const { page, errors } = await open(t, width, height, { saved, answers: TEAM_ANSWERS, role: 'owner' });
+  const table = card(page, 'Team').getByRole('table', { name: 'Tasks of each person' });
+  await table.waitFor();
+  for (const { name, overdue } of TEAM) {
+    const shown = await table.getByRole('rowheader').getByText(name, { exact: true }).evaluate((el: Element) => [el.clientWidth, el.scrollWidth, el.scrollHeight - el.clientHeight]);
+    assert.ok(shown[1]! <= shown[0]! && shown[2]! <= 1, `${name} is whole: ${shown.join(' ')}`);
+    const row = table.getByRole('row').filter({ hasText: name });
+    assert.equal(await row.getByRole('cell').count(), 3);
+    if (overdue) assert.equal(await row.getByRole('link').first().innerText(), String(overdue));
+  }
+  for (const heading of ['Overdue', 'This week', 'Active']) {
+    assert.equal(await table.getByRole('columnheader', { name: heading }).evaluate((el: Element) => { const range = document.createRange(); range.selectNodeContents(el); return range.getClientRects().length; }), 1, heading);
+  }
+  assert.equal(await table.getByRole('link').first().evaluate((el: Element) => getComputedStyle(el).fontVariantNumeric), 'tabular-nums');
+  assert.ok(await body(page, 'Team').evaluate((el: Element) => el.scrollWidth <= el.clientWidth), 'nothing is cut off at the side');
+  if (width === 390) {
+    const target = await box(table.getByRole('link').first());
+    assert.ok(target.height >= 43.5 && target.width >= 43.5, JSON.stringify(target));
+  }
+  assert.deepEqual(errors, []);
+});
+test('Filter by agent has 16 px text on a phone, upright and sideways, and 12 px elsewhere, in the row of the title', async (t) => {
+  const agents = [{ id: 'a1', name: 'Atlas', is_active: true }, { id: 'a2', name: 'The one that prints every poster', is_active: true }];
+  for (const [width, height, touch, size] of [[390, 844, true, 16], [844, 390, true, 16], [1024, 768, true, 12], [1190, 820, false, 12]] as const) {
+    const { page, errors } = await open(t, width, height, { touch, answers: { '/api/agent-employees': agents } });
+    const filter = page.getByLabel('Filter by agent');
+    await filter.waitFor();
+    for (const id of ['all', 'a2']) {
+      await filter.selectOption(id);
+      const seen = await filter.evaluate((el: HTMLElement) => {
+        const row = el.closest('header')!, title = row.querySelector('h3')!;
+        const [a, b, r] = [el, title, row].map((one) => one.getBoundingClientRect()) as [DOMRect, DOMRect, DOMRect];
+        return { size: Number.parseFloat(getComputedStyle(el).fontSize), row: r.height, line: b.height, apart: Math.abs(a.y + a.height / 2 - b.y - b.height / 2), cut: title.scrollWidth > title.clientWidth, right: a.right <= r.right };
+      });
+      assert.deepEqual({ ...seen, apart: seen.apart < 1 }, { size, row: seen.line, line: 22, apart: true, cut: false, right: true }, `${width}x${height}, ${id}`);
+    }
+    assert.deepEqual(errors, []);
+  }
 });

@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { OwnAgentSchedules } from '@/components/agent-schedules';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
 import { APPROVAL_ACCESS_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
+import { PersonalAgentsCard } from '@/components/personal-agents-card';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
 
@@ -535,7 +537,7 @@ function accessSummary(selected: string[], guest: boolean | null, existing = fal
 function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean | null }) {
   return (
     <details className="mt-3 text-sm">
-      <summary className="cursor-pointer font-medium">View {scopes.length} permissions</summary>
+      <summary className="cursor-pointer max-[720px]:py-3 pointer-coarse:py-3 font-medium">View {scopes.length} permissions</summary>
       <ul className="mt-3 space-y-3">
         {scopes.map((scope) => (
           <li key={scope}>
@@ -1045,6 +1047,7 @@ export default function McpAccessPage() {
 
         {!setupOpen ? (
           <>
+            <PersonalAgentsCard />
             <section aria-labelledby="connections-heading">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -1075,7 +1078,7 @@ export default function McpAccessPage() {
                 </p>
               )}
               <div className="mb-4 flex gap-3">
-                <label className="min-w-0 flex-1">
+                <label className="relative min-w-0 flex-1">
                   <span className="sr-only">Search connections</span>
                   <input
                     type="search"
@@ -1228,6 +1231,8 @@ export default function McpAccessPage() {
                 </div>
               )}
             </section>
+
+            <OwnAgentSchedules />
 
             <section className="border-t pt-5" style={border}>
               <button
@@ -1796,7 +1801,7 @@ export default function McpAccessPage() {
                   </p>
                 </div>
                 <details className="text-sm">
-                  <summary className="cursor-pointer font-medium">Still not connecting?</summary>
+                  <summary className="cursor-pointer max-[720px]:py-3 pointer-coarse:py-3 font-medium">Still not connecting?</summary>
                   <ul className="mt-3 list-disc space-y-2 pl-5 leading-6" style={muted}>
                     <li>Check the server URL and your app’s connection status.</li>
                     <li>
@@ -2045,7 +2050,7 @@ export default function McpAccessPage() {
                 ))}
                 {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
                 <details className="text-sm">
-                  <summary className="cursor-pointer font-medium">Memory context</summary>
+                  <summary className="cursor-pointer max-[720px]:py-3 pointer-coarse:py-3 font-medium">Memory context</summary>
                   <dl className="mt-3 space-y-3">
                     {CONTEXT_PACKET_CARDS.map((card) => (
                       <div key={card.title}>

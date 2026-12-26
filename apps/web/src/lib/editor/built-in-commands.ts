@@ -6,7 +6,23 @@
  * side effect (registration) and should only be imported once — see the
  * surface mounts.
  */
-import { DEFAULT_TASK_VIEW_CONFIG } from '@deft/shared';
+import {
+  AppWindow,
+  CheckSquare,
+  ChevronRight,
+  Code,
+  Heading1,
+  Heading2,
+  Heading3,
+  Image as ImageIcon,
+  Lightbulb,
+  List,
+  ListChecks,
+  ListOrdered,
+  Minus,
+  Quote,
+} from 'lucide-react';
+import { DEFAULT_TASK_VIEW_CONFIG } from '@deft/shared/task-view-config';
 import { slashRegistry, type SlashCommand } from './commands';
 
 const COMMON_SURFACES: SlashCommand['surfaces'] = ['chat', 'note', 'task', 'task-comment', 'canvas', 'document'];
@@ -21,7 +37,7 @@ const commands: SlashCommand[] = [
     description: 'Top-level section heading',
     keywords: ['h1', 'title'],
     surfaces: DOC_SURFACES,
-    iconName: 'Heading1',
+    icon: Heading1,
     run: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setNode('heading', { level: 1 }).run();
     },
@@ -33,7 +49,7 @@ const commands: SlashCommand[] = [
     description: 'Medium heading',
     keywords: ['h2', 'subtitle'],
     surfaces: DOC_SURFACES,
-    iconName: 'Heading2',
+    icon: Heading2,
     run: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setNode('heading', { level: 2 }).run();
     },
@@ -45,7 +61,7 @@ const commands: SlashCommand[] = [
     description: 'Small heading',
     keywords: ['h3'],
     surfaces: DOC_SURFACES,
-    iconName: 'Heading3',
+    icon: Heading3,
     run: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setNode('heading', { level: 3 }).run();
     },
@@ -57,7 +73,7 @@ const commands: SlashCommand[] = [
     description: 'Unordered list',
     keywords: ['ul', 'bullets'],
     surfaces: COMMON_SURFACES,
-    iconName: 'List',
+    icon: List,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).toggleBulletList().run();
     },
@@ -69,7 +85,7 @@ const commands: SlashCommand[] = [
     description: 'Ordered list',
     keywords: ['ol', 'ordered'],
     surfaces: COMMON_SURFACES,
-    iconName: 'ListOrdered',
+    icon: ListOrdered,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).toggleOrderedList().run();
     },
@@ -80,8 +96,9 @@ const commands: SlashCommand[] = [
     label: 'Task list',
     description: 'Checkboxes',
     keywords: ['todo', 'checkbox'],
-    surfaces: COMMON_SURFACES,
-    iconName: 'CheckSquare',
+    // Only a document's editor has tick boxes.
+    surfaces: ['document'],
+    icon: CheckSquare,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).toggleTaskList().run();
     },
@@ -93,7 +110,7 @@ const commands: SlashCommand[] = [
     description: 'Quoted text',
     keywords: ['blockquote', 'cite'],
     surfaces: COMMON_SURFACES,
-    iconName: 'Quote',
+    icon: Quote,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).toggleBlockquote().run();
     },
@@ -105,7 +122,7 @@ const commands: SlashCommand[] = [
     description: 'Horizontal rule',
     keywords: ['hr', 'separator'],
     surfaces: DOC_SURFACES,
-    iconName: 'Minus',
+    icon: Minus,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).setHorizontalRule().run();
     },
@@ -117,7 +134,7 @@ const commands: SlashCommand[] = [
     description: 'Code with syntax highlighting',
     keywords: ['code', 'snippet'],
     surfaces: COMMON_SURFACES,
-    iconName: 'Code',
+    icon: Code,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).setCodeBlock().run();
     },
@@ -129,7 +146,7 @@ const commands: SlashCommand[] = [
     description: 'Highlighted block with emoji',
     keywords: ['note', 'info', 'warning'],
     surfaces: DOC_SURFACES,
-    iconName: 'Lightbulb',
+    icon: Lightbulb,
     run: ({ editor, range }) => {
       editor
         .chain()
@@ -151,7 +168,7 @@ const commands: SlashCommand[] = [
     description: 'Upload an image',
     keywords: ['picture', 'photo', 'upload'],
     surfaces: ['document'],
-    iconName: 'Image',
+    icon: ImageIcon,
     run: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).run();
       (editor.commands as unknown as { pickDocumentImage?: () => boolean }).pickDocumentImage?.();
@@ -166,7 +183,7 @@ const commands: SlashCommand[] = [
     description: 'A live list of tasks',
     keywords: ['task view', 'task list', 'todo', 'my tasks'],
     surfaces: ['document'],
-    iconName: 'ListChecks',
+    icon: ListChecks,
     run: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range)
         .insertContent({ type: 'taskView', attrs: { config: structuredClone(DEFAULT_TASK_VIEW_CONFIG) } })
@@ -180,9 +197,23 @@ const commands: SlashCommand[] = [
     description: 'Collapsible section',
     keywords: ['details', 'collapsible'],
     surfaces: DOC_SURFACES,
-    iconName: 'ChevronRight',
+    icon: ChevronRight,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).setDetails().run();
+    },
+  },
+  {
+    // Documents only: the form is the document editor's (lib/editor/document-embeds.ts).
+    id: 'embed',
+    group: 'insert',
+    label: 'Embed',
+    description: 'Figma, YouTube or Loom',
+    keywords: ['figma', 'youtube', 'loom', 'video', 'prototype', 'iframe'],
+    surfaces: ['document'],
+    icon: AppWindow,
+    run: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).run();
+      (editor.commands as unknown as { openEmbedForm?: () => boolean }).openEmbedForm?.();
     },
   },
 ];

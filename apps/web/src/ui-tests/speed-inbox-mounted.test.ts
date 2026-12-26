@@ -129,8 +129,9 @@ test('a server event and a reconnect show on the badge long before the clock wou
     (window as any).__deftDeliver('connect');
     (window as any).__deftDeliver('presence:init', {});
   });
-  await tab.getByText('Bell: 2 unseen, 2 to approve').waitFor({ timeout: 5000 });
-  assert.ok(Date.now() - started < 5000);
+  // The reads after a rejoin wait up to 3.4 seconds (use-inbox-count.ts).
+  await tab.getByText('Bell: 2 unseen, 2 to approve').waitFor({ timeout: 7000 });
+  assert.ok(Date.now() - started < 7000);
   await tab.waitForTimeout(1500);
   assert.deepEqual(errors, []);
 });

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import {
   orgMembers,
   messageClassifications,
@@ -10,7 +10,7 @@ import {
 } from '@deft/db/schema';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
-import { classifyMessage, classifyMessageLocally, isSelfContainedDecision } from '../../lib/classifier.js';
+import { classifyMessage, classifyMessageLocally, isSelfContainedDecision, namesAgent } from '../../lib/classifier.js';
 import type { ClassificationContextMessage, ClassificationResult } from '../../lib/classifier.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import {
@@ -19,6 +19,7 @@ import {
   hasNoKnowledgeDirective,
   hasNoTaskDirective,
 } from '../../lib/chat-observation.js';
+import { DEFTY_EMAIL } from '../../lib/defty-identity.js';
 import { toPlainText } from '../../lib/plain-text.js';
 import { HOOK_AUTHOR_MARK } from '../../lib/message-author-for-agents.js';
 import { parseMentions } from '../../lib/mentions.js';
@@ -34,8 +35,9 @@ type ObserveChatMessageJobData = {
 };
 
 // The only rooms whose messages are sorted with the AI provider. Everything
-// else (direct messages, agent conversations) uses Deft's own rules.
-const AI_SORTED_ROOM_TYPES = ['public', 'private'];
+// else (private channels, direct messages, agent conversations) uses Deft's
+// own rules.
+const AI_SORTED_ROOM_TYPES = ['public'];
 
 const EXPLICIT_KNOWLEDGE_UPDATE_CAPTURE_DELAY_MS = 30_000;
 
@@ -377,6 +379,43 @@ export async function loadClassificationContext(input: {
   }));
 }
 
+/**
+ * Whether sorting a message could change anything. Its results have three
+ * uses, and it is left out only when none can apply:
+ * - knowledge: the Knowledge job (chat-knowledge-batch.ts) reads the facts and
+ *   decisions of public rooms and of private rooms Defty is in;
+ * - a blocked alert, which also needs a concrete blocked signal in the text;
+ * - a request that needs somebody (createBoundedRequestAttention), never made
+ *   for a message that mentions people and only for another person in the room.
+ * A kind of room that is not known here counts as one where they apply.
+ */
+export async function classificationCanApply(params: {
+  orgId: string; spaceId: string; authorId: string; content: string;
+}): Promise<boolean> {
+  const { orgId, spaceId, authorId, content } = params;
+  const [space] = await db.select({
+    type: spaces.type,
+    withDefty: sql<boolean>`EXISTS (SELECT 1 FROM space_members sm INNER JOIN users u ON u.id = sm.user_id
+      WHERE sm.space_id = ${spaceId} AND u.email = ${DEFTY_EMAIL})`,
+  }).from(spaces).where(and(eq(spaces.id, spaceId), eq(spaces.org_id, orgId))).limit(1);
+  const readByKnowledgeJob = !(space && (['dm', 'group_dm', 'agent_conversation'].includes(space.type)
+    || (space.type === 'private' && !space.withDefty)));
+  if (readByKnowledgeJob) return true;
+
+  if (namesAgent(content) || looksLikeSocialChatter(content) || looksLikeSocialTaskJoke(content)) return false;
+  if (hasConcreteBlockedSignal(content)) return true;
+  const mentions = parseMentions(content);
+  if (mentions.userIds.length > 0 || mentions.here || mentions.all) return false;
+  const [otherPerson] = await db.select({ id: users.id })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .innerJoin(spaceMembers, and(eq(spaceMembers.user_id, users.id), eq(spaceMembers.space_id, spaceId)))
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true),
+      eq(users.kind, 'human'), eq(users.is_agent, false), ne(users.id, authorId)))
+    .limit(1);
+  return Boolean(otherPerson);
+}
+
 export async function handleObserveChatMessage(job: JobData): Promise<void> {
   const {
     messageId,
@@ -516,6 +555,21 @@ export async function handleObserveChatMessage(job: JobData): Promise<void> {
         ignored_reason: ignoredReason,
         source: 'deterministic_guardrail',
       },
+      completed: true,
+    });
+    return;
+  }
+
+  if (!await classificationCanApply({ orgId, spaceId: message.space_id, authorId: message.user_id, content: message.content })) {
+    // No message_classifications row: if Defty joins the room soon after, the
+    // Knowledge job reads the text itself, as for any message without one.
+    await markObservation({
+      orgId,
+      messageId,
+      observationVersion,
+      status: 'ignored',
+      ignoredReason: 'classification_not_used',
+      classifierResult: { intent: 'none', confidence: 1, ignored_reason: 'classification_not_used', source: 'deterministic_guardrail' },
       completed: true,
     });
     return;

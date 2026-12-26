@@ -3,8 +3,10 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { boundedTextIdSchema, projectNameSchema } from '../lib/input-text.js';
 import { eq, and, desc, gt, sql, inArray, isNull } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
+import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { orgMembers, projects, tasks, taskLabels, labels, users, taskActivity } from '@deft/db/schema';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
@@ -12,17 +14,21 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
+import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
+import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
-import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
+import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { newTaskChanges, startTaskRules } from '../lib/task-rules.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
@@ -35,6 +41,7 @@ import {
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { signOffMarkSql } from '../lib/task-sign-off-sql.js';
 
 export const projectRoutes = new Hono();
 
@@ -42,6 +49,7 @@ export const projectRoutes = new Hono();
 // Query flags:
 //   ?include_archived=true  — include is_archived=true rows (default: exclude)
 //   ?space_id=…             — add linked_to_space: the project is linked to that chat, which the reader is in
+// Each project has newest_update (or null) and can_post_update, by the rules of lib/project-updates.ts.
 // Soft-deleted rows (is_deleted=true) are always excluded from this endpoint.
 // See GET /api/projects/recently-deleted for the 7-day recovery window.
 projectRoutes.get('/', async (c) => {
@@ -51,12 +59,14 @@ projectRoutes.get('/', async (c) => {
     const spaceId = c.req.query('space_id');
     // A guest is not shown a project's task counter (it counts every task ever
     // made there, including those hidden from them: lib/task-visibility.ts).
-    const guest = (await peopleViewer(user.org_id, user.id)).guest;
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const guest = viewer.guest;
+    const updates = newestProjectUpdates(viewer);
 
     const conditions = [
       eq(projects.org_id, user.org_id),
       // A guest sees only the projects connected to what they can see (lib/project-visibility.ts).
-      visibleProjectSql(user.id),
+      visibleListedProjectSql(user.id, user.org_id),
       eq(projects.is_deleted, false),
     ];
     if (!includeArchived) {
@@ -73,21 +83,9 @@ projectRoutes.get('/', async (c) => {
       lead_id: projects.lead_id,
       can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
       task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
-      total_tasks: sql<number>`(
-        select count(*)::int from "tasks"
-        where "tasks"."project_id" = "projects"."id"
-          and "tasks"."is_deleted" = false
-          and ${visibleTaskSql(user.id)}
-      )`.as('total_tasks'),
-      done_tasks: sql<number>`(
-        select count(*)::int from "tasks"
-        where "tasks"."project_id" = "projects"."id"
-          and "tasks"."is_deleted" = false
-          and "tasks"."status" = 'done'
-          and ${visibleTaskSql(user.id)}
-      )`.as('done_tasks'),
       is_archived: projects.is_archived,
       created_at: projects.created_at,
+      newest: updates.columns,
       ...(spaceId ? { linked_to_space: sql<boolean>`EXISTS (
         SELECT 1 FROM project_spaces link
         JOIN space_members reader ON reader.space_id = link.space_id AND reader.user_id = ${user.id}
@@ -95,10 +93,35 @@ projectRoutes.get('/', async (c) => {
       )` } : {}),
     })
       .from(projects)
+      .leftJoinLateral(updates.newest, updates.on)
+      .leftJoin(users, updates.writer)
       .where(and(...conditions))
       .orderBy(...projectOrder);
 
-    return c.json(result);
+    // The tasks this person may see, counted for all listed projects in one statement.
+    const counts = result.length > 0
+      ? await db.select({
+          project_id: tasks.project_id,
+          total: sql<number>`count(*)::int`,
+          done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
+        })
+          .from(tasks)
+          .where(and(
+            eq(tasks.org_id, user.org_id),
+            sql`${tasks.project_id} = any(${sql.param(result.map((project) => project.id))}::text[])`,
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(user.id, undefined, user.org_id),
+          ))
+          .groupBy(tasks.project_id)
+      : [];
+    const countsOf = new Map(counts.map((row) => [row.project_id, row]));
+
+    return c.json(result.map(({ newest, ...project }) => ({
+      ...project,
+      ...updates.of(newest, project),
+      total_tasks: countsOf.get(project.id)?.total ?? 0,
+      done_tasks: countsOf.get(project.id)?.done ?? 0,
+    })));
   } catch (err) {
     console.error('Failed to fetch projects:');
     return c.json({ error: 'Failed to fetch projects', code: 'INTERNAL_ERROR' }, 500);
@@ -147,9 +170,7 @@ async function isActiveProjectLead(orgId: string, userId: string): Promise<boole
   return !!newLead;
 }
 
-const createProjectSchema = z.object({
-  name: z.string().min(1),
-  prefix: z.string().min(2).max(6),
+const createProjectSchema = projectNamingSchema.extend({
   description: z.string().optional(),
   icon: z.string().optional(),
   color: z.string().optional(),
@@ -174,7 +195,7 @@ projectRoutes.post('/', async (c) => {
     // check below would tell them which prefixes other projects use. The
     // role is read from org_members, not the session.
     if ((await peopleViewer(user.org_id, user.id)).guest) {
-      return c.json({ error: "Guests can't create projects; ask a member", code: 'FORBIDDEN' }, 403);
+      return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     }
 
     if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
@@ -183,28 +204,16 @@ projectRoutes.post('/', async (c) => {
     const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
     if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
-    // Ensure prefix is uppercase
-    const uppercasePrefix = prefix.toUpperCase();
-
-    // Check prefix uniqueness
-    const existing = await db.select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, uppercasePrefix)))
-      .limit(1);
-
-    if (existing.length > 0) {
-      return c.json({ error: 'Prefix already in use', code: 'PREFIX_EXISTS' }, 409);
-    }
-
-    const [project] = await db.insert(projects).values({
+    const project = await insertProject(db, {
       org_id: user.org_id,
       name,
-      prefix: uppercasePrefix,
+      prefix,
       description: description || null,
       icon: icon || null,
       color: color || null,
       lead_id: lead_id || null,
-    }).returning();
+    });
+    if (!project) return c.json(PROJECT_PREFIX_TAKEN, 409);
 
     return c.json(project, 201);
   } catch (err) {
@@ -586,10 +595,13 @@ async function validateAssignableAssigneeId(assigneeId: unknown, orgId: string, 
 }
 
 // GET /api/projects/:id/tasks — list all tasks for a project
+// (?without=description, ?ids=a,b: lib/task-list-query.ts)
 async function listProjectTasks(c: any) {
   try {
     const user = c.get('user');
     const projectId = c.req.param('id');
+    const query = parseTaskListQuery(c.req.query());
+    if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
 
     // Verify project belongs to user's org
     const [project] = await db.select({
@@ -612,11 +624,12 @@ async function listProjectTasks(c: any) {
     }
 
     // Fetch only top-level tasks (no subtasks)
+    const creator = alias(users, 'creator');
     const result = await db.select({
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(query.descriptions ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -631,13 +644,16 @@ async function listProjectTasks(c: any) {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
-      assignee_avatar: users.avatar_url,
+      assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
+      creator_name: creator.name,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
+      .leftJoin(creator, eq(tasks.created_by, creator.id))
       .where(
         and(
           eq(tasks.project_id, projectId),
@@ -645,19 +661,11 @@ async function listProjectTasks(c: any) {
           eq(tasks.is_template, false),
           isNull(tasks.parent_task_id),
           visibleTaskCondition(user.id),
+          taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
       // Tasks nobody has dragged share one sort_order: those stay in the order they were made in.
       .orderBy(tasks.sort_order, tasks.number);
-
-    // Fetch creator names
-    const creatorIds = [...new Set(result.map((t) => t.created_by))];
-    const creatorRows = creatorIds.length > 0
-      ? await db.select({ id: users.id, name: users.name })
-          .from(users)
-          .where(inArray(users.id, creatorIds))
-      : [];
-    const creatorMap = new Map(creatorRows.map((u) => [u.id, u.name]));
 
     // Fetch labels
     const taskIds = result.map((t) => t.id);
@@ -685,9 +693,8 @@ async function listProjectTasks(c: any) {
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }])
     );
 
-    const tasksWithExtras = result.map((t) => ({
+    const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
       ...t,
-      creator_name: creatorMap.get(t.created_by) ?? null,
       labels: labelsMap.get(t.id) ?? [],
       project_prefix: project.prefix,
       project_name: project.name,
@@ -798,6 +805,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'task', id: task!.id }, task!.description, { previous: null });
       }
+      await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([task!]) });
 
         return task!;
     } });

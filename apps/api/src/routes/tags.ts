@@ -1,11 +1,12 @@
 import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, ilike, sql, desc, inArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, ilike, sql, desc, inArray, getTableColumns, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tags, entityTags, tasks, messages, users, projects, clips, orgMembers, spaces, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import type { AuthUser } from '../middleware/auth.js';
+import { peopleViewer } from '../lib/people-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
@@ -24,6 +25,8 @@ const createTagSchema = z.object({
 const applyTagSchema = z.object({
   entity_type: z.enum(['message', 'task', 'clip', 'daily_note', 'note', 'document']),
   entity_id: z.string().min(1),
+  // The tag's name, for a guest who makes a tag there already is (isTagToAdd).
+  name: z.string().optional(),
 });
 
 const removeTagSchema = z.object({
@@ -145,33 +148,77 @@ async function resolveVisibleTagEntities(
  * Documents are counted by their own tags: the notes move rewrote every
  * note tag to its document, and nothing tags a note any more (F15).
  */
-async function visibleTagCounts(user: AuthUser): Promise<Array<{ tag_id: string; count: number }>> {
+function visibleTagKinds(user: AuthUser) {
   const count = sql<number>`count(*)::int`;
   const tagged = (...types: TagEntityType[]) => and(eq(entityTags.org_id, user.org_id), inArray(entityTags.entity_type, types.map(asStoredEntityType)));
-  const grouped = await Promise.all([
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+  return {
+    task: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(tasks, and(eq(tasks.id, entityTags.entity_id), eq(tasks.org_id, user.org_id)))
       .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
       .where(and(tagged('task'), eq(tasks.is_deleted, false), visibleTaskCondition(user.id)))
       .groupBy(entityTags.tag_id),
     // Messages: not deleted, in a space of this org the caller may read.
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+    message: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(messages, and(eq(messages.id, entityTags.entity_id), eq(messages.org_id, user.org_id)))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, user.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
       .where(and(tagged('message'), eq(messages.is_deleted, false),
         readableSpaceSql(user.id, messages.space_id, messages.org_id)))
       .groupBy(entityTags.tag_id),
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+    document: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(documents, and(eq(documents.id, entityTags.entity_id), eq(documents.org_id, user.org_id)))
       .where(and(tagged('document'), visibleDocumentCondition(user.id, user.org_id)))
       .groupBy(entityTags.tag_id),
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+    clip: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(clips, eq(clips.id, entityTags.entity_id))
       .where(and(tagged('clip'), accessibleClipSql(user.org_id, user.id, 'read')))
       .groupBy(entityTags.tag_id),
-  ]);
-  return grouped.flat();
+  };
+}
+
+async function visibleTagCounts(user: AuthUser): Promise<Array<{ tag_id: string; count: number }>> {
+  return (await Promise.all(Object.values(visibleTagKinds(user)))).flat();
+}
+
+/**
+ * For a query over `tags`: the ones a guest is told of, those on something
+ * they can see. Everyone else is told of every tag (lib/guest-names.ts).
+ * `on`: the kinds of item the tags are on, for a caller that knows them, so
+ * that the rules of the other kinds are not planned.
+ */
+export function tagNamedToGuestSql(user: AuthUser, on?: readonly string[]): SQL {
+  const kinds = Object.entries(visibleTagKinds(user)).filter(([kind]) => !on || on.includes(kind)).map(([, seen]) => sql`${seen}`);
+  return kinds.length ? sql`${tags.id} IN (SELECT seen_tag.tag_id FROM (${sql.join(kinds, sql` UNION ALL `)}) seen_tag)` : sql`false`;
+}
+
+/**
+ * The tags a guest is told of, by id. For a search: the rule first, for all
+ * tags, then the name among those. Asked the other way round, how long the
+ * answer takes tells whether a tag they are not told of has that name.
+ * `kinds`: what kinds of item the workspace's tags are on, when known.
+ */
+export async function tagIdsToldToGuest(user: AuthUser, kinds?: readonly string[]): Promise<string[]> {
+  const used = kinds ?? (await db.selectDistinct({ kind: entityTags.entity_type }).from(entityTags).where(eq(entityTags.org_id, user.org_id))).map(({ kind }) => kind);
+  if (used.length === 0) return [];
+  return (await db.select({ id: tags.id }).from(tags)
+    .where(and(eq(tags.org_id, user.org_id), tagNamedToGuestSql(user, used)))).map(({ id }) => id);
+}
+
+/**
+ * A tag as a guest gets it: without its colour, or when it was made. Names are
+ * unique, so making a tag gives them the one there is, and either would tell
+ * them that somebody else made it before.
+ */
+export const tagForGuest = <T extends { color: string | null }>(tag: T): T => ({ ...tag, color: null });
+
+/**
+ * Whether the caller may put this tag on something. A guest may, when they are
+ * told of it or they give its name. Not for being on nothing yet: that too
+ * would tell a tag they just made from one that was there.
+ */
+async function isTagToAdd(user: AuthUser, tag: { id: string; name: string }, name: string | undefined): Promise<boolean> {
+  if (name === tag.name || !(await peopleViewer(user.org_id, user.id)).guest) return true;
+  return (await db.select({ id: tags.id }).from(tags).where(and(eq(tags.id, tag.id), tagNamedToGuestSql(user))).limit(1)).length > 0;
 }
 
 async function canSeeTagEntity(entityType: TagEntityType, entityId: string, user: AuthUser, access: 'member' | 'read' = 'member') {
@@ -200,6 +247,8 @@ tagRoutes.get('/', async (c) => {
     .where(eq(tags.org_id, user.org_id))
     .orderBy(tags.name);
 
+  const { guest } = await peopleViewer(user.org_id, user.id);
+
   // Counts follow the tagged-items list (GET /:id/entities): an item the
   // caller cannot see is not counted, so a count says nothing about hidden items.
   const counts = new Map<string, number>();
@@ -209,12 +258,13 @@ tagRoutes.get('/', async (c) => {
     }
   }
 
+  // A guest is told only of tags on something they can see (lib/guest-names.ts).
   const tagsWithCounts = result.map(t => ({
     ...t,
     count: counts.get(t.id) || 0,
   }));
 
-  return c.json(tagsWithCounts);
+  return c.json(guest ? tagsWithCounts.filter(t => t.count > 0).map(({ created_at: _made, ...tag }) => tagForGuest(tag)) : tagsWithCounts);
 });
 
 // POST / — create tag
@@ -227,22 +277,28 @@ tagRoutes.post('/', async (c) => {
     return c.json({ error: 'Invalid tag name', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  // Check for existing
-  const [existing] = await db.select().from(tags)
-    .where(and(eq(tags.org_id, user.org_id), eq(tags.name, parsed.data.name)))
-    .limit(1);
+  const { guest } = await peopleViewer(user.org_id, user.id);
+  // A guest gets the same answer whether or not there was such a tag.
+  const forGuest = (tag: typeof tags.$inferSelect) => tagForGuest({ id: tag.id, org_id: tag.org_id, name: tag.name, color: tag.color });
 
-  if (existing) {
-    return c.json(existing); // Return existing tag (idempotent)
+  // Check for existing
+  const find = async () => (await db.select().from(tags)
+    .where(and(eq(tags.org_id, user.org_id), eq(tags.name, parsed.data.name)))
+    .limit(1))[0];
+  let existing = await find();
+  if (!existing) {
+    const [tag] = await db.insert(tags).values({
+      org_id: user.org_id,
+      name: parsed.data.name,
+      color: parsed.data.color || null,
+    }).onConflictDoNothing().returning();
+    if (tag) return c.json(guest ? forGuest(tag) : tag, 201);
+    // Somebody made it at this moment.
+    existing = await find();
   }
 
-  const [tag] = await db.insert(tags).values({
-    org_id: user.org_id,
-    name: parsed.data.name,
-    color: parsed.data.color || null,
-  }).returning();
-
-  return c.json(tag, 201);
+  if (guest && existing) return c.json(forGuest(existing), 201);
+  return c.json(existing); // Return existing tag (idempotent)
 });
 
 // DELETE /:id — delete tag (owners and admins only)
@@ -283,7 +339,7 @@ tagRoutes.post('/:id/apply', async (c) => {
     .where(and(eq(tags.id, tagId), eq(tags.org_id, user.org_id)))
     .limit(1);
 
-  if (!tag) {
+  if (!tag || !await isTagToAdd(user, tag, parsed.data.name)) {
     return c.json({ error: 'Tag not found', code: 'NOT_FOUND' }, 404);
   }
 
@@ -430,13 +486,16 @@ tagRoutes.get('/entity/:type/:entityId', async (c) => {
       eq(entityTags.org_id, user.org_id),
     ));
 
-  return c.json(results);
+  return c.json(results.length && (await peopleViewer(user.org_id, user.id)).guest ? results.map(tagForGuest) : results);
 });
 
 // GET /search — autocomplete search
 tagRoutes.get('/search', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q') || '';
+  const { guest } = await peopleViewer(user.org_id, user.id);
+  const told = guest ? await tagIdsToldToGuest(user) : null;
+  if (told?.length === 0) return c.json([]);
 
   const results = await db.select({
     id: tags.id,
@@ -446,9 +505,10 @@ tagRoutes.get('/search', async (c) => {
     .where(and(
       eq(tags.org_id, user.org_id),
       ilike(tags.name, `%${q}%`),
+      told ? inArray(tags.id, told) : undefined,
     ))
     .orderBy(tags.name)
     .limit(10);
 
-  return c.json(results);
+  return c.json(guest ? results.map(tagForGuest) : results);
 });

@@ -3,6 +3,7 @@
  * action; the result replaces the user's selection (or appends after the
  * cursor if no selection).
  */
+import { Briefcase, Expand, Languages, Smile, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
 import { slashRegistry, type SlashCommand, type SlashCommandContext } from './commands';
 
@@ -65,7 +66,7 @@ const aiCommands: SlashCommand[] = [
     description: 'Summarize selection or document',
     keywords: ['tldr', 'summary'],
     surfaces: DOC_SURFACES,
-    iconName: 'Sparkles',
+    icon: Sparkles,
     run: (ctx) => runTransform(ctx, 'summarize', 'Summarizing…'),
   },
   {
@@ -75,7 +76,7 @@ const aiCommands: SlashCommand[] = [
     description: 'Translate selection or document to English',
     keywords: ['translate', 'en'],
     surfaces: DOC_SURFACES,
-    iconName: 'Languages',
+    icon: Languages,
     run: (ctx) => runTransform(ctx, 'translate', 'Translating…', { target: 'English' }),
   },
   {
@@ -85,7 +86,7 @@ const aiCommands: SlashCommand[] = [
     description: 'Rewrite in a formal tone',
     keywords: ['professional', 'formal'],
     surfaces: DOC_SURFACES,
-    iconName: 'Briefcase',
+    icon: Briefcase,
     run: (ctx) => runTransform(ctx, 'tone-formal', 'Adjusting tone…'),
   },
   {
@@ -95,7 +96,7 @@ const aiCommands: SlashCommand[] = [
     description: 'Rewrite in a casual tone',
     keywords: ['informal', 'casual'],
     surfaces: DOC_SURFACES,
-    iconName: 'Smile',
+    icon: Smile,
     run: (ctx) => runTransform(ctx, 'tone-casual', 'Adjusting tone…'),
   },
   {
@@ -105,7 +106,7 @@ const aiCommands: SlashCommand[] = [
     description: 'Add detail and supporting points',
     keywords: ['elaborate', 'longer'],
     surfaces: DOC_SURFACES,
-    iconName: 'Expand',
+    icon: Expand,
     run: (ctx) => runTransform(ctx, 'expand', 'Expanding…'),
   },
 ];

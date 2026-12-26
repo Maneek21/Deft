@@ -160,7 +160,8 @@ test('the channel and the thread draw the dot from the same read, and a document
   const chat = source('../components/space-chat.tsx');
   assert.match(chat, /useMessageKnowledge\(spaceId, knowledgeMessageIds\)/);
   assert.match(chat, /const knowledgeMark = msg\.is_deleted \? undefined : knowledgeMarks\[msg\.id\]/, 'a deleted message keeps no dot');
-  assert.equal([...chat.matchAll(/<MessageEndDot mark=\{knowledgeMark\} words=\{`\$\{msg\.edited_at \?\? ''\}:\$\{displayContentForMessage\(msg\)\}`\} \/>/g)].length, 2, 'with a mouse the dot follows the last word of the words drawn, in both message kinds');
+  assert.equal([...chat.matchAll(/<MessageEndDot mark=\{knowledgeMark\} words=\{`\$\{msg\.edited_at \?\? ''\}:\$\{words\}`\} \/>/g)].length, 2, 'with a mouse the dot follows the last word of the words drawn, in both message kinds');
+  assert.match(chat, /<MessageRow[^]*?\swords=\{displayContentForMessage\(msg\)\}/, 'the words drawn are the message as it reads now');
   assert.equal([...chat.matchAll(/data-knowledge-row=""/g)].length, 2);
   assert.equal([...chat.matchAll(/data-knowledge-words=""/g)].length, 2);
   assert.equal([...chat.matchAll(/<span data-knowledge-time="" className="[^"]*empty:hidden max-md:hidden pointer-coarse:hidden" \/>/g)].length, 2, 'beside the time (or the hover time) when the end takes no dot');

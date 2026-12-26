@@ -9,7 +9,7 @@ import { after, beforeEach, mock, test } from 'node:test';
 
 type Call = { tools: Array<{ name: string }>; messages: unknown[]; system: string };
 const providerCalls: Call[] = [];
-let nextResponses: Array<{ content: any[]; stop_reason: string } | Error> = [];
+let nextResponses: Array<{ content: any[]; stop_reason: string; usage?: Record<string, number> } | Error> = [];
 const counters = { installed: 0, mcp: 0, execute: 0, retrieve: 0 };
 /** What a connection's live tool list says, one answer for each time it is read; the last one stays. */
 let connectedTools: unknown[][] = [];
@@ -21,7 +21,7 @@ mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExp
     providerCalls.push({ tools: p.tools.map((t: any) => ({ name: t.name })), messages: p.messages, system: p.system });
     const next = nextResponses.shift() ?? { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' };
     if (next instanceof Error) throw next;
-    return { ...next, usage: { input_tokens: 11, output_tokens: 7 } };
+    return { usage: { input_tokens: 11, output_tokens: 7 }, ...next };
   },
 } });
 const actualDiscovery = await import('../src/lib/app-installed-tool-discovery.js');
@@ -65,7 +65,8 @@ mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, { namedExports: 
 const { runAgentQuery, isDeftyChatReadAllowed } = await import('../src/lib/agent-runner.js');
 const { AGENT_TOOLS, CALENDAR_READ_TOOLS } = await import('../src/lib/agent-tools.js');
 const { nativeMentionsEnabled } = await import('../src/lib/native-mentions.js');
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
+const { sql } = await import('drizzle-orm');
 
 after(closeDb);
 
@@ -105,6 +106,12 @@ test('W2-a6-Y: toolPolicy none sends zero tools and runs no discovery, retrieval
   assert.equal(response.model, 'test-model', 'provider/model resolution is unchanged');
   assert.equal(response.tokensIn, 11);
   assert.equal(response.tokensOut, 7);
+});
+
+test('tokens in count what a request saved to the prompt cache, not what it read from there', async () => {
+  nextResponses = [{ content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn', usage: { input_tokens: 11, output_tokens: 7, cache_read: 5000, cache_write: 300 } }];
+  const response = await runAgentQuery({ ...standupLikeCall, toolPolicy: 'none' } as any);
+  assert.deepEqual([response.tokensIn, response.tokensOut], [311, 7]);
 });
 
 for (const [label, name, input] of [
@@ -159,7 +166,12 @@ test('a call the live tool list says deletes or overwrites is proposed with that
   }
 });
 
-test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async () => {
+test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async (t) => {
+  // The whole list, App tools included, goes to a workspace with an App.
+  await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${orgId}, 'Tool policy org', ${orgId})`);
+  t.after(() => db.execute(sql`DELETE FROM orgs WHERE id = ${orgId}`));
+  await db.execute(sql`INSERT INTO module_installations (id, org_id, module_id, slug, source, installed_by_actor_type, installed_by_actor_id, updated_by_actor_type, updated_by_actor_id)
+    VALUES (${randomUUID()}, ${orgId}, 'test.app', 'test-app', 'sideloaded', 'user', ${userId}, 'user', ${userId})`);
   const content = 'What is blocking the login fix?';
   nextResponses = [toolUse('search_tasks', { query: 'login' }), { content: [{ type: 'text', text: 'Nothing is blocked.' }], stop_reason: 'end_turn' }];
   await runAgentQuery({ content, orgId, userId, orgName: 'Tool policy org', maxIterations: 2 });

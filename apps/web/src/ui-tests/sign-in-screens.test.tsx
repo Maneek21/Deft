@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import NotFound from '@/app/not-found';
+import { AskAdminForLink } from '@/components/ask-admin-for-link';
 import ForgotPasswordPage from '@/app/forgot-password/page';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET, RevealButton } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
@@ -25,7 +26,7 @@ const PAGES = [
   'app/reset-password/page.tsx', 'app/two-step-setup/page.tsx', 'app/setup-ai/page.tsx', 'app/welcome/page.tsx',
   'app/oauth/authorize/page.tsx', 'app/license/page.tsx', 'app/not-found.tsx',
 ];
-const FILES = [...PAGES, 'components/auth-screen.tsx', 'components/two-step-enrolment.tsx', 'components/two-step-settings.tsx'];
+const FILES = [...PAGES, 'components/mail-link-action.tsx', 'components/ask-admin-for-link.tsx', 'components/auth-screen.tsx', 'components/two-step-enrolment.tsx', 'components/two-step-settings.tsx'];
 
 test('every page is drawn in the shared frame', () => {
   for (const file of PAGES) assert.match(source(file), /<AuthScreen\b/, file);
@@ -88,12 +89,14 @@ test('show and hide password keeps its name and takes the touch floor of an icon
 });
 
 test('page not found and forgot password: a title in the serif and one solid button', () => {
-  for (const [page, title] of [[NotFound, 'Page not found'], [ForgotPasswordPage, 'Ask your admin for a recovery link']] as const) {
+  for (const [page, title] of [[NotFound, 'Page not found'], [AskAdminForLink, 'Ask your admin for a recovery link']] as const) {
     const html = renderToStaticMarkup(createElement(page));
     assert.match(html, new RegExp(`<h1[^>]*deft-page-title[^>]*>${title}</h1>`));
     assert.equal(html.match(/deft-btn-primary/g)?.length, 1);
     assert.match(html, /deft-soft-card/);
   }
+  // Which of its two screens it is depends on the server's answer: before it, neither.
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ForgotPasswordPage)), /<h1|deft-soft-card/);
 });
 
 test('L-121: the chosen access option is the one the ticked boxes are', () => {
@@ -155,10 +158,15 @@ test('the access page: a long app name wraps in the notice, and "Cannot" is said
 
 test('a new message is announced, and words that are always there are not', () => {
   for (const file of FILES) {
-    for (const [, attributes, body] of source(file).matchAll(/<AuthAlert\b([^>]*)>([^]*?)<\/AuthAlert>/g)) {
+    const text = source(file);
+    for (const { index, 1: attributes, 2: body } of text.matchAll(/<AuthAlert\b([^>]*)>([^]*?)<\/AuthAlert>/g)) {
       const where = `${file}: ${body!.trim()}`;
       if (/\{(?:error|err|postError|passwordError|sessionChanged)\}/.test(body!)) assert.match(attributes!, /role="alert"/, where);
-      else if (/tone="done"/.test(attributes!)) assert.match(attributes!, /role="status"/, where);
+      else if (/tone="done"/.test(attributes!)) {
+        // Its region is on the page before it.
+        assert.match(text.slice(0, index), /<AuthStatus>\s*\{[^{}]*$/, where);
+        assert.doesNotMatch(attributes!, /role=/, where);
+      }
       else assert.doesNotMatch(attributes!, /role=/, where);
     }
   }

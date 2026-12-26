@@ -27,7 +27,7 @@ function fixture(overrides={}){
   if(sql.startsWith('SELECT current_database'))return overrides.identity??`${database}|${isMain?'postgres':'gate_g_test'}|${isMain?'5432':'55435'}|127.0.0.1`;
   if(sql.includes('pg_stat_activity'))return String(typeof overrides.clients==='function'?overrides.clients():overrides.clients??0);
   if(sql.includes('pg_database WHERE'))return sql.includes('automation_renewal')?String(overrides.automationExisting??Number(automation)):String(overrides.templateExisting??Number(template));
-  if(sql==='SELECT count(*) FROM deft_schema_migrations')return overrides.ledgerCount??'141';
+  if(sql==='SELECT count(*) FROM deft_schema_migrations')return overrides.ledgerCount??'159';
   if(sql.includes('app_run_secret_payloads'))return String(overrides.retained??0);
   if(sql.includes('SELECT version,checksum,kind'))return overrides.corruptTemplate&&database.startsWith('deft_preview_template_')?'wrong ledger':'001|abcd|baseline\n131|def|migration';
   if(sql.startsWith('SELECT pg_database_size'))return'1024';
@@ -100,7 +100,25 @@ for(const [name,overrides] of [
  ['schema170 ledger',{ledgerCount:'138'}],
  ['schema170.1 ledger',{ledgerCount:'139'}],
  ['schema171.3 ledger',{ledgerCount:'140'}],
-  ['unreviewed future ledger',{ledgerCount:'142'}],
+ ['schema171.4 ledger',{ledgerCount:'141'}],
+ ['schema172 ledger',{ledgerCount:'142'}],
+ ['schema172.1 ledger',{ledgerCount:'143'}],
+ ['schema172.3 ledger',{ledgerCount:'144'}],
+ ['schema172.5 ledger',{ledgerCount:'145'}],
+ ['schema172.6 ledger',{ledgerCount:'146'}],
+ ['schema172.9 ledger',{ledgerCount:'147'}],
+ ['schema172.10 ledger',{ledgerCount:'148'}],
+ ['schema172.11 ledger',{ledgerCount:'149'}],
+ ['schema172.12 ledger',{ledgerCount:'150'}],
+ ['schema172.13 ledger',{ledgerCount:'151'}],
+ ['schema172.14 ledger',{ledgerCount:'152'}],
+ ['schema172.15 ledger',{ledgerCount:'153'}],
+ ['schema172.17 ledger',{ledgerCount:'154'}],
+ ['schema172.19 ledger',{ledgerCount:'155'}],
+ ['schema172.20 ledger',{ledgerCount:'156'}],
+ ['schema172.21 ledger',{ledgerCount:'157'}],
+ ['schema172.22 ledger',{ledgerCount:'158'}],
+ ['unreviewed future ledger',{ledgerCount:'160'}],
 ])test(`refuses ${name} before any destructive command`,()=>{
  const {instance,commands}=fixture(overrides);assert.throws(()=>instance.createTemplate());assert.equal(destructive(commands).length,0);
 });

@@ -19,6 +19,7 @@
 //     model:    "text-embedding-3-small"
 //   }
 
+import { writeAiConfig } from './personal-agent-rule.js';
 import { eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
@@ -41,6 +42,11 @@ export type EmbedConfig = {
    */
   api_key: string;
 };
+
+/** How long one embedding request may take while a person waits for a search. A workspace's own server gets the time below: it may be slow and still answer. */
+export const EMBED_WAITING_TIMEOUT_MS = 5_000;
+/** The same in a background job; shorter than the job timeout, so the job fails and is retried. */
+export const EMBED_BACKGROUND_TIMEOUT_MS = 30_000;
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'text-embedding-3-small';
@@ -108,9 +114,16 @@ async function loadOrgEmbedConfig(orgId: string | null | undefined): Promise<Emb
  *   - no API key is available (org or env) AND the base_url is the standard
  *     OpenAI address (local OpenAI-compatible servers usually don't require a key)
  *
- * Throws on network/HTTP failure so worker queues can retry.
+ * Throws on network/HTTP failure, or when the whole answer has not arrived
+ * in time (its connection is then closed), so worker queues can retry. `waiting`:
+ * a person waits for it. `timeoutMs` sets the time itself.
+ * A caller's own `signal` stops the request in the same way, with its reason.
  */
-export async function embed(text: string, orgId: string | null | undefined): Promise<number[] | null> {
+export async function embed(
+  text: string,
+  orgId: string | null | undefined,
+  { waiting = false, timeoutMs, signal }: { waiting?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<number[] | null> {
   assertNotPaused('the embedding provider');
   const cfg = await loadOrgEmbedConfig(orgId);
 
@@ -130,22 +143,34 @@ export async function embed(text: string, orgId: string | null | undefined): Pro
   if (cfg.api_key) headers['Authorization'] = `Bearer ${cfg.api_key}`;
 
   const url = `${cfg.base_url.replace(/\/+$/u, '')}/embeddings`;
-  const res = await globalThis.fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: cfg.model,
-      input: trimmed,
-      dimensions: EMBED_DIMS,
-    }),
-  });
+  const abort = new AbortController();
+  const limitMs = timeoutMs ?? (waiting && isStandardOpenAI ? EMBED_WAITING_TIMEOUT_MS : EMBED_BACKGROUND_TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), limitMs);
+  let json: { data?: { embedding?: number[] }[] };
+  try {
+    const res = await globalThis.fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: cfg.model,
+        input: trimmed,
+        dimensions: EMBED_DIMS,
+      }),
+      signal: signal ? AbortSignal.any([abort.signal, signal]) : abort.signal,
+    });
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Embedding ${cfg.provider} ${res.status}: ${body.slice(0, 500)}`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Embedding ${cfg.provider} ${res.status}: ${body.slice(0, 500)}`);
+    }
+    json = (await res.json()) as typeof json;
+  } catch (err) {
+    if (abort.signal.aborted) throw new Error(`Embedding ${cfg.provider} timed out after ${limitMs} ms`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
 
-  const json = (await res.json()) as { data?: { embedding?: number[] }[] };
   const vec = json.data?.[0]?.embedding;
   if (!Array.isArray(vec)) {
     throw new Error('Embedding response missing data[0].embedding');
@@ -161,7 +186,8 @@ export async function embed(text: string, orgId: string | null | undefined): Pro
 }
 
 /**
- * Quiet variant for query-time use. Returns null on any failure so the caller
+ * Quiet variant for query-time use, where a person waits. Returns null on any
+ * failure, no answer in time included, so the caller
  * gracefully falls back to FTS-only ranking. Use this in retrieve-context.ts;
  * use `embed()` directly in workers where job-retry is desired.
  */
@@ -169,7 +195,7 @@ export async function embedQuiet(text: string, orgId: string | null | undefined)
   // A paused start sends nothing outward: search falls back to full-text only.
   if (isPausedStart()) return null;
   try {
-    return await embed(text, orgId);
+    return await embed(text, orgId, { waiting: true });
   } catch (err) {
     console.warn('[embed] quiet failure — falling back:');
     return null;
@@ -211,5 +237,5 @@ export async function setEmbedConfig(
   if (partial.model === null) delete next.embed.model;
   else if (typeof partial.model === 'string' && partial.model.trim()) next.embed.model = partial.model.trim();
 
-  await db.update(orgs).set({ ai_config: next }).where(eq(orgs.id, orgId));
+  await writeAiConfig(orgId, next, db);
 }

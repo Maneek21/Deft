@@ -277,6 +277,7 @@ mock.module('../src/lib/agent-channel.js', {
     hasActiveAgentChannelClaim: () => true,
     listPendingChannelEvents: async () => [],
     renewAgentChannelEventLease: async () => null,
+    findIdlePoll: async () => undefined,
     resolveAgentChannelBearer: async () => ({
       org_id: ORG_ID,
       employee_id: EMPLOYEE_ID,

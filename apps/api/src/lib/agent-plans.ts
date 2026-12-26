@@ -1,3 +1,4 @@
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { writableTaskCondition } from './deleted-project.js';
 import { logId } from './log-metadata.js';
 /**
@@ -142,9 +143,11 @@ export async function assertPlanEmployeeBindable(
 ) {
   if (!employeeId) return;
   const [employee] = await db.select({
-    personal: personalEmployeeSql(), owner: currentEmployeeOwnerSql(orgId),
+    personal: personalEmployeeSql(), owner: currentEmployeeOwnerSql(orgId), personalAgent: personalAgentRowSql,
   }).from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId)));
   if (!employee) throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
+  // It answers its owner; it does not run plans.
+  if (employee.personalAgent) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
   if (!personalChangeAllowed({
     personal: employee.personal, ownerLeft: !employee.owner,
     ownedByActor: employee.owner === actorId && employee.owner === creatorId,

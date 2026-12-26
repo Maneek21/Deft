@@ -1,16 +1,21 @@
 // Durable PostgreSQL job queue. Delivery is at-least-once: handlers that
 // perform side effects must be idempotent, because a worker can lose its lease
 // after the side effect commits but before it settles the queue row.
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
+import { agentReplySameTurnSql, workspacesAtReplyLimitSql } from './agent-reply-limit.js';
+import { queueWakeNextTaskChange, queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
 import { reportQueueNext } from './queue-wake.js';
 import { logJobName } from './log-metadata.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
   SCHEDULED_JOBS: 'scheduled-jobs',
+  /** What follows a task's status change (lib/task-status-effects.ts). */
+  TASK_EFFECTS: 'task-effects',
+  /** Messages of task rules to a web address (lib/task-rule-web-sends.ts). */
+  WEB_SENDS: 'web-sends',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -46,6 +51,8 @@ export type DequeueOptions = {
   leaseMs?: number;
   orgId?: string;
   jobName?: string;
+  /** Leaves this kind of job where it is, untouched. */
+  exceptJobName?: string;
   dataMatch?: Readonly<{ key: string; value: string }>;
 };
 
@@ -89,7 +96,11 @@ function inferOrgId(data: Record<string, unknown>, explicit: string | null | und
   return null;
 }
 
+/** What tells a person of a message: claimed before the periodic and AI jobs of the scheduled queue. */
+const ALERT_JOB_NAMES: readonly string[] = ['message-alerts', 'notification-attention-sync', 'attention-delivery'];
+
 export function jobPriorityRank(queueName: QueueName | string, jobName: string): number {
+  if (queueName === QUEUE_NAMES.SCHEDULED_JOBS && ALERT_JOB_NAMES.includes(jobName)) return 2;
   if (queueName !== QUEUE_NAMES.AGENT_JOBS) return 3;
   if (['agent-reply', 'agent-employee-message', 'agent-employee-task'].includes(jobName)) return 0;
   if (['employee-trigger', 'agent-employee-trigger', 'plan-executor'].includes(jobName)) return 1;
@@ -192,12 +203,13 @@ export async function dequeueJob(
   const leaseMs = positiveInteger(opts?.leaseMs, DEFAULT_LEASE_MS);
   const orgId = opts?.orgId;
   const jobName = opts?.jobName;
+  const exceptJobName = opts?.exceptJobName;
   const dataKey = opts?.dataMatch?.key;
   const dataValue = opts?.dataMatch?.value;
   // Wrapped in a CTE so a claim that finds nothing also reports, from the
   // same statement, when this queue next needs a look (queue-wake.ts): the
   // nearest future run time, or the nearest live lease end (a reply waiting
-  // for its space is claimable then), at most 10 s ahead. Strictly future
+  // for another is claimable then), at most 10 s ahead. Strictly future
   // moments only, so a stale lease or a due job that stays blocked never
   // asks for an immediate poll. Both reads are served by job_queue_poll_idx
   // (status, queue, run_at) and job_queue_lease_idx (status,
@@ -206,7 +218,8 @@ export async function dequeueJob(
   // read, so the waker's clock offset never depends on when it handles this.
   const sentAt = performance.now();
   const result = await db.execute(sql`
-    WITH claimed AS (
+    WITH full_workspaces AS MATERIALIZED (${workspacesAtReplyLimitSql(QUEUE_NAMES.AGENT_JOBS)}
+    ), claimed AS (
     UPDATE job_queue
     SET status = 'running',
         started_at = now(),
@@ -223,44 +236,71 @@ export async function dequeueJob(
         AND run_at <= now()
         AND (${orgId ?? null}::text IS NULL OR org_id = ${orgId ?? null})
         AND (${jobName ?? null}::text IS NULL OR name = ${jobName ?? null})
+        AND (${exceptJobName ?? null}::text IS NULL OR name <> ${exceptJobName ?? null})
         AND (${dataKey ?? null}::text IS NULL OR data->>${dataKey ?? null} = ${dataValue ?? null})
-        -- One assistant reply per space at a time: skip an agent-reply while
-        -- another for the same org and space holds a live lease, or is older
+        -- One assistant reply per thread at a time, and one per space for
+        -- messages outside a thread: skip an agent-reply while another of its
+        -- own thread (agentReplySameTurnSql) holds a live lease, or is older
         -- and due. An expired lease never blocks, so a stuck job cannot hold
-        -- a space; cleanupStaleJobs returns it to pending in its turn.
+        -- a thread; cleanupStaleJobs returns it to pending in its turn.
         -- Cost: evaluated only for due agent-reply candidates; the inner scan
         -- is restricted to running/pending rows of this queue, which the
         -- job_queue_poll_idx (status, queue, run_at) index serves, and that
-        -- set is small (live replies only). The space id inside data is not
+        -- set is small (live replies only). The ids inside data are not
         -- indexed, so thousands of live replies would make this a scan of
         -- them; no index is added for now.
         -- Assumes a single API process claiming jobs. Two replies can still
         -- overlap when more than one process claims, or when a handler keeps
         -- running after its job timeout (120s default) settled the row.
         -- Disabled/invalid general timeouts fall back to 120s for agent-reply,
-        -- so a hung occurrence cannot renew its space hold indefinitely.
+        -- so a hung occurrence cannot renew its hold indefinitely.
+        -- One workspace runs at most AGENT_REPLIES_PER_WORKSPACE at once (the
+        -- same single process assumed). The full ones are worked out once per
+        -- claim and tested first, so their waiting replies cost no inner scan.
         AND (
           candidate.name <> 'agent-reply'
           OR candidate.queue <> ${QUEUE_NAMES.AGENT_JOBS}
+          OR (
+            (candidate.org_id IS NULL OR candidate.org_id NOT IN (SELECT org_id FROM full_workspaces))
+            AND NOT EXISTS (
+              SELECT 1 FROM job_queue other
+              WHERE other.status IN ('running', 'pending')
+                AND other.queue = ${QUEUE_NAMES.AGENT_JOBS}
+                AND other.name = 'agent-reply'
+                AND other.id <> candidate.id
+                AND other.org_id = candidate.org_id
+                AND ${agentReplySameTurnSql(sql`other.data`, sql`candidate.data`)}
+                AND (
+                  (other.status = 'running' AND other.lock_expires_at > now())
+                  OR (other.status = 'pending' AND other.run_at <= now()
+                    AND (other.created_at, other.id) < (candidate.created_at, candidate.id))
+                )
+            )
+          )
+        )
+        -- One task's status changes are told in the order they were made:
+        -- skip a change while an earlier one of the same org and task is
+        -- pending (due or not) or running (lease live or not). One that
+        -- failed for good no longer holds up the next. Same cost and index
+        -- as the reply check above.
+        AND (
+          candidate.name <> 'task-status-effects'
+          OR candidate.queue <> ${QUEUE_NAMES.TASK_EFFECTS}
           OR NOT EXISTS (
-            SELECT 1 FROM job_queue other
-            WHERE other.status IN ('running', 'pending')
-              AND other.queue = ${QUEUE_NAMES.AGENT_JOBS}
-              AND other.name = 'agent-reply'
-              AND other.id <> candidate.id
-              AND other.org_id = candidate.org_id
-              AND other.data->>'spaceId' = candidate.data->>'spaceId'
-              AND (
-                (other.status = 'running' AND other.lock_expires_at > now())
-                OR (other.status = 'pending' AND other.run_at <= now()
-                  AND (other.created_at, other.id) < (candidate.created_at, candidate.id))
-              )
+            SELECT 1 FROM job_queue earlier
+            WHERE earlier.status IN ('running', 'pending')
+              AND earlier.queue = ${QUEUE_NAMES.TASK_EFFECTS}
+              AND earlier.name = 'task-status-effects'
+              AND earlier.org_id = candidate.org_id
+              AND earlier.data->>'task_id' = candidate.data->>'task_id'
+              AND (earlier.created_at, earlier.id) < (candidate.created_at, candidate.id)
           )
         )
       ORDER BY
         CASE
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name IN ('agent-reply', 'agent-employee-message', 'agent-employee-task') THEN 0
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name IN ('employee-trigger', 'agent-employee-trigger', 'plan-executor') THEN 1
+          WHEN queue = ${QUEUE_NAMES.SCHEDULED_JOBS} AND name IN (${sql.join(ALERT_JOB_NAMES.map((name) => sql`${name}`), sql`, `)}) THEN 2
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name = ${OBSERVE_CHAT_MESSAGE_JOB} THEN 5
           ELSE 3
         END,
@@ -308,6 +348,38 @@ export async function dequeueJob(
   };
 }
 
+/**
+ * Which of these queues have a due job, in one read: the worker's fallback
+ * poll, which then claims only from those (queue-wake.ts QueueFallbackLook).
+ * Due is exactly what the claim in dequeueJob calls due. A queue with nothing
+ * due reports its next moment here, as its empty claim would.
+ */
+export async function queuesWithDueJobs(queueNames: readonly QueueName[]): Promise<QueueName[]> {
+  if (queueNames.length === 0) return [];
+  const sentAt = performance.now();
+  const result = await db.execute(sql`
+    SELECT asked.queue,
+      EXISTS (SELECT 1 FROM job_queue
+        WHERE status = 'pending' AND queue = asked.queue AND run_at <= now()) AS due,
+      floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS db_now_ms,
+      ceil(extract(epoch FROM LEAST(
+        (SELECT min(run_at)::timestamptz FROM job_queue
+          WHERE status = 'pending' AND queue = asked.queue AND run_at > now()),
+        (SELECT min(lock_expires_at)::timestamptz FROM job_queue
+          WHERE status = 'running' AND queue = asked.queue AND lock_expires_at > now()),
+        now() + interval '10 seconds'
+      )) * 1000)::bigint AS next_ms
+    FROM (VALUES ${sql.join(queueNames.map((name) => sql`(${name}::text)`), sql`, `)}) AS asked(queue)
+  `);
+  const receivedAt = performance.now();
+  const due: QueueName[] = [];
+  for (const row of resultRows(result)) {
+    if (row.due === true) due.push(row.queue as QueueName);
+    else reportQueueNext(String(row.queue), Number(row.next_ms), Number(row.db_now_ms), { sentAt, receivedAt });
+  }
+  return due;
+}
+
 /** Extend a live lease. An expired lease cannot be resurrected by its old owner. */
 export async function renewJobLease(
   jobId: string,
@@ -333,7 +405,7 @@ export async function completeJob(
   lockToken: string,
   opts?: { executor?: QueueExecutor },
 ): Promise<boolean> {
-  // A finished reply wakes a due reply of its space that waited for it
+  // A finished reply wakes a due reply that waited for it
   // (queue-wake-sql.ts); nothing for any other job.
   const executor = opts?.executor ?? db;
   const result = await executor.execute(sql`
@@ -351,7 +423,9 @@ export async function completeJob(
       AND lock_expires_at > now()
     RETURNING id, queue, name, org_id, data
     )
-    SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released FROM settled
+    SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released,
+      ${queueWakeNextTaskChange(sql`settled`)} AS next_change
+    FROM settled
   `);
   return resultRows(result).length === 1;
 }
@@ -403,7 +477,8 @@ export async function failJob(
     SELECT settled.name, settled.data, settled.status,
       CASE WHEN settled.status = 'pending'
         THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
-      ${queueWakeReplyRelease(sql`settled`)} AS released
+      ${queueWakeReplyRelease(sql`settled`)} AS released,
+      CASE WHEN settled.status = 'failed' THEN ${queueWakeNextTaskChange(sql`settled`)} END AS next_change
     FROM settled
   `);
 
@@ -467,7 +542,7 @@ export async function deferJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id, queue, run_at, name, status, org_id, data
+    RETURNING id, queue, run_at, name, status, org_id
     )
     SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke,
       ${queueWakeReplyRelease(sql`deferred`)} AS released
@@ -506,6 +581,11 @@ export async function ensureCronJob(
   `);
 }
 
+/** A running job whose worker no longer holds it: what cleanupStaleJobs recovers. */
+export function staleJobSql(): SQL {
+  return sql`status = 'running' AND (lock_expires_at IS NULL OR lock_expires_at <= now())`;
+}
+
 /** Recover only jobs whose ownership lease has expired (or legacy rows lacked one). */
 export async function cleanupStaleJobs(): Promise<number> {
   // A recovered retry wakes the worker at its run time (queue-wake-sql.ts).
@@ -526,13 +606,13 @@ export async function cleanupStaleJobs(): Promise<number> {
         locked_by = NULL,
         lock_token = NULL,
         lock_expires_at = NULL
-    WHERE status = 'running'
-      AND (lock_expires_at IS NULL OR lock_expires_at <= now())
-    RETURNING name, data, status, error, queue, run_at
+    WHERE ${staleJobSql()}
+    RETURNING id, org_id, name, data, status, error, queue, run_at
     )
     SELECT recovered.name, recovered.data, recovered.status, recovered.error,
       CASE WHEN recovered.status = 'pending'
-        THEN ${queueWakeNotify(sql`recovered.queue`, sql`recovered.run_at`)} END AS woke
+        THEN ${queueWakeNotify(sql`recovered.queue`, sql`recovered.run_at`)} END AS woke,
+      CASE WHEN recovered.status = 'failed' THEN ${queueWakeNextTaskChange(sql`recovered`)} END AS next_change
     FROM recovered
   `);
   const rows = resultRows(result);

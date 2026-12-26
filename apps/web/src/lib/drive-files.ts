@@ -211,9 +211,12 @@ export async function uploadDriveFile(target: { driveId: string; folderId?: stri
   }
 }
 
-/** The bytes of a version (the current one without `versionId`) as a Blob of `type`, which the caller chose from its own allowlist. */
+/**
+ * The bytes of a version (the current one without `versionId`) as a Blob of `type`, which the caller chose from its own
+ * allowlist. `onProgress` is told how many bytes have arrived.
+ */
 export async function fetchDriveFileBlob(fileId: string, type: string, versionId?: string | null, signal?: AbortSignal,
-  purpose: 'download' | 'preview' = 'download'): Promise<Blob> {
+  purpose: 'download' | 'preview' = 'download', onProgress?: (received: number) => void): Promise<Blob> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const res = await api.fetch(driveFileContentPath(fileId, versionId, purpose), { signal });
     // 503: the file is busy for a moment (FILE_BUSY); try again shortly.
@@ -222,14 +225,30 @@ export async function fetchDriveFileBlob(fileId: string, type: string, versionId
       const body = await res.json().catch(() => null) as { error?: unknown } | null;
       throw new Error(typeof body?.error === 'string' ? body.error : 'Could not open the file.');
     }
-    return new Blob([await res.arrayBuffer()], { type });
+    if (!onProgress || !res.body) return new Blob([await res.arrayBuffer()], { type });
+    const reader = res.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let received = 0;
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      chunks.push(part.value);
+      received += part.value.byteLength;
+      onProgress(received);
+    }
+    return new Blob(chunks, { type });
   }
   throw new Error('Could not open the file.');
 }
 
 /** Downloads a version under `name`: always as application/octet-stream, so the browser saves it and never shows it here. */
 export async function downloadDriveFile(fileId: string, name: string, versionId?: string | null): Promise<void> {
-  const blob = await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId);
+  saveBlob(await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId), name);
+}
+
+/** Said after a restore or a move that made the file's links work again (`links_work_again` in the API's answer). */
+export const LINKS_WORK_AGAIN = 'Its links for people outside work again.';
+
+/** Has the browser save `blob` as `name`. The caller made it application/octet-stream. */
+export function saveBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

@@ -1,4 +1,5 @@
 import { describe, test, mock } from 'node:test';
+import { workflowRuleSettings } from '@deft/db/task-rules';
 import assert from 'node:assert/strict';
 
 const ORG_ID = 'org-assign';
@@ -13,6 +14,10 @@ const channelEventsByKey = new Map<string, Record<string, unknown>>();
 const publishedInputs: Array<Record<string, unknown>> = [];
 const insertedAgentActions: Array<Record<string, unknown>> = [];
 const insertedTaskActivities: Array<Record<string, unknown>> = [];
+/** The writers under test start the workspace's task rules (task-rules-start-db.test.ts); here there are none. */
+const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<string[]> => [], releaseTaskRules: async (..._args: unknown[]) => {},
+  // A rule's web address is covered by task-rule-web-send-db.test.ts.
+  WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 
@@ -758,7 +763,7 @@ describe('repeat task assignment vs job retry', () => {
       buildConditionalTaskAssignmentRevisionMetadataSql,
       TASK_ASSIGNMENT_REVISION_METADATA_KEY,
     } = await import('../src/lib/task-assignment-revision.js');
-    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const revTools = { ...await import('../src/lib/task-assignment-revision.js'), ...noTaskRules };
     const priorityTools = await import('../src/lib/task-priority.js');
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const orm = await import('drizzle-orm');
@@ -844,6 +849,7 @@ describe('repeat task assignment vs job retry', () => {
     const workflowCode = [
       'async function isActiveMember',
       'async function assertActiveMember',
+      'async function claimRun',
       'export async function handleWorkflowExecute',
     ].map((p) => sourceFor('workers/handlers/workflow-execute.ts', p)).join('\n');
     const employeeCode = [
@@ -896,6 +902,7 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            for: async () => q.limit(),
             limit: async () => {
               if (table === schema.tasks) return [structuredClone(liveRow)];
               if (table === schema.workflowRules) {
@@ -931,6 +938,7 @@ describe('repeat task assignment vs job retry', () => {
           }),
         }),
         insert: () => ({ values: async () => [] }),
+        transaction: async (fn: (tx: any) => Promise<any>): Promise<any> => fn(mockDb),
       };
 
       const scope = {
@@ -1041,6 +1049,7 @@ describe('repeat task assignment vs job retry', () => {
           }),
         }),
         insert: () => ({ values: async () => [] }),
+        transaction: async (fn: (tx: any) => Promise<any>): Promise<any> => fn(mockDb),
       };
       const wf = bind(workflowCode, {
         personalWorkAllowedSql,
@@ -1048,6 +1057,7 @@ describe('repeat task assignment vs job retry', () => {
         ...schema, ...revTools, ...orm, db: mockDb,
         jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v,
         unrestrictedTaskCondition: () => orm.sql.raw('true'), visibleTaskSql: () => orm.sql.raw('true'),
+        enqueue: noop, QUEUE_NAMES: {},
         isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',
       }, 'handleWorkflowExecute');
       await wf({ data: { org_id: ORG_ID, task_id: TASK_ID, actor_user_id: HUMAN_USER_ID, workflow_id: 'wf-comp' } });
@@ -1070,7 +1080,7 @@ describe('repeat task assignment vs job retry', () => {
       };
       const mockDb = {
         select: () => {
-          const q: any = { from: () => q, innerJoin: () => q, where: () => q, limit: async () => [structuredClone(liveRow)] };
+          const q: any = { from: () => q, innerJoin: () => q, where: () => q, limit: async () => [structuredClone(liveRow)], for: async () => [structuredClone(liveRow)] };
           return q;
         },
         update: () => ({
@@ -1083,6 +1093,7 @@ describe('repeat task assignment vs job retry', () => {
           }),
         }),
         insert: () => ({ values: async () => [] }),
+        transaction: async (fn: (tx: any) => Promise<any>): Promise<any> => fn(mockDb),
       };
       const emp = bind(employeeCode, {
         ...schema, ...revTools, ...priorityTools, ...orm, db: mockDb,
@@ -1312,7 +1323,7 @@ describe('repeat task assignment vs job retry', () => {
   });
 
   test('bulkUpdateTasks excludes concurrently deleted tasks before lock and never spawns recurrence or dispatches work for them', async () => {
-    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const revTools = { ...await import('../src/lib/task-assignment-revision.js'), ...noTaskRules };
     const { PgDialect } = await import('drizzle-orm/pg-core');
     const orm = await import('drizzle-orm');
     const schema = await import('@deft/db/schema');
@@ -1547,7 +1558,7 @@ describe('repeat task assignment vs job retry', () => {
   });
 
   test('bulkUpdateTasks revalidates status transitions under lock and derives activity old_value from locked live rows', async () => {
-    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const revTools = { ...await import('../src/lib/task-assignment-revision.js'), ...noTaskRules };
     const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
     const { isValidTransition } = await import('../src/lib/task-status-machine.js');
     const orm = await import('drizzle-orm');
@@ -1590,7 +1601,7 @@ describe('repeat task assignment vs job retry', () => {
       expectActivityOldAssignee?: string;
       expectRecurrenceSpawns: number;
     }> = [
-      { competingStatus: 'backlog', expectRejected: true, expectFinalStatus: 'backlog', expectRecurrenceSpawns: 0 },
+      { competingStatus: 'backlog', expectRejected: false, expectFinalStatus: 'done', expectActivityOldStatus: 'backlog', expectRecurrenceSpawns: 1 },
       { competingStatus: 'cancelled', expectRejected: true, expectFinalStatus: 'cancelled', expectRecurrenceSpawns: 0 },
       {
         competingStatus: 'in_review',
@@ -1735,7 +1746,7 @@ describe('repeat task assignment vs job retry', () => {
   });
 
   test('REST PATCH /api/tasks/:id deduplicates overlapping status automation, returns live row, and rejects concurrently deleted tasks with 404', async () => {
-    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const revTools = { ...await import('../src/lib/task-assignment-revision.js'), ...noTaskRules };
     const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
     const { isValidTransition, allowedNextStatuses } = await import('../src/lib/task-status-machine.js');
     const orm = await import('drizzle-orm');
@@ -1777,9 +1788,11 @@ describe('repeat task assignment vs job retry', () => {
       const counts = {
         statusWrites: 0,
         recurrences: 0,
-        workflows: 0,
-        linkedMessages: 0,
-        agentEvents: 0,
+        effectJobs: 0,
+        lines: 0,
+        releasedJobs: 0,
+        ruleStarts: 0,
+        releasedRules: 0,
         activities: 0,
       };
       let onBeforeLock: (() => Promise<void> | void) | null = null;
@@ -1798,9 +1811,6 @@ describe('repeat task assignment vs job retry', () => {
           let table: unknown;
           const rows = () => {
             if (table === schema.tasks) return liveRow.is_deleted ? [] : [structuredClone(liveRow)];
-            if (table === schema.projects) return [{ prefix: 'DE', name: 'Design' }];
-            if (table === schema.workflowRules) return [{ id: 'wf-done', trigger_config: { to_status: 'done' } }];
-            if (table === schema.projectSpaces) return [{ space_id: 'space-linked-1' }];
             if (table === schema.users) return [{ name: 'Ana' }];
             return [];
           };
@@ -1837,10 +1847,6 @@ describe('repeat task assignment vs job retry', () => {
               counts.activities += items.length;
               return { returning: async () => items.map((it: any, idx: number) => ({ id: `act-${idx}`, action: it.action, field: it.field })) };
             }
-            if (table === schema.messages) {
-              counts.linkedMessages += 1;
-              return { returning: async () => [{ id: `msg-${counts.linkedMessages}`, ...vals }] };
-            }
             return { returning: async () => [] };
           },
         }),
@@ -1851,8 +1857,10 @@ describe('repeat task assignment vs job retry', () => {
         ...revTools,
         ...orm,
         db: mockDb,
+        CHANGED_TASK: {},
         taskRoutes: { patch: (_p: string, h: any) => { patchHandler = h; } },
         updateTaskSchema: { safeParse: (d: unknown) => ({ success: true, data: d }) },
+        getVisibleTaskWithProject: async () => (liveRow.is_deleted ? null : { task: structuredClone(liveRow), project: { prefix: 'DE', name: 'Design' } }),
         getVisibleTaskForOrg: async () => (liveRow.is_deleted ? null : structuredClone(liveRow)),
         getProjectResolvedConfig: async () => resolvedConfig,
         isValidTransition,
@@ -1864,21 +1872,31 @@ describe('repeat task assignment vs job retry', () => {
           if (p.nextStatus === 'done' || p.nextStatus === 'cancelled') counts.recurrences += 1;
           return { created: Boolean(p.nextStatus), nextTaskId: 'next-1' };
         },
-        getIO: () => null,
         emitOrgTaskEvent: () => {},
         emitToUser: () => {},
-        emitCurrentMessageToSpaceViewers: async () => {},
         createNotificationIfAllowed: async () => null,
         noticeSenderName: async () => 'Ana',
         taskDispatchNotice: async () => null,
         withoutHiddenParent: async (r: unknown) => r,
         taskAudienceChanged: () => false,
-        publishTaskChannelEventForAssignee: async () => { counts.agentEvents += 1; },
-        dispatchAgentEmployeeTask: async () => ({ queued: true }),
-        QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
-        enqueue: async (_q: string, name: string) => {
-          if (name === 'workflow-execute') counts.workflows += 1;
+        enqueueTaskStatusEffects: async (_tx: unknown, effects: { new_status: string }, options: { hold: boolean }) => {
+          assert.deepEqual([effects.new_status, options.hold], ['done', true]);
+          counts.effectJobs += 1;
+          return 'effects-1';
         },
+        writeTaskStatusLines: async (_tx: unknown, change: { task_key: string; new_status: string }) => {
+          assert.deepEqual([change.task_key, change.new_status], ['DE-7', 'done']);
+          counts.lines += 1;
+          return [];
+        },
+        releaseTaskStatusEffects: async () => { counts.releasedJobs += 1; },
+        startTaskRules: async (_tx: unknown, input: { changes: Array<{ start: string; status?: string }>; hold: boolean }) => {
+          assert.deepEqual([input.changes.map((change) => [change.start, change.status]), input.hold], [[['task.status_changed', 'done']], true]);
+          counts.ruleStarts += 1;
+          return ['rule-1'];
+        },
+        releaseTaskRules: async (_org: string, ids: string[]) => { counts.releasedRules += ids.length; },
+        dispatchAgentEmployeeTask: async () => ({ queued: true }),
       };
 
       new Function(...Object.keys(scope), compiledPatch)(...Object.values(scope));
@@ -1895,8 +1913,8 @@ describe('repeat task assignment vs job retry', () => {
       };
     }
 
-    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 workflow, 1 linked message, 1 agent event,
-    //    and delayed request returns live status 'done' (never stale 'in_progress').
+    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 line in linked spaces, 1 job for the workflow and
+    //    agent event (test/task-status-effects-db.test.ts runs it), and delayed request returns live status 'done' (never stale 'in_progress').
     {
       const h = await buildHarness(new Date('2026-05-01T10:00:00.000Z'));
       h.setBeforeLock(async () => {
@@ -1910,9 +1928,11 @@ describe('repeat task assignment vs job retry', () => {
       assert.deepEqual(h.counts, {
         statusWrites: 1,
         recurrences: 1,
-        workflows: 1,
-        linkedMessages: 1,
-        agentEvents: 1,
+        effectJobs: 1,
+        lines: 1,
+        releasedJobs: 1,
+        ruleStarts: 1,
+        releasedRules: 1,
         activities: 1,
       });
     }
@@ -1928,9 +1948,11 @@ describe('repeat task assignment vs job retry', () => {
       assert.deepEqual(h.counts, {
         statusWrites: 0,
         recurrences: 0,
-        workflows: 0,
-        linkedMessages: 0,
-        agentEvents: 0,
+        effectJobs: 0,
+        lines: 0,
+        releasedJobs: 0,
+        ruleStarts: 0,
+        releasedRules: 0,
         activities: 0,
       });
     }
@@ -1946,12 +1968,12 @@ describe('repeat task assignment vs job retry', () => {
       assert.equal(res.status, 409);
       assert.equal(res.body.code, 'TASK_STALE');
       assert.equal(h.counts.statusWrites, 0);
-      assert.equal(h.counts.workflows, 0);
+      assert.equal(h.counts.effectJobs, 0);
     }
   });
 
   test('Personal MCP (task_update, task_transition) and Employee MCP (executeTaskUpdate) enforce locked status transitions, reject deleted tasks, and deduplicate automation', async () => {
-    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const revTools = { ...await import('../src/lib/task-assignment-revision.js'), ...noTaskRules };
     const priorityTools = await import('../src/lib/task-priority.js');
     const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
     const { isValidTransition, allowedNextStatuses } = await import('../src/lib/task-status-machine.js');
@@ -2023,7 +2045,6 @@ describe('repeat task assignment vs job retry', () => {
           const rows = () => {
             if (table === schema.tasks) return liveRow.is_deleted ? [] : [structuredClone(liveRow)];
             if (table === schema.projects) return [{ prefix: 'DE', name: 'Design' }];
-            if (table === schema.workflowRules) return [{ id: 'wf-1', trigger_config: { to_status: 'done' } }];
             return [];
           };
           const q: any = {
@@ -2104,7 +2125,12 @@ describe('repeat task assignment vs job retry', () => {
         saveAgentMentions: async () => ({}),
         invalidatePlatformContextCacheFor: () => {},
         QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
-        enqueue: async (_q: string, name: string) => { if (name === 'workflow-execute') counts.workflows += 1; },
+        enqueue: async () => {},
+        startTaskRules: async (tx: unknown, input: { changes: unknown[] }) => {
+          assert.equal(tx, mockDb, 'in the transaction of the change');
+          counts.workflows += input.changes.length;
+          return [];
+        },
         parseDueDate: () => null,
         ...proposalBasis,
         writableTaskCondition,
@@ -2128,8 +2154,8 @@ describe('repeat task assignment vs job retry', () => {
     const humanCtx = { org_id: ORG_ID, user_id: HUMAN_USER_ID };
     const empCtx = { org_id: ORG_ID, employee_id: 'emp-1', trust_level: 'autonomous' };
 
-    // 1. Personal MCP rejects direct backlog -> done and cancelled -> done (no writes, no recurrence)
-    for (const badInitial of ['backlog', 'cancelled']) {
+    // 1. Personal MCP rejects cancelled -> done (no writes, no recurrence)
+    for (const badInitial of ['cancelled']) {
       for (const tool of ['humanUpdate', 'humanTransition'] as const) {
         const h = buildMcpHarness(badInitial);
         const res = tool === 'humanUpdate'
@@ -2144,7 +2170,7 @@ describe('repeat task assignment vs job retry', () => {
       }
     }
 
-    // 2. All 3 MCP writers: competing move to backlog before lock is rejected;
+    // 2. All 3 MCP writers: done on a task cancelled before the lock is rejected;
     //    concurrent deletion before lock fails closed; overlapping Done deduplicates side effects.
     for (const writer of ['humanUpdate', 'humanTransition', 'empUpdate'] as const) {
       const invokeDone = async (h: ReturnType<typeof buildMcpHarness>) => (
@@ -2155,14 +2181,14 @@ describe('repeat task assignment vs job retry', () => {
             : h.empUpdate({ caller_employee_slug: 'planner', task_id: TASK_ID, patch: { status: 'done' } }, empCtx, { skipReceipt: true, actionId: 'act-1' })
       );
 
-      // 2a. Competing backlog move before lock -> INVALID_TRANSITION, zero side effects
+      // 2a. Cancelled by someone else before the lock -> INVALID_TRANSITION, zero side effects
       {
         const h = buildMcpHarness('in_progress');
-        h.setBeforeLock(() => { h.getRow().status = 'backlog'; });
+        h.setBeforeLock(() => { h.getRow().status = 'cancelled'; });
         const res = await invokeDone(h);
-        assert.equal(res.isError, true, `${writer}: competing backlog move must reject done`);
+        assert.equal(res.isError, true, `${writer}: a competing cancel must reject done`);
         assert.match(res.error, /INVALID_TRANSITION/);
-        assert.equal(h.getRow().status, 'backlog');
+        assert.equal(h.getRow().status, 'cancelled');
         assert.equal(h.counts.writes, 0);
         assert.equal(h.counts.recurrences, 0);
         assert.equal(h.counts.workflows, 0);
@@ -2194,9 +2220,8 @@ describe('repeat task assignment vs job retry', () => {
         assert.equal(delayed.data.status, 'done');
         assert.equal(h.counts.writes, 1);
         assert.equal(h.counts.recurrences, 1);
-        if (writer === 'empUpdate') {
-          assert.equal(h.counts.workflows, 1);
-        } else {
+        assert.equal(h.counts.workflows, 1);
+        if (writer !== 'empUpdate') {
           assert.equal(h.counts.channelEvents, 1);
         }
       }
@@ -2241,7 +2266,8 @@ describe('repeat task assignment vs job retry', () => {
       { action: 'close_task', startStatus: 'in_progress', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'done' },
       { action: 'reopen_task', startStatus: 'done', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'todo' },
       { action: 'reopen_task', startStatus: 'cancelled', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'todo' },
-      { action: 'update_task_status', startStatus: 'backlog', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: false, expectStatus: 'backlog' },
+      { action: 'update_task_status', startStatus: 'backlog', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: true, expectStatus: 'done' },
+      { action: 'update_task_status', startStatus: 'todo', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: true, expectStatus: 'done' },
       { action: 'update_task_status', startStatus: 'cancelled', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: false, expectStatus: 'cancelled' },
     ];
     for (const nc of nativeCases) {
@@ -2285,14 +2311,14 @@ describe('repeat task assignment vs job retry', () => {
         'db', 'orgId', 'userId', 'actionId', 'agentEmployeeId',
         'isTaskStatus', 'TASK_STATUS_MESSAGE', 'getProjectResolvedConfig',
         'isValidTransition', 'allowedNextStatuses', 'spawnNextRecurringTaskIfNeeded',
-        'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers',
+        'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers', 'startTaskRules',
         `${compiledNative}; return runNative`,
       )(
         schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and, writableTaskCondition,
         mockDb, ORG_ID, HUMAN_USER_ID, 'act-native', null,
         priorityTools.isTaskStatus, priorityTools.TASK_STATUS_MESSAGE, async () => resolvedConfig,
         isValidTransition, allowedNextStatuses, async () => ({ created: false, nextTaskId: null }),
-        () => null, async () => {}, 'Defty', async () => {},
+        () => null, async () => {}, 'Defty', async () => {}, noTaskRules.startTaskRules,
       );
       const res = await runNative(nc.action, nc.params);
       assert.equal(res.success, nc.expectOk, `${nc.action} from ${nc.startStatus} expected success=${nc.expectOk}, got ${JSON.stringify(res)}`);

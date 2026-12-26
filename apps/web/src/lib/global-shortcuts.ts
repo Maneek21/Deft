@@ -1,7 +1,7 @@
 // Pure global keyboard shortcut matchers shared across CommandPalette,
 // AppLayout, and Sidebar (no React/DOM dependencies; unit-tested).
 
-import type { KeyEventLike } from '@/lib/editor/document-shortcuts';
+import type { KeyEventLike } from '@/lib/editor/platform-keys';
 
 /** Custom DOM event dispatched by Cmd/Ctrl+\ to toggle the app sidebar. */
 export const TOGGLE_SIDEBAR_EVENT = 'deft:toggle-sidebar';

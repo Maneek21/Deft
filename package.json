@@ -1,6 +1,6 @@
 {
   "name": "deft",
-  "version": "0.3.0-preview.171.5",
+  "version": "0.3.0-preview.172",
   "private": true,
   "license": "AGPL-3.0-only",
   "repository": {
@@ -81,10 +81,11 @@
     "test:release-workflow": "node --test scripts/release-workflow.test.mjs scripts/app-platform-certification-workflow.test.mjs scripts/verify-release-browser-profile.test.mjs scripts/prepare-author-kit-release.test.mjs",
     "test:public-env": "node --test scripts/inject-public-env.test.mjs",
     "typecheck": "pnpm -r --parallel typecheck",
+    "typecheck:fast": "pnpm -r --parallel typecheck:fast",
     "crm:package": "tsx scripts/build-crm-app.mts",
     "test:crm-author": "tsx --test scripts/build-crm-app.test.mts scripts/export-crm-author-project.test.mts scripts/crm-packed-author.test.mts",
     "test:runtime-author": "tsx --test scripts/runtime-packed-author.test.mts",
-    "docs:check": "node scripts/check-public-docs.mjs && node --test scripts/docs-operations.test.mjs scripts/check-public-docs.test.mjs && pnpm module:check docs/examples/vendor-pilot"
+    "docs:check": "node scripts/check-public-docs.mjs && node --test scripts/docs-operations.test.mjs scripts/check-public-docs.test.mjs && tsx --test scripts/selfhost-backup.test.ts && pnpm module:check docs/examples/vendor-pilot"
   },
   "engines": {
     "node": ">=22.13.0"
@@ -92,7 +93,7 @@
   "devDependencies": {
     "esbuild": "0.28.2",
     "playwright": "^1.64.1",
-    "ts7": "npm:typescript@7.0.2",
+    "ts7": "npm:typescript@7.1.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   }

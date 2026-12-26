@@ -5,6 +5,7 @@
  * `requireStartOfMessage`). On select, they delete the slash text and
  * delegate to the host React component via `ctx.chatCommand`.
  */
+import { BellOff, CheckSquare, Clock, FileText, Moon, Search, Smile } from 'lucide-react';
 import { slashRegistry, type SlashCommand, type SlashCommandContext } from './commands';
 
 const CHAT_ONLY: SlashCommand['surfaces'] = ['chat'];
@@ -57,7 +58,7 @@ const commands: SlashCommand[] = [
     description: 'Set a reminder — type a duration, or a day and a time (e.g. 30m check email, tomorrow 9am check email)',
     keywords: ['reminder', 'remember'],
     surfaces: CHAT_ONLY,
-    iconName: 'Clock',
+    icon: Clock,
     requireStartOfMessage: true,
     run: prefill('remind'),
   },
@@ -68,7 +69,7 @@ const commands: SlashCommand[] = [
     description: 'Type the task title and press Enter',
     keywords: ['todo', 'issue', 'ticket'],
     surfaces: CHAT_ONLY,
-    iconName: 'CheckSquare',
+    icon: CheckSquare,
     requireStartOfMessage: true,
     run: prefill('task'),
   },
@@ -79,7 +80,7 @@ const commands: SlashCommand[] = [
     description: 'Type the document title and press Enter',
     keywords: ['note', 'doc', 'daily', 'jot'],
     surfaces: CHAT_ONLY,
-    iconName: 'FileText',
+    icon: FileText,
     requireStartOfMessage: true,
     run: prefill('note'),
   },
@@ -90,7 +91,7 @@ const commands: SlashCommand[] = [
     description: 'Type an emoji + text (e.g. 🍕 Lunch)',
     keywords: ['away', 'presence'],
     surfaces: CHAT_ONLY,
-    iconName: 'Smile',
+    icon: Smile,
     requireStartOfMessage: true,
     run: prefill('status'),
   },
@@ -103,7 +104,7 @@ const commands: SlashCommand[] = [
     description: 'Toggle channel notifications',
     keywords: ['silence', 'quiet', 'unmute', 'unsilence'],
     surfaces: CHAT_ONLY,
-    iconName: 'BellOff',
+    icon: BellOff,
     requireStartOfMessage: true,
     getLabel: () => (currentSpaceMuted ? 'Unmute channel' : 'Mute channel'),
     run: ({ editor, range, chatCommand }) => {
@@ -118,7 +119,7 @@ const commands: SlashCommand[] = [
     description: 'Pause notifications',
     keywords: ['dnd', 'focus'],
     surfaces: CHAT_ONLY,
-    iconName: 'Moon',
+    icon: Moon,
     requireStartOfMessage: true,
     run: fire('dnd'),
   },
@@ -129,7 +130,7 @@ const commands: SlashCommand[] = [
     description: 'Open global search',
     keywords: ['find', 'lookup'],
     surfaces: CHAT_ONLY,
-    iconName: 'Search',
+    icon: Search,
     requireStartOfMessage: true,
     run: fire('search'),
   },

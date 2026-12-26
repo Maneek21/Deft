@@ -90,8 +90,8 @@ export function createNativeCreateIntent(scope: string) {
       return intent.key;
     },
     acknowledgeSuccess(key: string) {
-      const session = webSessionScope();
-      if (!memory || memory.key !== key || memorySession !== session) return;
+      // Also a key that an earlier composer of this scope stored.
+      if (read()?.key !== key) return;
       memory = null;
       memorySession = null;
       const storedKey = storageKey();

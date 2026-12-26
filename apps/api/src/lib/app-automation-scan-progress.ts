@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
-import { jobQueue } from '@deft/db/schema';
+import { appAutomationDefinitions, jobQueue } from '@deft/db/schema';
+import { eligibleAppAutomationDefinitionSql } from './app-automation-repository.js';
 import { appAutomationScanDatabase } from './app-automation-scan-db.js';
 import { APP_AUTOMATIONS_ENABLED } from './env.js';
 import { QUEUE_NAMES } from './queues.js';
@@ -9,6 +10,7 @@ import { queueWakeReturning } from './queue-wake-sql.js';
 
 export const APP_AUTOMATION_SCAN_JOB = 'app-automation-scan';
 export const APP_AUTOMATION_SCAN_CRON = 'cron:app-automation-scan';
+export const APP_AUTOMATION_SCAN_INTERVAL_MS = 60_000;
 const Id = z.string().min(1).max(256);
 const DefinitionCursor = z.strictObject({ organization_id: Id, definition_id: Id });
 const FireCursor = z.strictObject({ organization_id: Id, fire_id: Id });
@@ -79,10 +81,19 @@ export async function saveAppAutomationScanProgress(
   }, signal, deadline);
 }
 
+/** Whether a scan could find anything: a definition it would list now, or a fire not settled yet. */
+export function appAutomationsToScanSql(): SQL {
+  if (!APP_AUTOMATIONS_ENABLED) return sql`false`;
+  return sql`(EXISTS (SELECT 1 FROM ${appAutomationDefinitions} WHERE ${eligibleAppAutomationDefinitionSql(new Date())})
+    OR EXISTS (SELECT 1 FROM app_automation_fires WHERE state IN ('pending', 'claimed')))`;
+}
+
 /** Only a successfully settled partial slice earns an immediate successor.
  * Startup and failure preserve hints but always use the ordinary cadence. */
 export async function ensureAppAutomationScan(options: Readonly<{
   completed_job_id?: string; mode: 'success' | 'failure' | 'startup';
+  /** Instead of the ordinary cadence. */
+  delay_ms?: number;
 }>): Promise<void> {
   if (!APP_AUTOMATIONS_ENABLED) return;
   await appAutomationScanDatabase().transaction(async tx => {
@@ -106,7 +117,7 @@ export async function ensureAppAutomationScan(options: Readonly<{
       id: randomUUID(), queue: QUEUE_NAMES.SCHEDULED_JOBS, name: APP_AUTOMATION_SCAN_JOB,
       cron_key: APP_AUTOMATION_SCAN_CRON, data: { automation_scan: progress },
       status: 'pending', max_attempts: 2,
-      run_at: new Date(Date.now() + (immediate ? 0 : 60_000)),
+      run_at: new Date(Date.now() + (immediate ? 0 : options.delay_ms ?? APP_AUTOMATION_SCAN_INTERVAL_MS)),
     }).onConflictDoNothing().returning({ run_at: jobQueue.run_at, woke: queueWakeReturning() });
     if (immediate) {
       // Maintenance may have inserted the same successor between settlement

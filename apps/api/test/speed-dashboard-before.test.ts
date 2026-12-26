@@ -1,7 +1,9 @@
 // GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), so speed-dashboard-db.test.ts can
 // compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word.
-// Two things are not the route's own: the calendar invitation read (the route imports it; here a stand-in does), and the
-// order of the projects. The route as it was gave them none; it is given the present one, so that the bytes still agree.
+// Three things are not the route's own: the calendar invitation read (the route imports it; here a stand-in does), the
+// order of the projects, and that the agent activity hands on who may read its content. The route as it was gave the
+// projects no order; it is given the present one, so that the bytes still agree. Without the answers handed on, the
+// facts would ask that rule in statements of their own, which the route as it was did not send.
 import {visibleCaptureActionSql} from '../src/lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, lte, inArray, count } from 'drizzle-orm';
@@ -12,7 +14,7 @@ import { withActionReceipts } from '../src/lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../src/lib/standup-automation.js';
-import { withContentVisible } from '../src/lib/action-content.js';
+import { listWithContent } from '../src/lib/action-content.js';
 import { redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../src/lib/agent-approval-resolver.js';
 import { messagePreviewTexts } from '../src/lib/message-preview-text.js';
@@ -350,7 +352,7 @@ dashboardBeforeRoutes.get('/', async (c) => {
 
     // 8b. Recent/pending agent activity for the cockpit surface. This keeps
     // the dashboard useful even when the frontend only renders a subset.
-    const recentAgentActivity = await db.select({
+    const recentAgentActivity = await listWithContent(user, async (tx) => tx.select({
       id: agentActions.id,
       action: agentActions.action,
       source: agentActions.source,
@@ -372,8 +374,8 @@ dashboardBeforeRoutes.get('/', async (c) => {
         visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
       ))
       .orderBy(desc(agentActions.created_at))
-      .limit(12)
-      .then(async (rows) => withViewerCanReview(user, await withApprovalReviewFacts(user, (await withContentVisible(user, rows)).map(redactActionContent))));
+      .limit(12))
+      .then(async ({ rows, answers }) => withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers)));
 
     const recentDecisions = await db.select({
       id: wikiPages.id,

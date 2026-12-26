@@ -7,7 +7,8 @@ import { and, eq, inArray, isNull, not, sql, type SQLWrapper } from 'drizzle-orm
 import { agentChannelConnections, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
-import type { AgentChannelPrincipal } from './agent-channel.js';
+import { isPersonalAgentSql } from './personal-agent-rule.js';
+import type { AgentChannelAdapterMode, AgentChannelPrincipal } from './agent-channel.js';
 
 /** Channel clients and manual MCP claims have distinct worker names. */
 export function channelWorkerId(requested: string) {
@@ -43,10 +44,19 @@ export function personalEmployeeSql() {
 /** Who owns the `agent_employees` row `alias` now, and whether it answers only them. */
 export function agentOwnership(alias: string) {
   const column = (name: string) => sql.raw(`${alias}.${name}`);
+  const liveOwner = currentAgentOwnerSql({ orgId: column('org_id'), ownerId: column('created_by'), overrides: column('heartbeat_overrides') });
   return {
-    liveOwner: currentAgentOwnerSql({ orgId: column('org_id'), ownerId: column('created_by'), overrides: column('heartbeat_overrides') }),
+    liveOwner,
+    /** Who may read and decide its proposals. For a member's personal agent never anyone else, not even once they have left. */
+    reviewer: sql<string | null>`coalesce(${liveOwner}, case when ${isPersonalAgentSql(column('heartbeat_overrides'))} then ${column('created_by')} end)`,
     personal: answersOnlyItsOwnerSql({ orgId: column('org_id'), employeeId: column('id'), runtimeKind: column('runtime_kind') }),
   };
+}
+
+/** On agent_employees: a member's personal agent that may do nothing now, because its owner may not or the workspace has them off. */
+export function personalAgentBlockedSql() {
+  const column = (name: string) => sql.raw(`agent_employees.${name}`);
+  return sql<boolean>`(${isPersonalAgentSql(column('heartbeat_overrides'))} and ${agentOwnership('agent_employees').liveOwner} is null)`;
 }
 
 /** A running program is heard at least every 20 seconds; after this it has gone. */
@@ -69,6 +79,7 @@ interface PersonalProgram {
   worker_id: string;
   since: string | null;
   running: boolean;
+  disconnected: boolean;
 }
 
 /** Whether `agent_channel_connections.metadata` is of a person's own program. */
@@ -112,6 +123,7 @@ export async function warnAboutOlderBridge(tx: Pick<typeof db, 'select' | 'updat
 export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
   const [connection] = await reader
     .select({
+      status: agentChannelConnections.status,
       running: sql<boolean>`${agentChannelConnections.status} <> 'disconnected'
         AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
       metadata: agentChannelConnections.metadata,
@@ -128,6 +140,7 @@ export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db,
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
     running: connection?.running === true,
+    disconnected: connection?.status === 'disconnected',
   };
 }
 
@@ -149,8 +162,8 @@ export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
 
 // Callers may have loaded only the access policy. Check the employee itself,
 // even before its first connection, and do not grant access to a missing row.
-export async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
-  const [shareable] = await db.select({ shareableId: agentEmployees.id }).from(agentEmployees).where(and(
+export async function answersOnlyItsOwner(orgId: string, employeeId: string, reader: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const [shareable] = await reader.select({ shareableId: agentEmployees.id }).from(agentEmployees).where(and(
     eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), eq(agentEmployees.is_deleted, false),
     not(personalEmployeeSql()),
   )).limit(1);
@@ -193,7 +206,9 @@ export async function takeOverFromEarlierProgram(
   return earlier?.running ? { worker_id: earlier.worker_id, since: earlier.since } : null;
 }
 
-function earlierClaim(agent: AgentKey, workerId: string) {
+type AgentColumns = { org_id: string | SQLWrapper; employee_id: string | SQLWrapper };
+
+function earlierClaim(agent: AgentColumns, workerId: string | SQLWrapper) {
   return sql`
     SELECT 1 FROM agent_channel_events
     WHERE org_id = ${agent.org_id}
@@ -223,13 +238,16 @@ export function activeChannelKey(agent: AgentChannelPrincipal) {
   );
 }
 
-/**
- * Read-only hint. A question arriving just afterwards waits for the next
- * poll. Only the locked claim below the route's fast path may hand it out.
- */
-export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: string, personal: boolean) {
-  const [row] = await db.select({
+/** What an idle round needs to know, for one agent or for the agent of each row read. */
+function queueColumns(agent: AgentColumns, workerId: string | SQLWrapper, personal: boolean, mode: AgentChannelAdapterMode) {
+  // Accepted autonomous deliveries have no claim token, but cannot be polled again.
+  const statuses = mode === 'autonomous_platform'
+    ? sql`('pending', 'delivered')`
+    : sql`('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
+  return {
     metadata: agentChannelConnections.metadata,
+    status: agentChannelConnections.status,
+    recent: sql<boolean>`${agentChannelConnections.last_seen_at} > clock_timestamp() - interval '1 second'`,
     heartbeat: sql<boolean>`${agentChannelConnections.status} IS DISTINCT FROM 'connected'
       OR ${agentChannelConnections.last_seen_at} IS NULL
       OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - interval '15 seconds'`,
@@ -238,14 +256,191 @@ export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: 
     available: sql<boolean>`EXISTS (
       SELECT 1 FROM agent_channel_events
       WHERE org_id = ${agent.org_id} AND agent_employee_id = ${agent.employee_id}
-        AND status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+        AND status IN ${statuses}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
     ) ${personal ? sql`AND NOT EXISTS (${earlierClaim(agent, workerId)})` : sql``}`,
-  }).from(agentChannelTokens)
-    .leftJoin(agentChannelConnections, and(
-      eq(agentChannelConnections.org_id, agentChannelTokens.org_id),
-      eq(agentChannelConnections.agent_employee_id, agentChannelTokens.agent_employee_id),
-    ))
+  };
+}
+
+const connectionOfKey = and(
+  eq(agentChannelConnections.org_id, agentChannelTokens.org_id),
+  eq(agentChannelConnections.agent_employee_id, agentChannelTokens.agent_employee_id),
+);
+const employeeOfKey = and(
+  eq(agentEmployees.org_id, agentChannelTokens.org_id),
+  eq(agentEmployees.id, agentChannelTokens.agent_employee_id),
+);
+/** Whether to record that a key is in use, at most every 15 seconds. */
+export const channelKeyUseDueSql = sql<boolean>`${agentChannelTokens.last_used_at} IS NULL OR ${agentChannelTokens.last_used_at} < clock_timestamp() - interval '15 seconds'`;
+const keyColumns = { org_id: agentChannelTokens.org_id, employee_id: agentChannelTokens.agent_employee_id };
+const mayPoll = and(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), eq(agentEmployees.unhealthy, false), not(personalAgentBlockedSql()));
+
+/**
+ * Read-only hint. A question arriving just afterwards waits for the next
+ * poll. Only the locked claim below the route's fast path may hand it out.
+ */
+export async function checkProgramQueue(
+  agent: AgentChannelPrincipal, workerId: string, personal: boolean, mode: AgentChannelAdapterMode = 'supervised_runtime',
+) {
+  const [row] = await db.select(queueColumns(agent, workerId, personal, mode)).from(agentChannelTokens)
+    .leftJoin(agentChannelConnections, connectionOfKey)
     .where(activeChannelKey(agent));
   return row;
 }
+
+/**
+ * The key, its agent and the queue in one read. The caller still compares the
+ * whole key. It can only show that there is nothing to do: everything else,
+ * refusals included, goes through the separate checks and the locked claim.
+ */
+export async function readIdlePolls(keyPrefix: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode) {
+  return db.select({
+    ...queueColumns(keyColumns, workerId, personal, mode),
+    token_id: agentChannelTokens.id,
+    token_hash: agentChannelTokens.token_hash,
+    record_use: channelKeyUseDueSql,
+    org_id: agentEmployees.org_id,
+    employee_id: agentEmployees.id,
+    employee_user_id: agentEmployees.user_id,
+    employee_slug: agentEmployees.slug,
+    trust_level: agentEmployees.trust_level,
+    runtime_kind: agentEmployees.runtime_kind,
+  }).from(agentChannelTokens)
+    .innerJoin(agentEmployees, employeeOfKey)
+    .leftJoin(agentChannelConnections, connectionOfKey)
+    .where(and(
+      eq(agentChannelTokens.token_prefix, keyPrefix), eq(agentChannelTokens.is_active, true),
+      isNull(agentChannelTokens.revoked_at), mayPoll,
+    ));
+}
+
+/** The same hint for every key at once. A key or an agent that may no longer poll has no row. */
+async function readHeldQueues(tokenIds: string[]) {
+  // A row for another window ends that wait, so the connection's own window is the one to ask about.
+  const rows = await db.select({
+    ...queueColumns(keyColumns, sql`${agentChannelConnections.metadata}->>'worker_id'`, true, 'supervised_runtime'),
+    token_id: agentChannelTokens.id,
+  }).from(agentChannelTokens)
+    .innerJoin(agentEmployees, employeeOfKey)
+    .leftJoin(agentChannelConnections, connectionOfKey)
+    .where(and(
+      inArray(agentChannelTokens.id, tokenIds), eq(agentChannelTokens.is_active, true),
+      isNull(agentChannelTokens.revoked_at), mayPoll,
+    ));
+  return new Map(rows.map(row => [row.token_id, row]));
+}
+
+let nextRead: { tokenIds: Set<string>; rows: ReturnType<typeof readHeldQueues> } | null = null;
+
+/** Checks that start together share one read. A later check never gets an earlier answer. */
+export async function checkHeldQueue(tokenId: string) {
+  if (!nextRead) {
+    const tokenIds = new Set<string>();
+    nextRead = { tokenIds, rows: Promise.resolve().then(() => {
+      nextRead = null;
+      return readHeldQueues([...tokenIds]);
+    }).catch((error: unknown) => {
+      // Said once here, not once for every program that waits on it.
+      console.error('[agent-channel] shared queue check failed');
+      throw error;
+    }) };
+  }
+  nextRead.tokenIds.add(tokenId);
+  return (await nextRead.rows).get(tokenId);
+}
+
+// No connection is held between checks. All held polls look on the same beat,
+// so one read a second serves them all. Notifications prompt an extra look
+// without moving the regular checks for missed commits and expired leases.
+const held = new Set<{ agent: AgentKey; end: () => void; notice: () => void; check: () => void }>();
+let stopping = false;
+let beat: ReturnType<typeof setInterval> | undefined;
+
+export const programPolls = {
+  limit: 128,
+  get size() { return held.size; },
+  get stopping() { return stopping; },
+  stop() {
+    stopping = true;
+    for (const poll of held) poll.end();
+  },
+  notify(orgId: string, employeeId: string) {
+    for (const { agent, notice } of held) {
+      if (agent.org_id === orgId && agent.employee_id === employeeId) notice();
+    }
+  },
+  /**
+   * True when `changed` found something. After five seconds, and one last look, the program asks
+   * again: a longer hold would leave a dead connection more time to take work.
+   * One failed look is tried again at the next beat; a second in a row, or a failed last one, ends the wait.
+   */
+  async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
+    if (stopping || signal.aborted || held.size >= this.limit) return false;
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const ready = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    let found = false;
+    let checking = false;
+    let noticed = false;
+    let failed = false;
+    // The five seconds are over: the next look to start is the last.
+    let closing = false;
+    // Once set, no new look starts.
+    let ending = false;
+    // The caller is gone or the server stops: whatever a look finds now is for the next poll.
+    let cancelled = false;
+    const end = () => {
+      cancelled = true;
+      ending = true;
+      resolve();
+    };
+    const check = async () => {
+      if (checking || ending) return;
+      const last = closing;
+      checking = true;
+      noticed = false;
+      try {
+        found = await changed();
+        failed = false;
+        if (found || last) ending = true;
+      } catch (error) {
+        if (failed || last) {
+          ending = true;
+          reject(error);
+        }
+        failed = true;
+      } finally {
+        checking = false;
+        if (ending) resolve();
+      }
+      // After a failure the next beat looks for the notice too.
+      if (closing || (noticed && !failed)) void check();
+    };
+    const notice = () => {
+      noticed = true;
+      if (!failed) void check();
+    };
+    const poll = { agent, end, notice, check };
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      held.add(poll);
+      beat ??= setInterval(() => { for (const each of held) each.check(); }, 1000);
+      deadline = setTimeout(() => {
+        // A look under way may have read before a change: the last one follows it.
+        closing = true;
+        void check();
+      }, 5000);
+      signal.addEventListener('abort', end, { once: true });
+      await ready;
+      return found && !cancelled;
+    } finally {
+      held.delete(poll);
+      if (!held.size) {
+        clearInterval(beat);
+        beat = undefined;
+      }
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', end);
+    }
+  },
+};

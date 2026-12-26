@@ -5,6 +5,7 @@ import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
+import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
 
 export type RecurrenceTerminalStatus = 'done' | 'cancelled';
@@ -134,7 +135,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       recurrence_source_id: seriesId,
       created_by: params.actorUserId,
       metadata: restriction,
-    }).returning({ id: tasks.id });
+    }).returning({ id: tasks.id, assignee_id: tasks.assignee_id });
 
     if (clone) {
       const sourceLabels = await tx.select({ label_id: taskLabels.label_id })
@@ -145,6 +146,7 @@ export async function spawnNextRecurringTaskIfNeeded(
           .values(sourceLabels.map((l) => ({ task_id: clone.id, label_id: l.label_id })))
           .onConflictDoNothing();
       }
+      await startTaskRules(tx, { orgId: recurringTask.org_id, actorUserId: params.actorUserId, changes: newTaskChanges([clone]) });
       return { created: true, nextTaskId: clone.id };
     }
 

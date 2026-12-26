@@ -134,9 +134,10 @@ test('connected assistants: the attention digest and the task query count from t
   assert.deepEqual(await query(mixed.unset, 'today'), ['workspace today']);
 });
 
-test('the manager\'s pulse and 1:1 prep count from the manager\'s day', async () => {
+test('the manager\'s pulse counts from the workspace\'s day, and the 1:1 prep from the manager\'s', async () => {
+  // The pulse stands beside the Team card's numbers, which go by the workspace: in Kiritimati both tasks are past.
   const pulse = await generateManagerPulse(mixed.owner, mixed.org);
-  assert.equal(pulse.healthCards.find((card) => card.userId === mixed.member)?.overdueTasks, 1);
+  assert.equal(pulse.healthCards.find((card) => card.userId === mixed.member)?.overdueTasks, 2);
 
   const { prep } = await generateOneOnePrep(mixed.owner, mixed.member, mixed.org);
   const text = JSON.stringify(prep);

@@ -16,6 +16,23 @@ export function spaceJoined(spaceId: string): Promise<void> {
   return joins.get(spaceId) ?? Promise.resolve();
 }
 
+// How long an opening chat holds its history read for the join. A read made
+// after the join misses nothing, so one is enough; a join that takes longer
+// must not keep the chat empty.
+const OPENING_JOIN_WAIT_MS = 500;
+
+/**
+ * Waits, on a connected socket, until this conversation's join is handled and
+ * whoever waits for it has started reading. Gives up after OPENING_JOIN_WAIT_MS.
+ */
+export async function openingJoinHandled(socket: Pick<SpaceSocket, 'connected'>, spaceId: string): Promise<void> {
+  // The chat asks to join in the same commit that opens it.
+  await Promise.resolve();
+  if (!socket.connected || !joins.has(spaceId)) return;
+  await settlesInTime(spaceJoined(spaceId), OPENING_JOIN_WAIT_MS);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 // Initial history can be read before the room starts receiving events.
 // Both the open chat and its thread wait on the same checked join, including
 // a watcher that starts between the join request and its answer.
@@ -100,9 +117,9 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string, userId?: 
 const JOIN_WAIT_MS = 5_000;
 
 /** True when `joined` settles in time. */
-function settlesInTime(joined: Promise<void>): Promise<boolean> {
+function settlesInTime(joined: Promise<void>, waitMs = JOIN_WAIT_MS): Promise<boolean> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), JOIN_WAIT_MS);
+    const timer = setTimeout(() => resolve(false), waitMs);
     void joined.then(() => {
       clearTimeout(timer);
       resolve(true);

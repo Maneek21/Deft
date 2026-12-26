@@ -1,10 +1,22 @@
-import { and, eq, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { projects, taskAssignees, tasks } from '@deft/db/schema';
 
 /**
- * The task is the user's: they are its primary assignee or one of its
- * co-assignees (`task_assignees`). An EXISTS, not a join, so a task the user
- * is both on is listed once. Used by My Tasks, the calendar and the ICS feed.
+ * Whose task it is, the one rule: its assignee and every co-assignee
+ * (`task_assignees`), each person once. A task of two people is a task of
+ * each. Rows of (user_id) for the row of `tasks` around it, to join LATERAL.
+ * It is looked up by the task: `task_assignees` has no index on the person.
+ * `assignedToUserSql` is the same rule for one person.
+ */
+export function taskPeopleSql(): SQL {
+  return sql`(SELECT ${tasks.assignee_id} AS user_id WHERE ${tasks.assignee_id} IS NOT NULL
+    UNION SELECT ${taskAssignees.user_id} FROM ${taskAssignees} WHERE ${taskAssignees.task_id} = ${tasks.id})`;
+}
+
+/**
+ * The task is the user's (`taskPeopleSql`). A check per task, not a join, so a
+ * task the user is both on is listed once. Used by My Tasks, another person's
+ * list, the calendar and the ICS feed.
  */
 export function assignedToUserSql(userId: string): SQL {
   return or(
@@ -25,4 +37,15 @@ export function assignedToUserSql(userId: string): SQL {
  */
 export function liveProjectSql(): SQL {
   return and(eq(projects.is_deleted, false), eq(projects.is_archived, false))!;
+}
+
+/**
+ * What a list of a person's tasks holds before anyone's name is on it: the
+ * workspace's top-level tasks in live projects, no templates. Needs `projects`
+ * joined on `tasks.project_id`.
+ */
+export function listedTaskSql(orgId: string): SQL {
+  return and(
+    eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), eq(tasks.is_template, false), isNull(tasks.parent_task_id), liveProjectSql(),
+  )!;
 }

@@ -57,7 +57,7 @@ export function ExperienceComposeMailboxControl({ label, value, maxItems = 32, m
           className="min-h-11 min-w-0 flex-1 rounded-full bg-transparent px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-60"
           onChange={event => { write(current.addresses, event.target.value); setNotice(''); }} onBlur={commit}
           onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return;
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; // 229: Safari, for the Enter that accepts a word
             if (event.key === 'Enter') { event.preventDefault(); commit(); }
             if (event.key === ',' || event.key === ';') {
               // Invalid/incomplete quoted names keep their punctuation as text.
@@ -123,7 +123,7 @@ export function ExperienceComposeAddressControl({ label, value, pendingText, max
           className="min-h-11 w-full min-w-0 resize-none bg-transparent px-1 py-3 text-sm leading-normal outline-none disabled:opacity-60"
           onChange={event => { onPendingTextChange(event.target.value); setNotice(''); }} onBlur={commit}
           onKeyDown={event => {
-            if (!event.nativeEvent.isComposing && (event.key === 'Enter' || event.key === ';' || event.key === ',')) {
+            if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && (event.key === 'Enter' || event.key === ';' || event.key === ',')) {
               // A comma inside a quoted display name remains part of that name.
               if (event.key !== 'Enter' && (pendingText.match(/"/gu)?.length ?? 0) % 2 !== 0) return;
               event.preventDefault(); commit();

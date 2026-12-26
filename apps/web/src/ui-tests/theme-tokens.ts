@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_HIGHLIGHT, isCustomHighlight, type CustomHighlight, type Highlight } from '@deft/shared';
+import { DEFAULT_HIGHLIGHT, isCustomHighlight, type CustomHighlight, type Highlight } from '@deft/shared/appearance';
 import { customTones } from '@/lib/custom-highlight';
 
 // The colours of globals.css as a browser resolves them, for the contrast tests. Pure: no browser.

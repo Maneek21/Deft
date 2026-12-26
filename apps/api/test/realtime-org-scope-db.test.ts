@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { setupSocket, emitToUser, type SocketUser } from '../src/socket.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 
@@ -239,6 +240,7 @@ test('S3-a: a notification for org B is not delivered to the same user\'s org A 
   await assertOrgBOnly('message', 'notification:new', async () => {
     const posted = await callRoute('messages', { id: SENDER_B, org_id: ORG_B }, 'POST', `/api/messages/${SPACE_B}`, { content: 's3 hello from org B' });
     assert.equal(posted.status, 201, posted.text);
+    await settleMessageAlerts(ORG_B);
   }, (data) => data?.org_id === ORG_B && data?.user_id === DUAL && data?.type === 'message');
 });
 

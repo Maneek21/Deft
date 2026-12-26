@@ -6,6 +6,7 @@
  */
 export * from '../../src/lib/api';
 
+import { noteUnsentWrite } from '../../src/lib/unsent-write';
 import {
   CHANNEL_MESSAGES,
   DESTINATION_MESSAGE_ID,
@@ -45,35 +46,51 @@ function route(path: string, method: string): Route {
   }
   if (path === '/api/groups' && method === 'GET') return { body: [] };
   if (path === '/api/tasks/search' && method === 'GET') return { body: [] };
+  if (/^\/api\/tasks\/[^/]+\/sign-offs$/.test(path) && method === 'GET') return { body: { requests: [], can_ask: true } };
   return { body: {} };
 }
 
-const calls: Array<{ method: string; path: string }> = [];
+const calls: Array<{ method: string; path: string; once?: boolean }> = [];
 
-async function call(method: string, path: string): Promise<Response> {
-  calls.push({ method, path });
+async function call(method: string, path: string, once?: boolean): Promise<Response> {
+  calls.push({ method, path, ...(once && { once }) });
   const bare = path.split('?')[0]!;
   // Tests can replace one route at a time (a failed read, or new server data
   // after a reconnect). The override sees the full path (with query) as its
   // third argument and may return a promise, so a test can hold a response
   // and release it later. 'network-error' models a failed fetch.
   const override = typeof window !== 'undefined' ? await window.__deftApiOverride?.(method, bare, path) : undefined;
-  if (override === 'network-error') throw new TypeError('Failed to fetch');
+  if (override === 'network-error') {
+    const error = new TypeError('Failed to fetch');
+    noteUnsentWrite(method, error); // as the real client does
+    throw error;
+  }
+  // A whole answer, for a test that reads its headers or its bytes.
+  if ((override as unknown) instanceof Response) return override as unknown as Response;
   const found: Route & { headers?: Record<string, string> } = override ?? route(bare, method);
   return jsonResponse(found.body, found.status ?? 200, found.headers);
 }
 
 export const api = {
-  fetch: async (path: string, options: RequestInit = {}) => call((options.method ?? 'GET').toUpperCase(), path),
+  fetch: async (path: string, options: RequestInit & { once?: boolean } = {}) => call((options.method ?? 'GET').toUpperCase(), path, options.once),
   get: async (path: string) => call('GET', path),
-  post: async (path: string, body?: unknown, options?: { headers?: HeadersInit }) => {
+  post: async (path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number }) => {
     window.__deftLastPost = body;
     window.__deftLastPostKey = (options?.headers as Record<string, string> | undefined)?.['Idempotency-Key'];
-    return call('POST', path);
+    const answer = call('POST', path);
+    const limit = options?.requestTimeoutMs;
+    // As the browser gives up on a request that has a limit.
+    return limit ? Promise.race([answer, new Promise<never>((_, refuse) => {
+      setTimeout(() => refuse(new DOMException('signal timed out', 'TimeoutError')), limit);
+    })]) : answer;
   },
   patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
+  put: async (path: string, body?: unknown) => { window.__deftLastPut = body; return call('PUT', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
-  upload: async (path: string) => call('POST', path),
+  upload: async (path: string, file?: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }) => {
+    window.__deftUploads = [...(window.__deftUploads ?? []), { path, name: file?.name, fields: options?.fields, headers: options?.headers }];
+    return call('POST', path);
+  },
   getAccessToken: () => window.__deftAccessToken ?? 'mounted-test-token',
   setTokens: () => {},
   clearTokens: () => {},
@@ -85,6 +102,10 @@ declare global {
     __deftApiCalls?: Array<{ method: string; path: string }>;
     /** What the last PATCH sent. */
     __deftLastPatch?: unknown;
+    /** What the last PUT sent. */
+    __deftLastPut?: unknown;
+    /** What was sent with each file. */
+    __deftUploads?: Array<{ path: string; name?: string; fields?: Record<string, string>; headers?: Record<string, string> }>;
     /** What the last POST sent. */
     __deftLastPost?: unknown;
     /** The Idempotency-Key it was sent with. */

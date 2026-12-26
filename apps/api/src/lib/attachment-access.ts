@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { documentAttachments, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { driveFiles, driveFileVersions } from '@deft/db/drive-files';
 import {
@@ -130,14 +130,56 @@ async function canReadDriveFileAttachment(
   link: NonNullable<Awaited<ReturnType<typeof driveFileOfAttachment>>>,
   orgId: string, userId: string,
 ): Promise<boolean> {
+  if (!(await onlyInItsDrive(file, link, orgId))) return false;
+  if (!link.current && await isGuest(orgId, userId)) return false;
+  return roleAtLeast(await driveFileRoleFor(userId, orgId, link.drive_file_id), link.current ? 'view' : 'edit');
+}
+
+/** The version of a live drive file that nothing else links, while files in drives are switched on. */
+async function onlyInItsDrive(
+  file: typeof files.$inferSelect, link: NonNullable<Awaited<ReturnType<typeof driveFileOfAttachment>>>, orgId: string,
+): Promise<boolean> {
   if (!driveFilesEnabled() || link.is_deleted || file.message_id || file.task_id) return false;
   const other = await db.execute(sql`SELECT 1 FROM message_attachments WHERE message_attachments.org_id = ${orgId} AND message_attachments.file_id = ${file.id}
     UNION ALL SELECT 1 FROM task_attachments WHERE task_attachments.org_id = ${orgId} AND task_attachments.file_id = ${file.id}
     UNION ALL SELECT 1 FROM document_attachments WHERE document_attachments.org_id = ${orgId} AND document_attachments.file_id = ${file.id}
     LIMIT 1`);
-  if (other.rows.length > 0) return false;
-  if (!link.current && await isGuest(orgId, userId)) return false;
-  return roleAtLeast(await driveFileRoleFor(userId, orgId, link.drive_file_id), link.current ? 'view' : 'edit');
+  return other.rows.length === 0;
+}
+
+/**
+ * The bytes of a link outside whose maker left (lib/drive-file-links.ts):
+ * there is no person to ask about, so only what the link names is given. The
+ * file must be a version of exactly that drive file, live, not blocked, and in
+ * the live drive it was in when the maker left (frozen or not).
+ */
+export async function keptLinkFile(link: { orgId: string; fileId: string; driveFileId: string; driveId: string }) {
+  const [file] = await db.select().from(files)
+    .where(and(eq(files.org_id, link.orgId), eq(files.id, link.fileId), ne(files.processing_status, 'blocked'))).limit(1);
+  const at = file && await driveFileOfAttachment(link.fileId, link.orgId);
+  if (!at || at.drive_file_id !== link.driveFileId || at.drive_id !== link.driveId) return null;
+  const [drive] = await db.select({ id: drives.id }).from(drives)
+    .where(and(eq(drives.org_id, link.orgId), eq(drives.id, link.driveId), eq(drives.is_deleted, false))).limit(1);
+  return drive && await onlyInItsDrive(file, at, link.orgId) ? file : null;
+}
+
+/**
+ * A picture of a kept link's copy (lib/document-outside-links.ts), which the
+ * caller has found among the link's own: whether the file is still one of
+ * exactly that document's and of nothing but documents, while the document is
+ * live in the live drive it was in when the link's maker left.
+ */
+export async function keptLinkPicture(link: { orgId: string; fileId: string; documentId: string; driveId: string }): Promise<boolean> {
+  const [found] = await db.select({ id: files.id }).from(files)
+    .innerJoin(documentAttachments, and(eq(documentAttachments.org_id, files.org_id), eq(documentAttachments.file_id, files.id), eq(documentAttachments.document_id, link.documentId)))
+    .innerJoin(documents, and(eq(documents.org_id, files.org_id), eq(documents.id, documentAttachments.document_id), eq(documents.is_deleted, false), eq(documents.drive_id, link.driveId)))
+    .innerJoin(drives, and(eq(drives.org_id, files.org_id), eq(drives.id, documents.drive_id), eq(drives.is_deleted, false)))
+    .where(and(eq(files.org_id, link.orgId), eq(files.id, link.fileId), ne(files.processing_status, 'blocked'), isNull(files.message_id), isNull(files.task_id),
+      sql`NOT EXISTS (SELECT 1 FROM message_attachments WHERE message_attachments.org_id = ${link.orgId} AND message_attachments.file_id = ${link.fileId})`,
+      sql`NOT EXISTS (SELECT 1 FROM task_attachments WHERE task_attachments.org_id = ${link.orgId} AND task_attachments.file_id = ${link.fileId})`,
+      sql`NOT EXISTS (SELECT 1 FROM drive_file_versions WHERE drive_file_versions.org_id = ${link.orgId} AND drive_file_versions.file_id = ${link.fileId})`))
+    .limit(1);
+  return Boolean(found);
 }
 
 /** A guest never reads a drive file's older versions, whatever their role on the drive (as a document's history). */
@@ -171,8 +213,8 @@ export async function getVisibleAttachment(fileId: string, orgId: string, userId
   // In a drive: its drive decides, and nothing else (canReadDriveFileAttachment).
   // Only the drive routes (routes/drive-files.ts, `driveFiles`) read one:
   // they stream it, log the download and answer it under the drive file's
-  // name. Every other caller (GET /api/files/:id, which buffers a whole
-  // file, native resources, previews) is answered null.
+  // name. Every other caller (GET /api/files/:id, native resources,
+  // previews) is answered null.
   const driveLink = await driveFileOfAttachment(fileId, orgId);
   if (driveLink) return options.driveFiles && await canReadDriveFileAttachment(file, driveLink, orgId, userId) ? file : null;
 

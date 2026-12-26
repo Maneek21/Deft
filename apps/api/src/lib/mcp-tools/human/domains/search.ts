@@ -2,11 +2,13 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
 import { withWebhookMatch } from '../../../message-search-match.js';
-import { messages, tasks, wikiPages } from '@deft/db/schema';
+import { events, messages, tasks, wikiPages } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
+import { withMeetingChannels } from '../../../meeting-link.js';
+import { eventOn, nextOrLastDate, notRepeatingSql, rawRow, rawTime, repeatingRows } from '../../../event-repeat.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { humanModuleActor, getModuleRecord } from '../../../module-service.js';
@@ -132,6 +134,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
                  COALESCE(CASE WHEN events.source = 'ics' THEN (events.metadata->>'ics_subscription_id') || ':' || (events.metadata->>'ics_uid') END, events.id) AS series
           FROM events
           WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
+            AND ${notRepeatingSql}
             AND (lower(COALESCE(events.title, '')) LIKE ${pattern} OR lower(COALESCE(events.body, '')) LIKE ${pattern})
         ) matches
         ORDER BY series, past, distance
@@ -140,6 +143,13 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
       LIMIT ${limit}
     `);
     results.push(...((rows as any).rows ?? []));
+    const repeating = await repeatingRows(db, and(liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id),
+      sql`(lower(COALESCE(${events.title}, '')) LIKE ${pattern} OR lower(COALESCE(${events.body}, '')) LIKE ${pattern})`));
+    results.push(...repeating.flatMap((row) => {
+      const day = nextOrLastDate(row);
+      return day ? [{ id: `event:${row.id}`, type: 'event', title: row.title, snippet: row.body ?? 'native calendar event', url: `/calendar?event=${row.id}`,
+        updated_at: rawRow(eventOn(row, day)).timestamp as string }] : [];
+    }).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, limit));
   }
 
   results.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')));
@@ -207,8 +217,9 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         AND events.id = ${rawId}
       LIMIT 1
     `);
-    const row = ((rows as any).rows ?? [])[0];
-    return row ? textResult(row) : errorResult('fetch: event not found');
+    const [row] = await withMeetingChannels({ orgId: ctx.org_id, userId: ctx.user_id }, (rows as any).rows ?? []) as any[];
+    const next = row && nextOrLastDate({ timestamp: new Date(rawTime(row)), metadata: row.metadata });
+    return row ? textResult(next ? { ...row, next_date: next } : row) : errorResult('fetch: event not found');
   }
 
   if (kind === 'module_record') {

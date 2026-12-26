@@ -8,13 +8,15 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onC
   onCommit: (value: string | null) => void;
   /** Also gives every whole date on the way, for a list that follows the typing. */
   live?: boolean;
+  /** The typing ended without a date: half of one, or a day that does not exist. The field shows what was there. */
+  onUnfinished?: () => void;
 };
 
 /**
  * A date that is saved where it stands. One chosen in the calendar is given at once; one that is typed is given when the
  * typing ends (Enter, or leaving the field), and Escape brings back what was there.
  */
-export function DateField({ value, onCommit, live = false, ...rest }: Props): JSX.Element {
+export function DateField({ value, onCommit, live = false, onUnfinished, ...rest }: Props): JSX.Element {
   const [draft, setDraft] = useState<string | null>(null);
   const typing = useRef(false);
   const typed = useRef<string | null>(null);
@@ -29,6 +31,11 @@ export function DateField({ value, onCommit, live = false, ...rest }: Props): JS
     if (date === null) field.value = value;
     else if (date !== value) onCommit(date || null);
   };
+  const finish = (field: HTMLInputElement) => {
+    const date = read(field);
+    end(field, date);
+    if (date === null) onUnfinished?.();
+  };
   return (
     <input
       {...rest}
@@ -42,7 +49,7 @@ export function DateField({ value, onCommit, live = false, ...rest }: Props): JS
       }}
       onKeyDown={(event) => {
         const field = event.currentTarget;
-        if (event.key === 'Enter') end(field, read(field));
+        if (event.key === 'Enter') finish(field);
         else if (event.key === 'Escape' && !live && (draft !== null || field.validity.badInput)) {
           event.stopPropagation();
           end(field, null);
@@ -65,7 +72,7 @@ export function DateField({ value, onCommit, live = false, ...rest }: Props): JS
         setDraft(field.value);
         if (live && field.value >= '1000') onCommit(field.value);
       }}
-      onBlur={(event) => end(event.currentTarget, read(event.currentTarget))}
+      onBlur={(event) => finish(event.currentTarget)}
     />
   );
 }

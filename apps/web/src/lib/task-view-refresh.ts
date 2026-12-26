@@ -31,7 +31,7 @@ export type RefetchClock = {
   clear: (id: unknown) => void;
 };
 
-const realClock: RefetchClock = {
+export const realClock: RefetchClock = {
   now: () => Date.now(),
   set: (run, ms) => setTimeout(run, ms),
   clear: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),

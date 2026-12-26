@@ -98,7 +98,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
-import { mergeAgentBlock } from './document-edit-merge.js';
+import { mergeAgentBlock, withEmbedsKept } from './document-edit-merge.js';
 import { checkedBlockDocument, EDIT_TOTAL_CELLS, idsIn, planBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
@@ -273,8 +273,9 @@ export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[],
     }
     const nodes = written(op.markdown);
     if (op.op === 'replace') {
-      const [first, ...rest] = nodes;
-      if (first && keep(op.block_id)) {
+      const [given, ...rest] = nodes;
+      if (given && keep(op.block_id)) {
+        const first = withEmbedsKept(given, known ? [known, working[at]!] : [working[at]!]);
         const next = known === undefined ? first : known && mergeAgentBlock(known, first, working[at]!, prepare);
         if (!next) {
           conflicts.add(op.block_id);

@@ -101,6 +101,8 @@ In CI the API tests run as eight parallel shards that start alongside Type Check
 
 The repository uses two compilers on purpose. `typescript` (6.x) is the compiler for everything that emits or loads the compiler API: `build` scripts (`apps/api`, `@deft/app-kit`), `next build`, ESLint, `tsx`, and `drizzle-kit`. The `typecheck` scripts run the much faster native TypeScript 7 compiler, installed as the root alias `ts7` and invoked by explicit path (`node ../../node_modules/ts7/bin/tsc ...`). Do not call bare `tsc` for a typecheck, and do not add `ts7` to a package's own dependencies: both packages expose a `tsc` bin, and the root `node_modules/.bin/tsc` resolves to 7.x, so every workspace package that runs `tsc` declares its own `typescript` ^6 to keep `tsc` on 6.x there. To check a package against both, run `pnpm --filter <pkg> typecheck` (TS 7) and `pnpm --filter <pkg> exec tsc --noEmit` (TS 6).
 
+For quick feedback while you work, `pnpm typecheck:fast` checks the same packages with [`tsc-rs`](https://github.com/pingdotgg/ts-rust), a Rust port of the TypeScript 7 compiler, using the same config files. It is not a dependency of this repository: `pnpm dlx` fetches the version named in the scripts when you run it. It is an early release, so the `typecheck` scripts decide: they are the ones CI runs, and `pnpm typecheck` must pass before you request review.
+
 ## API and database changes
 
 1. Validate requests and responses with Zod.

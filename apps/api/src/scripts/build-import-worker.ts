@@ -2,7 +2,8 @@
 // holding `src/lib/document-import-worker.ts` and everything it imports
 // (workspace packages and npm packages included), so a Worker can load it with
 // no loader hooks. The Docker build runs this from the same sources it copies
-// into the image.
+// into the image. With no `outDir` it also builds the worker for heavy sheet
+// work (`src/lib/sheet-worker.ts`) the same way, into `dist/sheet-worker/`.
 //
 //   cd apps/api && node --import tsx src/scripts/build-import-worker.ts [outDir]
 //
@@ -16,19 +17,20 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import {
-  IMPORT_WORKER_BUNDLE_FILE,
-  IMPORT_WORKER_ENTRY_INPUT,
   IMPORT_WORKER_MANIFEST_FILE,
-  IMPORT_WORKER_MANIFEST_FORMAT,
+  IMPORT_WORKER_SPEC,
   isCanonicalInputPath,
+  SHEET_WORKER_SPEC,
   sha256Hex,
   type ImportWorkerManifest,
+  type WorkerBundleSpec,
 } from '../lib/import-worker-bundle.js';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const apiRoot = resolve(dirname(scriptPath), '..', '..');
 const repoRoot = resolve(apiRoot, '..', '..');
 export const DEFAULT_IMPORT_WORKER_OUT_DIR = join(apiRoot, 'dist', 'import-worker');
+export const DEFAULT_SHEET_WORKER_OUT_DIR = join(apiRoot, 'dist', 'sheet-worker');
 
 const exists = (path: string) => access(path).then(() => true, () => false);
 const toInputPath = (absolute: string) => relative(repoRoot, absolute).split(sep).join('/');
@@ -45,8 +47,13 @@ async function packageJsonsAbove(dir: string, seen: Map<string, string | null>):
   return out;
 }
 
-export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT_DIR): Promise<{ bundlePath: string; manifestPath: string; manifest: ImportWorkerManifest }> {
-  const bundlePath = join(outDir, IMPORT_WORKER_BUNDLE_FILE);
+type BuiltBundle = { bundlePath: string; manifestPath: string; manifest: ImportWorkerManifest };
+
+export const buildImportWorkerBundle = (outDir = DEFAULT_IMPORT_WORKER_OUT_DIR): Promise<BuiltBundle> => buildWorkerBundle(IMPORT_WORKER_SPEC, outDir);
+export const buildSheetWorkerBundle = (outDir = DEFAULT_SHEET_WORKER_OUT_DIR): Promise<BuiltBundle> => buildWorkerBundle(SHEET_WORKER_SPEC, outDir);
+
+async function buildWorkerBundle(spec: WorkerBundleSpec, outDir: string): Promise<BuiltBundle> {
+  const bundlePath = join(outDir, spec.bundleFile);
   const manifestPath = join(outDir, IMPORT_WORKER_MANIFEST_FILE);
   await mkdir(outDir, { recursive: true });
   // Only this script's own outputs are replaced; nothing else in outDir is touched.
@@ -55,7 +62,7 @@ export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT
 
   const result = await build({
     absWorkingDir: repoRoot,
-    entryPoints: [join(apiRoot, 'src', 'lib', 'document-import-worker.ts')],
+    entryPoints: [join(repoRoot, spec.entryInput)],
     outfile: bundlePath,
     bundle: true,
     platform: 'node',
@@ -94,10 +101,10 @@ export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT
     if (!isCanonicalInputPath(file)) throw new Error('import worker bundle input is outside the repository or not canonical');
     inputs[file] = sha256Hex(await readFile(join(repoRoot, file)));
   }
-  if (!inputs[IMPORT_WORKER_ENTRY_INPUT]) throw new Error('import worker bundle does not list its own entry');
+  if (!inputs[spec.entryInput]) throw new Error('import worker bundle does not list its own entry');
   const manifest: ImportWorkerManifest = {
-    format: IMPORT_WORKER_MANIFEST_FORMAT,
-    bundle: IMPORT_WORKER_BUNDLE_FILE,
+    format: spec.format,
+    bundle: spec.bundleFile,
     bundleSha256: sha256Hex(await readFile(bundlePath)),
     inputs,
   };
@@ -107,6 +114,9 @@ export async function buildImportWorkerBundle(outDir = DEFAULT_IMPORT_WORKER_OUT
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const outDir = process.argv[2] ? resolve(process.argv[2]) : DEFAULT_IMPORT_WORKER_OUT_DIR;
-  const { bundlePath, manifest } = await buildImportWorkerBundle(outDir);
-  console.log(`[build-import-worker] wrote ${bundlePath} (${Object.keys(manifest.inputs).length} inputs, sha256 ${manifest.bundleSha256})`);
+  const built = [await buildImportWorkerBundle(outDir)];
+  if (!process.argv[2]) built.push(await buildSheetWorkerBundle());
+  for (const { bundlePath, manifest } of built) {
+    console.log(`[build-import-worker] wrote ${bundlePath} (${Object.keys(manifest.inputs).length} inputs, sha256 ${manifest.bundleSha256})`);
+  }
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, isSameWebSession, readStoredAccessToken, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, readStoredAccessToken, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -10,13 +10,20 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
-import type { Appearance } from '@deft/shared';
+import type { Appearance } from '@deft/shared/appearance';
+import { firstReadsFor } from './first-reads';
 import { signupRequestBody } from './setup-link';
+import { browserZone } from './time-zones';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
-import { oauthMarkerQuery } from './oauth-popup-marker';
+import { parseMailSettings, type MailSettings } from './mail-settings';
+import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker';
 import { appPushAccount, deftApp, endAppSession, forgetAppDevice } from './deft-app';
+import { forgetReturnAddress, keepReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
+
+export { safePostLoginDestination } from './return-address';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -64,6 +71,8 @@ type Org = {
   id: string;
   name: string;
   slug: string;
+  /** The workspace logo's address (lib/avatar-photos.ts reads it); null while it has none. */
+  logo_url?: string | null;
   /** Defty's user id (GET /api/auth/me, M9): the web names it "Defty" for every viewer (lib/collab-people.ts). */
   defty_user_id?: string | null;
 };
@@ -73,6 +82,8 @@ type AuthContextType = {
   org: Org | null;
   /** Set while the workspace is paused (read-only), from GET /api/auth/me. */
   paused: PausedNotice | null;
+  /** The person's own email settings; null where Deft sends no email (self-hosted). */
+  mail?: MailSettings | null;
   loading: boolean;
   sessionCacheScope: string | null;
   /** Resolves with a challenge when the account still needs its code. */
@@ -83,6 +94,11 @@ type AuthContextType = {
   logout: (options?: LogoutOptions) => Promise<void>;
   replaceUser: (nextUser: User) => void;
   refreshUser: () => Promise<void>;
+  /**
+   * The workspace's name and logo as they are now, from Settings or a live event. Another workspace's are ignored.
+   * With `since`, the `org` of when the change was sent: ignored too when a live event came meanwhile, which is newer.
+   */
+  updateOrg: (next: { id: string; name: string; logo_url: string | null }, since?: Org | null) => void;
   /** Taken before a request that may hand back a session later. */
   sessionTicket: () => SessionTicket;
   /** Installs that session only if nobody signed out or in since the ticket. */
@@ -147,6 +163,9 @@ export function storedSessionIdentity(): string | null {
   }
 }
 
+/** Whose session is in shared storage, or null. */
+export const signedInUserId = (): string | null => storedSessionIdentity()?.split(':')[0] ?? null;
+
 /**
  * A session handed back by a slow request (finishing two-step setup) is
  * installed only if nobody signed out or in since the flow began: in this tab
@@ -199,32 +218,6 @@ export async function revokeWebSessionBestEffort(
 
 /** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
 export const AuthContext = createContext<AuthContextType | null>(null);
-const AUTH_PAGE_PATHS = new Set([
-  '/login',
-  '/two-step-setup',
-  '/signup',
-  '/forgot-password',
-  '/reset-password',
-]);
-
-export function safePostLoginDestination(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) {
-    return null;
-  }
-
-  try {
-    const base = new URL('https://deft.local');
-    const destination = new URL(value, base);
-    const normalizedPath = destination.pathname.replace(/\/+$/, '') || '/';
-    if (destination.origin !== base.origin || AUTH_PAGE_PATHS.has(normalizedPath.toLowerCase())) {
-      return null;
-    }
-    return `${destination.pathname}${destination.search}${destination.hash}`;
-  } catch {
-    return null;
-  }
-}
-
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
@@ -235,6 +228,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [org, setOrg] = useState<Org | null>(null);
   const [paused, setPaused] = useState<PausedNotice | null>(null);
+  /** Kept with whose they are, so they are never shown for the next person in this tab. */
+  const [mailOf, setMailOf] = useState<{ userId: string; settings: MailSettings | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
   /** Set while a rate-limited identity check waits to retry: the delay before it does. */
@@ -246,9 +241,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
   const router = useRouter();
   const pathname = usePathname();
+  const firstPathname = useRef(pathname);
   // These public forms do not require an authenticated session. Keeping them
   // mounted retains their in-memory credential while identity checks retry.
-  const credentialPage = pathname === '/reset-password' || pathname === '/invite' || pathname?.startsWith('/invite/');
+  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/stop-emails' || pathname === '/invite' || pathname?.startsWith('/invite/') || pathname === '/f/link' || pathname === '/d-shared';
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);
@@ -314,7 +310,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     try {
       // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
-      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
+      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: SIGN_IN_CHECK_TIMEOUT_MS });
       // Expired: the refused refresh cleared the tokens. That reply still ends the session, like any 401.
       const expired = res.status === 401 && storedSessionIdentity() === null;
       if (!authGeneration.current.isCurrent(generation) || (!expired && replaced())) return;
@@ -330,6 +326,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setActiveSessionCacheScope(cacheScope);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
+        resumeKeptSends({ orgId: data.org.id, userId: data.user.id }, cacheScope, data.user.avatar_url ?? null);
         adoptAppearanceFor(data.user.id, data.user.appearance);
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {
@@ -338,9 +335,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cacheDropped.current = false;
           void mutateCache(() => true);
         }
+        sessionSeen();
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
+        setMailOf({ userId: data.user.id, settings: parseMailSettings(data.mail) });
         setConnectionInterrupted(false);
         setQuietRetryMs(null);
         // Use browser timezone if DB has default 'UTC' (means not yet auto-detected)
@@ -361,6 +360,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setPaused(null);
         }
       } else {
+        api.dropReadsAhead();
         setConnectionInterrupted(true);
       }
     } catch (error) {
@@ -379,6 +379,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       // Unavailable identity checks cannot establish either access or logout.
       // Hide workspace content while retrying, retaining credentials and drafts.
+      api.dropReadsAhead();
       setConnectionInterrupted(true);
     } finally {
       if (identityRequest.current === request) identityRequest.current = null;
@@ -395,6 +396,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (token) {
       fetchMe();
+      // The room this address names, asked for with the check. Shown only once the check has answered.
+      for (const path of firstReadsFor(firstPathname.current, window.location.search)) api.readAhead(path);
     } else {
       clearSessionCacheScope();
       setLoading(false);
@@ -440,6 +443,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       authGeneration.current.advance();
       leaveSession();
       setLoading(false);
+      // Signed out in another tab: nobody comes back to an address kept here, except to a setup or an outside
+      // client's request that is still under way.
+      if (signedOutDestination() === '/login' && !returnsToOAuthAuthorize()) forgetReturnAddress();
       // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
       router.replace(`${signedOutDestination()}${oauthMarkerQuery()}`);
       return;
@@ -515,11 +521,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       api.setTokens(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
-      const redirect = safePostLoginDestination(
-        sessionStorage.getItem('deft-redirect-after-login'),
-      );
-      sessionStorage.removeItem('deft-redirect-after-login');
-      router.push(redirect ?? '/dashboard');
+      router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
     } catch (error) {
       if (authGeneration.current.isCurrent(generation)) {
         clearSessionCacheScope();
@@ -554,11 +556,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     await fetchMe();
     if (!authGeneration.current.isCurrent(generation)) return;
-    const redirect = safePostLoginDestination(
-      sessionStorage.getItem('deft-redirect-after-login'),
-    );
-    sessionStorage.removeItem('deft-redirect-after-login');
-    router.push(redirect ?? '/dashboard');
+    router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
   });
 
   const signup = (name: string, email: string, password: string, orgName: string, setupToken?: string) => ownSignIn(async () => {
@@ -570,7 +568,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     try {
       // Hosted workspaces: the one-time setup token goes in the body, never in a URL.
-      const res = await api.post('/api/auth/signup', signupRequestBody(name, email, password, orgName, setupToken));
+      const res = await api.post('/api/auth/signup', signupRequestBody(name, email, password, orgName, setupToken, browserZone()));
       if (!authGeneration.current.isCurrent(generation)) return;
       const data = await readSignInResponse(res, 'Signup failed');
       if (!authGeneration.current.isCurrent(generation)) return;
@@ -579,7 +577,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/setup-ai');
+        keepReturnAddress('/setup-ai');
         router.push('/two-step-setup');
         return;
       }
@@ -603,7 +601,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     setQuietRetryMs(null);
     clearEnrolToken();
-    const refreshToken = localStorage.getItem('deft-refresh-token');
+    forgetReturnAddress();
+    const refreshToken = readStoredRefreshToken();
     const app = deftApp();
     const accessToken = app ? readStoredAccessToken() : null;
     // Before the identity check has answered, the stored session says whose it is.
@@ -622,7 +621,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const replaceUser = useCallback((nextUser: User) => {
     // A profile saved under a sign-in that has since gone is not the person now here.
-    const signedInAs = storedSessionIdentity()?.split(':')[0];
+    const signedInAs = signedInUserId();
     if (signedInAs && signedInAs !== nextUser.id) return;
     setUser(nextUser);
     adoptAppearanceFor(nextUser.id, nextUser.appearance);
@@ -631,8 +630,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUserTimezone(storedTz && storedTz !== 'UTC' ? storedTz : browserTz);
   }, []);
 
+  const updateOrg = useCallback((next: { id: string; name: string; logo_url: string | null }, since?: Org | null) => {
+    setOrg((current) => (current?.id === next.id && (since === undefined || since === current) ? { ...current, name: next.name, logo_url: next.logo_url } : current));
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, org, paused, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, sessionTicket, adoptSession }}>
+    <AuthContext.Provider value={{ user, org, paused, mail: user && mailOf?.userId === user.id ? mailOf.settings : null, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, updateOrg, sessionTicket, adoptSession }}>
       {connectionInterrupted && !credentialPage ? <main className="min-h-dvh flex items-center justify-center bg-[var(--background)] p-6 text-[var(--on-surface)]">
         <div className="max-w-sm space-y-4 text-center" role="status">
           <h1 className="text-xl font-semibold">Reconnecting to Deft</h1>

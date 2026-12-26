@@ -212,6 +212,22 @@ test('Escape dismisses legacy mention help before closing a thread', async () =>
   } finally { await close(); }
 });
 
+test('the schedule popup on a phone sideways has room for the day and the time; elsewhere it is as wide as before', async () => {
+  for (const [width, height, phone, wide, text] of [[844, 390, true, 320, 16], [1440, 844, false, 256, 12]] as const) {
+    const { page, close } = await open({ width, height, phone });
+    try {
+      await page.locator('.deft-editor').first().click();
+      await page.keyboard.type('See you Friday');
+      await page.getByTitle('Schedule send').click();
+      const popup = page.getByRole('dialog', { name: 'Schedule send' });
+      const box = (await popup.boundingBox())!, field = popup.getByLabel('Custom time');
+      assert.deepEqual([box.width, await field.evaluate((el: Element) => Number.parseFloat(getComputedStyle(el).fontSize))], [wide, text]);
+      assert.ok(box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+      if (phone) assert.ok((await field.boundingBox())!.width >= 210);
+    } finally { await close(); }
+  }
+});
+
 test('the schedule popup takes the focus; Escape closes it and "+" and gives the focus back, and a thread stays open', async () => {
   const { page, errors, close } = await open({ thread: true });
   try {
@@ -762,5 +778,23 @@ test('a slow mention cannot replace a newer task dialog and waiting for projects
     release();
     await page.waitForTimeout(300);
     assert.equal(await title.inputValue({ timeout: 1500 }), 'Keep my words');
+  } finally { await close(); }
+});
+
+test('sending a message sends no "stopped typing": nothing here ever says that somebody started', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.evaluate(() => {
+      const w = window as any, before = w.__deftApiOverride;
+      w.__deftApiOverride = (method: string, url: string) => (method === 'POST' && url.startsWith('/api/messages')
+        ? { status: 201, body: { id: 'm5', space_id: 's1', content: '<p>See you Friday</p>', user_id: 'u-priya', user_name: 'Priya Shah', user_kind: 'human', user_avatar: null, is_deleted: false, edited_at: null, created_at: '2026-10-22T10:05:00.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] } }
+        : before(method, url));
+    });
+    await page.locator('.deft-editor').first().click();
+    await page.keyboard.type('See you Friday');
+    await page.getByRole('button', { name: /^Send message/ }).first().click();
+    await page.waitForFunction(() => (window as any).__deftLastPost?.content?.includes('See you Friday'));
+    assert.deepEqual(await page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:'))), []);
+    assert.deepEqual(errors, []);
   } finally { await close(); }
 });

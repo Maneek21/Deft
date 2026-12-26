@@ -256,13 +256,13 @@ test('a download in progress is refused when the share is withdrawn before it is
   assert.equal(await load('sharedMember', file), 200);
   const { rows } = await c.query(`SELECT storage_key FROM files WHERE id = $1`, [file]);
   const store = mod.localFileStore;
-  const original = store.get;
+  const original = store.openVerified;
   let entered!: () => void, release!: () => void;
   const reading = new Promise<void>((resolve) => { entered = resolve; });
   const released = new Promise<void>((resolve) => { release = resolve; });
-  store.get = async function (key, options) {
+  store.openVerified = async function (key, ...options) {
     if (key === rows[0].storage_key) { entered(); await released; }
-    return original.call(this, key, options);
+    return original.call(this, key, ...options);
   };
   try {
     const pending = load('sharedMember', file);
@@ -272,7 +272,7 @@ test('a download in progress is refused when the share is withdrawn before it is
     assert.equal(await pending, 404);
   } finally {
     release();
-    store.get = original;
+    store.openVerified = original;
   }
 });
 

@@ -36,11 +36,12 @@
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentEmployees, tasks, projects, teams, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
-import { currentAgentOwnerSql } from './agent-owner-rule.js';
+import { agentOwnerSql } from './agent-owner-rule.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
+import { guestTeamSql } from './guest-names.js';
 import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { documentViewersQuery, visibleDocumentIdSql } from './document-access-sql.js';
-import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
+import { readsProjectUpdatesSql, visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
 
@@ -155,7 +156,7 @@ const READER_JOINS = sql.raw(`LEFT JOIN users reader_user ON reader_user.id = re
 const COUNTS_ON_OPEN_TASK = sql`(reader_user.kind IS DISTINCT FROM 'agent' OR (
   SELECT bool_and(owner_user.id IS NOT NULL)
   FROM agent_employees connected
-  LEFT JOIN users owner_user ON owner_user.id = ${currentAgentOwnerSql({
+  LEFT JOIN users owner_user ON owner_user.id = ${agentOwnerSql({
       orgId: sql`connected.org_id`, ownerId: sql`connected.created_by`, overrides: sql`connected.heartbeat_overrides`,
     })}
     AND owner_user.kind = 'human' AND NOT owner_user.is_agent AND owner_user.email <> ${DEFTY_EMAIL}
@@ -194,8 +195,8 @@ export const NOT_ONE_ROOM = '*';
 
 /** Comment replies are visible to everyone with view access, including through
  * a drive, folder or chat share. Reuse the document access check for each reader. */
-export async function documentCommentAudience(orgId: string, documentId: string, askerId: string): Promise<DeftyAudience> {
-  const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
+export async function documentCommentAudience(orgId: string, documentId: string, askerId: string, executor: Executor = db): Promise<DeftyAudience> {
+  const rows = (await executor.execute(sql`SELECT ${READER_FIELDS}
     FROM documents conv
     CROSS JOIN (
       SELECT DISTINCT candidates.user_id FROM (${documentViewersQuery(orgId, [documentId])}) candidates
@@ -207,8 +208,8 @@ export async function documentCommentAudience(orgId: string, documentId: string,
 }
 
 /** Who reads an answer given on the task `taskId`: everyone who can see the task (task-visibility.ts). */
-export async function taskAudience(orgId: string, taskId: string, askerId: string): Promise<DeftyAudience> {
-  const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
+export async function taskAudience(orgId: string, taskId: string, askerId: string, executor: Executor = db): Promise<DeftyAudience> {
+  const rows = (await executor.execute(sql`SELECT ${READER_FIELDS}
     FROM tasks conv
     JOIN LATERAL (
       SELECT task_member.user_id FROM org_members task_member WHERE task_member.org_id = conv.org_id AND task_member.is_active = true
@@ -292,13 +293,26 @@ export function projectVisibleToAudienceSql(
   audience: DeftyAudience | null | undefined,
   project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
 ): SQL {
+  // A guest reader sees only the projects connected to what they can see
+  // (project-visibility.ts); every owner, admin and member sees every project.
+  return projectHeldToAudienceSql(audience, project, visibleProjectSql(READER, project));
+}
+
+/** True for a project whose updates every reader may read (project-visibility.ts readsProjectUpdatesSql). */
+export function projectUpdatesVisibleToAudienceSql(
+  audience: DeftyAudience | null | undefined,
+  project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
+): SQL {
+  return projectHeldToAudienceSql(audience, project, readsProjectUpdatesSql(READER, project));
+}
+
+/** `allowed`: a check on audience_reader.user_id that every owner, admin and member passes. */
+function projectHeldToAudienceSql(audience: DeftyAudience | null | undefined, project: ProjectVisibilityColumns, allowed: SQL): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
   const scopes = held.agentProjectScopes.map((ids) => sql` AND ${project.id} = ANY(${textArray(ids)})`);
-  // A guest reader sees only the projects connected to what they can see
-  // (project-visibility.ts); every owner, admin and member sees every project.
-  return sql`(${everyReader(held.narrowReaderIds, visibleProjectSql(READER, project))}${sql.join(scopes, sql``)})`;
+  return sql`(${everyReader(held.narrowReaderIds, allowed)}${sql.join(scopes, sql``)})`;
 }
 
 /**
@@ -392,12 +406,18 @@ export function personVisibleToAudienceSql(audience: DeftyAudience | null | unde
     OR ${personId} IN (${sharedSpacePeopleSql({ orgId: held.orgId, userId: READER })})`);
 }
 
-/** True for a team every reader can see: an org-visible one, or one they lead, belong to or administer. */
+/**
+ * True for a team every reader can see: an org-visible one, or one they lead,
+ * belong to or administer. A guest reads an org-visible one only when it is of
+ * their own rooms (guest-names.ts).
+ */
 export function teamVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  return sql`(${teams.visibility} = 'org' OR ${everyReader(held.readerIds, sql`${teams.lead_user_id} = ${READER}
+  return sql`((${teams.visibility} = 'org' AND ${everyReader(held.narrowReaderIds,
+    sql`${fullWorkspaceViewSql(READER, sql`${held.orgId}`)} OR ${guestTeamSql(READER)}`)})
+    OR ${everyReader(held.readerIds, sql`${teams.lead_user_id} = ${READER}
     OR EXISTS (SELECT 1 FROM team_members audience_team_member
       WHERE audience_team_member.team_id = ${teams.id} AND audience_team_member.user_id = ${READER})
     OR EXISTS (SELECT 1 FROM org_members audience_team_admin WHERE audience_team_admin.org_id = ${held.orgId}

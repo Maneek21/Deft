@@ -1,4 +1,4 @@
-import { nativeMentionChipsToTokens, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, type NativeMentionRef } from '@deft/shared';
+import { nativeMentionChipsToTokens, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, type NativeMentionRef } from '@deft/shared/native-mentions';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 
 /**

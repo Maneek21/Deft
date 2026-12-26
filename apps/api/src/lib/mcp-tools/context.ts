@@ -34,6 +34,7 @@ import { errorResult, textResult } from './types.js';
 import {
   orgPageEveryReaderSeesCondition,
   retrieveContext,
+  startContextEmbedding,
   roomPageEveryReaderSeesCondition,
   type ContextResult,
 } from '../retrieve-context.js';
@@ -41,12 +42,13 @@ import { personVisibleToAudienceSql, projectVisibleToAudienceSql, type DeftyAudi
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
+import { PERSONAL_TOOL_REFUSAL, withoutRefusedTools } from './personal-access.js';
 import { ROOM_GUEST_REFUSAL } from './room-reads.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
-import { calendarDayInZone, getOrgTimezone } from '../task-dates.js';
+import { calendarDayInZone, isValidTimezone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -469,6 +471,19 @@ export async function mergeFreshEmployeeDiscovery(
   return { ...cachedPayload, ...await load(ctx) };
 }
 
+/** The workspace's name, its time zone and today's date there, read on every call: an owner can change the name and the time zone at any time. */
+async function workspaceNow(orgId: string, now = new Date()) {
+  const [org] = await db
+    .select({ id: orgs.id, name: orgs.name, timezone: orgs.timezone })
+    .from(orgs)
+    .where(eq(orgs.id, orgId))
+    .limit(1);
+  if (!org) return null;
+  // events_query reads a time without an offset in this zone too.
+  const timeZone = isValidTimezone(org.timezone) ? org.timezone : 'UTC';
+  return { date: calendarDayInZone(timeZone, 0, now), time_zone: timeZone, org: { id: org.id, name: org.name } };
+}
+
 // ─── Main handler ─────────────────────────────────────────────────────────
 
 export async function platformContext(
@@ -604,7 +619,9 @@ export async function platformContext(
       const parsed = JSON.parse(cached.content[0]!.text) as Record<string, unknown>;
       parsed._cache_hit = true;
       const filtered = await filterCachedWikiSnippets(parsed, ctx, projectAccess.userId, roomAudience);
-      return textResult(await mergeFreshEmployeeDiscovery(filtered, ctx));
+      const current = await workspaceNow(ctx.org_id);
+      if (!current) return errorResult(`Org ${ctx.org_id} not found`);
+      return textResult(await mergeFreshEmployeeDiscovery({ ...filtered, ...current }, ctx));
     } catch {
       return errorResult('Unable to read cached workspace context. Retry platform_context.');
     }
@@ -612,12 +629,9 @@ export async function platformContext(
 
   try {
     // ─── org + employee + teammates ──────────────────────────────
-    const [org] = await db
-      .select({ id: orgs.id, name: orgs.name })
-      .from(orgs)
-      .where(eq(orgs.id, ctx.org_id))
-      .limit(1);
-    if (!org) {
+    const now = new Date();
+    const current = await workspaceNow(ctx.org_id, now);
+    if (!current) {
       return errorResult(`Org ${ctx.org_id} not found`);
     }
 
@@ -696,6 +710,8 @@ export async function platformContext(
     let wikiSnippets: WikiSnippet[] = [];
     try {
       if (queryText.trim().length > 0) {
+        // Both searches below use the same query: its embedding is asked for once.
+        const embedding = startContextEmbedding({ query: queryText, org_id: ctx.org_id, types: ['wiki'] });
         const results = await retrieveContext({
           query: queryText,
           org_id: ctx.org_id,
@@ -706,6 +722,7 @@ export async function platformContext(
           org_readers: roomAudience,
           types: ['wiki'],
           limit: 5,
+          embedding,
         });
         wikiSnippets = results
           .map(snippetFromContextResult)
@@ -804,6 +821,7 @@ export async function platformContext(
             org_readers: roomAudience,
             types: ['wiki'],
             limit: 2,
+            embedding,
           });
           wikiSnippets = mergeWikiSnippets(
             wikiSnippets,
@@ -912,35 +930,28 @@ export async function platformContext(
           resource_count: team.resource_count,
           resources_by_type: team.resources_by_type,
           current_user_role: team.current_user_role,
-          retrieval_hint: {
+          // A personal agent can't use team_context.
+          ...(ctx.room?.personal ? {} : { retrieval_hint: {
             tool: 'team_context',
             args_template: {
               caller_employee_slug: ctx.employee_slug,
               team_id: team.id,
             },
-          },
+          } }),
         }));
       } catch {
         teamSummaries = [];
       }
     }
 
-    // A guest reads no app, not even its name (module-access-policy.ts).
-    const moduleDiscovery = guestReads
-      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_GUEST_REFUSAL } }
+    // A guest reads no app, not even its name (module-access-policy.ts), and a personal agent has none.
+    const moduleDiscovery = guestReads || ctx.room?.personal
+      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ctx.room?.personal ? PERSONAL_TOOL_REFUSAL : ROOM_GUEST_REFUSAL } }
       : await readEmployeeModuleDiscovery(ctx);
 
-    const now = new Date();
-    // events_query reads a time without an offset in this zone too.
-    const timeZone = await getOrgTimezone(ctx.org_id);
     const payload = {
       generated_at: now.toISOString(),
-      date: calendarDayInZone(timeZone, 0, now),
-      time_zone: timeZone,
-      org: {
-        id: org.id,
-        name: org.name,
-      },
+      ...current,
       employee: {
         id: ctx.employee_id,
         slug: ctx.employee_slug,
@@ -959,7 +970,7 @@ export async function platformContext(
       relevant_wiki_snippets: wikiSnippets,
       context_packets: buildContextPackets(wikiSnippets, effectiveSpaceId ?? null, ctx),
       trigger_context: trigger ?? null,
-      native_mentions: { enabled: nativeMentionsEnabled(), usage: NATIVE_MENTION_AGENT_GUIDANCE },
+      native_mentions: { enabled: nativeMentionsEnabled(), usage: ctx.room?.personal ? withoutRefusedTools(NATIVE_MENTION_AGENT_GUIDANCE) : NATIVE_MENTION_AGENT_GUIDANCE },
       _cache_hit: false,
     };
 

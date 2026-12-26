@@ -32,6 +32,10 @@ export type ExportOptions = Readonly<{
   databaseSchema?: string;
   batchSize?: number;
   onFetch?: (rows: number) => void;
+  /** Told the size of every write before it is made; one that throws stops the export. */
+  onBytes?: (bytes: number) => void;
+  /** What the archive says about attachment files that were not copied, in place of the command's own words. */
+  filesLeftOutReason?: string;
   /** Test seam: called after each JSON Lines record is written. */
   onRecord?: () => void;
   /** Test seam: runs after each dataset file is complete. */
@@ -49,7 +53,7 @@ export type ExportOptions = Readonly<{
 /** Every table the export reads, directly or through the product's visibility rules. All must be in the pinned schema. */
 export const EXPORT_TABLES: readonly string[] = ['orgs', 'users', 'org_members', 'agent_employees', 'spaces', 'space_members',
   'messages', 'reactions', 'canvases', 'projects', 'project_spaces', 'labels', 'tasks', 'task_assignees', 'task_watchers', 'task_labels',
-  'task_relationships', 'task_reactions', 'task_comments', 'note_folders', 'notes', 'note_shares', 'note_files', 'wiki_pages', 'wiki_links',
+  'task_relationships', 'task_reactions', 'task_comments', 'note_folders', 'notes', 'note_shares', 'note_files', 'wiki_pages', 'wiki_ops_log', 'wiki_links',
   'events', 'files', 'message_attachments', 'task_attachments', 'module_installations', 'module_versions', 'module_records',
   'module_record_relations', 'drives', 'drive_members', 'doc_folders', 'doc_folder_links', 'documents', 'document_spreadsheets', 'document_shares', 'document_versions',
   'document_attachments', 'document_comments', 'document_comment_replies', 'note_document_map', 'drive_files', 'drive_file_versions'];
@@ -73,6 +77,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
     const ctx: ExportContext = { orgId: workspace.id, scope };
     const writer = await ArchiveWriter.create(options.outDir);
     writer.onRecord = options.onRecord;
+    writer.onBytes = options.onBytes;
     try {
       await writer.writeJson('data/workspace.json', {
         id: workspace.id, name: workspace.name, slug: workspace.slug, timezone: workspace.timezone, created_at: workspace.created_at,
@@ -91,7 +96,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
         await options.afterDataset?.(dataset.path);
       }
       const attachments = await exportAttachments(snapshot, writer, ctx, options.uploadsDir,
-        { hooks: options.hooks, singleWorkspaceDatabase: options.singleWorkspaceDatabase });
+        { hooks: options.hooks, singleWorkspaceDatabase: options.singleWorkspaceDatabase, leftOutReason: options.filesLeftOutReason });
       datasets.push({ path: attachments.path, records: attachments.records });
       datasets.push(...await exportModules(snapshot, writer, ctx));
       await writeTranscripts(snapshot, writer, ctx);
@@ -117,7 +122,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
           datasets,
           not_included: NOT_INCLUDED,
         };
-        await writeReadme(writer, manifest, memberName, attachments.files_copied, documentsWritten);
+        await writeReadme(writer, manifest, memberName, attachments.files_copied, documentsWritten, options.filesLeftOutReason);
         await writer.writeJson('manifest.json', manifest);
       });
       return { root: writer.root, manifest };

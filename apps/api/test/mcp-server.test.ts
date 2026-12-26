@@ -18,6 +18,7 @@
  * The test uses a dedicated throwaway BYOA employee seeded in setup()
  * and deleted in teardown() so the 2026-04-13 Alex PM seed row is untouched.
  */
+import { randomUUID } from 'node:crypto';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
@@ -289,9 +290,21 @@ test('3. POST /tools/list with valid bearer returns tool catalog', async () => {
   ]);
 });
 
-test('3b. only first-class employee tokens with exact App scopes discover App tools', async () => {
+test('3b. only first-class employee tokens with exact App scopes discover App tools', async (t) => {
   assert.ok(APP_SCOPED_TOKEN);
   assert.ok(LEGACY_TOKEN);
+
+  const appToolsListed = async () => {
+    const res = await mcpPost('/tools/list', {}, APP_SCOPED_TOKEN!);
+    return ((await res.json()) as any).tools.some((tool: any) => tool.name === 'capability_list');
+  };
+  // App tools are listed once the workspace has an App that employees may use.
+  const installed = randomUUID();
+  t.after(() => withClient((c) => c.query('DELETE FROM module_installations WHERE id = $1', [installed])));
+  await withClient((c) => c.query(`INSERT INTO module_installations(id,org_id,module_id,slug,source,agent_access,installed_by_actor_type,installed_by_actor_id,updated_by_actor_type,updated_by_actor_id)
+    VALUES($1,$2,$3,$3,'sideloaded','none','user',$4,'user',$4)`, [installed, ORG_ID, `test.listed-${installed.slice(0, 8)}`, TEST_USER_ID]));
+  assert.equal(await appToolsListed(), false, 'an App employees may not read is not told of');
+  await withClient((c) => c.query("UPDATE module_installations SET agent_access = 'read' WHERE id = $1", [installed]));
 
   const scoped = await mcpPost('/tools/list', {}, APP_SCOPED_TOKEN!);
   assert.equal(scoped.status, 200);

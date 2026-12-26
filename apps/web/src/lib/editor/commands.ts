@@ -5,6 +5,7 @@
  * Each command declares which editor surfaces it appears in.
  */
 import type { Editor, Range } from '@tiptap/core';
+import type { LucideIcon } from 'lucide-react';
 
 export type EditorSurface = 'chat' | 'note' | 'task' | 'task-comment' | 'canvas' | 'document';
 export type CommandGroup = 'commands' | 'block' | 'ai' | 'insert';
@@ -32,8 +33,8 @@ export type SlashCommand = {
   keywords: string[];
   /** Surfaces this command is available in */
   surfaces: EditorSurface[];
-  /** Lucide icon name (rendered by the popup component); optional */
-  iconName?: string;
+  /** Lucide icon, imported by name so only the icons in use are shipped; the popup shows a square without one */
+  icon?: LucideIcon;
   /**
    * Optional dynamic label override evaluated at render time. Used by
    * context-sensitive commands (e.g. "Mute channel" / "Unmute channel"

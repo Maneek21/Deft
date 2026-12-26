@@ -52,7 +52,7 @@ async function createFixture({ api, web }) {
   await writeFile(path.join(root, 'web-fixture.sh'), web, { mode: 0o755 });
   await writeFile(
     path.join(bin, 'node'),
-    `#!/bin/sh\ncase "$*" in\n  *inject-public-env.mjs*) exit 0 ;;\n  *src/server.ts*) exec "$FAKE_API" ;;\n  *'next start -p 3000'*) exec "$FAKE_WEB" ;;\n  *) echo "unexpected node invocation: $*" >&2; exit 99 ;;\nesac\n`,
+    `#!/bin/sh\ncase "$*" in\n  *inject-public-env.mjs*) exit 0 ;;\n  *src/server.ts* | dist/server/server.mjs) printf '%s' "$*" > "$TERMINATION_MARKER.api"; exec "$FAKE_API" ;;\n  *'next start -p 3000'*) exec "$FAKE_WEB" ;;\n  *) echo "unexpected node invocation: $*" >&2; exit 99 ;;\nesac\n`,
     { mode: 0o755 },
   );
 
@@ -75,29 +75,129 @@ async function createFixture({ api, web }) {
   };
 }
 
+// Fails once the other server can be stopped, so that a slow start of the other
+// one does not count as a failed stop.
+const failingServer = (code) => `#!/bin/sh\nuntil [ -f "$TERMINATION_MARKER.ready" ]; do sleep 0.05; done\nexit ${code}\n`;
+
 test('exits with the API failure when the web server remains alive', async (t) => {
   const fixture = await createFixture({
-    api: '#!/bin/sh\nexit 7\n',
-    web: '#!/bin/sh\ntrap \'exit 0\' TERM\nwhile :; do sleep 0.1; done\n',
+    api: failingServer(7),
+    web: '#!/bin/sh\ntrap \'exit 0\' TERM\n: > "$TERMINATION_MARKER.ready"\nwhile :; do sleep 0.1; done\n',
   });
   t.after(async () => rm(fixture.root, { recursive: true, force: true }));
 
   const entrypoint = fixture.start();
   t.after(() => entrypoint.kill());
-  assert.deepEqual(await waitForExit(entrypoint), { code: 7, signal: null });
+  assert.deepEqual(await waitForExit(entrypoint, 5_000), { code: 7, signal: null });
 });
 
 test('exits with the web failure when the API remains alive', async (t) => {
   const fixture = await createFixture({
-    api: '#!/bin/sh\ntrap \'echo terminated > "$TERMINATION_MARKER"; exit 0\' TERM\nwhile :; do sleep 0.1; done\n',
-    web: '#!/bin/sh\nexit 9\n',
+    api: '#!/bin/sh\ntrap \'echo terminated > "$TERMINATION_MARKER"; exit 0\' TERM\n: > "$TERMINATION_MARKER.ready"\nwhile :; do sleep 0.1; done\n',
+    web: failingServer(9),
   });
   t.after(async () => rm(fixture.root, { recursive: true, force: true }));
 
   const entrypoint = fixture.start();
-  assert.deepEqual(await waitForExit(entrypoint), { code: 9, signal: null });
+  t.after(() => entrypoint.kill());
+  assert.deepEqual(await waitForExit(entrypoint, 5_000), { code: 9, signal: null });
   assert.equal(await readFile(path.join(fixture.root, 'terminated'), 'utf8'), 'terminated\n');
 });
+
+for (const [name, built, command] of [
+  ['starts the API from the built file when the image holds it', true, /^dist\/server\/server\.mjs$/],
+  ['starts the API from its sources when there is no built file', false, /^--import \S+use-api-compile-cache\.mjs --import tsx src\/server\.ts$/],
+]) {
+  test(name, async (t) => {
+    const fixture = await createFixture({ api: '#!/bin/sh\nexit 7\n', web: '#!/bin/sh\ntrap \'exit 0\' TERM\nwhile :; do sleep 0.1; done\n' });
+    t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+    if (built) {
+      await mkdir(path.join(fixture.root, 'apps', 'api', 'dist', 'server'), { recursive: true });
+      await writeFile(path.join(fixture.root, 'apps', 'api', 'dist', 'server', 'server.mjs'), '');
+    }
+    const entrypoint = fixture.start();
+    t.after(() => entrypoint.kill());
+    assert.deepEqual(await waitForExit(entrypoint, 5_000), { code: 7, signal: null });
+    assert.match(await readFile(path.join(fixture.root, 'terminated.api'), 'utf8'), command);
+  });
+}
+
+const idleServer = (name) => `#!/bin/sh\ntrap 'echo ${name} >> "$TERMINATION_MARKER"; exit 0' TERM\necho ready >> "$TERMINATION_MARKER"\nwhile :; do sleep 0.1; done\n`;
+
+// Records who starts each `sleep`, then runs the real one.
+async function recordSleeps(root) {
+  await writeFile(
+    path.join(root, 'bin', 'sleep'),
+    '#!/bin/sh\necho "$PPID $1" >> "$TERMINATION_MARKER.sleeps"\nPATH=/usr/bin:/bin exec sleep "$1"\n',
+    { mode: 0o755 },
+  );
+}
+
+// Turns the entrypoint's own sleep into a long one and records its process ID.
+async function lengthenSleep(root) {
+  await writeFile(
+    path.join(root, 'bin', 'sleep'),
+    '#!/bin/sh\nPATH=/usr/bin:/bin\nif [ "$1" = 1 ]; then echo "$$" > "$TERMINATION_MARKER.sleep"; exec sleep 30; fi\nexec sleep "$1"\n',
+    { mode: 0o755 },
+  );
+}
+
+async function waitForSleep(root) {
+  for (let attempt = 0; attempt < 250; attempt += 1) {
+    const pid = Number(await readFile(path.join(root, 'terminated.sleep'), 'utf8').catch(() => ''));
+    if (pid) return pid;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('the entrypoint did not start its sleep');
+}
+
+function isRunning(pid) {
+  try { return process.kill(pid, 0); } catch { return false; }
+}
+
+async function waitForServers(root) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const lines = await readFile(path.join(root, 'terminated'), 'utf8').catch(() => '');
+    if (lines.split('ready').length === 3) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('the servers did not start');
+}
+
+test('while both servers run, it checks them about once a second', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createFixture({ api: idleServer('api'), web: idleServer('web') });
+  await recordSleeps(fixture.root);
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+
+  const entrypoint = fixture.start();
+  t.after(() => entrypoint.kill());
+  await waitForServers(fixture.root);
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const sleeps = (await readFile(path.join(fixture.root, 'terminated.sleeps'), 'utf8')).trim().split('\n');
+  const own = sleeps.filter((line) => line.startsWith(`${entrypoint.pid} `));
+  assert.ok(own.length >= 1 && own.length <= 4, `started ${own.length} processes in two seconds`);
+  entrypoint.kill('SIGTERM');
+  assert.deepEqual(await waitForExit(entrypoint), { code: 0, signal: null });
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`${signal} during the sleep between two checks stops both servers and the sleep at once`, { skip: process.platform === 'win32' }, async (t) => {
+    const fixture = await createFixture({ api: idleServer('api'), web: idleServer('web') });
+    await lengthenSleep(fixture.root);
+    t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+
+    const entrypoint = fixture.start();
+    t.after(() => entrypoint.kill());
+    await waitForServers(fixture.root);
+    const sleep = await waitForSleep(fixture.root);
+    t.after(() => { if (isRunning(sleep)) process.kill(sleep, 'SIGKILL'); });
+    entrypoint.kill(signal);
+    assert.deepEqual(await waitForExit(entrypoint, 500), { code: 0, signal: null });
+    assert.equal(isRunning(sleep), false, 'the sleep ended with the servers');
+    const marker = await readFile(path.join(fixture.root, 'terminated'), 'utf8');
+    assert.deepEqual(marker.trim().split('\n').sort(), ['api', 'ready', 'ready', 'web']);
+  });
+}
 
 test('the web server keeps idle connections open longer than the proxy in front of it', async () => {
   // Caddy keeps an idle upstream connection for 120 seconds; Node's default is 5.
@@ -234,4 +334,19 @@ test('started as another user, it changes no owner and no user', async (t) => {
   const { steps, stderr } = await fixture.run();
   assert.deepEqual(steps.sort(), ['api as 1234', 'inject as 1234', 'web as 1234', 'web stopped']);
   assert.equal(stderr, '');
+});
+
+test('a stop does not wait for a web server that keeps its connections open', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createFixture({
+    api: idleServer('api'),
+    web: '#!/bin/sh\ntrap \'\' TERM\necho ready >> "$TERMINATION_MARKER"\nwhile :; do sleep 0.1; done\n',
+  });
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const entrypoint = fixture.start();
+  t.after(() => entrypoint.kill('SIGKILL'));
+  const marker = path.join(fixture.root, 'terminated');
+  while (((await readFile(marker, 'utf8').catch(() => '')).match(/ready/g) ?? []).length < 2) await new Promise((resolve) => setTimeout(resolve, 50));
+  entrypoint.kill('SIGTERM');
+  assert.deepEqual(await waitForExit(entrypoint, 6_000), { code: 0, signal: null });
+  assert.match(await readFile(marker, 'utf8'), /api/);
 });

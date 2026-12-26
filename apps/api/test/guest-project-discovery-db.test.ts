@@ -85,7 +85,7 @@ const CONNECTED = [P.linked, P.tasked, P.led];
 const UNCONNECTED = [P.secret, P.secretEmpty, P.secretArchived, P.secretDeleted];
 const nameOf = (p: ProjectRow) => `${CONNECTED.includes(p as never) ? SEEN : SECRET} ${p.key}`;
 const guestTask = randomUUID(), hiddenTaskInTasked = randomUUID(), secretTask = randomUUID();
-const templateId = randomUUID(), chatMessage = randomUUID();
+const templateId = randomUUID(), builtInTemplateId = randomUUID(), chatMessage = randomUUID();
 // The guest's only tie to secretEmpty: an assigned task, since deleted.
 const deletedGuestTask = randomUUID();
 const teamId = randomUUID(), clipId = randomUUID(), staleNotice = randomUUID(), liveNotice = randomUUID();
@@ -131,8 +131,8 @@ before(async () => {
     await c.query(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata)
       VALUES ($1, $2, $3, 'system', 'A project changed', $4, $5)`, [id, org, user, `/tasks?project=${P.secret.id}`, JSON.stringify({ project_id: P.secret.id })]);
   }
-  // An org-visible team linking a connected and an unconnected project.
-  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'gpd team', $3, 'org', $4)`, [teamId, org, `gpd-${run}`, owner]);
+  // The team of the guest's room, linking a connected and an unconnected project.
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by, default_space_id) VALUES ($1, $2, 'gpd team', $3, 'org', $4, $5)`, [teamId, org, `gpd-${run}`, owner, guestRoom]);
   for (const [p, label] of [[P.linked, nameOf(P.linked)], [P.secret, nameOf(P.secret)]] as const) {
     await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'project', $3, $4)`,
       [org, teamId, p.id, label]);
@@ -145,6 +145,8 @@ before(async () => {
     VALUES ($1, $2, $3, 'project', $4, $5, $6, 'ready')`, [clipId, org, guestRoom, P.secret.id, member, `gpd/${clipId}.webm`]);
   await c.query(`INSERT INTO task_templates (id, org_id, name, slug, source, tasks, created_by)
     VALUES ($1, $2, 'gpd template', $3, 'org', $4, $5)`, [templateId, org, `gpd-${run}`, JSON.stringify([{ title: `gpd-${run} templated` }]), owner]);
+  await c.query(`INSERT INTO task_templates (id, org_id, name, slug, source, tasks)
+    VALUES ($1, NULL, 'gpd built-in', $2, 'bundled', $3)`, [builtInTemplateId, `gpd-${run}`, JSON.stringify([{ title: `gpd-${run} templated` }])]);
 });
 
 after(async () => {
@@ -152,7 +154,7 @@ after(async () => {
   await c.query(`DELETE FROM job_queue WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM notifications WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM task_activity WHERE org_id = $1`, [org]).catch(() => {});
-  await c.query(`DELETE FROM task_templates WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM task_templates WHERE org_id = $1 OR id = $2`, [org, builtInTemplateId]).catch(() => {});
   await c.query(`DELETE FROM clips WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM team_dashboard_snapshots WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM team_resources WHERE org_id = $1`, [org]).catch(() => {});
@@ -522,7 +524,7 @@ test('a guest adds tasks only in a project shared with one of their rooms or one
     ['a task by the other route', () => post('/api/tasks', { project_id: project, title })],
     ['the older route', () => post(`/api/tasks/project/${project}`, { title })],
     ['a task from a message', () => post('/api/tasks', { project_id: project, title, source_message_id: chatMessage })],
-    ['a template', () => post(`/api/projects/${project}/apply-template`, { template_id: templateId })],
+    ['a template', () => post(`/api/projects/${project}/apply-template`, { template_id: builtInTemplateId })],
   ];
   try {
     const before = await counter();
@@ -555,7 +557,12 @@ test('a guest adds tasks only in a project shared with one of their rooms or one
       assert.notEqual((await humanTaskCreate({ title, project_id: project } as never, mcp(guest, true))).isError, true);
       assert.equal((await executeActionDirect('create_task', { title, resolved_project_id: project }, org, guest, null, 'full')).success, true);
     }
+    // A workspace's own template is unknown to a guest, also where they may add tasks.
+    const workspaceTemplate = await post(`/api/projects/${P.linked.id}/apply-template`, { template_id: templateId });
+    assert.equal(workspaceTemplate.status, 404);
+    assert.equal(JSON.parse(workspaceTemplate.text).error, 'Template not found');
     // Members are unchanged.
+    assert.equal((await post(`/api/projects/${P.linked.id}/apply-template`, { template_id: templateId }, member)).status, 201);
     assert.equal((await post(`/api/projects/${P.tasked.id}/tasks`, { title }, member)).status, 201);
     assert.equal((await call(member, `/api/tasks/${guestTask}/duplicate`, { method: 'POST', body: {} })).status, 201);
 

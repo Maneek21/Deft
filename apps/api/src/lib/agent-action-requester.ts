@@ -16,10 +16,11 @@
  * active owners and admins. An approver assignment
  * (`agent_action_approvers`) counts only when it names one of them.
  */
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { agentOwnership } from './agent-personal-program.js';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/schema';
+import { agentActionApprovers, agentActions, agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
@@ -350,9 +351,9 @@ export function bindRequesterSql(name: string, rows: RequesterRows = 'any', alia
       request_of.asker, request_of.account, request_of.card_account, request_of.personal_owner
     FROM (SELECT ${askerSql(c, rows === 'sourceless')} AS asker, acting_agent.user_id AS account,
         (CASE WHEN acting_agent.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND} THEN acting_agent.user_id END) AS card_account,
-        (CASE WHEN acting_agent.personal THEN acting_agent.live_owner END) AS personal_owner
+        (CASE WHEN acting_agent.personal THEN acting_agent.reviewer END) AS personal_owner
       FROM (SELECT row_agent.id, row_agent.org_id, row_agent.user_id, row_agent.slug, row_agent.runtime_kind, row_agent.heartbeat_overrides,
-          ${agent.liveOwner} AS live_owner, ${agent.personal} AS personal
+          ${agent.liveOwner} AS live_owner, ${agent.reviewer} AS reviewer, ${agent.personal} AS personal
         FROM (SELECT) this_row LEFT JOIN agent_employees row_agent
           ON row_agent.org_id = ${c.org_id} AND row_agent.id = ${c.agent_employee_id} OFFSET 0) acting_agent OFFSET 0) request_of OFFSET 0) ${as}`;
 }
@@ -423,8 +424,8 @@ export function actionReviewerCandidateSql(userId: string, orgId: string, reques
 }
 
 /** Bind once per action for the candidate, review gate and optional team filter. */
-export function withActionRequesterSql(condition: (requester: BoundRequester) => SQL): SQL {
-  return sql`(SELECT ${condition(boundRequester('bound_requester'))} FROM ${bindRequesterSql('bound_requester')})`;
+export function withActionRequesterSql(condition: (requester: BoundRequester) => SQL, rows: RequesterRows = 'any'): SQL {
+  return sql`(SELECT ${condition(boundRequester('bound_requester'))} FROM ${bindRequesterSql('bound_requester', rows)})`;
 }
 
 /**
@@ -493,11 +494,15 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
       adminsByOrg.set(row.org_id, admins);
     }
   }
+  // What a member's own Claude or Codex proposes never passes to the owners and admins.
+  const agentIds = fallbackOrgIds.length === 0 ? [] : [...new Set(actions.flatMap((action) => action.agent_employee_id ?? []))];
+  const personalAgents = new Set(agentIds.length === 0 ? [] : (await db.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(inArray(agentEmployees.org_id, fallbackOrgIds), inArray(agentEmployees.id, agentIds), personalAgentRowSql))).map((row) => row.id));
   for (const action of actions) {
     const requester = requesterId(action);
     reviewers.set(action.id, activeHumans.has(`${action.org_id}\u0000${requester}`)
       ? [requester]
-      : action.action === 'edit_document' ? [] : [...(adminsByOrg.get(action.org_id) ?? [])]);
+      : action.action === 'edit_document' || (action.agent_employee_id && personalAgents.has(action.agent_employee_id)) ? [] : [...(adminsByOrg.get(action.org_id) ?? [])]);
   }
   return reviewers;
 }

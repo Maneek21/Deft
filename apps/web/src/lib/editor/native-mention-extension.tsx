@@ -4,11 +4,12 @@ import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, type NodeViewPro
 import Suggestion, { exitSuggestion, type SuggestionProps } from '@tiptap/suggestion';
 import { PluginKey } from '@tiptap/pm/state';
 import tippy, { type Instance } from 'tippy.js';
-import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken } from '@deft/shared';
+import { NativeMentionKindSchema, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
-import { broadcastMentionOptions } from '@/lib/mention-suggestions';
+import { broadcastMentionOptions, isWholeBroadcast } from '@/lib/mention-suggestions';
 import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
@@ -62,9 +63,9 @@ export const NativeMention = Node.create<{
         try {
           const items = await searchNativeReferences(query, this.options.spaceId?.());
           if (this.options.surface === 'chat') {
-            for (const broadcast of broadcastMentionOptions(query, { directMessage: this.options.broadcasts === false })) {
-              items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
-            }
+            const broadcasts = broadcastMentionOptions(query, { directMessage: this.options.broadcasts === false })
+              .map((broadcast): NativeProjection => ({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast }));
+            return isWholeBroadcast(query) ? [...broadcasts, ...items] : [...items, ...broadcasts];
           }
           return items;
         } catch (error) {
@@ -85,7 +86,7 @@ export const NativeMention = Node.create<{
         let sizeObserver: ResizeObserver | null = null;
         let rowObserver: MutationObserver | null = null;
         const popupProps = ({ items, command, query, loading }: SuggestionProps<NativeProjection, NativeProjection>): NativeMentionPopupProps => ({
-          items, command, loading, error: loading ? undefined : searchError,
+          items, command, words: query, loading, error: loading ? undefined : searchError,
           query: this.options.surface === 'chat' ? query : undefined, onTakesKeys: onMenuStateChange,
         });
         return {

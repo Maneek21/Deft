@@ -4,9 +4,12 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { endAppSession } from '@/lib/deft-app-bridge';
+import { keepReturnAddress } from '@/lib/return-address';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 import { readTwoStepPending, storeEnrolToken } from '@/lib/two-step';
 import { useAuth } from '@/lib/auth-context';
+import { Logo } from '@/components/brand/logo';
+import { WorkspaceLogoTile } from '@/components/workspace-logo';
 import { AuthAlert, AuthCard, AuthScreen, RevealButton } from '@/components/auth-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -14,6 +17,7 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 type Preview = {
   org_name: string;
   org_slug: string;
+  has_logo?: boolean;
   inviter_name: string;
   email: string;
   role: 'admin' | 'member' | 'guest';
@@ -27,6 +31,35 @@ type PreviewState =
   | { status: 'rate_limited' }
   | { status: 'invalid' }
   | { status: 'ok'; preview: Preview };
+
+/** The inviting workspace's logo, read with the invitation itself. Deft's stands there when it cannot be read. */
+function InvitationLogo({ token, name }: { token: string; name: string }) {
+  const [picture, setPicture] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    let copy: string | null = null;
+    let cancelled = false;
+    fetch(`${API_URL}/api/invites/logo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    })
+      .then((r) => (r.ok ? r.blob() : null))
+      .catch(() => null)
+      .then((logo) => {
+        if (cancelled) return;
+        copy = logo && URL.createObjectURL(logo);
+        setPicture(copy);
+        setMissing(!copy);
+      });
+    return () => {
+      cancelled = true;
+      if (copy) URL.revokeObjectURL(copy);
+    };
+  }, [token]);
+  if (missing) return <Logo variant="wordmark" className="h-10 w-auto" priority />;
+  return <WorkspaceLogoTile picture={picture} name={name} size={56} alt={name} onBroken={() => setMissing(true)} />;
+}
 
 /**
  * Invite acceptance screen. `token` is `undefined` while the page is still
@@ -111,7 +144,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         // setup and drops any older setup token, so the new one is stored after it.
         const signedOut = logout({ revokeServer: false, destination: '/two-step-setup' });
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/welcome');
+        keepReturnAddress('/welcome');
         await signedOut;
         return;
       }
@@ -127,7 +160,8 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
   };
 
   return (
-    <AuthScreen width="md">
+    <AuthScreen width="md" logo={token && previewState.status === 'ok' && previewState.preview.has_logo
+      ? <InvitationLogo token={token} name={previewState.preview.org_name} /> : undefined}>
       <AuthCard>
         {previewState.status === 'loading' && (
           <p className="text-center text-[14px] text-[var(--on-surface-variant)]">

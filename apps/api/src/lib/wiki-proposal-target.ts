@@ -20,14 +20,17 @@ import { and, asc, eq } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   agentActions,
+  messages,
   wikiLinks,
   wikiOpsLog,
   wikiPages,
   wikiPageVersions,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
+import { askedInValues, requestPlaces, textRoom } from './mcp-tools/request-space.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
@@ -147,6 +150,8 @@ async function writtenFieldsRevision(
 /**
  * Values to merge into a new `wiki_write` agent_actions row: the target the
  * requester may write, frozen at proposal time. Empty for other actions.
+ * `callerEmployeeId`: an agent that called with its own key, which names no
+ * request, so the text may be from any it has in hand.
  */
 export async function wikiProposalTargetValues(
   action: string,
@@ -154,7 +159,8 @@ export async function wikiProposalTargetValues(
   orgId: string,
   userId: string,
   executor: Executor = db,
-): Promise<{ before_state?: { [TARGET_KEY]: FrozenWikiTarget } }> {
+  callerEmployeeId?: string | null,
+): Promise<{ before_state?: Record<string, unknown> }> {
   if (action !== 'wiki_write' || !params || typeof params !== 'object' || Array.isArray(params) || (params.slug != null && typeof params.slug !== 'string')) return {};
   const slug = existingSlugOf(params);
   if (!slug) {
@@ -176,13 +182,12 @@ export async function wikiProposalTargetValues(
       writableWikiPageCondition(userId, orgId),
     ))
     .limit(1);
-  return {
-    before_state: {
-      [TARGET_KEY]: page
-        ? { v: 1, mode: 'update', slug, page_id: page.id, revision: await writtenFieldsRevision(executor, page, params) }
-        : { v: 1, mode: 'update', slug, page_id: null, revision: null },
-    },
-  };
+  const target: FrozenWikiTarget = page
+    ? { v: 1, mode: 'update', slug, page_id: page.id, revision: await writtenFieldsRevision(executor, page, params) }
+    : { v: 1, mode: 'update', slug, page_id: null, revision: null };
+  const room = callerEmployeeId
+    ? await (await import('./mcp-tools/room-reads.js')).loadRoomReads({ org_id: orgId, employee_id: callerEmployeeId }) : undefined;
+  return askedInValues({ room }, { [TARGET_KEY]: target });
 }
 
 export function readFrozenTarget(beforeState: unknown): FrozenWikiTarget | null {
@@ -232,12 +237,14 @@ export async function executeWikiWriteAction(input: {
   const { actionId, params, orgId, userId } = input;
   if (!params || typeof params !== 'object' || Array.isArray(params) || ![params.slug, params.title, params.content, params.type, params.summary].every((v) => v == null || typeof v === 'string')
     || (params.related_slugs != null && !(Array.isArray(params.related_slugs) && params.related_slugs.every((slug) => typeof slug === 'string')))) return refused('Invalid action target');
-  const { title, content, type: pageType, summary } = params;
+  const { title, type: pageType, summary } = params;
+  let content = params.content;
   const [row] = await db
-    .select({ before_state: agentActions.before_state })
+    .select({ before_state: agentActions.before_state, source: agentActions.source })
     .from(agentActions)
     .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)))
     .limit(1);
+  const writer = { orgId, employeeId: input.employeeId, source: row?.source };
   const target = readFrozenTarget(row?.before_state);
   if (!target) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
   const existingSlug = existingSlugOf(params);
@@ -291,6 +298,7 @@ export async function executeWikiWriteAction(input: {
         }
         if (revisionCheckedHook) await revisionCheckedHook(tx);
 
+        if (content) content = await knowledgeTextBy(writer, content, locked.content);
         if (isKnowledgePageTooLong(content, locked.content)) throw new WikiLinkRefusal(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
         const updates: Record<string, any> = {};
@@ -325,11 +333,20 @@ export async function executeWikiWriteAction(input: {
           }
         }
 
+        // The text is from the chat Defty was asked in: where the plan of a step was made, or the room of the message
+        // that asked for it. The page's guests are held to it (request-space.ts), and the card says so (wiki-guest-readers.ts).
+        const [message] = typeof params.source_message_id === 'string' && params.source_message_id.trim() ? await tx.select({ space_id: messages.space_id })
+          .from(messages).where(and(eq(messages.id, params.source_message_id.trim()), eq(messages.org_id, orgId))).limit(1) : [];
+        const asked = await textRoom(tx, orgId, [...(message ? [message] : []), ...await requestPlaces(tx, { org_id: orgId }, actionId)],
+          locked.space_id ?? locked.origin_space_id);
         await tx.insert(wikiOpsLog).values({
           org_id: orgId,
           operation: 'update',
           page_id: locked.id,
-          details: { updated_fields: Object.keys(updates), by_agent: true },
+          details: {
+            updated_fields: Object.keys(updates), by_agent: true,
+            ...(asked ? { changed_fields: ['title', 'content', 'summary'].filter((field) => field in updates && updates[field] !== locked[field as 'title' | 'content' | 'summary']), source_space_id: asked } : {}),
+          },
           performed_by: userId,
         });
         const notices = await saveAgentMentions(tx, orgId, input.employeeId, [{
@@ -372,6 +389,7 @@ export async function executeWikiWriteAction(input: {
   if (!title || !content || !pageType) {
     return { success: false, result: null, error: 'title, content, and type are required for new wiki pages' };
   }
+  content = await knowledgeTextBy(writer, content);
   if (isKnowledgePageTooLong(content)) return refused(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
   const slug = slugFromTitle(title);

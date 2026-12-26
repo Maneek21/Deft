@@ -23,8 +23,9 @@
 // sub-page tree moves, is deleted and is restored with its document, each in
 // one statement. A live document never sits under a deleted page or in a
 // deleted folder, because the access check would still reach it: deleting a
-// folder moves its contents up, and a document restored while its parent
-// page or its folder is deleted goes to the drive root. A delete stamps the
+// folder moves its contents up, or takes them along to the trash
+// (trashFolder), and a document restored while its parent page or its folder
+// is deleted goes to the drive root. A delete stamps the
 // tree it trashes with one deleted_at, and a restore brings back the pages
 // under the document that carry its stamp, so a sub-page deleted on its own
 // earlier stays in the trash. The stamp is made in SQL, to the microsecond,
@@ -74,28 +75,34 @@
 // The breadcrumb shows each run of ancestors they can't see as one "Shared
 // with you". A delete answers with only the ids the caller could view.
 import { and, asc, desc, eq, gte, inArray, isNull, ne, notExists, sql, type SQL } from 'drizzle-orm';
-import { alias, type PgInsertValue } from 'drizzle-orm/pg-core';
+import { alias, type AnyPgColumn, type PgInsertValue, type PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import {
   docFavorites, docFolderLinks, docFolders, documentAttachments, documentShares, documents, documentSpreadsheets, drives,
   type DocFolderRow, type DocRole, type DocumentKind, type DocumentRow,
 } from '@deft/db/documents';
+import { driveFiles } from '@deft/db/drive-files';
+import { auditLog } from '@deft/db/schema';
 import {
   BUILT_IN_TEMPLATES, EMPTY_DOCUMENT, ensureBlockIds, getDocumentSchema, jsonToText, jsonToYDoc, templateJson, withFreshBlockIds,
-  withoutFileImageSources, type BuiltInTemplateKey,
+  normalizeJson, type BuiltInTemplateKey,
 } from '@deft/doc-schema';
 import {
-  createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
-  SheetValidationError, SPREADSHEET_SHELL_CONTENT, validateSheetSnapshot,
-  type SheetSnapshotV1,
+  createEmptySheetSnapshot, SHEET_LIMITS, SheetValidationError, SPREADSHEET_SHELL_CONTENT,
+  type SheetComputedV1, type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
+import { newSheetContent, SheetJobRefusal, type NewSheet, type SheetSize } from './sheet-jobs.js';
+import { finishStoredValuesSoon } from './sheet-values.js';
+import { getOrgTimezone } from './task-dates.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import { db } from './db.js';
 import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged, emitDocumentUpdated } from './document-access-events.js';
 import { emitDocumentEvent } from './document-events.js';
+import { workingDocumentLinkIds } from './document-outside-rule.js';
+import { driveFilesEnabled } from './drive-files-flag.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { ensurePersonalDrive, PrincipalCannotHoldAccessError } from './drives.js';
 
@@ -145,7 +152,14 @@ async function lockDriveForEditInTx(tx: Tx, actor: DriveActor, driveId: string, 
  * frozen, since a frozen drive's chat folders give nothing.
  */
 async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal): Promise<void> {
-  const access = await driveAccess(tx, actor, driveId, true);
+  await requireCreateInDrive(tx, actor, driveId, folderId, missing, true);
+}
+
+/** The rule of lockDriveForCreateInTx, without the lock unless `lock` asks for it. */
+async function requireCreateInDrive(
+  tx: Reader & Pick<typeof db, 'execute'>, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal, lock = false,
+): Promise<void> {
+  const access = await driveAccess(tx, actor, driveId, lock);
   if (!access) throw missing;
   if (roleAtLeast(access.role, 'edit')) return;
   const viaFolder = folderId ? await folderLinkRoleFor(actor.id, actor.org_id, folderId, tx) : null;
@@ -155,6 +169,33 @@ async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string
   }
   if (access.role === null) throw missing;
   throw forbidden('You need edit access to this drive');
+}
+
+/**
+ * Whether `userId` may create a document in this very place, by the rule of
+ * createDocumentInTx: null, or "not found", which is all it says of the place.
+ * With no drive and no parent page there is no place, so nobody may.
+ */
+export async function createPlaceRefusal(
+  reader: Reader & Pick<typeof db, 'execute'>, place: { orgId: string; userId: string; driveId?: string | null; folderId?: string | null; parentDocumentId?: string | null },
+): Promise<string | null> {
+  const { orgId, userId, parentDocumentId: parentId } = place;
+  const missing = parentId ? notFound() : notFound('Drive');
+  if (parentId && !(await documentRoleFor(userId, orgId, parentId, reader))) return missing.message;
+  const driveId = parentId ? await liveDriveOf(reader, orgId, parentId) : place.driveId;
+  if (!driveId) return missing.message;
+  try {
+    await requireCreateInDrive(reader, actorOf(orgId, userId), driveId, place.folderId ?? null, missing);
+    return null;
+  } catch (error) {
+    if (error instanceof DocumentRefusal) return missing.message;
+    throw error;
+  }
+}
+
+/** Refuses a person who may not create a document in this drive or folder, before heavy work for one. createDocumentInTx checks it again, under its locks. */
+export async function requireCreatePlace(place: { orgId: string; userId: string; driveId: string; folderId?: string | null }): Promise<void> {
+  await requireCreateInDrive(db, actorOf(place.orgId, place.userId), place.driveId, place.folderId ?? null, notFound('Drive'));
 }
 
 /** The drive of a live document of `orgId`, or null: read before the locks, checked again under them. */
@@ -314,46 +355,34 @@ export type CreateDocumentInput = {
   /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
   id?: string;
   orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1;
+  /** In place of `sheet`: a new sheet's content, worked out before (readCsvAsNewSheet, lib/sheets.ts). */
+  sheetContent?: NewSheet;
+  isTemplate?: boolean; useInKnowledge?: boolean | null;
 };
 
-function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
-  let snapshot: SheetSnapshotV1;
+type StoredNewSheet = SheetSize & { snapshot: SheetSnapshotV1 | SQL; computed: SheetComputedV1 | SQL; text: string; sizeBytes: number };
+
+function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined, timeZone?: string): StoredNewSheet {
   try {
-    snapshot = sheet ? validateSheetSnapshot(sheet) : createEmptySheetSnapshot();
+    return newSheetContent(sheet ?? createEmptySheetSnapshot(), { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   } catch (error) {
     if (error instanceof SheetValidationError) throw invalid(error.message);
+    if (error instanceof SheetJobRefusal) throw new DocumentRefusal(error.status, error.code, error.message);
     throw error;
   }
-  const ydoc = sheetToYDoc(snapshot);
-  const sizeBytes = encodedStateBytes(ydoc);
-  ydoc.destroy();
-  if (!withinSizeCap(0, sizeBytes)) throw new DocumentRefusal(413, 'TOO_LARGE', 'The spreadsheet is too large');
-  const populatedCellCount = Object.keys(snapshot.cells).length;
-  const computed = populatedCellCount > 0
-    ? evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs })
-    : createEmptySheetComputed();
-  const contentText = sheetToSearchText(snapshot, computed, SHEET_LIMITS.maxSearchTextChars);
-  return {
-    snapshot,
-    computed,
-    contentText,
-    rowCount: snapshot.rows.length,
-    colCount: snapshot.cols.length,
-    populatedCellCount,
-    sizeBytes,
-  };
 }
 
 /**
  * A new document's stored content (rule C2: the one content write here):
- * `json`, or an empty document, with block ids, its text and its size: the
+ * `json`, or an empty document, as the document schema reads it (an attribute
+ * it doesn't have is left out), with block ids, its text and its size: the
  * byte length of its encoded Yjs state, as every store measures it (F7).
  * ydoc_state stays null until the first live load (F7). Content outside the
  * document schema is refused, and so is content larger than the live size
  * cap (413 TOO_LARGE), measured by the same helper writeDocument uses.
  */
-function initialContent(json: JSONContent | undefined) {
+export function initialContent(json: JSONContent | undefined) {
   const source = json ?? EMPTY_DOCUMENT;
   try {
     if (source.type !== 'doc') throw new Error('not a document');
@@ -361,7 +390,7 @@ function initialContent(json: JSONContent | undefined) {
   } catch {
     throw invalid('The document content isn’t valid');
   }
-  const contentJson = ensureBlockIds(withoutFileImageSources(source));
+  const contentJson = ensureBlockIds(normalizeJson(source));
   const ydoc = jsonToYDoc(contentJson);
   const sizeBytes = encodedStateBytes(ydoc);
   ydoc.destroy();
@@ -399,12 +428,15 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
     if (input.parentDocumentId) throw wrongKind('Spreadsheets cannot be nested as sub-pages');
     if (input.isTemplate) throw wrongKind('Spreadsheets cannot be saved as document templates');
     if (input.json !== undefined) throw wrongKind('Spreadsheets do not accept rich-text content');
-  } else if (input.sheet !== undefined) {
+  } else if (input.sheet !== undefined || input.sheetContent !== undefined) {
     throw wrongKind('Documents do not accept spreadsheet content');
   }
-  const sheetInit = kind === 'spreadsheet' ? initialSpreadsheetContent(input.sheet) : null;
+  const { sheetContent } = input;
+  const sheetInit: StoredNewSheet | null = kind !== 'spreadsheet' ? null : sheetContent
+    ? { ...sheetContent, snapshot: sql`${sheetContent.snapshotJson}::jsonb`, computed: sql`${sheetContent.computedJson}::jsonb` }
+    : initialSpreadsheetContent(input.sheet, input.sheet && await getOrgTimezone(input.orgId, tx));
   const content = kind === 'spreadsheet'
-    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.contentText, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
+    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.text, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
     : initialContent(input.json);
   const { orgId, userId } = input;
   const actor = actorOf(orgId, userId);
@@ -463,9 +495,47 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   return {
     document,
     finish: async () => {
+      if (sheetInit && 'incomplete' in sheetInit.computed && sheetInit.computed.incomplete === 'time') finishStoredValuesSoon(orgId, document.id);
       emitDocumentEvent({ type: 'created', orgId, documentIds: [document.id], toDriveId: document.drive_id, actorId: userId });
       await emitDocumentUpdated(orgId, [document.id]);
     },
+  };
+}
+
+/**
+ * An import's first locks, in the one order (lib/drive-locks.ts), held for
+ * all its folders and documents: the person, then the drive, with edit on it.
+ * `folderId`, when given, is a live folder of the drive.
+ */
+export async function lockDriveForImportInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; folderId: string | null }): Promise<void> {
+  const actor = actorOf(input.orgId, input.userId);
+  await lockActorInTx(tx, actor);
+  await lockDriveForEditInTx(tx, actor, input.driveId);
+  if (input.folderId && !(await liveFolderInDrive(tx, input.orgId, input.driveId, input.folderId))) throw folderNotInDrive();
+}
+
+/**
+ * Inserts documents for a caller holding lockDriveForImportInTx's locks.
+ * `content` was built before them (initialContent), so that the drive is held
+ * for the writes alone. The folder of each is one lockDriveForImportInTx
+ * checked or the same transaction made; its parent page is one inserted here
+ * before it, so there is no access to check and no share to copy.
+ */
+export function documentInserterInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; existingFolderId: string | null }) {
+  const { orgId, userId, driveId, existingFolderId } = input;
+  const lastPosition = new Map<string, number>();
+  return async (doc: { id: string; folderId: string | null; parentDocumentId: string | null; title: string; content: ReturnType<typeof initialContent> }): Promise<void> => {
+    const { id, folderId, parentDocumentId } = doc;
+    const home = parentDocumentId ?? folderId ?? '';
+    // A folder or page made in this transaction starts empty.
+    const isNew = home !== '' && home !== existingFolderId;
+    const position = (lastPosition.get(home) ?? (isNew ? 0 : await nextDocumentPosition(tx, orgId, driveId, folderId, parentDocumentId) - 1)) + 1;
+    lastPosition.set(home, position);
+    await tx.insert(documents).values({
+      id, org_id: orgId, drive_id: driveId, folder_id: folderId, parent_document_id: parentDocumentId,
+      kind: 'document', title: doc.title, position, ...doc.content, is_template: false, use_in_knowledge: null,
+      created_by: userId, last_edited_by: userId, last_edited_at: new Date(),
+    });
   };
 }
 
@@ -560,10 +630,14 @@ export async function systemCreateDocumentInTx(tx: Tx, input: SystemCreateDocume
   });
 }
 
-/** F9's sub-page share rule (lib/document-shares.ts): the new sub-page starts with every share of its parent, as it is. */
+/**
+ * F9's sub-page share rule (lib/document-shares.ts): the new sub-page starts
+ * with every share of its parent, as it is. They are locked until the sub-page
+ * is there: someone leaving, whose shares end, waits for it (lib/drives.ts).
+ */
 async function copySharesInTx(tx: Tx, orgId: string, parentId: string, documentId: string): Promise<void> {
   const shares = await tx.select().from(documentShares)
-    .where(and(eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId)));
+    .where(and(eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId))).for('share');
   if (shares.length === 0) return;
   await tx.insert(documentShares).values(shares.map((share) => ({
     org_id: orgId, document_id: documentId, principal_type: share.principal_type, principal_id: share.principal_id,
@@ -614,10 +688,11 @@ export async function updateDocument(input: { orgId: string; userId: string; doc
  * `position` (by default after its new siblings). Needs edit on the
  * document and on both drives. Moving it under itself or one of its own
  * sub-pages is 409 MOVE_CYCLE. Moved ids are sorted and include sub-pages in
- * the trash, which move with their parent.
+ * the trash, which move with their parent. `workingLinksBefore`: their links
+ * outside that worked before the move (lib/document-outside-rule.ts).
  */
 export async function moveDocument(input: { orgId: string; userId: string; documentId: string; driveId: string; folderId?: string | null;
-  parentDocumentId?: string | null; position?: number }): Promise<{ movedIds: string[] }> {
+  parentDocumentId?: string | null; position?: number }): Promise<{ movedIds: string[]; workingLinksBefore: string[] }> {
   const { orgId, userId, driveId: toDriveId } = input;
   const folderId = input.folderId ?? null;
   const parentId = input.parentDocumentId ?? null;
@@ -648,6 +723,7 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     if (folderId && !(await liveFolderInDrive(tx, orgId, toDriveId, folderId))) throw folderNotInDrive();
     const position = input.position ?? await nextDocumentPosition(tx, orgId, toDriveId, folderId, parentId, document.id);
     const isRoot = sql`${documents.id} = ${document.id}`;
+    const workingLinksBefore = await workingDocumentLinkIds(tx, orgId, ids);
     await tx.update(documents).set({
       drive_id: toDriveId,
       folder_id: sql`CASE WHEN ${isRoot} THEN ${folderId}::text ELSE ${documents.folder_id} END`,
@@ -658,14 +734,14 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     // Inside one drive, a move changes access only through a chat's folder: into one, out of one, or between two.
     const changesAccess = fromDriveId !== toDriveId || await hasFolderLinksInTx(tx, orgId, fromDriveId);
     const loss = changesAccess ? await accessLossInTx(tx, { orgId, driveId: fromDriveId, documentIds: ids }) : null;
-    return { ids, fromDriveId, loss };
+    return { ids, fromDriveId, loss, workingLinksBefore };
   });
   if (outcome.loss) await finishLoss(outcome.loss);
   // finishLoss told the old drive; a move to another drive tells the new one too.
   if (outcome.loss && outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
   emitDocumentEvent({ type: 'moved', orgId, documentIds: outcome.ids, fromDriveId: outcome.fromDriveId, toDriveId, actorId: userId });
   await emitDocumentUpdated(orgId, outcome.ids);
-  return { movedIds: outcome.ids };
+  return { movedIds: outcome.ids, workingLinksBefore: outcome.workingLinksBefore };
 }
 
 /**
@@ -859,6 +935,229 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
   await emitDocumentUpdated(orgId, outcome.movedIds);
 }
 
+/**
+ * What a person can see in a folder, at every depth: folders, documents (sub-pages too; no spreadsheets while those are
+ * off) and files (none while files in drives are off). What is not counted is still deleted and restored with it.
+ */
+export type FolderContents = { folders: number; documents: number; files: number };
+
+/** Something in a folder: 'folder', 'file', or the kind of a document. */
+type InFolder = { kind: string; id: string };
+
+const inFolderAs = (kind: string) => (kind === 'folder' ? 'folders' : kind === 'file' ? 'files' : 'documents');
+
+/** `counts`: how many of each kind there are, the folder itself among the folders. */
+function shownContents(counts: ReadonlyMap<string, number>): FolderContents {
+  const contents: FolderContents = { folders: -1, documents: 0, files: 0 };
+  for (const [kind, count] of counts) {
+    if ((kind === 'spreadsheet' && !sheetsEnabled()) || (kind === 'file' && !driveFilesEnabled())) continue;
+    contents[inFolderAs(kind)] += count;
+  }
+  return contents;
+}
+
+/** The ids of `rows` by what they are, in a fixed order. */
+function idsInFolder(rows: readonly InFolder[]) {
+  const ids = (as: keyof FolderContents) => rows.filter((row) => inFolderAs(row.kind) === as).map((row) => row.id).sort();
+  return { folderIds: ids('folders'), documentIds: ids('documents'), fileIds: ids('files') };
+}
+
+/** `column` is one of `ids`, as one typed array: a bind for each id would pass PostgreSQL's limit in a large folder. */
+const isOneOf = (column: AnyPgColumn, ids: readonly string[]): SQL => sql`${column} = ANY(${sql.param([...ids])}::text[])`;
+
+/**
+ * The live folders from `folderId` down (itself first), and the live
+ * documents and files in them. Stable while the caller holds the drive's row
+ * lock.
+ */
+async function insideFolder(reader: Pick<typeof db, 'execute'>, orgId: string, driveId: string, folderId: string) {
+  const { rows } = await reader.execute<InFolder>(sql`WITH RECURSIVE inside_folder AS (
+      SELECT ${folderId}::text AS id
+      UNION
+      SELECT inside_child.id FROM doc_folders inside_child JOIN inside_folder ON inside_child.parent_folder_id = inside_folder.id
+        WHERE inside_child.org_id = ${orgId} AND inside_child.drive_id = ${driveId} AND inside_child.is_deleted = false
+    ), inside_doc AS (
+      SELECT inside_top.id, inside_top.kind FROM documents inside_top JOIN inside_folder ON inside_top.folder_id = inside_folder.id
+        WHERE inside_top.org_id = ${orgId} AND inside_top.drive_id = ${driveId} AND inside_top.is_deleted = false
+      UNION
+      SELECT inside_page.id, inside_page.kind FROM documents inside_page JOIN inside_doc ON inside_page.parent_document_id = inside_doc.id
+        WHERE inside_page.org_id = ${orgId} AND inside_page.drive_id = ${driveId} AND inside_page.is_deleted = false
+    )
+    SELECT 'folder' AS kind, id FROM inside_folder
+    UNION ALL SELECT kind::text, id FROM inside_doc
+    UNION ALL SELECT 'file', inside_file.id FROM drive_files inside_file JOIN inside_folder ON inside_file.folder_id = inside_folder.id
+      WHERE inside_file.org_id = ${orgId} AND inside_file.drive_id = ${driveId} AND inside_file.is_deleted = false`);
+  const counts = new Map<string, number>();
+  for (const { kind } of rows) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return { ...idsInFolder(rows), contents: shownContents(counts) };
+}
+
+/** One read-only, repeatable-read snapshot, as routes/drives.ts reads. */
+const READ_SNAPSHOT: PgTransactionConfig = { isolationLevel: 'repeatable read', accessMode: 'read only' };
+
+/**
+ * What a person is told before they delete or move a folder (edit on its
+ * drive): what is inside, how many chats have it or a folder in it as
+ * theirs, and whether any chat has a folder in the drive, so that a move can
+ * change who opens what is inside. All of it is read in one snapshot.
+ */
+export async function folderContents(input: { orgId: string; userId: string; folderId: string }): Promise<{
+  contents: FolderContents; chat_folders: { inside: number; in_drive: boolean };
+}> {
+  const { orgId } = input;
+  return db.transaction(async (tx) => {
+    const [folder] = await tx.select({ id: docFolders.id, drive_id: docFolders.drive_id }).from(docFolders)
+      .where(and(eq(docFolders.id, input.folderId), eq(docFolders.org_id, orgId), eq(docFolders.is_deleted, false))).limit(1);
+    const access = folder ? await driveAccess(tx, actorOf(orgId, input.userId), folder.drive_id) : null;
+    if (!folder || !access || access.role === null) throw notFound('Folder');
+    if (!roleAtLeast(access.role, 'edit')) throw forbidden('You need edit access to this drive');
+    const inside = await insideFolder(tx, orgId, folder.drive_id, folder.id);
+    const links = await tx.select({ folder_id: docFolderLinks.folder_id }).from(docFolderLinks)
+      .where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.drive_id, folder.drive_id)));
+    return {
+      contents: inside.contents,
+      chat_folders: { inside: links.filter((link) => inside.folderIds.includes(link.folder_id)).length, in_drive: links.length > 0 },
+    };
+  }, READ_SNAPSHOT);
+}
+
+/**
+ * Moves a folder with everything in it to its drive's trash (edit on the
+ * drive), with one deleted_at for all of it, later than every stamp already
+ * there (deleteStampSql's rule). A chat's folder in it is unlinked, as when a
+ * folder is deleted.
+ */
+export async function trashFolder(input: { orgId: string; userId: string; folderId: string }): Promise<FolderContents> {
+  const { orgId, userId } = input;
+  const outcome = await db.transaction(async (tx) => {
+    const folder = await lockFolderForEditInTx(tx, actorOf(orgId, userId), input.folderId);
+    const { folderIds, documentIds, fileIds, contents } = await insideFolder(tx, orgId, folder.drive_id, folder.id);
+    const driveId = folder.drive_id;
+    const inFolders = sql`ANY(${sql.param(folderIds)}::text[])`;
+    const { rows: [stamp] } = await tx.execute<{ at: string }>(sql`SELECT greatest(clock_timestamp() AT TIME ZONE 'UTC', (SELECT max(at) FROM (
+        SELECT deleted_at AS at FROM doc_folders WHERE org_id = ${orgId} AND parent_folder_id = ${inFolders} AND is_deleted = true
+        UNION ALL SELECT deleted_at FROM drive_files WHERE org_id = ${orgId} AND folder_id = ${inFolders} AND is_deleted = true
+        UNION ALL SELECT deleted_at FROM documents WHERE org_id = ${orgId} AND is_deleted = true
+          AND (folder_id = ${inFolders} OR parent_document_id = ANY(${sql.param(documentIds)}::text[]))
+      ) earlier) + interval '1 microsecond')::text AS at`);
+    const at = sql`${stamp!.at}::timestamp`;
+    await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), isOneOf(docFolderLinks.folder_id, folderIds)));
+    await tx.update(docFolders).set({ is_deleted: true, deleted_at: at, updated_at: at })
+      .where(and(eq(docFolders.org_id, orgId), isOneOf(docFolders.id, folderIds)));
+    await tx.update(documents).set({ is_deleted: true, deleted_at: at, deleted_by: userId, updated_at: at })
+      .where(and(eq(documents.org_id, orgId), isOneOf(documents.id, documentIds)));
+    // A file's updated_at is its last change, which this is not.
+    const files = await tx.update(driveFiles).set({ is_deleted: true, deleted_at: at, deleted_by: userId })
+      .where(and(eq(driveFiles.org_id, orgId), isOneOf(driveFiles.id, fileIds))).returning({ id: driveFiles.id, name: driveFiles.name });
+    await auditFolderFiles(tx, { orgId, userId, driveId, folderId: folder.id, action: 'drive_file.trash', files });
+    return { driveId, documentIds, contents, loss: await accessLossInTx(tx, { orgId, driveId, documentIds }) };
+  });
+  await finishLoss(outcome.loss);
+  if (outcome.documentIds.length > 0) emitDocumentEvent({ type: 'deleted', orgId, documentIds: outcome.documentIds, fromDriveId: outcome.driveId, actorId: userId });
+  return outcome.contents;
+}
+
+const AUDIT_ROWS_AT_ONCE = 500;
+
+/** Each file that goes to the trash or comes back with its folder, in the audit log, as one on its own is. */
+async function auditFolderFiles(tx: Tx, i: { orgId: string; userId: string; driveId: string; folderId: string;
+  action: 'drive_file.trash' | 'drive_file.restore'; files: Array<{ id: string; name: string }> }): Promise<void> {
+  for (let at = 0; at < i.files.length; at += AUDIT_ROWS_AT_ONCE) {
+    await tx.insert(auditLog).values(i.files.slice(at, at + AUDIT_ROWS_AT_ONCE).map((file) => ({
+      org_id: i.orgId, actor_type: 'user' as const, actor_id: i.userId, action: i.action, entity_type: 'drive_file', entity_id: file.id,
+      metadata: { drive_id: i.driveId, name: file.name, with_folder: i.folderId },
+    })));
+  }
+}
+
+/**
+ * `gone`: the folders, documents and files that went to the trash together with each of the folders `folderIds` (its
+ * `root`): those under it with its stamp.
+ */
+function deletedTogetherSql(orgId: string, folderIds: readonly string[]): SQL {
+  return sql`WITH RECURSIVE gone_folder AS (
+      SELECT gone_root.id AS root, gone_root.id, gone_root.deleted_at FROM doc_folders gone_root
+        WHERE gone_root.id = ANY(${sql.param([...folderIds])}::text[]) AND gone_root.org_id = ${orgId}
+      UNION
+      SELECT gone_folder.root, gone_child.id, gone_child.deleted_at FROM doc_folders gone_child JOIN gone_folder ON gone_child.parent_folder_id = gone_folder.id
+        WHERE gone_child.org_id = ${orgId} AND gone_child.is_deleted = true AND gone_child.deleted_at = gone_folder.deleted_at
+    ), gone_doc AS (
+      SELECT gone_folder.root, gone_top.id, gone_top.kind, gone_top.deleted_at FROM documents gone_top JOIN gone_folder ON gone_top.folder_id = gone_folder.id
+        WHERE gone_top.org_id = ${orgId} AND gone_top.is_deleted = true AND gone_top.deleted_at = gone_folder.deleted_at
+      UNION
+      SELECT gone_doc.root, gone_page.id, gone_page.kind, gone_page.deleted_at FROM documents gone_page JOIN gone_doc ON gone_page.parent_document_id = gone_doc.id
+        WHERE gone_page.org_id = ${orgId} AND gone_page.is_deleted = true AND gone_page.deleted_at = gone_doc.deleted_at
+    ), gone AS (
+      SELECT root, 'folder' AS kind, id FROM gone_folder
+      UNION ALL SELECT root, kind::text, id FROM gone_doc
+      UNION ALL SELECT gone_folder.root, 'file', gone_file.id FROM drive_files gone_file JOIN gone_folder ON gone_file.folder_id = gone_folder.id
+        WHERE gone_file.org_id = ${orgId} AND gone_file.is_deleted = true AND gone_file.deleted_at = gone_folder.deleted_at
+    )`;
+}
+
+/**
+ * Brings a folder back from its drive's trash (edit on the drive), with
+ * everything deleted together with it, in its place; to the drive root when
+ * its parent folder is deleted. Older than TRASH_DAYS is gone: 404.
+ */
+export async function restoreFolder(input: { orgId: string; userId: string; folderId: string }): Promise<{ documentIds: string[]; fileIds: string[] }> {
+  const { orgId, userId } = input;
+  const actor = actorOf(orgId, userId);
+  const outcome = await db.transaction(async (tx) => {
+    const inTrash = and(eq(docFolders.id, input.folderId), eq(docFolders.org_id, orgId), eq(docFolders.is_deleted, true), gte(docFolders.deleted_at, trashCutoff()));
+    // A folder never changes drive.
+    const [current] = await tx.select({ drive_id: docFolders.drive_id }).from(docFolders).where(inTrash).limit(1);
+    if (!current) throw notFound('Folder');
+    await lockActorInTx(tx, actor);
+    await lockDriveForEditInTx(tx, actor, current.drive_id, notFound('Folder'));
+    const [folder] = await tx.select().from(docFolders).where(inTrash).for('update');
+    if (!folder) throw notFound('Folder');
+    const { folderIds, documentIds, fileIds } = idsInFolder((await tx.execute<InFolder>(sql`${deletedTogetherSql(orgId, [folder.id])} SELECT kind, id FROM gone`)).rows);
+    const live = { is_deleted: false, deleted_at: null };
+    const now = new Date();
+    await tx.update(docFolders).set({ ...live, updated_at: now }).where(and(eq(docFolders.org_id, orgId), isOneOf(docFolders.id, folderIds)));
+    if (folder.parent_folder_id && !(await liveFolderInDrive(tx, orgId, folder.drive_id, folder.parent_folder_id))) {
+      await tx.update(docFolders).set({ parent_folder_id: null }).where(and(eq(docFolders.org_id, orgId), eq(docFolders.id, folder.id)));
+    }
+    await tx.update(documents).set({ ...live, deleted_by: null, updated_at: now }).where(and(eq(documents.org_id, orgId), isOneOf(documents.id, documentIds)));
+    const files = await tx.update(driveFiles).set({ ...live, deleted_by: null })
+      .where(and(eq(driveFiles.org_id, orgId), isOneOf(driveFiles.id, fileIds))).returning({ id: driveFiles.id, name: driveFiles.name });
+    await auditFolderFiles(tx, { orgId, userId, driveId: folder.drive_id, folderId: folder.id, action: 'drive_file.restore', files });
+    return { driveId: folder.drive_id, documentIds, fileIds };
+  });
+  if (outcome.documentIds.length > 0) {
+    emitDocumentAccessChanged({ orgId, driveId: outcome.driveId, documentIds: outcome.documentIds });
+    emitDocumentEvent({ type: 'restored', orgId, documentIds: outcome.documentIds, toDriveId: outcome.driveId, actorId: userId });
+    await emitDocumentUpdated(orgId, outcome.documentIds);
+  }
+  return { documentIds: outcome.documentIds, fileIds: outcome.fileIds };
+}
+
+/**
+ * The folders in a drive's trash, newest first, each with what comes back
+ * with it, read through `reader` (the route's snapshot). A folder deleted
+ * together with the one around it is counted there. The caller has checked
+ * they can edit the drive.
+ */
+export async function driveFolderTrash(reader: Reader & Pick<typeof db, 'execute'>, orgId: string, driveId: string) {
+  const parent = alias(docFolders, 'trash_folder_parent');
+  const rows = await reader.select({ id: docFolders.id, name: docFolders.name, deleted_at: docFolders.deleted_at }).from(docFolders)
+    .where(and(
+      eq(docFolders.org_id, orgId), eq(docFolders.drive_id, driveId), eq(docFolders.is_deleted, true), gte(docFolders.deleted_at, trashCutoff()),
+      notExists(reader.select({ id: parent.id }).from(parent).where(and(
+        eq(parent.id, docFolders.parent_folder_id), eq(parent.org_id, orgId), eq(parent.is_deleted, true), eq(parent.deleted_at, docFolders.deleted_at),
+      ))),
+    ))
+    .orderBy(desc(docFolders.deleted_at), asc(docFolders.id));
+  const counts = new Map(rows.map((row) => [row.id, new Map<string, number>()]));
+  if (rows.length > 0) {
+    const counted = await reader.execute<{ root: string; kind: string; count: number }>(
+      sql`${deletedTogetherSql(orgId, [...counts.keys()])} SELECT root, kind, count(*)::int AS count FROM gone GROUP BY root, kind`);
+    for (const { root, kind, count } of counted.rows) counts.get(root)!.set(kind, count);
+  }
+  return rows.map((row) => ({ ...row, contents: shownContents(counts.get(row.id)!) }));
+}
+
 // ---------------------------------------------------------------------------
 // Reading: the breadcrumb, the tree, the trash, recent and favourites
 
@@ -1018,8 +1317,9 @@ export async function driveTree(reader: Reader, userId: string, orgId: string, d
  * A drive's trash, read through `reader` (the route's snapshot): its
  * documents deleted in the last TRASH_DAYS, newest first. A page deleted
  * together with its parent comes back with it, so it is folded into the
- * parent's row; a page deleted on its own earlier keeps its own row. The
- * caller has checked they can edit the drive.
+ * parent's row; a page deleted on its own earlier keeps its own row. So is
+ * one deleted together with its folder (driveFolderTrash). The caller has
+ * checked they can edit the drive.
  */
 export async function driveTrash(reader: Reader, orgId: string, driveId: string) {
   const parent = alias(documents, 'trash_parent');
@@ -1032,6 +1332,9 @@ export async function driveTrash(reader: Reader, orgId: string, driveId: string)
       visibleDocumentKindCondition(),
       notExists(reader.select({ id: parent.id }).from(parent).where(and(
         eq(parent.id, documents.parent_document_id), eq(parent.is_deleted, true), eq(parent.deleted_at, documents.deleted_at),
+      ))),
+      notExists(reader.select({ id: docFolders.id }).from(docFolders).where(and(
+        eq(docFolders.org_id, orgId), eq(docFolders.id, documents.folder_id), eq(docFolders.is_deleted, true), eq(docFolders.deleted_at, documents.deleted_at),
       ))),
     ))
     .orderBy(desc(documents.deleted_at), asc(documents.id));

@@ -447,6 +447,8 @@ test('counts are whole where they always were, 99+ where they were cut, and a di
   await app.until('the mentions', () => count('support'));
   assert.equal(count('support').textContent, '120', 'what names you is counted whole');
   assert.equal(count('Scout').textContent, '133', "and an agent's waiting actions");
+  const asked = app.window.__deftApiCalls.map((call: { path: string }) => call.path).filter((path: string) => path.startsWith('/api/agent-employees'));
+  assert.deepEqual([...new Set(asked)], ['/api/agent-employees?expand=sidebar']);
   assert.equal(count('Notifications').textContent, '99+');
   assert.equal(count('Notifications').title, '127 unread items');
   assert.equal(count('Chat').textContent, '99+');
@@ -461,4 +463,136 @@ test('the folded menu says its counts', async (t) => {
   const app = await open(t, { folded: true, unseen: 27, unread: [{ space_id: 'space-b', unread: 22 }] });
   await app.until('both', () => app.named('Chat, 22 unread') && [...app.document.querySelectorAll('aside a')].some((el: any) => el.getAttribute('aria-label') === 'Notifications, 27 unread'));
   assert.ok(app.named('Tasks'), 'nothing to say, no number');
+});
+
+/** Goes to `address`, as a link does, and waits until the page is there. */
+const goTo = async (app: any, address: string) => {
+  app.window.__deftRouter.push(address);
+  await app.until(address, () => app.window.location.href === `${ORIGIN}${address}`);
+  await settle();
+};
+
+test('page changes leave the listeners up: none is added, dropped or put back', async (t) => {
+  const app = await open(t);
+  // A page that goes before its fade ends cancels it, which this page without a browser reports as an error.
+  app.window.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), addEventListener() {}, removeEventListener() {} });
+  await settle();
+  const socket = app.window.__deftSocket;
+  const changed: string[] = [];
+  for (const [target, names] of [[socket, ['on', 'off']], [app.window, ['addEventListener', 'removeEventListener']]] as const) {
+    for (const name of names) {
+      const real = target[name];
+      target[name] = function (this: unknown, event: string, ...rest: unknown[]) { changed.push(`${name} ${event}`); return real.call(this, event, ...rest); };
+    }
+  }
+  // Someone else's listener for the same event is not the frame's to take down.
+  let heard = 0;
+  socket.on('user:status_changed', () => { heard += 1; });
+  changed.length = 0;
+  for (let i = 0; i < 20; i += 1) await goTo(app, ['/tasks', '/chat?space=space-a', '/calendar', '/chat?space=space-a'][i % 4]!);
+  const own = ['presence:init', 'presence:update', 'notification:new', 'message:new', 'user:status_changed', 'mousemove', 'keydown', 'click'];
+  assert.deepEqual(changed.filter((entry) => own.includes(entry.split(' ')[1]!)), []);
+  app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🌙', status_text: 'Do Not Disturb' });
+  await app.until('the sign', () => app.moons() === 1);
+  assert.equal(heard, 1);
+});
+
+test('a page change gives the connection the sign-in as it is now', async (t) => {
+  const app = await open(t);
+  app.window.localStorage.setItem('deft-access-token', 'renewed-token');
+  await goTo(app, '/tasks');
+  assert.equal(app.window.__deftSocketToken, 'renewed-token');
+});
+
+/** What the menu says is unread in all chats. */
+const unreadTotal = (app: any) => Number(/^Chat, (\d+) unread$/.exec([...app.document.querySelectorAll('aside a')].map((el: any) => el.getAttribute('aria-label') ?? '').find((label) => label.startsWith('Chat')) ?? '')?.[1]
+  ?? ([...app.aside().querySelectorAll('.deft-nav-row')].find((el: any) => [...el.querySelectorAll('span')].some((part: any) => part.textContent === 'Chat')) as any)?.querySelector('.deft-count')?.textContent ?? 0);
+
+test('unread counts follow the page: in the open chat, out of it, and as the page changes', async (t) => {
+  const app = await open(t);
+  await settle();
+  let id = 0;
+  const arrives = (space_id = 'space-a') => app.window.__deftDeliver('message:new', { id: `m-${id += 1}`, space_id, user_id: 'u-1' });
+  const says = async (count: number, why: string) => { await settle(); assert.equal(unreadTotal(app), count, why); };
+  arrives();
+  await says(0, 'the open chat is being read');
+  arrives('space-b');
+  await says(1, 'another chat is not');
+  await goTo(app, '/tasks');
+  arrives();
+  await says(2, 'nor is the last chat, from another page');
+  await goTo(app, '/calendar');
+  arrives();
+  await says(3, 'also after a second page');
+  await goTo(app, '/chat?space=space-a');
+  arrives();
+  await says(3, 'back in it, it is read');
+
+  // A message in the very moment the address changes, before the screen has followed.
+  const push = app.window.history.pushState;
+  app.window.history.pushState = function (this: unknown, ...args: unknown[]) { push.apply(this, args); arrives(); };
+  await goTo(app, '/tasks');
+  await says(4, 'the chat was just left');
+  await goTo(app, '/chat?space=space-a');
+  await says(5, 'the address says chat, the page is still Tasks: no chat is shown yet');
+  app.window.history.pushState = push;
+  arrives();
+  await says(5, 'the chat is there and open: it is read');
+});
+
+test('a message that lands while the chat is still being made ready is counted: the last page is on screen', async (t) => {
+  const app = await open(t);
+  await goTo(app, '/tasks');
+  let ready = () => {};
+  const waits = new app.window.Promise((resolve: () => void) => { ready = resolve; });
+  app.window.history.pushState(null, '', '/chat?space=space-a');
+  app.window.__deftNextPage(waits);
+  await settle();
+  app.window.__deftDeliver('message:new', { id: 'm-early', space_id: 'space-a', user_id: 'u-1' });
+  await app.until('the count', () => unreadTotal(app) === 1);
+  ready();
+  await settle();
+  app.window.__deftDeliver('message:new', { id: 'm-read', space_id: 'space-a', user_id: 'u-1' });
+  await settle();
+  assert.equal(unreadTotal(app), 1, 'the chat is there and open: it is read');
+});
+
+for (const [event, payload] of [['space:access_lost', { space_id: 'space-b' }], ['space:deleted', { id: 'space-b' }]] as const) test(`${event}: the kept messages of a room that is not open are forgotten`, async (t) => {
+  const { window } = await open(t);
+  await settle();
+  window.__deftKeep('space-a');
+  window.__deftKeep('space-b');
+  assert.equal(window.__deftKept('space-b'), 1);
+  // The list still names it, so only the event can say so.
+  window.__deftTestData.hold = { '/api/spaces': new Promise(() => {}) };
+  window.__deftDeliver(event, payload);
+  assert.equal(window.__deftKept('space-b'), 0);
+  assert.equal(window.__deftKept('space-a'), 1, 'only that one');
+});
+
+for (const [what, answer, notice] of [
+  ['who was just made a guest gets the no-access notice', 403, 'space-a'],
+  ['who only left it may go on reading it', 0, null],
+  ['with a server that cannot say, the page stays as it is', 500, null],
+] as const) test(`the public room on screen is lost: ${what}`, async (t) => {
+  const { window, until } = await open(t, { user: { role: 'member' }, fail: answer ? { '/api/spaces/space-a': answer } : {} });
+  await settle();
+  window.__deftTestData.spaces = SPACES.filter((space) => space.id !== 'space-a');
+  window.__deftDeliver('space:access_lost', { space_id: 'space-a' });
+  if (notice) await until('the notice', () => window.__deftNoAccessNotice === notice);
+  await settle();
+  assert.equal(window.__deftNoAccessNotice ?? null, notice);
+  assert.equal(new URLSearchParams(window.location.search).get('space'), notice ? null : 'space-a', 'and the address');
+});
+
+test('a list of rooms without a room forgets its kept messages, when nothing else said it was lost', async (t) => {
+  const { window, until } = await open(t);
+  await settle();
+  window.__deftKeep('space-a');
+  window.__deftKeep('space-b');
+  window.__deftTestData.spaces = SPACES.filter((space) => space.id !== 'space-b');
+  // The list is read again for a room someone added this person to.
+  window.__deftDeliver('space:member_joined', { space_id: 'space-a', user_id: 'u-priya' });
+  await until('the room forgotten', () => window.__deftKept('space-b') === 0);
+  assert.equal(window.__deftKept('space-a'), 1);
 });

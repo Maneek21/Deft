@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { ChevronDown, ChevronUp, ArrowUpDown, Check, Loader2, Tags, AlertCircle, OctagonMinus, Plus } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { askForAccess } from '@/lib/agent-access';
@@ -23,13 +24,15 @@ import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
+import { SignOffMark } from '@/components/sign-off-mark';
+import type { SignOffMark as SignOffState } from '@/lib/task-sign-offs';
 import { PRIORITY_VISUALS, TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
 type Task = {
   id: string;
   number: number;
   title: string;
-  description: string | null;
+  description?: string | null;
   // Resolved-config driven; wide string (e.g. 'lead' / 'qualified' for Sales).
   status: string;
   priority: 'p0' | 'p1' | 'p2' | 'p3';
@@ -54,6 +57,7 @@ type Task = {
   subtask_count: number;
   subtask_done_count: number;
   estimation?: string | null;
+  sign_off?: SignOffState | null;
   created_at: string;
   updated_at: string;
 };
@@ -329,6 +333,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
           }}
           onChange={(event) => setNewTask({ key, title: event.target.value })}
           onKeyDown={async (event) => {
+            if (isComposingKey(event)) return;
             if (event.key === 'Escape') setNewTask(null);
             if (event.key === 'Enter' && newTask?.title.trim()) {
               event.preventDefault();
@@ -578,6 +583,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       onChange={(event) => setEditingTitle({ taskId: task.id, value: event.target.value })}
                       onBlur={() => void commitTitle(task)}
                       onKeyDown={async (event) => {
+                        if (isComposingKey(event)) return;
                         if (event.key === 'Escape') setEditingTitle(null);
                         if (event.key === 'Enter') {
                           event.preventDefault();
@@ -598,7 +604,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       onDoubleClick={() => onTaskClick(task)}
                       title="Edit title; double-click for task details"
                     >
-                      <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{task.title}</span>{cellState(task.id, 'title')}</span>
+                      <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{task.title}</span><SignOffMark mark={task.sign_off} iconOnly />{cellState(task.id, 'title')}</span>
                     </button>
                   )}
                 </td>

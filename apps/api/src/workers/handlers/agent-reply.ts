@@ -25,6 +25,7 @@ import {
 } from '../../lib/agent-tool-history.js';
 import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
@@ -48,6 +49,7 @@ import { compileMessageModuleCsvImport } from '../../lib/module-csv-import.js';
 import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-import.js';
 import { beforeDeftyMessage } from '../../lib/defty-message-order.js';
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
+import { RetryLaterJobError } from '../../lib/queues.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
 import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
@@ -65,6 +67,7 @@ import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-a
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
 import { loadActionReviewers } from '../../lib/agent-action-requester.js';
+import { openWebSearch, webSearchForStorage } from '../../lib/web-search.js';
 
 export async function withAgentWorkingSignal<T>(input: {
   spaceId: string; threadId: string | null; agentUserId: string;
@@ -292,8 +295,9 @@ function inferAssigneeName(content: string): string | undefined {
   return match?.trim();
 }
 
-function nextWeekdayIso(now: Date, weekday: number): string {
-  const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+/** The next `weekday` after `today` (YYYY-MM-DD). */
+function nextWeekdayIso(today: string, weekday: number): string {
+  const date = new Date(today);
   const current = date.getUTCDay();
   let delta = (weekday - current + 7) % 7;
   if (delta === 0) delta = 7;
@@ -301,25 +305,21 @@ function nextWeekdayIso(now: Date, weekday: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-function addDaysIso(now: Date, days: number): string {
-  const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function inferDueDate(content: string, now = new Date()): string | undefined {
+/** The day a request names, where the person who asked is (`timezone`). */
+function inferDueDate(content: string, timezone = 'UTC', now = new Date()): string | undefined {
   const plain = stripMentionSyntax(content);
   const iso = plain.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1];
   if (iso) return iso;
-  if (/\btoday\b/i.test(plain)) return addDaysIso(now, 0);
-  if (/\btomorrow\b/i.test(plain)) return addDaysIso(now, 1);
-  if (/\bnext\s+monday\b/i.test(plain)) return nextWeekdayIso(now, 1);
-  if (/\bnext\s+tuesday\b/i.test(plain)) return nextWeekdayIso(now, 2);
-  if (/\bnext\s+wednesday\b/i.test(plain)) return nextWeekdayIso(now, 3);
-  if (/\bnext\s+thursday\b/i.test(plain)) return nextWeekdayIso(now, 4);
-  if (/\bnext\s+friday\b/i.test(plain)) return nextWeekdayIso(now, 5);
-  if (/\bnext\s+saturday\b/i.test(plain)) return nextWeekdayIso(now, 6);
-  if (/\bnext\s+sunday\b/i.test(plain)) return nextWeekdayIso(now, 0);
+  if (/\btoday\b/i.test(plain)) return calendarDayInZone(timezone, 0, now);
+  if (/\btomorrow\b/i.test(plain)) return calendarDayInZone(timezone, 1, now);
+  const today = calendarDayInZone(timezone, 0, now);
+  if (/\bnext\s+monday\b/i.test(plain)) return nextWeekdayIso(today, 1);
+  if (/\bnext\s+tuesday\b/i.test(plain)) return nextWeekdayIso(today, 2);
+  if (/\bnext\s+wednesday\b/i.test(plain)) return nextWeekdayIso(today, 3);
+  if (/\bnext\s+thursday\b/i.test(plain)) return nextWeekdayIso(today, 4);
+  if (/\bnext\s+friday\b/i.test(plain)) return nextWeekdayIso(today, 5);
+  if (/\bnext\s+saturday\b/i.test(plain)) return nextWeekdayIso(today, 6);
+  if (/\bnext\s+sunday\b/i.test(plain)) return nextWeekdayIso(today, 0);
   return undefined;
 }
 
@@ -807,7 +807,7 @@ function normalizePendingApprovalTier(action: any) {
 export function extractExplicitCreateTaskAction(
   content: string,
   sourceMessageId: string,
-  options: { projectName?: string | null; now?: Date; callerName?: string | null } = {},
+  options: { projectName?: string | null; now?: Date; callerName?: string | null; timezone?: string } = {},
 ) {
   if (!hasExplicitCreateTaskIntent(content)) {
     return null;
@@ -829,7 +829,7 @@ export function extractExplicitCreateTaskAction(
   const assigneeName = normalizedAssigneeToken && /^(?:me|myself)$/i.test(normalizedAssigneeToken)
     ? options.callerName ?? undefined
     : inferredAssigneeName;
-  const dueDate = inferDueDate(content, options.now);
+  const dueDate = inferDueDate(content, options.timezone, options.now);
   const description = stripMentionSyntax(content);
 
   return {
@@ -1306,7 +1306,7 @@ function onlyAskedForProject(result: { text: string; executedActions: Array<{ ac
     );
   });
   return asksForProject && result.executedActions.every((action) =>
-    /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
+    /^(?:(?:list|get|read|search|find)_\w+|recall|ask_in_direct_message|wiki_(?:read|search))$/.test(String(action.action)));
 }
 
 /**
@@ -2058,6 +2058,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (job.signal?.aborted) forwardJobAbort();
     else job.signal?.addEventListener('abort', forwardJobAbort, { once: true });
     let result: Awaited<ReturnType<typeof runAgentQuery>>;
+    // Only for a person who asked Defty here, by mention or direct message. Not
+    // for a thread it follows or for turning a discussion into tasks.
+    const webSearch = followed || wantsDiscussionTask ? null : await openWebSearch(orgId, userId, { spaceId, message: content }).catch(() => null);
     try {
       if (compiledActionDraft && (compiledActionDraft.actions.length > 0 || compiledActionDraft.clarification)) {
         result = {
@@ -2108,6 +2111,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
                 otherMemberName,
               } : undefined,
               abortSignal: abort.signal,
+              webSearch,
               maxIterations: undefined,
             })),
             new Promise<never>((_, reject) => {
@@ -2185,6 +2189,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // The catch above turns an aborted call into a visible provider-error
     // reply; a cancelled delivery must publish nothing instead.
     throwIfDeliveryLost(delivery);
+    if (webSearch?.asked) {
+      // The finished text, so an address that came in pieces is read whole.
+      result = { ...result, text: webSearch.knownAddressesOnly(result.text),
+        assistantBlocks: result.assistantBlocks?.map((block) => (block.type === 'text' ? { ...block, text: webSearch.knownAddressesOnly(block.text) } : block)) ?? null };
+    }
 
     // A followed message was not explicitly addressed to Defty. Honor the
     // runner's abstention before deterministic fallbacks can draft any writes.
@@ -2243,7 +2252,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // sources: not even the room's own messages it was given (169).
     const roomCitations = result.sharedConversationRefused === true ? []
       : (pendingDraft ? originalRoomContext : roomContext)?.citations ?? [];
-    result.citations = [...new Map([...result.citations, ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
+    result.citations = [...new Map([...result.citations, ...(result.sharedConversationRefused === true ? [] : webSearch?.sources ?? []), ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
     const discussionFallbackContent = discussionSourceMessages.map((message) => message.content).join('\n');
     const discussionFallbackProjectName = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
       ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId, audience)
@@ -2252,6 +2261,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ? extractExplicitCreateTaskAction(discussionFallbackContent, messageId, {
         projectName: discussionFallbackProjectName,
         callerName: callerUser?.name ?? null,
+        timezone: await resolveViewerTimezone({ userId, orgId }),
       })
       : null;
     const runnerSettledWrite = hasRunnerSettledWrite([
@@ -2340,6 +2350,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         : extractExplicitCreateTaskAction(promptContent, messageId, {
           projectName: fallbackProjectName,
           callerName: callerUser?.name ?? null,
+          timezone: await resolveViewerTimezone({ userId, orgId }),
         })
       : null;
     const fallbackWriteAction = fallbackStatusUpdate ?? fallbackPostMessage ?? fallbackCreateTask;
@@ -2483,7 +2494,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
-    const answeredContent = withLeftOutLine(replyWithEdits,
+    const answeredContent = withLeftOutLine(webSearch?.asked ? webSearch.knownAddressesOnly(replyWithEdits) : replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
     // A proposed write that was dropped here is named, unless one that is on a card or done has the same target. A card counts as the
@@ -2523,6 +2534,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
       citations: result.citations.length > 0 ? result.citations : undefined,
+      web_search: webSearchForStorage(webSearch),
       pending_actions: pendingActions.length > 0 ? pendingActions : undefined,
       action_compiler_metrics: compiledActionDraft?.metrics,
       action_graph: compiledActionDraft?.graph,
@@ -2582,7 +2594,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
         // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
         const changedEdits = directDocumentEditRefs(editsNow.executed);
-        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, web_search: webSearchForStorage(webSearch),
           ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
@@ -2624,7 +2636,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         }
         return;
       }
-      if (pendingActions.length === 0 || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
+      if (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
       console.error('[agent-reply] Failed to persist agent reply with pending actions:');
       const failedApprovalContent = [
         'I drafted the action, but I could not create the approval card.',

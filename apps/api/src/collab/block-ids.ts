@@ -14,7 +14,7 @@
 // Y.XmlTexts). So the non-text JSON nodes and the Y.XmlElements of one
 // parent correspond in order.
 import * as Y from 'yjs';
-import { BLOCK_ID_TYPES } from '@deft/doc-schema';
+import { BLOCK_ID_TYPES, DOCUMENT_FRAGMENT, getDocumentSchema } from '@deft/doc-schema';
 import type { JSONContent } from './persistence.js';
 
 const blockIdTypes = new Set<string>(BLOCK_ID_TYPES);
@@ -76,6 +76,50 @@ export function blocksNeedingIds(doc: Y.Doc): number {
   };
   visit(doc.getXmlFragment('default'));
   return count;
+}
+
+/** True when every run of `text` is plain text with marks the schema has. Reads the items, so no text is copied. */
+function hasOnlySchemaText(text: Y.XmlText, marks: Record<string, unknown>): boolean {
+  for (let item = text._start; item !== null; item = item.right) {
+    if (item.deleted || item.content instanceof Y.ContentString) continue;
+    if (!(item.content instanceof Y.ContentFormat) || !Object.hasOwn(marks, item.content.key)) return false;
+  }
+  return true;
+}
+
+/**
+ * The ids of the top-level blocks a derive of `doc` gives (deriveContent),
+ * read from the Y tree alone: no JSON is built and nothing is changed. A
+ * block that has no id yet is left out: a derive gives it a new random one,
+ * which nothing can name. Null when the tree can't tell, and the caller
+ * derives instead: an empty document, an invalid or repeated id (a derive
+ * replaces it), or anything outside the schema (a derive refuses it).
+ */
+export function topLevelBlockIds(doc: Y.Doc): Set<string> | null {
+  const { nodes, marks } = getDocumentSchema();
+  const seen = new Set<string>();
+  const topLevel = new Set<string>();
+  const visit = (parent: Y.XmlFragment | Y.XmlElement, top: boolean): boolean => {
+    for (const child of parent.toArray()) {
+      if (child instanceof Y.XmlText && !top) {
+        if (!hasOnlySchemaText(child, marks)) return false;
+        continue;
+      }
+      if (!(child instanceof Y.XmlElement) || child.nodeName === 'text' || !Object.hasOwn(nodes, child.nodeName)) return false;
+      if (blockIdTypes.has(child.nodeName)) {
+        const id: unknown = child.getAttribute('id');
+        if (id !== undefined && id !== null && id !== '') {
+          if (!isValidId(id) || seen.has(id)) return false;
+          seen.add(id);
+          if (top) topLevel.add(id);
+        }
+      } else if (top) return false;
+      if (!visit(child, false)) return false;
+    }
+    return true;
+  };
+  const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
+  return fragment.length > 0 && visit(fragment, true) ? topLevel : null;
 }
 
 /** How many structs Yjs holds back in `doc` (waiting for a missing clock). */

@@ -9,7 +9,7 @@ import { StatusMark } from '@/components/status-mark';
 import { formatCalendarDayAriaLabel, formatCalendarDayHeading } from '../lib/dashboard-helpers';
 import {
   CalTask, CalEvent, CalNote, DayBucket, toDateKey, buildMonthGrid,
-  bucketByDay, CAL_DAYS_SHORT, isAllDayEvent, ITEM_COLORS,
+  bucketByDay, CAL_DAYS_SHORT, eventTimeOnDay, ITEM_COLORS,
 } from '@/lib/calendar';
 import { dateKeyInUserTimezone } from '@/lib/time';
 
@@ -131,10 +131,10 @@ function CalendarWidget(_props: WidgetProps) {
           </div>
           <div className="flex flex-col">
             {selectedBucket.events.map(e => (
-              <div key={e.id} className={HOME_ROW}>
+              <div key={`${e.id}${e.event_date ?? ''}`} className={HOME_ROW}>
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: ITEM_COLORS.event }} />
                 <span className="deft-label deft-num shrink-0">
-                  {isAllDayEvent(e) ? 'All day' : new Date(e.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+                  {eventTimeOnDay(e, selectedDay)}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{e.title}</span>
               </div>

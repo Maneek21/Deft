@@ -1,10 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { OUTSIDE_DOCUMENT_PATH, outsidePagePolicy } from './lib/outside-page-policy';
 
 // Normalize old credential URLs before AppRouter can serialize their path or
 // query token into its history tree. The destination uses the same fragment
 // format as newly issued links; the page then captures it only in memory.
 export function proxy(request: NextRequest) {
   const url = request.nextUrl;
+  if (url.pathname === OUTSIDE_DOCUMENT_PATH) return outsidePage(request);
   const invite = /^\/invite(?:\/([^/]+))?\/?$/.exec(url.pathname);
   const reset = /^\/reset-password\/?$/.test(url.pathname);
   if (!invite && !reset) return NextResponse.next();
@@ -24,4 +26,16 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ['/invite', '/invite/:token', '/reset-password'] };
+/** A copy of a doc shared outside: its own strict policy, with a nonce made for this request. */
+function outsidePage(request: NextRequest) {
+  const nonce = btoa(crypto.randomUUID());
+  const policy = outsidePagePolicy(nonce, process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001', process.env.NODE_ENV === 'development');
+  // Next reads the nonce from the request's policy and puts it on its inline scripts.
+  const headers = new Headers(request.headers);
+  headers.set('Content-Security-Policy', policy);
+  const response = NextResponse.next({ request: { headers } });
+  response.headers.set('Content-Security-Policy', policy);
+  return response;
+}
+
+export const config = { matcher: ['/invite', '/invite/:token', '/reset-password', '/d-shared'] };

@@ -1,6 +1,6 @@
 // The server the appearance tests talk to: it keeps looks the way PATCH /api/auth/me/appearance does
 // (apps/api/src/routes/auth.ts), and can be slow, unreachable or refuse.
-import type { Appearance } from '@deft/shared';
+import type { Appearance } from '@deft/shared/appearance';
 
 export const token = (userId: string, sid = `${userId}-1`) =>
   `h.${Buffer.from(JSON.stringify({ id: userId, org_id: 'org', sid })).toString('base64url')}.s`;

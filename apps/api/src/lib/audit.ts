@@ -8,7 +8,8 @@ import { auditLog } from '@deft/db/schema';
  */
 export async function logAuditEvent(params: {
   orgId: string;
-  actorType: 'user' | 'agent';
+  /** 'someone_with_a_link': a download through a file link (lib/drive-file-links.ts) or an opening of a link to a copy of a document (lib/document-outside-links.ts); actorId is the link's id. */
+  actorType: 'user' | 'agent' | 'someone_with_a_link';
   actorId: string;
   action: string;
   entityType: string;

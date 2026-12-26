@@ -22,8 +22,10 @@ import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../document-access.js';
 import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
+import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
-import { projectHiddenFromGuestSql, visibleProjectSql } from '../project-visibility.js';
+import { listedProjectHiddenFromGuestSql, visibleListedProjectSql } from '../project-visibility.js';
+import { templateHiddenFromGuestSql } from '../task-templates.js';
 import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
@@ -159,8 +161,13 @@ async function resourceCounts(
       activeProjectCondition,
       // A linked project a guest may not see is not counted (lib/project-visibility.ts).
       access.user_id
-        ? or(ne(teamResources.resource_type, 'project'), sql`NOT ${projectHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
+        ? or(ne(teamResources.resource_type, 'project'), sql`NOT ${listedProjectHiddenFromGuestSql(access.user_id, teamResources.resource_id, access.org_id)}`)
         : undefined,
+      // Nor is a workspace task template, which no guest may see (lib/task-templates.ts).
+      access.user_id
+        ? or(ne(teamResources.resource_type, 'task_template'), sql`NOT ${templateHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
+        : undefined,
+      access.user_id ? linkedAgentOrFeedNamedSql(access.user_id, access.org_id) : undefined,
     ))
     .groupBy(teamResources.team_id, teamResources.resource_type);
   for (const row of rows) {
@@ -190,6 +197,7 @@ export async function listTeamSummaries(
   }
 
   const viewer = await personViewerFor(access);
+  if (viewer) conditions.push(teamNamedSql(viewer));
   const memberVisibilitySql = viewer ? personVisibleSql(viewer, sql`tm.user_id`) : sql`true`;
 
   const rows = await db
@@ -204,7 +212,7 @@ export async function listTeamSummaries(
       color: teams.color,
       lead_user_id: teams.lead_user_id,
       lead_name: users.name,
-      default_space_id: teams.default_space_id,
+      default_space_id: teamRoomSql(viewer),
       is_archived: teams.is_archived,
       member_count: sql<number>`(select count(*)::int from team_members tm where tm.team_id = ${teams.id} and ${memberVisibilitySql})`,
       agent_count: sql<number>`(
@@ -362,7 +370,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
   const linkedResources = await db
     .select()
     .from(teamResources)
-    .where(and(eq(teamResources.org_id, access.org_id), eq(teamResources.team_id, teamId)))
+    .where(and(eq(teamResources.org_id, access.org_id), eq(teamResources.team_id, teamId),
+      access.user_id ? linkedAgentOrFeedNamedSql(access.user_id, access.org_id) : undefined))
     .orderBy(teamResources.resource_type, teamResources.created_at);
 
   const linkedProjectIds = linkedResources
@@ -378,12 +387,19 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
         inArray(projects.id, scopedProjectIds),
         eq(projects.is_deleted, false),
         // A guest sees only connected projects (lib/project-visibility.ts).
-        access.user_id ? visibleProjectSql(access.user_id) : undefined,
+        access.user_id ? visibleListedProjectSql(access.user_id, access.org_id) : undefined,
       ))
     : [];
   const visibleProjectIds = new Set(activeProjectRows.map((project) => project.id));
+  // A guest is not told about a workspace task template (lib/task-templates.ts).
+  const linkedTemplateIds = linkedResources.filter((row) => row.resource_type === 'task_template').map((row) => row.resource_id);
+  const hiddenTemplateIds = new Set(!access.user_id || linkedTemplateIds.length === 0 ? [] : (await db
+    .select({ id: taskTemplates.id }).from(taskTemplates)
+    .where(and(inArray(taskTemplates.id, linkedTemplateIds), templateHiddenFromGuestSql(access.user_id, taskTemplates.id, sql`${access.org_id}`))))
+    .map((template) => template.id));
   const resources = linkedResources.filter(
-    (row) => row.resource_type !== 'project' || visibleProjectIds.has(row.resource_id),
+    (row) => (row.resource_type !== 'project' || visibleProjectIds.has(row.resource_id))
+      && !(row.resource_type === 'task_template' && hiddenTemplateIds.has(row.resource_id)),
   );
 
   const idsByType = new Map<string, string[]>();
@@ -447,7 +463,7 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       is_archived: projects.is_archived,
       is_deleted: projects.is_deleted,
     }).from(projects).where(and(eq(projects.org_id, access.org_id), inArray(projects.id, projectIds), eq(projects.is_deleted, false),
-      access.user_id ? visibleProjectSql(access.user_id) : undefined));
+      access.user_id ? visibleListedProjectSql(access.user_id, access.org_id) : undefined));
     rows.forEach((row) => put('project', row.id, row));
   }
 

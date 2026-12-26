@@ -25,7 +25,7 @@ import { personVisibleToAudienceSql, type DeftyAudience } from './defty-audience
 import { db } from './db.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visibleEmailSql, visiblePersonIds } from './people-visibility.js';
 import { users, orgMembers, agentActions, agentEmployees } from '@deft/db/schema';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 export type ResolvedAssignee = {
   id: string;
@@ -53,6 +53,16 @@ export type AssigneeMatch =
   /** `refusal`: they were found, and this is why the task cannot be given to them. */
   | { ok: false; ambiguous: boolean; matches: ResolvedAssignee[]; refusal?: string };
 
+/**
+ * Whether this account can hold work here now: an active member of the org, or
+ * an agent employee of it. Paused, deleted, or unhealthy employees are not
+ * assignable until an admin clears the state.
+ */
+export function activeInOrgSql(orgId: string, userId: string | SQLWrapper): SQL<boolean> {
+  return sql<boolean>`(EXISTS (SELECT 1 FROM ${orgMembers} WHERE ${orgMembers.user_id} = ${userId} AND ${orgMembers.org_id} = ${orgId} AND ${orgMembers.is_active} = true)
+    OR EXISTS (SELECT 1 FROM ${agentEmployees} WHERE ${agentEmployees.user_id} = ${userId} AND ${agentEmployees.org_id} = ${orgId} AND ${agentEmployees.is_active} = true AND ${agentEmployees.is_deleted} = false AND ${agentEmployees.unhealthy} = false))`;
+}
+
 export async function resolveAssignee(
   nameOrId: string,
   orgId: string,
@@ -73,13 +83,7 @@ export async function resolveAssignee(
     })
     .from(users)
     .where(
-      or(
-        // Human member of this org
-        sql`EXISTS (SELECT 1 FROM ${orgMembers} WHERE ${orgMembers.user_id} = ${users.id} AND ${orgMembers.org_id} = ${orgId} AND ${orgMembers.is_active} = true)`,
-        // Agent employee of this org. Paused, deleted, or unhealthy
-        // employees are not assignable until an admin clears the state.
-        sql`EXISTS (SELECT 1 FROM ${agentEmployees} WHERE ${agentEmployees.user_id} = ${users.id} AND ${agentEmployees.org_id} = ${orgId} AND ${agentEmployees.is_active} = true AND ${agentEmployees.is_deleted} = false AND ${agentEmployees.unhealthy} = false)`,
-      ),
+      activeInOrgSql(orgId, users.id),
     );
 
   if (candidates.length === 0) return null;
@@ -157,10 +161,7 @@ async function matchAssignee(
     })
     .from(users)
     .where(and(
-      or(
-        sql`EXISTS (SELECT 1 FROM ${orgMembers} WHERE ${orgMembers.user_id} = ${users.id} AND ${orgMembers.org_id} = ${orgId} AND ${orgMembers.is_active} = true)`,
-        sql`EXISTS (SELECT 1 FROM ${agentEmployees} WHERE ${agentEmployees.user_id} = ${users.id} AND ${agentEmployees.org_id} = ${orgId} AND ${agentEmployees.is_active} = true AND ${agentEmployees.is_deleted} = false AND ${agentEmployees.unhealthy} = false)`,
-      ),
+      activeInOrgSql(orgId, users.id),
       viewer ? personVisibleSql(viewer, users.id) : undefined,
       options.audience ? personVisibleToAudienceSql(options.audience, users.id) : undefined,
     ));

@@ -37,7 +37,7 @@ function rows(text: string): unknown[][] {
   }
   const time = '2026-12-16 10:00:00.123456';
   if (MY_WORK.test(text) && world.work !== 'none') {
-    return [['task-1', 1, 'A task', 'todo', 'p2', null, time, world.work === 'own' ? 'viewer' : 'someone-else', 'Project', 'P', null]];
+    return [['task-1', 1, 'A task', 'todo', 'p2', null, time, world.work === 'own' ? 'viewer' : 'someone-else', 'Project', 'P', null, false, false, false, false]];
   }
   if (ALL_CHATS.test(text)) return Array.from({ length: world.spaces }, (_, at) => [`space-${at}`, 1, 'Hello', 'Ann', time]);
   return [];
@@ -142,7 +142,7 @@ test('the ids of direct chats go to the database as one value, at more chats tha
 });
 
 test('the projects\' ids go to the database as one value, at more projects than a statement can list', async () => {
-  const taskCounts = () => seen.statements.findIndex((text) => /from "tasks" where .*group by "tasks"\."project_id"/.test(text));
+  const taskCounts = () => seen.statements.findIndex((text) => /from "tasks" where [^]*group by "tasks"\."project_id"/.test(text));
   assert.equal((await home()).status, 200);
   const one = { statements: seen.statements.length, text: seen.statements[taskCounts()]!, binds: seen.binds[taskCounts()]! };
 
@@ -190,24 +190,17 @@ test('a failed calendar or standup read still leaves that part empty, not the pa
   assert.equal(answer.body.standup, null);
 });
 
-// My Work holds every task the four lists are taken from, so it says whether they can hold any.
-test('the four lists of one\'s own tasks are asked for only when My Work holds such a task', async () => {
-  const ownLists = () => seen.statements.filter((text) => OWN_LIST.test(text));
-  for (const work of ['none', 'shared'] as const) {
+test('My Work supplies the four lists without another task read', async () => {
+  for (const work of ['none', 'shared', 'own'] as const) {
     world.work = work;
     seen.statements = [];
     const answer = await home();
     assert.equal(answer.status, 200);
-    assert.equal(ownLists().length, 0, `${work}: asked for lists that cannot hold anything`);
+    assert.equal(seen.statements.filter((text) => MY_WORK.test(text)).length, 1, work);
+    assert.equal(seen.statements.filter((text) => OWN_LIST.test(text)).length, 0, work);
     assert.equal(answer.body.my_work.length, work === 'none' ? 0 : 1);
     assert.deepEqual([answer.body.due_today, answer.body.due_this_week, answer.body.overdue, answer.body.in_progress], [[], [], [], []]);
   }
-  world.work = 'own';
-  seen.statements = [];
-  assert.equal((await home()).status, 200);
-  assert.equal(ownLists().length, 4);
-  const at = (match: RegExp) => seen.statements.findIndex((text) => match.test(text));
-  assert.ok(at(MY_WORK) < at(OWN_LIST), 'My Work is read before the lists that depend on it');
 });
 
 // With nothing of the person's to read, a second connection would only wait beside the first. Tasks, chats and
