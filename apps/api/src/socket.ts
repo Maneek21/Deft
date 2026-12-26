@@ -8,7 +8,7 @@ import { publicSpaceVisibleSql } from './lib/space-visibility.js';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
 import * as huddle from './huddle-rooms.js';
 import { requireActiveOrgMembership } from './lib/org-membership.js';
-import { callEnded, callJoined } from './lib/call-notices.js';
+import { CALL_SIGN_MS, callEnded, callJoined, signOfCalls } from './lib/call-notices.js';
 import { createNotificationIfAllowed } from './lib/notification-policy.js';
 import { PAUSED_ERROR, isPausedStart } from './lib/paused-start.js';
 import {
@@ -952,6 +952,9 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
   const disconnectSession = (sid: string) => io?.in(`web-session:${sid}`).disconnectSockets(true);
   webSessionEvents.on('revoked', disconnectSession);
   server.once('close', () => webSessionEvents.off('revoked', disconnectSession));
+  const callSigns = setInterval(() => void signOfCalls(), CALL_SIGN_MS);
+  callSigns.unref();
+  server.once('close', () => clearInterval(callSigns));
   io.use(async (socket, next) => {
     // Even connecting broadcasts presence to other people. A restored cell
     // accepts HTTP reads, but opens no realtime session while paused.

@@ -14,7 +14,7 @@ import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import webpush from 'web-push';
-import { getRoomBySpace } from '../src/huddle-rooms.js';
+import { destroyRoom, getRoomBySpace } from '../src/huddle-rooms.js';
 import { closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
@@ -180,13 +180,62 @@ test('"Own this" and "Later" stay on a call that ended', async () => {
 test('calls that ended with the server, and older rows, are missed calls after a start; one that runs stays urgent', async () => {
   const { endForgottenCalls } = await import('../src/lib/call-notices.js');
   await start(await page('ada'));
-  await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,priority,state,dedupe_key,source_type,source_id,title,metadata)
-    SELECT gen_random_uuid()::text,$1,$2,'huddle_started','needs_you','critical',state,'huddle:'||state,'space',$3,'Cara Vale started a huddle',jsonb_build_object('huddle_id',state)
+  await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,priority,state,dedupe_key,source_type,source_id,title,metadata,last_event_at)
+    SELECT gen_random_uuid()::text,$1,$2,'huddle_started','needs_you','critical',state,'huddle:'||state,'space',$3,'Cara Vale started a huddle',jsonb_build_object('huddle_id',state),now()-interval '4 minutes'
     FROM unnest(ARRAY['open_seen','resolved']) AS state`, [org, ids.ada, room]);
   await endForgottenCalls();
   assert.deepEqual(await shows('ben'), URGENT);
   const { rows } = await q('SELECT title, priority, state FROM attention_items WHERE user_id=$1 ORDER BY state', [ids.ada]);
   assert.deepEqual(rows, [{ title: 'Missed call from Cara Vale', priority: 'normal', state: 'open_seen' }, { title: 'Cara Vale started a huddle', priority: 'critical', state: 'resolved' }]);
+});
+
+test('a call another server holds stays urgent while that server gives a sign, and is a missed call after three minutes without one', async () => {
+  const { endForgottenCalls, signOfCalls } = await import('../src/lib/call-notices.js');
+  const [ada, cara] = [await page('ada'), await page('cara')];
+  const id = await start(ada);
+  await q("UPDATE attention_items SET last_event_at=now()-interval '10 minutes' WHERE org_id=$1", [org]);
+  const before = await row('cara');
+  await signOfCalls();
+  // The sign alone is new: no version, no event, nothing for open pages.
+  const { metadata: { call_sign_at: sign, ...metadata }, ...signed } = await row('cara');
+  assert.ok(sign);
+  assert.deepEqual({ ...signed, metadata }, before);
+  assert.equal((await q("SELECT count(*)::int AS n FROM attention_events WHERE org_id=$1 AND event_type<>'source_event'", [org])).rows[0].n, 0);
+  // From here on this server is another one: it does not know the call.
+  destroyRoom(id);
+  await endForgottenCalls();
+  assert.deepEqual([await shows('ben'), await shows('cara')], [URGENT, URGENT]);
+  assert.equal(cara.heard.some(({ event }) => event === 'attention:updated'), false);
+  await q(`UPDATE attention_items SET metadata=metadata||jsonb_build_object('call_sign_at', now()-interval '4 minutes') WHERE org_id=$1`, [org]);
+  await endForgottenCalls();
+  assert.deepEqual([await shows('ben'), await shows('cara')], [MISSED, MISSED]);
+});
+
+test('a row that names no call, or whose call never gave a sign, counts by its age', async () => {
+  const { endForgottenCalls } = await import('../src/lib/call-notices.js');
+  for (const [who, metadata, age] of [['ada', {}, '4 minutes'], ['ben', { huddle_id: 'gone' }, '4 minutes'], ['cara', {}, '1 minute']] as const) {
+    await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,priority,state,dedupe_key,source_type,source_id,title,metadata,last_event_at)
+      VALUES(gen_random_uuid()::text,$1,$2,'huddle_started','needs_you','critical','open_unseen','huddle:'||$3,'space',$3,'Ada Moss started a huddle',$4,now()-$5::interval)`, [org, ids[who], room, JSON.stringify(metadata), age]);
+  }
+  await endForgottenCalls();
+  assert.deepEqual([await shows('ada'), await shows('ben'), await shows('cara')], [MISSED, MISSED, URGENT]);
+  await q("UPDATE attention_items SET last_event_at=now()-interval '4 minutes' WHERE org_id=$1", [org]);
+  await endForgottenCalls();
+  assert.deepEqual(await shows('cara'), MISSED);
+});
+
+test('who joined a call and left before its end has no missed call', async () => {
+  const [ada, ben] = [await page('ada'), await page('ben'), await page('cara')];
+  const id = await start(ada);
+  await join(ben, id);
+  await until('it is gone for Ben', async () => (await row('ben')).state === 'resolved');
+  ben.socket.emit('huddle:leave', { huddle_id: id });
+  await until('Ben has left', () => getRoomBySpace(room, org)!.participants.size === 1);
+  await evictActiveHuddleParticipants({ orgId: org, spaceId: room, reason: 'space_archived' });
+  await until('the call is over for Cara', async () => (await row('cara')).priority === 'normal');
+  assert.deepEqual([await shows('cara'), await list('ben')], [MISSED, []]);
+  assert.deepEqual([(await row('ben')).title, (await row('ben')).state], ['Ada Moss started a huddle', 'resolved']);
+  assert.equal(ben.heard.some(({ data }) => String(data?.title).startsWith('Missed call')), false);
 });
 
 test('an alert of a call that has not left yet does not ring once the call is over', async () => {
