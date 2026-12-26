@@ -25,6 +25,8 @@ before(async () => {
       import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
       import { taskDescriptionExtensions } from '@/lib/editor/task-description';
       import { AILoadingListener } from '@/components/editor/ai-loading-listener';
+      import { listsFromWord } from '@/lib/editor/word-paste';
+      window.listsFromWord = listsFromWord;
       registerBuiltInCommands(); registerAICommands();
       localStorage.setItem('deft-access-token', 'editor-test');
       function Page() {
@@ -156,6 +158,24 @@ test('AI text goes in where the / was typed, and takes nothing away', async () =
   await page.close();
 });
 
+test('AI text with the line ends of Windows or an old Mac becomes the same paragraphs, and the menu says what the actions do', async () => {
+  for (const end of ['\r\n', '\r']) {
+    const { page, blocks, menu, keys } = await open('<p>One</p><p></p>', () => ({ output: ['First line', 'second line', '', 'Next part'].join(end) }));
+    await page.locator('.ProseMirror p').last().click();
+    await keys.type('/transl');
+    assert.match(await menu.first().innerText(), /Add an English translation of the whole text here/);
+    await keys.press('Escape');
+    await keys.press('Control+a');
+    await page.evaluate(() => (window as any).editor.chain().setContent('<p>One</p><p></p>').focus('end').run());
+    await keys.type('/summ');
+    assert.match(await menu.first().innerText(), /Add a summary of the whole text here/);
+    await keys.press('Enter');
+    await page.getByText('Next part').waitFor();
+    assert.deepEqual(await blocks(), ['paragraph:One', 'paragraph:First line⏎second line', 'paragraph:Next part'], JSON.stringify(end));
+    await page.close();
+  }
+});
+
 test('a text over the AI limit is refused before it is sent, for every AI action, and stays whole', async () => {
   const { page, sent, blocks, menu, keys } = await open(`<p>${'word '.repeat(4200)}end</p><p></p>`);
   await page.locator('.ProseMirror p').last().click();
@@ -220,5 +240,8 @@ test('lists from Word stay lists, with their levels, numbers and bold', async ()
     + '<ol start="3"><li><p>Open</p><ol><li><p>Doors</p></li></ol></li><li><p>Close</p></li></ol>');
   assert.equal(await paste(`${word(1, '·', 'Dots')}${word(1, '1.', 'Numbers', 'l1')}`), '<ul><li><p>Dots</p></li></ul><ol><li><p>Numbers</p></li></ol>');
   assert.equal(await paste('<ul><li>From a web page</li></ul>'), '<ul><li><p>From a web page</p></li></ul>');
+  // Copied cells come without their table, and here only their words name Word's mark.
+  const cells = '<tr><td>mso-list:l0 level1</td><td>Two</td></tr>';
+  assert.equal(await page.evaluate((html: string) => (window as any).listsFromWord(html), cells), cells, 'no list of Word: untouched');
   await page.close();
 });
