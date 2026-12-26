@@ -780,13 +780,14 @@ agentEmployeeRoutes.get('/:id', async (c) => {
   try {
     const user = c.get('user');
     const id = c.req.param('id');
-    // A guest reaches only agents they share a space with (lib/people-visibility.ts).
+    // A guest reaches only agents they share a space with (lib/people-visibility.ts), and no deleted one.
+    // Anybody else gets that one too: its pages say that it was removed.
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const [found] = await db
       .select(employeeReadFields(user))
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false), personVisibleSql(viewer, agentEmployees.user_id)))
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), viewer.guest ? eq(agentEmployees.is_deleted, false) : undefined, personVisibleSql(viewer, agentEmployees.user_id)))
       .limit(1);
 
     if (!found) {
