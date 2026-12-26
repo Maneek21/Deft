@@ -12,6 +12,7 @@ import {
   toMessageAttachment,
 } from '../../lib/message-attachments.js';
 import { notADriveFileSql } from '../../lib/drive-file-guards.js';
+import { releaseScheduledMessageAttachments } from '../../lib/scheduled-message-cancel.js';
 import { tellUnsentScheduledMessage } from '../../lib/scheduled-work-notice.js';
 
 type ScheduledMessageJobData = {
@@ -69,6 +70,9 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
           eq(scheduledMessages.id, scheduledId),
           eq(scheduledMessages.status, 'sending'),
         ));
+      await releaseScheduledMessageAttachments(tx, {
+        orgId: scheduled.org_id, userId: scheduled.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(scheduled.content))),
+      });
       return { unsent: scheduled };
     }
 

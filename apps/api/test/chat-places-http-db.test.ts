@@ -197,6 +197,17 @@ test('the sender of a scheduled message that is given up is told once, with thei
   assert.deepEqual([await status(lost), await noticesOf(member)], ['cancelled', [{ ...told, body: 'Hello all' }]]);
 });
 
+test('the files of a scheduled message are let go when its sender is no longer in the room', options, async () => {
+  const { member } = fx.people;
+  const [file, scheduled] = [randomUUID(), randomUUID()];
+  await fx.client.query(`INSERT INTO files(id,org_id,uploaded_by,filename,mime_type,size_bytes,storage_key,staged_expires_at) VALUES($1,$2,$3,'plan.txt','text/plain',4,$1,now() + interval '90 days')`, [file, fx.orgId, member]);
+  await fx.client.query(`INSERT INTO scheduled_messages(id,org_id,user_id,space_id,content,scheduled_for) VALUES($1,$2,$3,$4,$5,now())`,
+    [scheduled, fx.orgId, member, fx.spaces.other, `Plan\n[[file:${file}:plan.txt:text/plain:4:/api/files/${file}]]`]);
+  assert.equal(await sendScheduledMessage(scheduled), false);
+  const { rows: [row] } = await fx.client.query(`SELECT message_id, staged_expires_at < now() + interval '89 days' AS let_go FROM files WHERE id = $1`, [file]);
+  assert.deepEqual(row, { message_id: null, let_go: true });
+});
+
 test('a reminder that is given up is shown late, once', options, async () => {
   const { member, member2 } = fx.people;
   await fx.client.query('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
