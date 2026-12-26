@@ -4377,3 +4377,326 @@ test('Delete pressed again while the task is being deleted asks the server nothi
   await letGo(page);
   await panelOf(page).waitFor({ state: 'detached' });
 });
+
+// Answers that come in another order than the changes were made in. The server here keeps what is sent; `catchNext`
+// stops the next request of a kind until `release`, answered with what the server held when it was asked ('asked') or
+// holds when it is let go ('released').
+const ORDERED_SERVER = `(() => {
+  const data = window.__deftTestData, plain = window.__deftApiOverride, gates = [];
+  const row = (id) => data.tasks.find((one) => one.id === id);
+  const serve = (method, bare, full, change) => {
+    const [, id, labels, label] = /^\\/api\\/tasks\\/(t\\d+)(\\/labels)?(?:\\/(.+))?$/.exec(bare) ?? [];
+    if (!id || method === 'GET' || method + ' ' + bare in data.refused) return structuredClone(plain(method, bare, full));
+    const one = row(id);
+    if (labels) {
+      const its = label ?? change.label_id, on = one.labels.some((l) => l.id === its);
+      if (method === 'POST' && on) return { status: 409, body: { error: 'Label already attached', code: 'CONFLICT' } };
+      if (method === 'DELETE' && !on) return { status: 404, body: { error: 'Label not attached to task', code: 'NOT_FOUND' } };
+      one.labels = method === 'POST' ? [...one.labels, data.answers['GET /api/tasks/labels'].find((l) => l.id === its)] : one.labels.filter((l) => l.id !== its);
+      return { body: { success: true } };
+    }
+    const { expected_updated_at: _version, metadata, ...fields } = change;
+    Object.assign(one, fields, metadata && { metadata: { ...one.metadata, ...metadata } }, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+    const { labels: _labels, project_prefix: _prefix, ...changed } = structuredClone(one);
+    return { body: changed };
+  };
+  window.__deftApiOverride = (method, bare, full) => {
+    const change = method === 'PATCH' ? window.__deftLastPatch : window.__deftLastPost;
+    const gate = gates.find((one) => one.request === method + ' ' + bare && !one.answer);
+    if (!gate) return serve(method, bare, full, change);
+    const asked = gate.when === 'asked' && serve(method, bare, full, change);
+    return new Promise((resolve) => { gate.answer = () => resolve(asked || serve(method, bare, full, change)); });
+  };
+  window.__catch = (request, when) => { gates.push({ request, when }); return gates.length - 1; };
+  window.__caught = (gate) => Boolean(gates[gate].answer);
+  window.__release = (gate) => gates[gate].answer();
+})()`;
+const orderedServer = async (t: any, extra: Options = {}) => {
+  const metadata = { paper: 'Coated', copies: '200' };
+  const { page, errors } = await open(t, {
+    at: AT_T4, keeps: true, customFields: [...PAPER, { id: 'copies', label: 'Copies', type: 'text' }], answers: { 'GET /api/tasks/labels': [URGENT] },
+    tasks: [{ ...TASKS[0]!, metadata }, ...TASKS.slice(1)], ...extra,
+  });
+  await page.evaluate(ORDERED_SERVER);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  return { page, errors };
+};
+const catchNext = async (page: any, request: string, when: 'asked' | 'released' = 'asked') => {
+  const gate: number = await page.evaluate(([r, w]: string[]) => (window as any).__catch(r, w), [request, when]);
+  return {
+    caught: () => page.waitForFunction((one: number) => (window as any).__caught(one), gate),
+    release: async () => { await page.evaluate((one: number) => (window as any).__release(one), gate); await drawn(page); },
+  };
+};
+/** What has arrived is on the screen. */
+const drawn = (page: any) => page.evaluate(async () => { for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done)); });
+const backToT4 = async (page: any) => {
+  await closeTask(page);
+  await goTo(page, AT_T4);
+  await panelOf(page).getByRole('tab', { name: /^Comments/ }).waitFor();
+};
+const writeTitle = (words: string) => async (page: any) => {
+  await panelOf(page).getByRole('heading').first().click();
+  await titleBox(page).fill(words);
+  await titleBox(page).press('Enter');
+};
+const writeField = (name: string, words: string) => async (page: any) => {
+  await panelOf(page).getByLabel(name, { exact: true }).fill(words);
+  await panelOf(page).getByLabel(name, { exact: true }).blur();
+};
+const addUrgent = async (page: any) => {
+  await panelOf(page).getByRole('button', { name: 'Label', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Labels' }).getByRole('button', { name: 'Urgent' }).click();
+  await page.keyboard.press('Escape');
+};
+const removeUrgent = (page: any) => panelOf(page).getByRole('button', { name: 'Remove Urgent' }).click();
+/** The open task and its card, as they are drawn. */
+const shownOfT4 = (page: any) => page.evaluate(() => {
+  const panel = document.querySelector('section[aria-label="Task"]')!, card = document.querySelector('[data-task-card="t4"]')!;
+  return {
+    title: panel.querySelector('h1,h2,h3')?.textContent, status: panel.querySelector('[role="group"][aria-label="Status"]')?.textContent ?? '', priority: panel.querySelector('[role="group"][aria-label="Priority"]')?.textContent ?? '',
+    paper: (panel.querySelector('[aria-label="Paper"]') as HTMLInputElement | null)?.value, copies: (panel.querySelector('[aria-label="Copies"]') as HTMLInputElement | null)?.value,
+    label: Boolean(panel.querySelector('[aria-label="Remove Urgent"]')),
+    column: card.closest('[data-column]')?.getAttribute('data-column'), card: card.textContent,
+  };
+});
+type Shown = Awaited<ReturnType<typeof shownOfT4>>;
+const until = async (page: any, says: (shown: Shown) => boolean) => {
+  for (let i = 0; i < 400; i += 1) { if (says(await shownOfT4(page))) return; await drawn(page); }
+  assert.fail(JSON.stringify(await shownOfT4(page)));
+};
+/** Two changes of the same thing: how each is made, and how the open task and the board show the second. */
+type Turn = { first: (page: any) => Promise<void>; second: (page: any) => Promise<void>; firstRequest: string; secondRequest?: string; firstShown: (shown: Shown) => boolean; secondShown: (shown: Shown) => boolean };
+const PATCH_T4 = 'PATCH /api/tasks/t4';
+const TURNS: Record<string, Turn> = {
+  title: { first: writeTitle('First'), second: writeTitle('Second'), firstRequest: PATCH_T4,
+    firstShown: (s) => s.title === 'First' && s.card.includes('First'), secondShown: (s) => s.title === 'Second' && s.card.includes('Second') },
+  status: { first: (page) => pick(page, 'Status', 'Done'), second: (page) => pick(page, 'Status', 'In Progress'), firstRequest: PATCH_T4,
+    firstShown: (s) => s.status.includes('Done') && s.column === 'done', secondShown: (s) => s.status.includes('In Progress') && s.column === 'in_progress' },
+  'custom field': { first: writeField('Paper', 'First'), second: writeField('Paper', 'Second'), firstRequest: PATCH_T4,
+    firstShown: (s) => s.paper === 'First', secondShown: (s) => s.paper === 'Second' },
+  label: { first: addUrgent, second: async (page) => { await addUrgent(page); await panelOf(page).getByRole('button', { name: 'Remove Urgent' }).waitFor(); await removeUrgent(page); },
+    firstRequest: 'POST /api/tasks/t4/labels', secondRequest: 'DELETE /api/tasks/t4/labels/l1',
+    firstShown: (s) => s.label && s.card.includes('Urgent'), secondShown: (s) => !s.label && !s.card.includes('Urgent') },
+};
+const NOT_SAVED_YET = /was not (saved|added|removed)/;
+
+for (const [kind, turn] of Object.entries(TURNS)) {
+  test(`a ${kind} that is saved later takes away the message of the one that was not saved`, async (t) => {
+    const { page, errors } = await orderedServer(t, { refused: T4_LOST });
+    await turn.first(page);
+    if (kind === 'title') await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+    else await messages(page).getByText(NOT_SAVED_YET).waitFor();
+    await works(page);
+    await closeTask(page);
+    await messages(page).getByText(NOT_SAVED_YET).waitFor();
+    await goTo(page, AT_T4);
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await turn.second(page);
+    await until(page, turn.secondShown);
+    await messages(page).getByText(NOT_SAVED_YET).waitFor({ state: 'detached' });
+    assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`a ${kind} that fails after a later one was made says nothing`, async (t) => {
+    const { page } = await orderedServer(t, { refused: T4_LOST });
+    const first = await catchNext(page, turn.firstRequest);
+    await turn.first(page);
+    await first.caught();
+    await works(page);
+    await backToT4(page);
+    // The later one has been made, and is not answered yet.
+    const second = await catchNext(page, kind === 'label' ? turn.firstRequest : PATCH_T4);
+    await (kind === 'label' ? addUrgent : turn.second)(page);
+    await second.caught();
+    await first.release();
+    assert.equal(await messages(page).getByText(NOT_SAVED_YET).count(), 0);
+    await second.release();
+    await until(page, kind === 'label' ? turn.firstShown : turn.secondShown);
+    assert.equal(await messages(page).getByText(NOT_SAVED_YET).count(), 0);
+  });
+
+  test(`Try again on a ${kind} that is still under way does not win over a later one`, async (t) => {
+    for (const refused of [false, true]) {
+      const { page, errors } = await orderedServer(t, { refused: T4_LOST });
+      await turn.first(page);
+      if (kind === 'title') await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+      else await messages(page).getByText(NOT_SAVED_YET).waitFor();
+      await closeTask(page);
+      if (!refused) await works(page);
+      const retry = await catchNext(page, turn.firstRequest);
+      await again(page);
+      await retry.caught();
+      await works(page);
+      await goTo(page, AT_T4);
+      await panelOf(page).getByRole('tab', { name: /^Comments/ }).waitFor();
+      // The label of the Try again is there already, for the server.
+      await (kind === 'label' && !refused ? removeUrgent : turn.second)(page);
+      await until(page, turn.secondShown);
+      await retry.release();
+      await until(page, turn.secondShown);
+      await messages(page).getByText(NOT_SAVED_YET).waitFor({ state: 'detached' });
+      assert.ok(turn.secondShown(await shownOfT4(page)));
+      assert.deepEqual(errors, []);
+    }
+  });
+
+  test(`a slow answer about a ${kind} leaves the later one on the screen, and what the server holds in the end`, async (t) => {
+    for (const when of ['asked', 'released'] as const) {
+      const { page, errors } = await orderedServer(t, { offline: true });
+      if (kind === 'label' && when === 'asked') {
+        // Added and taken off: the answer to the first comes last.
+        const first = await catchNext(page, turn.firstRequest);
+        await addUrgent(page);
+        await first.caught();
+        await backToT4(page);
+        await removeUrgent(page);
+        await until(page, turn.secondShown);
+        await first.release();
+        await until(page, turn.secondShown);
+        continue;
+      }
+      if (kind === 'label') {
+        await addUrgent(page);
+        await until(page, turn.firstShown);
+        const off = await catchNext(page, turn.secondRequest!, 'released');
+        await removeUrgent(page);
+        await off.caught();
+        await addUrgent(page).catch(() => {});
+        await off.release();
+        await until(page, turn.secondShown);
+        continue;
+      }
+      const first = await catchNext(page, turn.firstRequest, when);
+      await turn.first(page);
+      await first.caught();
+      await backToT4(page);
+      await turn.second(page);
+      await until(page, turn.secondShown);
+      await first.release();
+      await until(page, when === 'asked' ? turn.secondShown : turn.firstShown);
+      const held = await kept(page);
+      const shown = await shownOfT4(page);
+      assert.equal({ title: shown.title, status: shown.column, 'custom field': shown.paper }[kind], { title: held.title, status: held.status, 'custom field': held.metadata.paper }[kind]);
+      assert.deepEqual(errors, []);
+    }
+  });
+
+  test(`a read that began before a ${kind} was saved does not take it back`, async (t) => {
+    for (const how of ['a change', 'Try again'] as const) {
+      const { page } = await orderedServer(t, how === 'a change' ? {} : { refused: T4_LOST });
+      if (how === 'Try again') {
+        await turn.first(page);
+        if (kind === 'title') await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+        else await messages(page).getByText(NOT_SAVED_YET).waitFor();
+        await works(page);
+      }
+      const read = await catchNext(page, 'GET /api/tasks/t4');
+      const list = await catchNext(page, 'GET /api/projects/p1/tasks');
+      await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4' }));
+      await read.caught();
+      await list.caught();
+      const reads = await sent(page, 'GET', '/api/tasks/t4');
+      if (how === 'a change') await turn.first(page);
+      else if (kind === 'title') await panelOf(page).getByRole('button', { name: 'Try again' }).click();
+      else await again(page);
+      await until(page, turn.firstShown);
+      await read.release();
+      await list.release();
+      assert.ok(turn.firstShown(await shownOfT4(page)), JSON.stringify(await shownOfT4(page)));
+      await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.split('?')[0] === '/api/tasks/t4').length > before, reads);
+      await until(page, turn.firstShown);
+      assert.equal(await sent(page, 'GET', '/api/tasks/t4'), reads + 1, 'read once more');
+    }
+  });
+}
+
+test('the answer to a slow change puts back nothing else that was saved since', async (t) => {
+  for (const [slow, slowShown, later, laterShown] of [
+    [(page: any) => pick(page, 'Status', 'Done'), (s: Shown) => s.status.includes('Done') && s.column === 'done', (page: any) => pick(page, 'Priority', 'P0 — Urgent'), (s: Shown) => s.priority.includes('P0')],
+    [writeField('Paper', 'Glossy'), (s: Shown) => s.paper === 'Glossy', writeField('Copies', '350'), (s: Shown) => s.copies === '350'],
+    [writeTitle('First'), (s: Shown) => s.title === 'First' && s.card.includes('First'), (page: any) => pick(page, 'Status', 'In Progress'), (s: Shown) => s.column === 'in_progress' && s.status.includes('In Progress')],
+  ] as const) {
+    // Whichever of the two answers comes last.
+    for (const last of ['slow', 'later']) {
+      const { page, errors } = await orderedServer(t, { offline: true });
+      const first = await catchNext(page, PATCH_T4);
+      await slow(page);
+      await first.caught();
+      await backToT4(page);
+      if (last === 'slow') {
+        await later(page);
+        await until(page, laterShown);
+        await first.release();
+      } else {
+        const second = await catchNext(page, PATCH_T4);
+        await later(page);
+        await second.caught();
+        await first.release();
+        await second.release();
+      }
+      assert.ok(laterShown(await shownOfT4(page)), JSON.stringify(await shownOfT4(page)));
+      await until(page, (shown) => slowShown(shown) && laterShown(shown));
+      assert.deepEqual(errors, []);
+    }
+  }
+});
+
+test('the answer to a slow change puts back nothing that a newer read brought', async (t) => {
+  const { page } = await orderedServer(t);
+  const slow = await catchNext(page, PATCH_T4);
+  await pick(page, 'Status', 'Done');
+  await slow.caught();
+  await page.evaluate(() => {
+    (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').title = 'Renamed by Mara';
+    (window as any).__deftDeliver('task:updated', { id: 't4' });
+  });
+  const renamed = (shown: Shown) => shown.title === 'Renamed by Mara' && shown.card.includes('Renamed by Mara');
+  await until(page, renamed);
+  await slow.release();
+  assert.ok(renamed(await shownOfT4(page)), JSON.stringify(await shownOfT4(page)));
+  await until(page, (shown) => renamed(shown) && shown.status.includes('Done') && shown.column === 'done');
+});
+
+test('a card that is moved later takes away the message of the status that was not saved', async (t) => {
+  const { page } = await orderedServer(t, { refused: T4_LOST });
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('Status “Done” was not saved.').waitFor();
+  await closeTask(page);
+  await works(page);
+  await dragFirstCard(page);
+  const to = await box(column(page, 'in_progress'));
+  await page.mouse.move(to.x + to.width / 2, to.y + 200, { steps: 12 });
+  await page.mouse.up();
+  await column(page, 'in_progress').locator('[data-task-card="t4"]').waitFor();
+  await messages(page).getByText(NOT_SAVED_YET).waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).status, 'in_progress');
+});
+
+for (const [kind, request, make, shown] of [
+  ['title', 'PATCH /api/tasks/t3', writeTitle('Second'), (page: any) => heading(page, 'Second').waitFor()],
+  ['status', 'PATCH /api/tasks/t3', (page: any) => pick(page, 'Status', 'Done'), (page: any) => fieldOf(page, 'Status').getByText('Done').waitFor()],
+  ['custom field', 'PATCH /api/tasks/t3', writeField('Paper', 'Glossy'), (page: any) => page.waitForFunction(() => (document.querySelector('[aria-label="Paper"]') as HTMLInputElement | null)?.value === 'Glossy')],
+  ['label', 'POST /api/tasks/t3/labels', addUrgent, (page: any) => panelOf(page).getByRole('button', { name: 'Remove Urgent' }).waitFor()],
+] as const) {
+  test(`a ${kind} saved while another task was refused shows in its own task`, async (t) => {
+    const { page, errors } = await orderedServer(t, { at: AT_T4, offline: true });
+    await openT3(page);
+    const slow = await catchNext(page, request, 'released');
+    await make(page);
+    await slow.caught();
+    await goTo(page, AT_T4);
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    // With half a comment the panel stays, and so does what it knows.
+    await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+    await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+    await page.keyboard.type('Half a thought');
+    await refuseTask(page);
+    await panelOf(page).getByText('This task is no longer available').waitFor();
+    await openT3(page);
+    await slow.release();
+    await shown(page);
+    assert.deepEqual(errors, []);
+  });
+}

@@ -46,8 +46,8 @@ import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
-import { onTaskSaved, savedParts, taskChangeSent, tellTaskSaved, type TaskSave } from '@/lib/task-saves';
-import { useToast, withdrawToast } from './toast';
+import { hasSaved, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
+import { useToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
 import { workRecordHandoffModelFromApi, type ApiWorkRecord } from '@/lib/external-decision-ui';
@@ -292,8 +292,6 @@ type AgentEmployee = {
 
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 const NO_MEMBERS: Member[] = [];
-/** When the last saved title of each task was sent (taskChangeSent). It outlives the panel, as its messages do. */
-const savedTitles = new Map<string, number>();
 
 type Props = {
   taskId: string;
@@ -1164,7 +1162,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const [hoursNow, hoursBegan] = [together?.hours ?? null, together?.began ?? 0];
   const hoursRead = useMemo(() => (readTogether ? { hours: hoursNow, began: hoursBegan } : undefined), [readTogether, hoursNow, hoursBegan]);
   /** This person changed something here. */
-  const noteChange = useRef(() => {});
+  const noteChange = useRef((_readNow?: boolean) => {});
   const uploadOfTask = () => uploads.of(taskId);
   const { upload, largeFile } = useSyncExternalStore(uploads.subscribe, uploadOfTask, uploadOfTask);
   useEffect(() => () => uploads.stopAll(), [uploads]);
@@ -1175,7 +1173,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
   // open it again.
-  const access = useRef({ opening: 0, refused: false, refusedAt: 0 });
+  const access = useRef({ opening: 0, refused: false, /** When each task was last refused. */ refusedAt: new Map<string, number>() });
   const [refused, setRefused] = useState(false);
   const startRead = useCallback(() => {
     const { opening } = access.current;
@@ -1187,7 +1185,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   leaveIfGone.current = (res) => {
     if ((res.status !== 403 && res.status !== 404) || !panelOpen.current) return;
     access.current.refused = true;
-    access.current.refusedAt = taskChangeSent();
+    access.current.refusedAt.set(taskId, taskChangeSent());
     keepForCopy();
     setRefused(true);
     setLoading(false);
@@ -1214,6 +1212,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   /** The task as it is drawn now, for an answer that comes, or is asked for again, much later. */
   const shownTask = useRef(task);
   shownTask.current = task;
+  /** The reads of the open task. One on its way keeps what was saved meanwhile: without that in it, it is too old. */
+  const reads = useRef({ begun: 0, shown: 0, running: new Map<number, TaskSave[]>() });
   /** Whether this task is the one on the screen now. */
   const isOpen = (id: string) => panelOpen.current && activeTaskId.current === id && !access.current.refused;
   /**
@@ -1221,11 +1221,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
    * nor count for one that went away and came back since it was sent.
    */
   const showSave = (save: TaskSave) => {
-    if (!isOpen(save.id) || save.sent < access.current.refusedAt) return;
+    if (!isOpen(save.id) || save.sent < (access.current.refusedAt.get(save.id) ?? 0)) return;
     const shown = shownTask.current?.id === save.id;
+    if (shown) for (const saves of reads.current.running.values()) saves.push(save);
     if (shown && !save.unchanged) {
-      setTask((current) => (current?.id === save.id ? { ...current, ...savedParts(current.labels, save) } : current));
-      noteChange.current();
+      setTask((current) => (current?.id === save.id ? { ...current, ...savedParts(current, save) } : current));
+      noteChange.current(save.again);
     } else void loadTaskRef.current(true).catch(() => {}); // Its read may have begun before the change.
   };
   const showSaveRef = useRef(showSave);
@@ -1247,15 +1248,17 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [taskId, unlisted, startRead]);
 
   // Load task
-  const reads = useRef({ begun: 0, shown: 0 });
-  const loadTask = useCallback(async (background = false) => {
+  const loadTask = useCallback(async (background = false): Promise<boolean> => {
     if (access.current.refused) return false;
     const read = (reads.current.begun += 1);
     const counts = startRead();
     if (!background) setLoading(true);
     const revision = writing.revision;
     const began = Date.now();
-    const res = await api.get(`/api/tasks/${taskId}?include=sign_offs,time`);
+    const place = taskChangeSent();
+    const saves: TaskSave[] = [];
+    reads.current.running.set(read, saves);
+    const res = await api.get(`/api/tasks/${taskId}?include=sign_offs,time`).finally(() => reads.current.running.delete(read));
     if (!counts()) return false;
     leaveIfGone.current(res);
     if (res.ok) {
@@ -1263,10 +1266,16 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       if (!counts()) return false;
       // A read that began later is on the screen already.
       if (read < reads.current.shown) return true;
+      const normalized = normalizeTaskDetailPayload(data);
+      if (!saves.every((save) => hasSaved(normalized, save))) {
+        if (!background) setLoading(false);
+        // One that began later brings it.
+        return [...reads.current.running.keys()].some((other) => other > read) || loadTask(true);
+      }
       reads.current.shown = read;
+      tasksRead([taskId], place);
       setTogether((last) => (last?.taskId === taskId && last.began > began ? last : { taskId, began, signOffs, hours }));
       if (signOffs !== undefined) showMarkRef.current(data.sign_off ?? null);
-      const normalized = normalizeTaskDetailPayload(data);
       setTask(normalized);
       writing.title = normalized.title;
       writing.key = `${normalized.project_prefix || projectPrefix}-${normalized.number}`;
@@ -1309,9 +1318,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     told.current = null;
     for (const settle of [...waiting.current]) settle(Promise.resolve(false));
   }, [taskId]);
-  noteChange.current = () => {
+  noteChange.current = (now = false) => {
     countChange();
-    if (readTogether) void readAfterChange();
+    if (now) void readNow();
+    else if (readTogether) void readAfterChange();
   };
 
   // The task whose read has ended, well or not: with no task to show by then, the panel says so and offers Retry.
@@ -1588,7 +1598,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (subtaskSaving) return;
     setSubtaskSaving(subtask.id);
     try {
-      const status = await saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }), newStatus);
+      const own = startTaskChange(subtask.id, ['status']);
+      const status = await saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }), newStatus).catch((error) => { own.failed(); throw error; });
+      own.saved();
       if (activeTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
       setSaveNotice('Subtask status saved');
@@ -1671,74 +1683,58 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     api.get('/api/tasks/labels').then(async (res) => { if (res.ok) setLabelNames(await res.json()); else failed(); }).catch(failed);
   }, [activity]);
 
-  /** One change of a task's fields. What the server answers is shown; a refusal is the caller's to say. */
-  const changeTask = async (id: string, change: Record<string, unknown>, joined: (answer: any) => Partial<Task> = () => ({})) => {
-    const sent = taskChangeSent();
+  /**
+   * One change of a task's fields. What the server answers is shown; a refusal is the caller's to say, unless something
+   * later was made of the same field: that is the one to speak of. `took`: a message about the field went away.
+   */
+  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean } = {}) => {
+    const own = startTaskChange(id, thingsOf(change));
     const answer = await sendTaskChange(() => api.patch(`/api/tasks/${id}`, change, { keepalive: JSON.stringify(change).length < 10_000 }));
-    if (answer.ok) {
+    if (!answer.ok && !answer.unchanged) return { refusal: own.failed() ? answer : null, took: false };
+    const row = answer.ok ? answer.data : null;
+    const as = (sent: Record<string, unknown>, saved: Record<string, unknown> | null | undefined) =>
+      Object.fromEntries(Object.entries(sent).map(([key, value]) => [key, saved && key in saved ? saved[key] : value]));
+    const { metadata, ...fields } = change;
+    return { refusal: null, took: own.saved({
       // The answer has no joined fields (project prefix, names, labels): those stay.
-      tellTaskSaved({ id, sent, fields: { ...answer.data, ...joined(answer.data) } });
-      return null;
-    }
-    if (!answer.unchanged) return answer;
-    tellTaskSaved({ id, sent, fields: { ...change, ...joined(null) }, unchanged: true });
-    return null;
+      ...(row ? { row } : { unchanged: true }),
+      fields: as(fields, row),
+      ...(metadata ? { custom: as(metadata as Record<string, unknown>, row?.metadata) } : {}),
+      names: names?.(row),
+    }, tryAgain) };
   };
 
   const title = useTaskTitle({
     taskId,
     saved: task?.id === taskId ? task.title : '',
     save: async (id, words) => {
-      const sent = taskChangeSent();
-      const refusal = await changeTask(id, { title: words });
-      if (!refusal) {
-        savedTitles.set(id, Math.max(sent, savedTitles.get(id) ?? 0));
-        withdrawToast(`task-title:${id}`);
-      }
-      // Not saved, and another title written after it is: nobody waits for this one any more.
-      if (!refusal || (savedTitles.get(id) ?? 0) > sent) return null;
-      return { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500 };
+      const { refusal } = await changeTask(id, { title: words });
+      return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500 };
     },
     onLeftUnsaved: (id, words, reason) => toastRef.current({
       message: `The title “${words}” was not saved. ${reason}`,
       tone: 'error',
-      once: `task-title:${id}`,
-      action: { label: 'Try again', run: async () => {
-        const refusal = await changeTask(id, { title: words });
-        if (refusal) throw new Error(refusal.reason);
-      } },
+      once: unsavedNotice(id, 'title'),
+      action: { label: 'Try again', run: tryChangeAgain(id, 'title', async () => (await changeTask(id, { title: words }, { tryAgain: true })).refusal) },
     }),
   });
 
-  /** The last thing chosen for each field, and whether a message says that it is not saved. */
-  const fieldChoices = useRef(new Map<string, { failed: boolean }>());
   /**
    * Saves one choice. The field shows what is saved; a choice that is not is named in a message, which keeps it and
    * sends it again. `name` and `chosen` are the words for it, `chosen` null when the field was cleared.
    */
-  const saveField = async (name: string, chosen: string | null, change: Record<string, unknown>, joined?: (answer: any) => Partial<Task>) => {
+  const saveField = async (name: string, chosen: string | null, change: Record<string, unknown>, names?: (answer: any) => Partial<Task>) => {
     if (!task) return;
-    const key = `${task.id}:${name}`;
-    const choice = { failed: fieldChoices.current.get(key)?.failed ?? false };
-    fieldChoices.current.set(key, choice);
-    const refusal = await changeTask(task.id, change, joined);
-    // Something else was chosen since: that is the one to speak of.
-    if (fieldChoices.current.get(key) !== choice) return;
-    const say = (message: string, rest: Partial<Parameters<typeof toast>[0]> = {}) => toastRef.current({ message, once: `task-field:${key}`, ...rest });
-    if (!refusal) {
-      if (choice.failed) say(`${name} saved.`);
-      choice.failed = false;
-      return;
-    }
-    choice.failed = true;
+    const { id } = task;
+    const thing = thingsOf(change)[0]!;
+    const { refusal, took } = await changeTask(id, change, { names });
+    const say = (message: string, rest: Partial<Parameters<typeof toast>[0]> = {}) => toastRef.current({ message, once: unsavedNotice(id, thing), ...rest });
+    if (took) say(`${name} saved.`);
+    if (!refusal) return;
     if (refusal.code === 'PROJECT_DELETED') return say(refusal.reason, { tone: 'error' });
     say(`${name} ${chosen === null ? 'was not cleared' : `“${chosen}” was not saved`}. ${refusal.reason}`, {
       tone: 'error',
-      action: { label: 'Try again', run: async () => {
-        const again = await changeTask(task.id, change, joined);
-        if (again) throw new Error(again.reason);
-        choice.failed = false;
-      } },
+      action: { label: 'Try again', run: tryChangeAgain(id, thing, async () => (await changeTask(id, change, { names, tryAgain: true })).refusal) },
     });
   };
 

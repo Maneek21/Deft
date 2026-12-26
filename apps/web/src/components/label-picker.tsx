@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { sendTaskChange } from '@/lib/task-change';
-import { taskChangeSent, tellTaskSaved } from '@/lib/task-saves';
+import { startTaskChange, tryChangeAgain, unsavedNotice } from '@/lib/task-saves';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
 import { TaskLabelChip } from './task-label-chip';
@@ -63,26 +63,24 @@ export function LabelPicker({ taskId, appliedLabels }: Props) {
   const canCreate = !loadFailed && trimmed.length > 0 && !exactExists;
 
   /** Adds or takes off one label. Answers why not, or null. A label that is so already is no refusal. */
-  const change = async (label: Label, on: boolean): Promise<string | null> => {
+  const change = async (label: Label, on: boolean, tryAgain = false): Promise<{ reason: string } | null> => {
     const path = `/api/tasks/${taskId}/labels`;
-    const sent = taskChangeSent();
+    const own = startTaskChange(taskId, [`label.${label.id}`]);
     const answer = await sendTaskChange(() => (on ? api.post(path, { label_id: label.id }) : api.delete(`${path}/${label.id}`)));
     const already = !answer.ok && (on ? answer.code === 'CONFLICT' : answer.error === 'Label not attached to task');
-    if (!answer.ok && !already) return answer.reason;
-    tellTaskSaved({ id: taskId, sent, label: { ...label, on } });
+    if (!answer.ok && !already) return own.failed() ? answer : null;
+    own.saved({ label: { ...label, on } }, tryAgain);
     return null;
   };
   const changeLabel = async (label: Label, on: boolean) => {
-    const reason = await change(label, on);
-    if (reason === null) return;
+    const refusal = await change(label, on);
+    if (!refusal) return;
+    const thing = `label.${label.id}`;
     toast({
-      message: `The label “${label.name}” was not ${on ? 'added' : 'removed'}. ${reason}`,
+      message: `The label “${label.name}” was not ${on ? 'added' : 'removed'}. ${refusal.reason}`,
       tone: 'error',
-      once: `task-label:${taskId}:${label.id}`,
-      action: { label: 'Try again', run: async () => {
-        const again = await change(label, on);
-        if (again !== null) throw new Error(again);
-      } },
+      once: unsavedNotice(taskId, thing),
+      action: { label: 'Try again', run: tryChangeAgain(taskId, thing, () => change(label, on, true)) },
     });
   };
 
