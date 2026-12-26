@@ -18,6 +18,7 @@ import {
 import { useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 import { useAppNavigation, useAppRealtime } from '@/hooks/use-app-navigation';
 import { appNavigationLinkKey, appNavigationModuleSlug, getAppNavigationItems, getAppNavigationModuleOwner, getVisibleModuleNavigationItems, isAppNavigationGroupActive, isAppNavigationLinkActive, type AppNavigationItem } from '@/lib/app-navigation';
+import { useLogOutQuestion } from './log-out-question';
 import { useTheme } from './theme-provider';
 import { Logo } from './brand/logo';
 import { WorkspaceBrand, WorkspaceLogo } from './workspace-logo';
@@ -769,6 +770,7 @@ export function Sidebar({
   setMobileOpen: (open: boolean) => void;
 }) {
   const { user, org, logout } = useAuth();
+  const { choose: chooseLogOut, question: logOutQuestion } = useLogOutQuestion(() => { void logout(); });
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
   const { theme, toggleTheme } = useTheme();
@@ -914,7 +916,7 @@ export function Sidebar({
       label: 'Log out',
       icon: <LogOut size={14} strokeWidth={1.5} />,
       danger: true,
-      onSelect: logout,
+      onSelect: chooseLogOut,
     },
   ];
 
@@ -1219,6 +1221,7 @@ export function Sidebar({
         {collapsed && !mobileOpen ? collapsedContent : sidebarContent}
       </aside>
       {/* Outside the menu's own content, so folding it, or turning a phone, never takes away what was typed in them. */}
+      {logOutQuestion}
       {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
       {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
       {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}

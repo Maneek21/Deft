@@ -9,7 +9,7 @@
 // Nothing is kept once the document can't be saved to: access was lost, the document is too large, the role is
 // read-only, or the workspace is paused. Then the last changes are lost, and the app says so (lib/lost-changes.ts);
 // opening the document again starts from the server. A role that turned read-only, or a pause, is said on the open page too.
-// Nor once the person signed out: that closes every connection, its page still open or not, and says nothing to
+// Nor once the person signed out, which asks first (components/log-out-question.tsx): that closes every connection, its page still open or not, and says nothing to
 // whoever comes next.
 
 import * as Y from 'yjs';
@@ -18,6 +18,7 @@ import { hasStoredSessionChanged } from './api';
 import { createDocumentProvider, type CollabStatus, type DocumentProviderSeams } from './collab-provider';
 import { sayChangesLost, takeBackLostChanges } from './lost-changes';
 import { onSessionEnd } from './session-local-data';
+import { onUnsavedAsked } from './unsaved-changes';
 
 export type DocumentSession = {
   provider: ReturnType<typeof createDocumentProvider>['provider'];
@@ -37,6 +38,8 @@ export type DocumentSession = {
 type Closing = 'done' | 'no_access' | 'signed_out';
 type Held = {
   key: string; session: DocumentSession;
+  /** It has changes that it can still save. */
+  readonly unsaved: boolean;
   /** No page has it, and it still has changes it can save. */
   readonly waiting: boolean;
   adopt(onStatus: (status: CollabStatus) => void): void; close(why: Closing): void;
@@ -45,6 +48,7 @@ type Held = {
 /** Every connection not closed yet, with a page or without. */
 const open = new Set<Held>();
 onSessionEnd(() => { for (const held of [...open]) held.close('signed_out'); });
+onUnsavedAsked(() => [...open].filter((held) => held.unsaved).map((held) => ({ kind: 'document', title: held.session.title })));
 
 /** With these the document takes no more changes from this tab. */
 const ENDED: ReadonlySet<CollabStatus> = new Set(['no_access', 'too_large', 'read_only']);
@@ -195,6 +199,7 @@ export function openDocumentSession(i: {
   const held: Held = {
     key,
     close,
+    get unsaved() { return unconfirmed(); },
     get waiting() { return !listener && unconfirmed(); },
     adopt(onStatus) {
       listener = onStatus;

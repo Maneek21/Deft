@@ -2,6 +2,7 @@ import { withdrawToast } from '@/components/toast';
 import { changeOrder } from './change-order';
 import { getActiveSessionCacheScope } from './session-cache';
 import { onSessionEnd } from './session-local-data';
+import { onUnsavedAsked } from './unsaved-changes';
 
 type Values = Record<string, unknown>;
 
@@ -118,6 +119,7 @@ function knownOf(id: string, thing: string): Known {
 }
 
 onSessionEnd(() => { changes = new Map(); fields = new Map(); });
+onUnsavedAsked(() => [...current().keys()].map((id) => ({ kind: 'task', id })));
 /** Those of the person and workspace on the screen; nothing of another session counts. */
 function current(): Map<string, Changes> {
   const now = getActiveSessionCacheScope();
