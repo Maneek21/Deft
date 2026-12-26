@@ -16,7 +16,7 @@ import type { Appearance } from '@deft/shared/appearance';
 import { firstReadsFor } from './first-reads';
 import { signupRequestBody } from './setup-link';
 import { browserZone } from './time-zones';
-import { readSignInResponse } from './sign-in-response';
+import { readSignInResponse, STORAGE_REFUSED } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { parseMailSettings, type MailSettings } from './mail-settings';
 import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker';
@@ -487,6 +487,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  /** Stores the session of a sign-in that worked. A browser that refuses to keep it says so in words of its own. */
+  const keepSession = (accessToken: string, refreshToken: string) => {
+    try {
+      api.setTokens(accessToken, refreshToken);
+    } catch {
+      api.clearTokens({ keepDrafts: true });
+      throw new Error(STORAGE_REFUSED);
+    }
+  };
+
   const login = (email: string, password: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     // A sign-in ends any unfinished two-step setup in this tab.
@@ -515,7 +525,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         return pending;
       }
-      api.setTokens(data.accessToken, data.refreshToken);
+      keepSession(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
       router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
@@ -534,7 +544,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionTicket = (): SessionTicket => ({ generation: authGeneration.current.capture(), identity: storedSessionIdentity() });
   const adoptSession = (ticket: SessionTicket, accessToken: string, refreshToken: string) => adoptSessionIfCurrent(authGeneration.current, ticket, storedSessionIdentity(), () => {
     sessionCacheEpoch.current += 1;
-    api.setTokens(accessToken, refreshToken);
+    keepSession(accessToken, refreshToken);
     shownSession.current = storedSessionIdentity();
   });
 
@@ -549,7 +559,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     sessionCacheEpoch.current += 1;
-    api.setTokens(session.accessToken, session.refreshToken);
+    keepSession(session.accessToken, session.refreshToken);
     setLoading(true);
     await fetchMe();
     if (!authGeneration.current.isCurrent(generation)) return;
@@ -578,7 +588,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         router.push('/two-step-setup');
         return;
       }
-      api.setTokens(data.accessToken, data.refreshToken);
+      keepSession(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
       router.push('/setup-ai');
