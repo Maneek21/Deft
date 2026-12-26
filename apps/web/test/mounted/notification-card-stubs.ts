@@ -37,6 +37,8 @@ export async function activePushRegistration() {
   throw new Error('the layout test never registers for push');
 }
 
+export const subscribeBrowserPush = activePushRegistration;
+
 export async function currentPushDevice() {
   return state().currentDeviceId;
 }
