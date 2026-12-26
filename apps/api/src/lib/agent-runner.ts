@@ -3,6 +3,7 @@ import { NATIVE_MENTION_AGENT_GUIDANCE, NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from
 import { nativeMentionsEnabled } from './native-mentions.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
+import { decisionState, reversedDecisionSql } from './wiki-low-confidence.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 // Reusable agent reasoning engine — used by @agent mentions in chat and other background jobs.
 // Supports two modes:
@@ -625,6 +626,7 @@ export async function runAgentQuery(params: {
               title: wikiPages.title,
               slug: wikiPages.slug,
               type: wikiPages.type,
+              tags: wikiPages.tags,
               summary: wikiPages.summary,
               content: wikiPages.content,
               updated_at: wikiPages.updated_at,
@@ -646,7 +648,7 @@ export async function runAgentQuery(params: {
                 )`;
               })),
             ))
-            .orderBy(desc(wikiPages.updated_at))
+            .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
             .limit(2)
         : [];
       const retrievedPages = await retrieveContext({
@@ -673,7 +675,7 @@ export async function runAgentQuery(params: {
         const exactWikiContext = exactWikiRows.map((p) => {
           const summary = p.summary?.trim()
             || p.content.replace(/\s+/g, ' ').slice(0, 500);
-          return `- **${p.title}** (${p.type ?? 'wiki'}, slug: ${p.slug}, fresh exact match): ${summary}`;
+          return `- **${p.title}** (${decisionState(p).is_reversed ? 'reversed decision' : p.type ?? 'wiki'}, slug: ${p.slug}, fresh exact match): ${summary}`;
         }).join('\n');
         retrievedWikiSections.push(`Fresh exact matches from the team wiki:\n${exactWikiContext}`);
       }

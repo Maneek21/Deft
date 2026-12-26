@@ -562,7 +562,7 @@ test('fresh knowledge capture skips when equivalent wiki knowledge already exist
   assert.equal(Number(actionCount.rows[0]?.count ?? 0), 0);
 });
 
-test('settled batch evidence is captured once even when a later classifier changes its kind', async () => {
+for (const status of ['converted', 'dismissed'] as const) test(`batch evidence that was ${status} is not captured again, even when a later classifier changes its kind`, async () => {
   const content = 'Chef Amara confirmed the 12-count sample format and dependable Tuesday arrival.';
   const messageId = await seedMessage(content);
   const firstIntentId = `defty-capture-intent-${crypto.randomUUID()}`;
@@ -573,7 +573,7 @@ test('settled batch evidence is captured once even when a later classifier chang
     source_message_id: messageId,
     source_user_id: USER_ID,
     kind: 'note_candidate',
-    status: 'converted',
+    status,
     title: 'Chef Amara trial preferences',
     proposed_action: 'wiki_create',
     dedupe_key: `defty_capture:note_candidate:wiki_create:${messageId}`,
@@ -615,6 +615,27 @@ test('settled batch evidence is captured once even when a later classifier chang
       eq(workIntents.source_message_id, messageId),
     ));
   assert.deepEqual(intents, [{ id: firstIntentId }]);
+});
+
+test('a draft that was dismissed is proposed again when new messages arrive', async () => {
+  const reference = `CELLAR-${crypto.randomUUID().slice(0, 8)}`;
+  const first = await seedMessage(`${reference}: the cellar key hangs behind the bar.`);
+  const propose = (messageIds: string[], content: string) => queueDeftyKnowledgeCapture({
+    orgId: ORG_ID, sourceUserId: USER_ID, spaceId: SPACE_ID, messageId: messageIds.at(-1)!, content,
+    title: `${reference} cellar key`, wikiType: 'fact', captureKind: 'note_candidate', extraction: 'llm',
+    metadata: { source: 'chat_knowledge_batch', batch_capture: true, batch_message_ids: messageIds },
+  });
+  const draft = await propose([first], `${reference}: the cellar key hangs behind the bar.`);
+  assert.equal(draft.queued, true);
+  await db.update(workIntents).set({ status: 'dismissed' }).where(and(eq(workIntents.org_id, ORG_ID), eq(workIntents.source_message_id, first)));
+  await db.update(agentActions).set({ approval_status: 'rejected' }).where(eq(agentActions.id, draft.actionId!));
+  assert.equal((await propose([first], `${reference}: the cellar key hangs behind the bar.`)).skippedReason, 'knowledge_batch_already_captured');
+
+  const second = await seedMessage(`${reference}: since May the cellar key is with the night porter.`);
+  const again = await propose([first, second], `${reference}: since May the cellar key is with the night porter.`);
+  assert.equal(again.queued, true, again.skippedReason);
+  assert.ok(again.actionId);
+  assert.notEqual(again.actionId, draft.actionId);
 });
 
 test('concurrent batch classifiers share one evidence-level intent and approval', async () => {

@@ -13,6 +13,7 @@ import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loade
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
 import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
+import { createNativeCreateIntent } from '@/lib/native-create-intent';
 
 const KnowledgeGraph = lazy(() => import('./graph'));
 import {
@@ -36,8 +37,9 @@ import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
-import { graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { addressWithoutPage, graphKeyOf, scopeOfAddress, stepsBackToList, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
+import { useLeaveQuestion } from '@/lib/use-leave-question';
 
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
@@ -78,6 +80,13 @@ function formatActivityDetails(operation: string, details: any): string {
   if (details.triggered_by) return `Cascade from "${details.triggered_by}"`;
   if (details.appended_text) return details.appended_text.slice(0, 100);
   return JSON.stringify(details).slice(0, 100);
+}
+
+/** Who made a change: Deft itself, an agent, or a person, by hand or through one. A guest gets no name of a person they may not see. */
+function activityBy(entry: { performed_by: string | null; performed_by_name?: string | null; performed_by_kind?: string | null; details?: { by_agent?: unknown } | null }): string {
+  if (entry.performed_by === 'system') return 'Deft';
+  const name = entry.performed_by_name?.trim() || 'Someone';
+  return entry.details?.by_agent === true && entry.performed_by_kind !== 'agent' ? `${name}, through an agent` : name;
 }
 
 type WikiPage = {
@@ -194,6 +203,16 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [tags, setTags] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // One key for one written text: pressing Create again after a lost answer does not make a second page.
+  const createIntent = useRef(createNativeCreateIntent('wiki:create-page'));
+  const sentKey = useRef<string | null>(null);
+  /** The key is done with: the next press, here or in another window, makes a new page. */
+  const giveUpKey = () => { if (sentKey.current) createIntent.current.acknowledgeSuccess(sentKey.current); };
+  // Closed while a request is under way, its key stays: the page may be made yet.
+  const close = () => {
+    if (!saving) giveUpKey();
+    onClose();
+  };
   // A click outside or Escape must not throw away what was typed; Cancel and the cross still close.
   const dirty = Boolean(title || content || summary || tags);
 
@@ -203,7 +222,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
     setError(null);
     const parsedTags = tags.split(',').map(t => t.trim()).filter(Boolean).filter((t, i, arr) => arr.indexOf(t) === i);
     try {
-      const res = await api.post('/api/wiki', {
+      const body = {
         title: title.trim(),
         content: content.trim(),
         type,
@@ -211,11 +230,19 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         summary: summary.trim() || null,
         confidence,
         tags: parsedTags,
-      });
+      };
+      const key = await createIntent.current.keyFor(body);
+      sentKey.current = key;
+      const res = await api.post('/api/wiki', body, { headers: { 'Idempotency-Key': key } });
       if (res.ok) {
+        createIntent.current.acknowledgeSuccess(key);
         onCreated();
         onClose();
-      } else setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
+        return;
+      }
+      // The page this key made has been deleted since.
+      if (res.status === 404) createIntent.current.acknowledgeSuccess(key);
+      setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
     } catch {
       setError('The page could not be created. What you wrote is still here.');
     } finally {
@@ -227,16 +254,18 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
     <AppDialog
       title="Create page"
       width={520}
-      onClose={() => { if (!dirty) onClose(); }}
+      onClose={() => { if (!dirty) close(); }}
       headerActions={
-        <button type="button" onClick={onClose} aria-label="Close create page" className="deft-icon-button">
+        <button type="button" onClick={close} aria-label="Close create page" className="deft-icon-button">
           <X size={16} aria-hidden="true" />
         </button>
       }
       footer={
-        // The line shows that the form goes on below it: on a phone a field is cut at this edge.
-        <div className="-mx-5 flex justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
-          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
+        // The line shows that the form goes on below it: on a phone a field is cut at this edge. What went wrong is said
+        // here, beside the buttons, where it is seen however far the form is scrolled.
+        <div className="-mx-5 flex flex-wrap justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
+          {error && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
+          <button type="button" onClick={close} className="deft-btn deft-btn-secondary">
             Cancel
           </button>
           <button type="button" onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()} aria-busy={saving} className="deft-btn deft-btn-primary">
@@ -304,8 +333,6 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
             className={`w-full accent-[var(--accent-fill)] ${TOUCH_SLIDER}`} />
         </div>
-
-        {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
       </div>
     </AppDialog>
   );
@@ -414,6 +441,19 @@ export default function KnowledgePage() {
   const [editForm, setEditForm] = useState<{ title: string; content: string; summary: string; type: string; confidence: number; tags: string }>({
     title: '', content: '', summary: '', type: 'concept', confidence: 1.0, tags: '',
   });
+  /** The draft as it was opened: only what was typed since is asked about. */
+  const openedForm = useRef(editForm);
+  /** What leaves the open draft, held while the person is asked whether to throw it away. */
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const changed = editing && JSON.stringify(editForm) !== JSON.stringify(openedForm.current);
+  const changedNow = useRef(changed);
+  changedNow.current = changed;
+  /** Leaves the draft at once when nothing was typed, else asks first. */
+  const leaveDraft = useCallback((leave: () => void) => {
+    if (changedNow.current) setLeaving(() => leave);
+    else leave();
+  }, []);
+  const letLeave = useLeaveQuestion(changed, leaveDraft);
   const [saving, setSaving] = useState(false);
   /** The version the open draft was started from. */
   const [baseVersion, setBaseVersion] = useState(1);
@@ -448,6 +488,7 @@ export default function KnowledgePage() {
   const [deleteError, setDeleteError] = useState(false);
   // An answer or a graph that comes back after a newer request is thrown away.
   const askRequest = useRef(0);
+  const activityRequest = useRef(0);
   const graphRequest = useRef(0);
   const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>(() => {
     const view = viewOfAddress(searchParams);
@@ -457,6 +498,7 @@ export default function KnowledgePage() {
   // ?view=graph&slug=…, so Back closes the page and a link opens it the same way. A bare ?slug= opens the whole page.
   const [inPanel, setInPanel] = useState(() => Boolean(searchParams.get('slug')) && searchParams.get('view') === 'graph');
   const pushedPanel = useRef(false);
+  const addressBefore = useRef(addressWithoutPage(searchParams));
   const addressSlug = useRef<string | null>(null);
   const isPhone = useIsPhone();
   // A page opened from the map stands beside it (a sheet on a phone); any other opens as the whole page.
@@ -466,8 +508,9 @@ export default function KnowledgePage() {
   // Only what is on screen is fetched: the map unless a page covers it, the list on the Pages tab.
   const graphShown = showGraph && !(selectedSlug !== null && !mapPanel);
   const pagesShown = !showGraph && viewMode === 'pages' && selectedSlug === null;
-  const shown = useRef({ graph: graphShown, pages: pagesShown });
-  shown.current = { graph: graphShown, pages: pagesShown };
+  const activityShown = !showGraph && viewMode === 'activity' && selectedSlug === null;
+  const shown = useRef({ graph: graphShown, pages: pagesShown, activity: activityShown });
+  shown.current = { graph: graphShown, pages: pagesShown, activity: activityShown };
   const graphScope = useRef<GraphScope>({ mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg });
   graphScope.current = { mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg };
   /** The map's scope as it is fetched. */
@@ -567,9 +610,14 @@ export default function KnowledgePage() {
 
   // Sync deep-link state from URL params.
   useEffect(() => {
+    // A page opened from a list, or closed again, leaves what was chosen over that list as it is.
+    const address = addressWithoutPage(searchParams);
+    const onlyPage = address === addressBefore.current && viewOfAddress(searchParams) !== 'graph';
+    addressBefore.current = address;
+
     const typeParam = searchParams.get('type');
     const validTypes = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'];
-    if (typeParam && validTypes.includes(typeParam)) {
+    if (!onlyPage && typeParam && validTypes.includes(typeParam)) {
       setFilter(typeParam);
     }
 
@@ -590,7 +638,7 @@ export default function KnowledgePage() {
     if (landed) scopeAfterBack.current = null;
     if (held && landed && addressView === 'graph') {
       router.replace(`/knowledge?${withGraphScope(searchParams, held).toString()}`);
-    } else {
+    } else if (!onlyPage) {
       const scope = scopeOfAddress(searchParams);
       if (scope.mode) setGraphMode(scope.mode);
       if (scope.spaceId) setGraphSpaceId(scope.spaceId);
@@ -631,8 +679,11 @@ export default function KnowledgePage() {
       pagesAbortRef.current?.abort();
     };
   }, [fetchPages, pagesShown]);
-  /** After a change: the list is fetched again only while it is shown; the Pages tab fetches it when it opens. */
-  const refreshPages = () => { if (shown.current.pages) void fetchPages(); };
+  /** After a change: a list is fetched again only while it is shown; its tab fetches it when it opens. */
+  const refreshPages = () => {
+    if (shown.current.pages) void fetchPages();
+    if (shown.current.activity) void fetchActivity();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -667,6 +718,12 @@ export default function KnowledgePage() {
     setSaveError(null);
     setDeleteError(false);
     if (searchParams.get('slug')) {
+      // The list this page was opened from is there already: no second one is written.
+      const steps = stepsBackToList(searchParams);
+      if (steps > 0) {
+        window.history.go(-steps);
+        return;
+      }
       const next = new URLSearchParams(searchParams.toString());
       next.delete('slug');
       const qs = next.toString();
@@ -675,7 +732,7 @@ export default function KnowledgePage() {
   }, [router, searchParams]);
 
   /** Opens a page beside the map, and writes it and the map's scope to the address: Back then closes it. */
-  const openFromMap = useCallback((slug: string, how: 'key' | 'pointer' = 'pointer') => {
+  const showFromMap = useCallback((slug: string, how: 'key' | 'pointer') => {
     const next = withGraphScope(searchParams, graphScope.current);
     focusPanel.current = how === 'key';
     next.set('view', 'graph');
@@ -692,6 +749,11 @@ export default function KnowledgePage() {
       router.push(`/knowledge?${next.toString()}`);
     }
   }, [router, searchParams, inPanel, selectedSlug]);
+  const openFromMap = useCallback((slug: string, how: 'key' | 'pointer' = 'pointer') => {
+    // The page that is open already is not left.
+    if (slug === selectedSlug) showFromMap(slug, how);
+    else leaveDraft(() => showFromMap(slug, how));
+  }, [showFromMap, leaveDraft, selectedSlug]);
 
   /** The panel's own Back: as the browser's Back when the map opened it, else the address loses the page. */
   const closePanel = useCallback(() => {
@@ -711,14 +773,20 @@ export default function KnowledgePage() {
     if (slug) window.setTimeout(() => document.querySelector<SVGGElement>(`[data-graph-node="${CSS.escape(slug)}"]`)?.focus(), 0);
   }, [router, searchParams, selectedSlug]);
 
-  /** A linked page opened from a page: beside the map it takes the place in the panel and in the address. */
+  /**
+   * Opens a page and writes it to the address, so that a copied link and a reload come back to it. Beside the map a
+   * linked page takes the place in the panel; anywhere else the page is a step, which the browser's Back undoes.
+   */
   const openPage = (slug: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    next.set('slug', slug);
     if (showGraph && inPanel) {
-      const next = new URLSearchParams(searchParams.toString());
-      next.set('slug', slug);
       router.replace(`/knowledge?${next.toString()}`);
       // The row pressed goes with the page it was on: the focus starts the new page.
       focusPanel.current = true;
+    } else {
+      if (!showGraph) next.set('view', viewMode);
+      router.push(`/knowledge?${next.toString()}`);
     }
     setSelectedSlug(slug);
   };
@@ -747,6 +815,7 @@ export default function KnowledgePage() {
   // Fetch page detail when selected
   useEffect(() => {
     setEditing(false);
+    setLeaving(null);
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
@@ -765,14 +834,16 @@ export default function KnowledgePage() {
 
   const startEditing = () => {
     if (!detail) return;
-    setEditForm({
+    const form = {
       title: detail.title,
       content: detail.content,
       summary: detail.summary || '',
       type: detail.type,
       confidence: detail.confidence,
       tags: (detail.tags ?? []).join(', '),
-    });
+    };
+    openedForm.current = form;
+    setEditForm(form);
     setBaseVersion(detail.version);
     setConflict(null);
     setShowNewer(false);
@@ -784,6 +855,23 @@ export default function KnowledgePage() {
     // The page under the draft is not the newest one: read it again.
     if (conflict !== null) setDetailReloadToken((n) => n + 1);
   };
+  const cancelNow = useRef(cancelEditing);
+  cancelNow.current = cancelEditing;
+
+  // Escape does what Cancel does, wherever the focus is; a menu, a list or a dialog that is open takes it first. On a
+  // phone the sheet over the map has its own.
+  const sheetTakesEscape = mapPanel && isPhone;
+  useEffect(() => {
+    if (!editing || sheetTakesEscape) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      leaveDraft(() => cancelNow.current());
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [editing, sheetTakesEscape, leaveDraft]);
 
   /** `base` is the version this save may replace: the one the draft started from, or a newer one the person was told of. */
   const saveEdit = async (base: number) => {
@@ -814,6 +902,8 @@ export default function KnowledgePage() {
       } else if (res.ok) {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
+        // A question that still stands was about words that are saved now.
+        setLeaving(null);
         setConflict(null);
         refreshPages();
         // A new mention draws a new line.
@@ -857,18 +947,19 @@ export default function KnowledgePage() {
   }, [selectedSlug, detail?.version, showHistory, sessionCacheScope, historyKey]);
 
   const fetchActivity = async () => {
+    const request = ++activityRequest.current;
     setActivityLoading(true);
     setActivityError(false);
     try {
       const res = await api.get('/api/wiki/log?limit=30');
-      if (res.ok) {
-        const data = await res.json();
-        setActivityLog(data.entries || []);
-      } else setActivityError(true);
+      const data = res.ok ? await res.json() : null;
+      if (request !== activityRequest.current) return;
+      if (data) setActivityLog(data.entries || []);
+      else setActivityError(true);
     } catch {
-      setActivityError(true);
+      if (request === activityRequest.current) setActivityError(true);
     } finally {
-      setActivityLoading(false);
+      if (request === activityRequest.current) setActivityLoading(false);
     }
   };
 
@@ -1034,8 +1125,7 @@ export default function KnowledgePage() {
     }
   };
 
-  const openKnowledgeView = (view: KnowledgeView) => {
-    if (view === (showGraph ? 'graph' : viewMode)) return;
+  const showKnowledgeView = (view: KnowledgeView) => {
     // A page open beside the map closes with it, in the same render: the whole page never shows in between.
     setSelectedSlug(null);
     setInPanel(false);
@@ -1053,11 +1143,19 @@ export default function KnowledgePage() {
     next.delete('slug');
     router.push(`/knowledge?${next.toString()}`);
   };
+  const openKnowledgeView = (view: KnowledgeView) => {
+    if (view !== (showGraph ? 'graph' : viewMode)) leaveDraft(() => showKnowledgeView(view));
+  };
+
+  // The changes are read each time they are shown: a page may have been changed since.
+  useEffect(() => {
+    if (activityShown) void fetchActivity();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activityShown]);
 
   // Whichever way a view was opened, a tab or a link, it loads what it shows.
   useEffect(() => {
     if (showGraph) return;
-    if (viewMode === 'activity' && activityLog.length === 0) void fetchActivity();
     if (viewMode === 'stats' && !stats) void fetchStats();
     if (viewMode === 'doctor' && !doctor) void fetchDoctor();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1121,7 +1219,7 @@ export default function KnowledgePage() {
       <div className={panel ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-3 md:p-4' : 'flex flex-col h-full p-4 md:p-6 overflow-hidden'}>
         {/* Back button + actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
-          <button type="button" onClick={panel ? closePanel : handleBackToKnowledge} data-panel-back={panel ? '' : undefined} className="deft-btn deft-btn-ghost deft-btn-sm">
+          <button type="button" onClick={() => leaveDraft(panel ? closePanel : handleBackToKnowledge)} data-panel-back={panel ? '' : undefined} className="deft-btn deft-btn-ghost deft-btn-sm">
             <ArrowLeft size={14} aria-hidden="true" />
             {panel ? 'Back to map' : 'Back to Knowledge'}
           </button>
@@ -1137,7 +1235,7 @@ export default function KnowledgePage() {
           )}
           {editing && (
             <div className="flex items-center gap-2">
-              <button type="button" onClick={cancelEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
+              <button type="button" onClick={() => leaveDraft(cancelEditing)} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <X size={12} aria-hidden="true" /> Cancel
               </button>
               <button type="button" onClick={() => void saveEdit(baseVersion)} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary deft-btn-sm">
@@ -1146,6 +1244,11 @@ export default function KnowledgePage() {
             </div>
           )}
         </div>
+
+        {leaving && (
+          <ConfirmDialog title="Discard what you wrote?" message="Your changes to this page have not been saved." confirmLabel="Discard" cancelLabel="Keep writing" danger
+            onConfirm={() => { setLeaving(null); letLeave(); setEditing(false); leaving(); }} onCancel={() => setLeaving(null)} />
+        )}
 
         {/* Delete confirmation */}
         {showDeleteConfirm && detail && (
@@ -1601,7 +1704,7 @@ export default function KnowledgePage() {
         </div>
       )}
       {mapPanel && isPhone && (
-        <AppBottomSheet open onClose={closePanel} title={detail?.title ?? 'Page'} titleHidden>
+        <AppBottomSheet open onClose={() => leaveDraft(closePanel)} title={detail?.title ?? 'Page'} titleHidden>
           <div data-map-panel className="flex max-h-[72vh] min-h-[40vh] min-w-0 flex-col">{renderDetail(true)}</div>
         </AppBottomSheet>
       )}
@@ -1609,7 +1712,7 @@ export default function KnowledgePage() {
       {/* Activity View */}
       {viewMode === 'activity' && !showGraph && (
         <div className="-mx-px px-px pb-1 md:flex-1 md:overflow-y-auto">
-          {activityLoading ? (
+          {activityLoading && activityLog.length === 0 ? (
             spinner('Loading activity')
           ) : activityError ? (
             loadFailed('Activity could not be loaded.', () => void fetchActivity())
@@ -1625,18 +1728,19 @@ export default function KnowledgePage() {
                       <span className="deft-chip" style={{ background: `var(--status-${pair}-bg)`, color: `var(--status-${pair}-fg)`, borderColor: 'transparent' }}>
                         {entry.operation === 'create' ? <Plus size={12} aria-hidden="true" />
                           : entry.operation === 'contradiction' ? <AlertTriangle size={12} aria-hidden="true" />
+                          : entry.operation === 'reverse' ? <RotateCcw size={12} aria-hidden="true" />
                           : <History size={12} aria-hidden="true" />}
                         {entry.operation}
                       </span>
                       {entry.page_title && (
-                        <button type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(entry.page_slug); }}
+                        <button type="button" onClick={() => openPage(entry.page_slug)}
                           className={`inline-flex min-w-0 items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
                           style={{ color: 'var(--primary)' }}>
                           {entry.page_title}
                         </button>
                       )}
-                      <span className="deft-label deft-num ml-auto">
-                        {formatRelative(entry.created_at)}
+                      <span className="deft-label deft-num ml-auto [overflow-wrap:anywhere]">
+                        {activityBy(entry)} &middot; {formatRelative(entry.created_at)}
                       </span>
                     </div>
                     {entry.details && (
@@ -1716,7 +1820,7 @@ export default function KnowledgePage() {
                   </h3>
                   <div className="space-y-1">
                     {stats.needs_review.map((p: any) => (
-                      <button key={p.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(p.slug); }}
+                      <button key={p.id} type="button" onClick={() => openPage(p.slug)}
                         className="deft-list-row block w-full text-left !text-[13px] [overflow-wrap:anywhere]">
                         {p.title} — {Math.round(p.confidence * 100)}% confidence
                       </button>
@@ -1784,7 +1888,7 @@ export default function KnowledgePage() {
                     ) : (
                       <div className="space-y-1">
                         {rows.map((row: any) => (
-                          <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.slug); }}
+                          <button key={row.id} type="button" onClick={() => openPage(row.slug)}
                             className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
                             <span className="text-[13px] font-medium">{row.title}</span>{' '}
                             <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
@@ -1820,7 +1924,7 @@ export default function KnowledgePage() {
                         </>
                       );
                       return row.page_slug ? (
-                        <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.page_slug); }}
+                        <button key={row.id} type="button" onClick={() => openPage(row.page_slug)}
                           className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
                           {about}
                         </button>
@@ -1932,7 +2036,7 @@ export default function KnowledgePage() {
                         </span>
                         <div className="min-w-0 flex-1">
                           {source.slug ? (
-                            <button type="button" onClick={() => setSelectedSlug(source.slug)}
+                            <button type="button" onClick={() => openPage(source.slug!)}
                               className={`inline-flex items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
                               style={{ color: 'var(--primary)' }}>
                               {source.title}
@@ -2013,7 +2117,7 @@ export default function KnowledgePage() {
               const facts = getMemoryProvenanceLabels(entry);
               return (
                 <div key={entry.id} data-wiki-row className="flex items-start hover:bg-[var(--bg-hover)]">
-                  <button type="button" className="block min-w-0 flex-1 px-3 py-2.5 text-left focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
+                  <button type="button" className="block min-w-0 flex-1 px-3 py-2.5 text-left focus-visible:[outline-offset:-2px] md:p-4" onClick={() => openPage(entry.slug)}>
                     <span className="flex items-start gap-3">
                       <WikiTypeTile type={entry.type} />
                       <span className="block min-w-0 flex-1">
@@ -2103,8 +2207,8 @@ export default function KnowledgePage() {
         <ConfirmDialog
           title={reversing.to ? 'Reverse decision' : 'Re-activate decision'}
           message={reversing.to
-            ? `Mark "${reversing.title}" as reversed? This will lower its confidence and tag it as reversed.`
-            : `Re-activate "${reversing.title}"? This will restore its confidence and remove the reversed tag.`}
+            ? `Mark "${reversing.title}" as reversed? It stays in Knowledge, with the tag “reversed”.`
+            : `Re-activate "${reversing.title}"? This removes the tag “reversed”.`}
           confirmLabel={reversing.to ? 'Reverse' : 'Re-activate'}
           danger={reversing.to}
           onConfirm={() => { const { entry, to } = reversing; setReversing(null); void reverseDecision(entry, to); }}

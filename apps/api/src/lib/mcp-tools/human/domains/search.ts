@@ -4,6 +4,7 @@ import { HOOK_AUTHOR_MARK } from '../../../message-author-for-agents.js';
 import { withWebhookMatch } from '../../../message-search-match.js';
 import { events, messages, tasks, wikiPages } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
+import { decisionState } from '../../../wiki-low-confidence.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
@@ -39,6 +40,7 @@ function retrievalResultToSearchResult(row: ContextResult): Record<string, unkno
       title: row.title,
       snippet,
       url: `/knowledge?slug=${encodeURIComponent(slug)}`,
+      ...(row.source_type === 'decision' ? { is_reversed: row.metadata?.is_reversed === true } : {}),
       score: row.score,
       updated_at: null,
     };
@@ -175,6 +177,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         summary: wikiPages.summary,
         content: wikiPages.content,
         type: wikiPages.type,
+        tags: wikiPages.tags,
         updated_at: wikiPages.updated_at,
       })
       .from(wikiPages)
@@ -185,7 +188,9 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         visibleWikiPageCondition(ctx.user_id),
       ))
       .limit(1);
-    return row ? textResult(row) : errorResult('fetch: wiki page not found');
+    if (!row) return errorResult('fetch: wiki page not found');
+    const { tags, ...page } = row;
+    return textResult({ ...page, ...decisionState({ type: page.type, tags }) });
   }
 
   if (kind === 'task') {

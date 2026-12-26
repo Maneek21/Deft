@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import { isComposingKey } from '@/lib/composing-key';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
@@ -455,11 +455,23 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
   const [status, setStatus] = useState(entry.metadata?.status || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An entry that has a text keeps one: what is missing is said at the field.
+  const [needsText, setNeedsText] = useState<string | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const needsTextId = useId();
+  const askForText = (words: string) => {
+    setNeedsText(words);
+    textRef.current?.focus();
+  };
 
   const handleSave = async () => {
     if (!title.trim() || saving) return;
-    setSaving(true);
     setError(null);
+    if (!content.trim() && entry.content?.trim()) {
+      askForText('Write some text. An entry cannot be emptied.');
+      return;
+    }
+    setSaving(true);
     const metadata = { ...entry.metadata };
     if (entry.type === 'resource') metadata.url = url;
     if (status) metadata.status = status;
@@ -468,8 +480,12 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
       const res = await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
         title: title.trim(), content: content.trim() || null, metadata,
       });
-      if (res.ok) onDone();
-      else setError(await refusalWords(res, 'The entry could not be saved. Your edit is still open.'));
+      if (res.ok) return onDone();
+      const refused = await res.clone().json().catch(() => null);
+      const words = await refusalWords(res, 'The entry could not be saved. Your edit is still open.');
+      // Somebody wrote a text meanwhile: the server says that it may not be emptied.
+      if (refused?.code === 'TEXT_REQUIRED') askForText(words);
+      else setError(words);
     } catch {
       setError('The entry could not be saved. Your edit is still open.');
     } finally {
@@ -485,8 +501,10 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
         <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL" aria-label="URL"
           className="deft-input mb-1.5" />
       )}
-      <textarea value={content} onChange={e => setContent(e.target.value)} aria-label="Details"
+      <textarea ref={textRef} value={content} onChange={e => { setContent(e.target.value); setNeedsText(null); }} aria-label="Details"
+        aria-invalid={needsText ? true : undefined} aria-describedby={needsText ? needsTextId : undefined}
         rows={3} className="deft-input mb-1.5 resize-none" />
+      {needsText && <p id={needsTextId} role="alert" className="mb-2 text-[12px]" style={{ color: 'var(--error)' }}>{needsText}</p>}
       {(entry.type === 'decision' || entry.type === 'procedure') && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Status">
           <span className="deft-label">Status:</span>
