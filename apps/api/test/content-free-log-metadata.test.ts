@@ -213,6 +213,7 @@ test('startup hints retain closed remediation and never echo supplied values or 
   for (const prefix of ['DEFT_HOSTED must be exactly', 'DEFT_PAUSED_START must be exactly', 'DEFT_PAUSED_REASON must be one of',
     'JWT_SECRET must be', 'JWT_REFRESH_SECRET must be', 'ENCRYPTION_KEY must be',
     'DEFT_SETUP_TOKEN_SHA256 must be', 'DEFT_SETUP_TOKEN_EXPIRES_AT must be',
+    'DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS must be', 'DEFT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS must be',
     'Hosted mode needs a usable seat statement setup:']) {
     const hint = logStartupHint(new Error(`${prefix} ${marker}`));
     assert.notEqual(hint, 'Unclassified fatal error');

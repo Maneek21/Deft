@@ -573,10 +573,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     });
   }, [user?.id, loadSpaces]);
 
+  // The room of the notice opens again as soon as a list has it, also when no
+  // event said so (the connection is cut while a role changes).
   useEffect(() => {
-    const decision = readdReopen(reopenAfterReadd.current, spaces.map((space) => space.id), accessLostSpaceIdRef.current);
-    if (decision === 'none' || decision === 'wait') return;
-    const spaceId = reopenAfterReadd.current!;
+    const spaceId = reopenAfterReadd.current ?? accessLostSpaceIdRef.current;
+    const decision = readdReopen(spaceId, spaces.map((space) => space.id), accessLostSpaceIdRef.current);
+    if (!spaceId || decision === 'none' || decision === 'wait') return;
     reopenAfterReadd.current = null;
     if (decision !== 'reopen') return;
     setAccessLostSpaceId(null);

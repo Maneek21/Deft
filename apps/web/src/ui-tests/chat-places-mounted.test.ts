@@ -691,6 +691,14 @@ for (const elsewhere of [false, true]) test(`somebody who left a room ${elsewher
     w.__deftDeliver('space:access_lost', { space_id: 'space-b' });
   });
   await notice.waitFor();
+  // Back in the list without a word of the server: the room opens in place of the notice.
+  await page.evaluate((spaces: any[]) => {
+    const w = window as any;
+    w.__deftTestData.spaces = spaces;
+    w.__deftChangeUser({});
+  }, SPACES);
+  await row(page, 'b0').waitFor();
+  assert.equal(await notice.count(), 0);
 });
 
 test('the last person in a room is told that nobody can add them again, also when agents are left; without the list nothing is asked', async (t) => {
