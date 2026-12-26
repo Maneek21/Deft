@@ -383,6 +383,12 @@ test('a change that repeats the text of the page brings none, on the card and in
       assert.equal(await guestReads(target.slug), true, `${name}, ${field}`);
     }
   }
+  const target = await page(fx.spaces.team);
+  const params = { slug: target.slug, title: '', content: 'Text.', type: 'concept' };
+  assert.equal((await guestReaders(await waiting('wiki_write', params, null, 'pending', { room: staff })))?.reads, true, 'wiki_write: the card');
+  const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.member, staff, 'quick', { source: 'native' });
+  assert.ok(written.success, JSON.stringify(written));
+  assert.equal(await guestReads(target.slug), true, 'wiki_write');
 });
 
 test('a page guests no longer read says nothing of them; a room the reader may not open has no name', { skip }, async () => {

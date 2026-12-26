@@ -25,8 +25,10 @@ function bringsText(action: string, written: Record<string, unknown>, page: Page
   const title = patch && typeof written.title === 'string' ? toPlainText(written.title).slice(0, 160) : written.title;
   const body = action === 'memory_update' ? written.body : written.content;
   const content = patch && typeof body === 'string' ? body.trim() : body;
-  if (typeof title === 'string' && title !== page.title) return true;
-  if (typeof content === 'string' && content !== page.content) return true;
+  // `wiki_write` leaves the field of an empty text as it is.
+  const kept = action === 'wiki_write' ? '' : null;
+  if (typeof title === 'string' && title !== kept && title !== page.title) return true;
+  if (typeof content === 'string' && content !== kept && content !== page.content) return true;
   if (action === 'memory_update') return false;
   if (!patch) return typeof written.summary === 'string' && written.summary !== '' && written.summary !== page.summary;
   if (typeof written.summary === 'string' && (written.summary.trim() || null) !== (page.summary ?? null)) return true;
