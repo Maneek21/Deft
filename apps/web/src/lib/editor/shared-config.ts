@@ -3,6 +3,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import type { Extensions } from '@tiptap/core';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
+import { WordPaste } from './word-paste';
 import type { ChatCommandHandler, EditorSurface } from './commands';
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
@@ -46,6 +47,7 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
       ...(disable.has('link') ? { link: false as const } : {}),
       ...(disable.has('underline') ? { underline: false as const } : {}),
     }),
+    WordPaste,
     Placeholder.configure({ placeholder: opts.placeholder ?? 'Type / for commands…' }),
     // Documents mount it in lib/editor/document-extensions.ts (their editor doesn't use this list); it is listed here so
     // every surface that offers @-references is named in one place (drives S3).

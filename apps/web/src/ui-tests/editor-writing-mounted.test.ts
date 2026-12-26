@@ -199,3 +199,26 @@ test('a toggle opens and closes at its arrow, by mouse, finger and key, and take
     await page.close();
   }
 });
+
+/** A list paragraph as Word puts it on the clipboard. */
+const word = (level: number, sign: string, text: string, list = 'l0') => `<p class=MsoListParagraphCxSpMiddle style='margin-left:${level * 36}pt;text-indent:-18.0pt;mso-list:${list} level${level} lfo1'><![if !supportLists]><span style='font-family:Symbol;mso-list:Ignore'>${sign}<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp; </span></span><![endif]>${text}<o:p></o:p></p>`;
+
+test('lists from Word stay lists, with their levels, numbers and bold', async () => {
+  const { page } = await open('<p></p>');
+  const paste = async (html: string): Promise<string> => page.evaluate((source: string) => {
+    const { editor } = window as any;
+    editor.chain().setContent('<p></p>').focus().run();
+    const data = new DataTransfer();
+    data.setData('text/html', source);
+    data.setData('text/plain', 'plain');
+    editor.view.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    return editor.getHTML().replace(/ class="[^"]*"/g, '').replace(/<p><\/p>$/, '');
+  }, `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><style>p.MsoListParagraph{mso-list:none}</style></head><body><!--StartFragment-->${source(html)}<!--EndFragment--></body></html>`);
+  const source = (html: string) => html;
+  assert.equal(await paste(`<h2>Plan</h2>${word(1, '·', 'Print the <b>menus</b>')}${word(2, 'o', 'Drinks')}${word(2, 'o', 'Food')}${word(1, '·', 'Hang the lamps')}<p class=MsoNormal>Then:</p>${word(1, '3.', 'Open', 'l1')}${word(2, 'a)', 'Doors', 'l1')}${word(1, '4.', 'Close', 'l1')}`),
+    '<h2>Plan</h2><ul><li><p>Print the <strong>menus</strong></p><ul><li><p>Drinks</p></li><li><p>Food</p></li></ul></li><li><p>Hang the lamps</p></li></ul><p>Then:</p>'
+    + '<ol start="3"><li><p>Open</p><ol><li><p>Doors</p></li></ol></li><li><p>Close</p></li></ol>');
+  assert.equal(await paste(`${word(1, '·', 'Dots')}${word(1, '1.', 'Numbers', 'l1')}`), '<ul><li><p>Dots</p></li></ul><ol><li><p>Numbers</p></li></ol>');
+  assert.equal(await paste('<ul><li>From a web page</li></ul>'), '<ul><li><p>From a web page</p></li></ul>');
+  await page.close();
+});
