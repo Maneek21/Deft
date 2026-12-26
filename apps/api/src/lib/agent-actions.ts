@@ -3729,8 +3729,6 @@ export async function executeAction(
  * Unlike executeAction(), this creates the agentActions row as already approved.
  */
 type ExecuteActionDirectOptions = {
-  /** The id its agent_actions row gets, when the caller must know it before the action runs (a plan step). */
-  actionId?: string;
   channelEventId?: string;
   runtimeRequestKey?: string;
   agentEmployeeId?: string;
@@ -3945,7 +3943,6 @@ async function executeActionDirectLocked(
   if (requiresFreshApproval) effectiveApprovalTier = mandatoryApprovalTier(action, effectiveApprovalTier, params, liveAnnotations);
 
   const actionValues = {
-    ...(options?.actionId ? { id: options.actionId } : {}),
     org_id: orgId,
     user_id: userId,
     conversation_id: conversationId,
