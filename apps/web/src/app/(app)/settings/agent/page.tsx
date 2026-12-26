@@ -1030,7 +1030,7 @@ function SaveAsTemplateModal({
       }
     >
       <p className="mb-3 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-        Templates appear in the Connect agent wizard step 1 for everyone in your org.
+        Owners and admins can choose it as a saved template when they connect an agent.
       </p>
       <div className="space-y-3">
         <label className="block">

@@ -137,7 +137,7 @@ const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
 async function show(page: string, options: {
-  api: (method: string, path: string) => Reply | undefined;
+  api: (method: string, path: string, body?: unknown) => Reply | undefined;
   role?: 'owner' | 'admin' | 'member' | 'guest';
   /** For a part of a page rather than a page. */
   props?: Record<string, unknown>;
@@ -155,7 +155,7 @@ async function show(page: string, options: {
   window.__api = (method: string, full: string, body?: unknown, key?: string) => {
     const bare = full.split('?')[0]!;
     calls.push({ method, path: bare, body, ...(key ? { key } : {}) });
-    return options.api(method, bare) ?? { body: [] };
+    return options.api(method, bare, body) ?? { body: [] };
   };
   const problems: string[] = [];
   window.console.error = (...args: unknown[]) => { problems.push(args.map(String).join(' ').slice(0, 400)); };
@@ -1621,4 +1621,295 @@ test('task rules: the project of a rule that was deleted is shown as such, and a
 test('task rules: the page says who a rule acts for', async () => {
   const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
   await page.until('it says so', () => page.text().includes('A rule acts for the person who saved it last.'));
+});
+
+/** Types into a field of React's, or picks in a select. */
+function enter(page: Awaited<ReturnType<typeof show>>, field: any, value: string) {
+  const proto = field.tagName === 'SELECT' ? page.window.HTMLSelectElement : field.tagName === 'TEXTAREA' ? page.window.HTMLTextAreaElement : page.window.HTMLInputElement;
+  Object.getOwnPropertyDescriptor(proto.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+}
+const labelled = (page: Awaited<ReturnType<typeof show>>, label: string): any =>
+  page.all('label').find((element) => element.querySelector('.deft-label')?.textContent === label)?.querySelector('input, textarea, select');
+
+test('mention groups: name, handle and description change in place, and only what changed is sent', async () => {
+  let saved = { ...GROUP };
+  let taken = true;
+  const page = await show(GROUPS, {
+    api: (method, at, body) => {
+      if (method !== 'PATCH') return at === '/api/groups' ? { body: [saved] } : undefined;
+      if (taken) return { status: 409, body: { error: 'Handle already taken', code: 'HANDLE_TAKEN' } };
+      saved = { ...saved, ...(body as object) };
+      return { body: saved };
+    },
+  });
+  await page.click('Edit Press crew');
+  const handle = await page.until('the handle', () => labelled(page, 'Handle'));
+  assert.equal(labelled(page, 'Name').value, 'Press crew');
+  assert.equal(labelled(page, 'Who can see it'), undefined, 'a mention group has no such choice');
+  enter(page, handle, 'Press-Desk');
+  await page.until('the word about the old handle', () => page.text().includes('@press will no longer notify this group.'));
+  await page.click('Save');
+  await page.until('the refusal', () => page.all('[role="alert"]').some((alert) => alert.textContent.includes('Handle already taken')));
+  assert.equal(labelled(page, 'Handle').value, 'press-desk', 'what was typed stays');
+  taken = false;
+  await page.click('Save');
+  await page.until('the form closes', () => !labelled(page, 'Handle'));
+  assert.ok(page.text().includes('@press-desk') && page.text().includes('2 members'));
+  const sent = page.calls.filter((call) => call.method === 'PATCH').map((call) => call.body);
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ handle: 'press-desk' }, { handle: 'press-desk' }]));
+});
+
+test('teams: an open team is made private after a sentence about who still sees it', async () => {
+  let shown = { ...team('ta', 'Alpha'), current_user_role: 'lead' };
+  const page = await show(TEAMS, {
+    api: (method, at, body) => {
+      if (method === 'PATCH') { shown = { ...shown, ...(body as object) }; return { body: shown }; }
+      return at === '/api/teams' ? { body: [shown] } : at === '/api/teams/ta' ? { body: { ...teamDetail('ta', 'Alpha'), team: shown } }
+        : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.click('Edit team');
+  const who = await page.until('the choice', () => labelled(page, 'Who can see it'));
+  const words = 'Only its members and the workspace’s owners and admins will still see this team.';
+  assert.ok(!page.text().includes(words));
+  enter(page, who, 'private');
+  await page.until('the sentence', () => page.text().includes(words));
+  enter(page, labelled(page, 'Name'), 'Alpha crew');
+  await page.click('Save');
+  await page.until('the saved team', () => !labelled(page, 'Name') && page.all('h3[title]').some((title) => title.textContent === 'Alpha crew'));
+  const sent = page.calls.filter((call) => call.method === 'PATCH');
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ method: 'PATCH', path: '/api/teams/ta', body: { name: 'Alpha crew', visibility: 'private' } }]));
+});
+
+test('teams: a member who does not lead the team is not offered to edit it', async () => {
+  const page = await show(TEAMS, {
+    role: 'member',
+    api: (_method, at) => at === '/api/teams' ? { body: TWO_TEAMS } : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') }
+      : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined,
+  });
+  await page.until('the team', () => page.all('h3[title]').length === 1);
+  assert.equal(page.button('Edit team'), undefined);
+});
+
+test('a tag of several words is found by its words, and says when it is added already', async () => {
+  const tags = [{ id: 't1', name: 'big-move', color: null }, { id: 't2', name: 'budget', color: null }];
+  for (const appliedTags of [[], [tags[0]]]) {
+    const page = await show('components/tag-picker.tsx', {
+      named: 'TagPicker', props: { entityType: 'task', entityId: 'x', appliedTags, onTagsChange() {} },
+      api: (_method, at) => at === '/api/tags' ? { body: tags } : undefined,
+    });
+    await page.click('Tag');
+    const field = await page.until('the field', () => page.document.querySelector('input[aria-label="Search or create tag"]'));
+    await page.until('the tags', () => page.button('#budget'));
+    enter(page, field, 'Big Move');
+    await page.until('the answer', () => !page.button('#budget'));
+    if (appliedTags.length) await page.until('the word', () => page.text().includes('#big-move is already added'));
+    else assert.ok(page.button('#big-move'));
+    assert.ok(!page.button(/^Create/));
+    enter(page, field, 'big m');
+    await page.until('an offer to make it', () => page.button(/Create/));
+    assert.match(page.text(), /Create “#big-m”/);
+    enter(page, field, '…');
+    await page.until('nothing', () => page.text().includes('No tags found'));
+  }
+});
+
+const MEMBERS_PAGE = 'app/(app)/settings/members/page.tsx';
+test('inviting an address again says it is invited, and sends the invitation again', async () => {
+  let refused = true;
+  const page = await show(MEMBERS_PAGE, {
+    api: (method, at) => {
+      if (at === '/api/members/directory') return { body: { members: [], invites: [], summary: {} } };
+      if (at === '/api/members/seats') return { body: { hosted: false } };
+      if (at === '/api/members/invite') return { status: 409, body: { error: 'Already invited as a guest, and not here yet.', code: 'ALREADY_INVITED', invite_id: 'i1' } };
+      if (at === '/api/members/invites/i1/reissue') {
+        return refused ? { status: 500, body: { error: 'Failed to reissue invite' } } : { body: { invite_url: 'http://127.0.0.1/invite#token=new', expires_at: null } };
+      }
+      return method === 'GET' ? { body: {} } : undefined;
+    },
+  });
+  await page.click(/Invite teammate/);
+  const field: any = await page.until('the form', () => page.document.querySelector('input[type="email"]'));
+  enter(page, field, 'robin@example.test');
+  await page.click('Generate');
+  await page.until('the answer', () => page.text().includes('Already invited as a guest, and not here yet.'));
+  await page.click('Send the invitation again');
+  await page.until('the reason', () => page.text().includes('Failed to reissue invite'));
+  refused = false;
+  await page.click('Send the invitation again');
+  await page.until('the new link', () => page.all('input').some((input) => input.value === 'http://127.0.0.1/invite#token=new'));
+  assert.ok(page.text().includes('robin@example.test'));
+  assert.equal(page.document.querySelector('input[type="email"]'), null, 'the form is done');
+
+  await page.click(/Invite teammate/);
+  enter(page, await page.until('the form again', () => page.document.querySelector('input[type="email"]')), 'robin@example.test');
+  await page.click('Generate');
+  await page.until('the button', () => page.button('Send the invitation again'));
+  enter(page, page.document.querySelector('input[type="email"]'), 'ruben@example.test');
+  await page.until('nothing is offered for another address', () => !page.button('Send the invitation again'));
+});
+
+test('Connect an agent: a saved template is chosen first, and choosing the program after it keeps its words', async () => {
+  const builtIn = { id: 'b1', saved: false, role: 'custom', name: 'Built in', system_prompt: '', expertise_description: 'Built-in words' };
+  const saved = { id: 's1', saved: true, trust_level: 'standard', role: 'qa_engineer', name: 'Release checker', system_prompt: '', expertise_description: 'Checks every release' };
+  const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
+    api: (method, at) => at === '/api/agent-employees/templates' ? { body: [builtIn, saved] } : method === 'POST' ? { status: 400, body: { error: 'Stop here' } } : undefined,
+  });
+  const field: any = await page.until('the saved templates', () => page.all('select').find((select) => select.textContent.includes('Release checker')));
+  assert.ok(!field.textContent.includes('Built in'));
+  enter(page, field, 's1');
+  await page.click(/Custom Agent/);
+  await page.click(/^(?:Connect|Create)(?! an agent$).*/);
+  await page.until('the request', () => page.calls.some((call) => call.method === 'POST'));
+  const { role, expertise_description, trust_level, runtime_kind } = page.calls.find((call) => call.method === 'POST')!.body as Record<string, string>;
+  assert.deepEqual([role, expertise_description, trust_level], ['qa_engineer', 'Checks every release', 'standard']);
+  assert.notEqual(runtime_kind, 'claude_code');
+  enter(page, field, '');
+  await page.until('the start again', () => !page.all('input').some((input) => input.value === 'Checks every release'));
+});
+
+test('Bulk invite: an invitation that ran out can get a fresh link, and one that only the owner can send again shows no button', async () => {
+  const member = (id: string, email: string) => ({ id, name: email.split('@')[0], email, kind: 'human', role: 'member', is_active: true, lifecycle_status: 'pending', expertise_tags: [], stats: {}, agent: null });
+  const invites = [
+    { id: 'i-late', email: 'late@example.test', role: 'member', user_id: 'late', status: 'expired', expires_at: '2020-01-01T00:00:00Z', owner_only: false },
+    { id: 'i-ada', email: 'ada@example.test', role: 'admin', user_id: 'ada', status: 'pending', expires_at: null, owner_only: true },
+  ];
+  for (const role of ['admin', 'owner'] as const) {
+    const page = await show(MEMBERS_PAGE, {
+      role,
+      api: (method, at) => {
+        if (at === '/api/members/directory') return { body: { members: [member('late', 'late@example.test'), member('ada', 'ada@example.test')], invites, summary: {} } };
+        if (at === '/api/members/seats') return { body: { hosted: false } };
+        if (at.endsWith('/detail')) return { status: 500, body: {} };
+        if (at === '/api/members/invite') return { status: 201, body: { invite_url: 'http://127.0.0.1/invite#token=n', expires_at: null } };
+        return method === 'GET' ? { body: {} } : undefined;
+      },
+    });
+    await page.click('Bulk invite');
+    const field: any = await page.until('the field', () => page.document.querySelector('[data-testid="bulk-invite-panel"] textarea'));
+    enter(page, field, 'late@example.test ada@example.test new@example.test');
+    await page.click(/^Review/);
+    await page.until('the review', () => page.document.querySelector('[data-testid="bulk-invite-send-btn"]:not([disabled])'));
+    assert.equal(page.all('li').filter((line) => line.textContent.includes('Already invited')).length, 2);
+    await page.click(/^Send 1 invite/);
+    const row = (name: string): any => page.document.querySelector(`[data-testid="bulk-invite-row-${name}@example.test"]`);
+    await page.until('the results', () => row('late')?.textContent.includes('Get fresh link'));
+    assert.ok(row('ada').textContent.includes('Already invited'));
+    assert.equal(row('ada').textContent.includes('Get fresh link'), role === 'owner', role);
+  }
+});
+
+test('Inviting one person: another address clears what was said about a fresh link', async () => {
+  const page = await show(MEMBERS_PAGE, {
+    api: (method, at, body) => {
+      if (at === '/api/members/directory') return { body: { members: [], invites: [], summary: {} } };
+      if (at === '/api/members/seats') return { body: { hosted: false } };
+      if (at === '/api/members/invite') return { status: 409, body: { error: 'Already invited as a guest, and not here yet.', code: 'ALREADY_INVITED', invite_id: (body as { email: string }).email } };
+      if (at.endsWith('/reissue')) return { status: 500, body: { error: 'Failed to reissue invite' } };
+      return method === 'GET' ? { body: {} } : undefined;
+    },
+  });
+  await page.click(/Invite teammate/);
+  const field: any = await page.until('the form', () => page.document.querySelector('input[type="email"]'));
+  enter(page, field, 'robin@example.test');
+  await page.click('Generate');
+  await page.click('Send the invitation again');
+  await page.until('the reason', () => page.text().includes('Failed to reissue invite'));
+  enter(page, field, 'ruben@example.test');
+  await page.click('Generate');
+  await page.until('the answer for the other address', () => page.button('Send the invitation again'));
+  assert.ok(!page.text().includes('Failed to reissue invite'));
+});
+
+test('tags: an older name is found as typed and in its new form, and is not offered again in other capitals', async () => {
+  const tags = ['Budget', 'Q3.Report_final'].map((name) => ({ id: name, name, color: null }));
+  const page = await show('components/tag-picker.tsx', {
+    named: 'TagPicker', props: { entityType: 'task', entityId: 'x', appliedTags: [], onTagsChange() {} },
+    api: (_method, at) => at === '/api/tags' ? { body: tags } : undefined,
+  });
+  await page.click('Tag');
+  const field = await page.until('the field', () => page.document.querySelector('input[aria-label="Search or create tag"]'));
+  await page.until('the tags', () => page.button('#Budget'));
+  for (const [typed, found, offered] of [
+    ['budget', '#Budget', false], ['Q3.rep', '#Q3.Report_final', true], ['q3report', '#Q3.Report_final', true], ['q3.report_FINAL', '#Q3.Report_final', false],
+  ] as const) {
+    enter(page, field, typed);
+    await page.until(`only ${found} for ${typed}`, () => page.button(found) && tags.filter((tag) => page.button(`#${tag.name}`)).length === 1);
+    assert.equal(Boolean(page.button(/Create/)), offered, typed);
+  }
+});
+
+test('mention groups: @here and @all are refused in both forms, and so is a name of spaces', async () => {
+  const words = '@here and @all already tell everyone in a channel.';
+  const page = await show(GROUPS, { api: (_method, at) => at === '/api/groups' ? { body: [GROUP, { ...GROUP, id: 'g-old', name: 'Older', handle: 'all' }] } : undefined });
+  await page.click('Edit Press crew');
+  enter(page, await page.until('the handle', () => labelled(page, 'Handle')), 'all');
+  await page.click('Save');
+  await page.until('the refusal', () => page.all('[role="alert"]').some((alert) => alert.textContent.includes(words)));
+  enter(page, labelled(page, 'Handle'), 'press');
+  enter(page, labelled(page, 'Name'), '   ');
+  await page.click('Save');
+  await page.until('the word about the name', () => page.all('[role="alert"]').some((alert) => alert.textContent.includes('Enter a name.')));
+  await page.click('Create');
+  enter(page, await page.until('the new form', () => page.document.querySelector('input[placeholder="Group name"]')), 'Here');
+  await page.click(/Create group/);
+  await page.until('the refusal of the new one', () => page.text().split(words).length > 1);
+  assert.equal(page.calls.filter((call) => call.method !== 'GET').length, 0, 'nothing was sent');
+  await page.click('Edit Older');
+  enter(page, await page.until('the older one', () => labelled(page, 'Name')?.value === 'Older' && labelled(page, 'Name')), 'Older crew');
+  await page.click('Save');
+  await page.until('the request', () => page.calls.some((call) => call.method === 'PATCH'));
+  assert.equal(JSON.stringify(page.calls.find((call) => call.method === 'PATCH')!.body), JSON.stringify({ name: 'Older crew' }));
+});
+
+test('mention groups: a save closes its own form only, and the focus goes back after Save or Cancel alone', async () => {
+  let let_go = () => {};
+  const wait = new Promise<void>((resolve) => { let_go = resolve; });
+  const other = { ...GROUP, id: 'g-two', name: 'Second crew', handle: 'second' };
+  const page = await show(GROUPS, {
+    api: (method, at, body) => at === '/api/groups' ? { body: [GROUP, other] }
+      : method === 'PATCH' ? { body: { ...GROUP, ...(body as object) }, ...(at.endsWith(GROUP.id) && { wait }) } : undefined,
+  });
+  const press = async (name: string) => { (await page.until(name, () => page.button(name)) as any).focus(); await page.click(name); };
+  const focused = () => page.document.activeElement as any;
+  await press('Edit Press crew');
+  enter(page, await page.until('the form', () => labelled(page, 'Name')), 'Press desk');
+  await page.click('Save');
+  await press('Edit Second crew');
+  await page.until('the second form', () => labelled(page, 'Name')?.value === 'Second crew');
+  labelled(page, 'Description').focus();
+  let_go();
+  await page.until('the first is saved', () => page.text().includes('Press desk'));
+  assert.equal(labelled(page, 'Name')?.value, 'Second crew', 'the other form stays');
+  assert.equal(focused(), labelled(page, 'Description'), 'and keeps the focus');
+  await page.click('Cancel');
+  await page.until('it closes', () => !labelled(page, 'Name'));
+  await page.until('the focus is back', () => focused() === page.button('Edit Second crew'));
+  await press('Edit Press desk');
+  await page.until('the form again', () => labelled(page, 'Name')?.value === 'Press desk');
+  await page.click('Edit Second crew');
+  await page.until('the other', () => labelled(page, 'Name')?.value === 'Second crew');
+  assert.notEqual(focused(), page.button('Edit Press desk'), 'a form that was only replaced takes no focus');
+});
+
+test('Connect an agent: the superintendent is a role to choose, and a role chosen by hand stays when the program changes', async () => {
+  const templates = [{ id: 'b1', saved: false, role: 'qa_engineer', name: 'QA', system_prompt: '', expertise_description: 'Built-in words' },
+    { id: 's1', saved: true, trust_level: 'standard', role: 'custom', name: 'Release checker', system_prompt: '', expertise_description: 'Checks every release' }];
+  const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
+    api: (method, at) => at === '/api/agent-employees/templates' ? { body: templates } : method === 'POST' ? { status: 400, body: { error: 'Stop here' } } : undefined,
+  });
+  await page.until('the templates', () => page.all('select').some((select) => select.textContent.includes('Release checker')));
+  const role: any = await page.until('the roles', () => page.all('select').find((select) => select.textContent.includes('QA Engineer')));
+  assert.ok(role.textContent.includes('Superintendent'));
+  enter(page, role, 'qa_engineer');
+  await page.until('its words', () => page.all('input, textarea').some((input) => input.value === 'Built-in words'));
+  await page.click(/Custom Agent/);
+  await page.click(/^(?:Connect|Create)(?! an agent$).*/);
+  await page.until('the request', () => page.calls.some((call) => call.method === 'POST'));
+  const sent = page.calls.find((call) => call.method === 'POST')!.body as Record<string, string>;
+  assert.deepEqual([sent.role, sent.expertise_description], ['qa_engineer', 'Built-in words']);
+  assert.notEqual(sent.runtime_kind, 'claude_code');
+  enter(page, role, 'superintendent');
+  await page.until('it is chosen', () => role.value === 'superintendent');
 });

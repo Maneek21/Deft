@@ -101,7 +101,7 @@ import { isComposerLinkShortcut, shortcutHint, useIsMac } from '@/lib/editor/sho
 import { TaskAutocomplete } from './task-autocomplete';
 import { MentionAutocomplete } from './mention-autocomplete';
 import {
-  mentionQueryAtCursor, mentionSelectionContent, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent, type MentionSelection,
+  mentionLookupAtCursor, mentionSelectionContent, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent, type MentionSelection,
 } from '@/lib/mention-suggestions';
 import { nativeMentionsAvailable } from '@/lib/native-mentions';
 import type { MentionReachContext } from '@/lib/mention-reach';
@@ -334,6 +334,8 @@ export function RichComposer({
   // delete the correct range even if the editor has lost focus (clicking
   // the dropdown blurs the editor, which resets selection.from to 0).
   const mentionRangeRef = useRef<{ from: number; to: number } | null>(null);
+  // The @ whose list was closed, by a pick or Escape: it stays closed for that one.
+  const closedMentionRef = useRef<number | null>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   useBottomDock(composerRef);
@@ -421,6 +423,7 @@ export function RichComposer({
         // A mention popup can contain only setup help, with no selectable rows.
         if (event.key === 'Escape' && (showMentionsRef.current || autocompleteTakesKeysRef.current())) {
           event.stopPropagation();
+          if (showMentionsRef.current) closedMentionRef.current = mentionRangeRef.current?.from ?? null;
           setMentionsOpen(false);
           setTaskAutocompleteOpen(false);
           return true;
@@ -489,6 +492,10 @@ export function RichComposer({
     onBlur: () => setFocused(false),
     onTransaction: ({ editor, transaction }) => {
       olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping);
+      if (closedMentionRef.current !== null) {
+        const at = transaction.mapping.mapResult(closedMentionRef.current, 1);
+        closedMentionRef.current = at.deletedAfter ? null : at.pos;
+      }
       // An empty box has one empty paragraph, of size 2.
       if (transaction.docChanged && transaction.before.content.size > 2 && editor.isEmpty && !sendingTextRef.current) onEmptiedRef.current?.();
     },
@@ -518,8 +525,9 @@ export function RichComposer({
       // of text that should be replaced when a suggestion is accepted,
       // so handleMentionSelect works even after the editor loses focus
       // on click.
-      const atMatch = nativeMentionsAvailable() ? null : mentionQueryAtCursor(suggestionTextBefore(editor.state.doc, from));
-      if (atMatch) {
+      const atMatch = nativeMentionsAvailable() ? null : mentionLookupAtCursor(suggestionTextBefore(editor.state.doc, from));
+      if (!atMatch || from - atMatch.length !== closedMentionRef.current) closedMentionRef.current = null;
+      if (atMatch && closedMentionRef.current === null) {
         setMentionsOpen(true);
         setMentionQuery(atMatch.query);
         mentionRangeRef.current = {
@@ -785,6 +793,7 @@ export function RichComposer({
         .deleteRange(range)
         .insertContent(mentionSelectionContent(selected))
         .run();
+      closedMentionRef.current = range.from;
       if (selected.type === 'person') mentionReachState.tagged(selected.id);
     }
     mentionRangeRef.current = null;

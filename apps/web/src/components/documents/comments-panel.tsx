@@ -35,7 +35,7 @@ import {
   commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
   sheetCommentOrphanLabel, type AgentThatCannotOpen, type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
-import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
+import { mentionLookupAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
 import { AIBadge } from '@/components/ai-badge';
 import { Callout } from '@/components/controls/callout';
 import { MentionAutocomplete } from '@/components/mention-autocomplete';
@@ -122,9 +122,11 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     const caretAt = event.target.selectionStart;
     setDraft((current) => editCommentDraft(current, value, caretAt));
     const end = event.target.selectionStart;
-    const typed = mentionQueryAtCursor(value.slice(0, end));
+    const typed = mentionLookupAtCursor(value.slice(0, end));
     setMention(typed ? { query: typed.query, from: end - typed.length, to: end } : null);
   };
+  /** The list of this @ stays closed; the next @ opens its own. */
+  const closeFor = (at: MentionQuery) => setDraft((current) => ({ ...current, closedAt: at.from }));
   const pick = (selection: MentionSelection) => {
     const person = pickedPerson(selection);
     const at = mention;
@@ -132,6 +134,7 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     if (!person || !at) return;
     caret.current = at.from + person.name.length + 2;
     setDraft((current) => pickCommentMention(current, at, person));
+    closeFor(at);
   };
   // How many names the @ list offers now.
   const options = useRef(0);
@@ -149,6 +152,7 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && mention && !event.nativeEvent.isComposing) closeFor(mention);
     if (!sendsComment(event, { text, busy: busy || sending.current, picking: mention !== null && options.current > 0 })) return;
     event.preventDefault();
     void send();
@@ -169,7 +173,7 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
           autoFocus={autoFocus}
           className="deft-input resize-y"
         />
-        {mention && (
+        {mention && mention.from !== draft.closedAt && (
           <MentionAutocomplete query={mention.query} onSelect={pick} onClose={() => setMention(null)} onOptionCountChange={countOptions} peopleOnly placement="auto" />
         )}
       </div>

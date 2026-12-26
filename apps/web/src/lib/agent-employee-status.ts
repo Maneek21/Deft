@@ -1,4 +1,5 @@
 import { ownAgentKind } from './agent-bridge-setup';
+import { accessModeOf } from './agent-posting-only';
 
 export type AgentEmployeeHealth = {
   runtime_kind?: string | null;
@@ -14,6 +15,7 @@ export type AgentEmployeeHealth = {
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
   required_workspace_skill_installed?: boolean;
+  disabled_tools?: string[] | null;
   program_status?: { state: string; title: string; detail: string };
   program_access?: 'private' | 'team' | 'workspace';
 };
@@ -103,6 +105,12 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
     };
   }
   if (emp.is_active === false) return { label: 'Paused', detail: 'will not pick up new work', tone: 'gray' };
+  // It is never given work, so neither the employee check nor a connection says anything about it.
+  if (accessModeOf(emp.disabled_tools) === 'post_only') {
+    if ((emp.pending_action_count ?? 0) > 0) return approvalWaiting(emp.pending_action_count!);
+    const [label, tone] = PROGRAM_LABELS.posting_only;
+    return { label, detail: 'It does not answer questions.', tone };
+  }
 
   if (emp.channel_status === 'disconnected') {
     const contact = latestAgentContact(emp);
@@ -155,6 +163,10 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
 
 export function agentConnectionStatus(emp: AgentEmployeeHealth, now = Date.now()) {
   if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
+  if (accessModeOf(emp.disabled_tools) === 'post_only') {
+    const [label, tone] = PROGRAM_LABELS.posting_only;
+    return { label, tone };
+  }
   const contact = latestAgentContact(emp);
   if (emp.channel_status === 'disconnected') {
     return {
