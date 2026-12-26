@@ -6206,7 +6206,8 @@ test('Use mine of a title in the table works at once, before the table is read a
     await colleague(page, { priority: 'p3', ...(third && { title: third }) });
     await pressUseMine(page).click();
     await page.waitForFunction(() => (window as any).__patches.length === 2);
-    assert.deepEqual((await patches(page)).at(-1), { change: { title: 'Mine' }, expected: { title: ['Theirs'] } });
+    const { order: _order, ...asked } = (await patches(page)).at(-1)!;
+    assert.deepEqual(asked, { change: { title: 'Mine' }, expected: { title: ['Theirs'] } });
     if (third) {
       await messages(page).getByText(`The title was changed to “${third}” meanwhile, so “Mine” was not saved.`).waitFor();
       assert.equal((await kept(page)).title, third);
