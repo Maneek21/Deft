@@ -15,6 +15,7 @@ import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import { endLeftOverAgentKeysBeforeListen } from '../src/lib/agent-keys-start.js';
 import { db } from '../src/lib/db.js';
+import { DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { issuePersonalMcpToken, issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
@@ -329,4 +330,83 @@ test('a paused start writes nothing, and the next normal one ends them', async (
   assert.equal(await state(), before);
   assert.equal(await start(), 1);
   assert.deepEqual(await working(keys), NONE);
+});
+
+/** Until somebody waits for a lock. */
+async function somebodyWaits() {
+  for (let n = 0; ; n += 1) {
+    const { count } = await one<{ count: number }>(sql`SELECT count(*)::int AS count FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+    if (count > 0) return;
+    assert.ok(n < 100, 'the start waits');
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+
+test('nothing is ended after the time is over, also when the lock is free again then', async () => {
+  const lena = await ws.person('Lena', 'admin');
+  const agent = await ws.agent('Too late', maya);
+  const keys = await keysBy(lena, agent);
+  await gone.removed!(lena);
+  const before = await state();
+  const { warn, error } = console, lines: string[] = [];
+  console.warn = console.error = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
+  try {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE`);
+      // Gives up for good while it still waits for the agent.
+      await assert.rejects(start({ tries: 4, lockWaitMs: 20_000, limitMs: 500 }), { message: 'The check of agent keys could not finish' });
+    });
+    await new Promise((done) => setTimeout(done, 2500));
+  } finally {
+    Object.assign(console, { warn, error });
+  }
+  assert.equal(await state(), before);
+  assert.equal(lines.length, 1, 'it does not try again either');
+  assert.deepEqual(await working(keys), ALL);
+  assert.equal(await start(), 1);
+});
+
+test('an empty list of workspaces ends nothing', async () => {
+  const lena = await ws.person('Lena', 'admin');
+  const keys = await keysBy(lena, await ws.agent('Not named', maya));
+  await gone.removed!(lena);
+  const before = await state();
+  assert.equal(await start({ orgIds: [] }), 0);
+  assert.equal(await state(), before);
+  assert.deepEqual(await working(keys), ALL);
+  assert.equal(await start(), 1);
+});
+
+test("a guest's own key stays, and so does an older key of the built-in assistant", async () => {
+  const gus = await ws.person('Gus', 'admin');
+  const own = randomUUID(), assistant = await ws.agent('Assistant', maya);
+  await db.execute(sql`INSERT INTO api_keys (id, org_id, name, key_hash, key_prefix, permissions, created_by)
+    VALUES (${own}, ${ws.orgId}, 'Own', ${await bcrypt.hash('own key', 4)}, 'deft_own', ARRAY['read:tasks'], ${gus})`);
+  await olderKey(assistant, gus);
+  await db.execute(sql`UPDATE api_keys SET is_active = false WHERE agent_employee_id = ${assistant.id}`);
+  await db.execute(sql`UPDATE agent_employees SET runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} WHERE id = ${assistant.id}`);
+  const { runtime_kind: kind, mcp_token_hash: hash } = await one<{ runtime_kind: string; mcp_token_hash: string }>(sql`SELECT runtime_kind, mcp_token_hash FROM agent_employees WHERE id = ${assistant.id}`);
+  assert.equal(kind, DEFTY_SYSTEM_RUNTIME_KIND);
+  await gone['made a guest']!(gus);
+  const before = await state();
+  assert.equal(await start(), 0);
+  assert.equal(await state(), before);
+  assert.ok(hash);
+  assert.deepEqual(await one(sql`SELECT is_active FROM api_keys WHERE id = ${own}`), { is_active: true });
+});
+
+test('someone who is back while the start waits keeps their keys', async () => {
+  const lena = await ws.person('Lena', 'admin');
+  const keys = await keysBy(lena, await ws.agent('Back in time', maya));
+  await gone['made a guest']!(lena);
+  let waiting: Promise<number> | undefined;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${lena} FOR UPDATE`);
+    await tx.execute(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${lena}`);
+    waiting = start();
+    await somebodyWaits();
+  });
+  assert.equal(await waiting, 0);
+  assert.deepEqual(await working(keys), ALL);
 });
