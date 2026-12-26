@@ -1671,7 +1671,9 @@ memberRoutes.post('/invite', async (c) => {
       let notice = null;
       if (locked?.account) {
         await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
-        // Whoever comes back is named again. This also covers older departures.
+        // Nothing they scheduled before goes out, and whoever comes back is
+        // named again. This also covers older departures.
+        await cancelPendingScheduledMessages(tx, { orgId: currentUser.org_id, userId: locked.account.id, wait: true });
         await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
         await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
         await endLeadsInTx(tx, currentUser.org_id, locked.account.id);

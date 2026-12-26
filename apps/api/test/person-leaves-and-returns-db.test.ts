@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { files, messages, scheduledMessages, spaces } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
@@ -74,5 +74,36 @@ test('messages a removed person had scheduled are cancelled and stay unsent when
 
   await inviteBack(person);
   for (const { id } of scheduled.slice(0, 2)) assert.equal(await sendScheduledMessage(id), false);
+  assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
+});
+
+test('a message left from an earlier departure is cancelled by the invitation back, also when its sending is cut short', options, async () => {
+  const person = await ws.person('Noor');
+  const general = await ws.room('public', [owner, person]);
+  await db.update(spaces).set({ is_default: true }).where(eq(spaces.id, general));
+  await remove(person);
+  // As an earlier version left them: pending, their writer gone.
+  const left = await db.insert(scheduledMessages).values(['one', 'two'].map((content) => (
+    { org_id: ws.orgId, user_id: person, space_id: general, content, scheduled_for: new Date(Date.now() + 86_400_000) }
+  ))).returning({ id: scheduledMessages.id });
+  const ids = left.map((row) => row.id);
+
+  let invited!: Promise<void>;
+  await assert.rejects(db.transaction(async (tx) => {
+    await tx.update(scheduledMessages).set({ status: 'sending' }).where(eq(scheduledMessages.id, ids[0]!));
+    invited = inviteBack(person);
+    let waits = false;
+    for (let i = 0; i < 200 && !waits; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const found = await db.execute(sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%scheduled_messages%'`);
+      waits = found.rows.length > 0;
+    }
+    assert.ok(waits, 'the invitation waits for the message');
+    throw new Error('its worker stopped');
+  }), /its worker stopped/);
+  await invited;
+  const now = await db.select({ status: scheduledMessages.status }).from(scheduledMessages).where(inArray(scheduledMessages.id, ids));
+  assert.deepEqual(now.map((row) => row.status), ['cancelled', 'cancelled']);
+  for (const id of ids) assert.equal(await sendScheduledMessage(id), false);
   assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
 });
