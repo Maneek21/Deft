@@ -68,7 +68,8 @@ type ChatContextType = {
   /** False until unreadCounts holds the server's answer (an empty map before that says nothing). Absent: a provider that does not track it, taken as loaded. */
   unreadCountsLoaded?: boolean;
   mentionCounts: Map<string, number>;
-  markSpaceRead: (spaceId: string, through?: string) => void;
+  /** Reading the whole room answers how far it was read before (a time), or null when that is not known. */
+  markSpaceRead: (spaceId: string, through?: string) => void | Promise<string | null>;
   refreshSpaces: () => void;
   orgMembers: OrgMember[];
   /** A missing handle is meaningful only after a successful member lookup. */

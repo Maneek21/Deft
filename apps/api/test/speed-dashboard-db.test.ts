@@ -382,7 +382,7 @@ async function atThePool(t: TestContext, label: string, userId: string, zone: st
 /** What a loop over chats or projects sends for each, and the one statement each that does such a loop's work now. */
 const LOOP_STATEMENT = /from "space_members" inner join lateral \(select count\(|from "messages"(?: inner join "users" on "messages"\."user_id" = "users"\."id")? where \("messages"\."space_id" = |from "tasks" where \("tasks"\."project_id" = /;
 /** One of the four lists of the person's own tasks. */
-const OWN_LIST = /from "tasks" inner join "projects" .* where \("tasks"\."assignee_id" = \$1 and/;
+const OWN_LIST = /from "tasks" inner join "projects" .* where \(\("tasks"\."assignee_id" = \$1 OR/;
 
 type Answer = { text: string; statements: number; texts: string[] };
 /**
@@ -625,7 +625,7 @@ test('the lists of one\'s own tasks: none, only a shared task, and one row in ea
   type Case = { name: string; task?: { own: boolean; status?: string; due?: string }; open: number; held: Array<(typeof lists)[number]> };
   const cases: Case[] = [
     { name: 'no task at all', open: 0, held: [] },
-    { name: 'only named on another person\'s task', task: { own: false, due: day(0) }, open: 1, held: [] },
+    { name: 'only named on another person\'s task', task: { own: false, due: day(0) }, open: 1, held: ['due_today'] },
     { name: 'own task done', task: { own: true, status: 'done', due: day(-1) }, open: 0, held: [] },
     { name: 'due today', task: { own: true, due: day(0) }, open: 1, held: ['due_today'] },
     { name: 'due this week', task: { own: true, due: day(3) }, open: 1, held: ['due_this_week'] },
@@ -656,7 +656,6 @@ test('equal dates and priorities keep the My Work order in each list', { skip },
     const fields = { assignee, due: day(offset), priority: 'p1', status: 'in_progress' };
     const first = await task(left, fields);
     const second = await task(right, fields);
-    // The old queries had no tie-breaker. Each list now inherits My Work's order.
     const body = JSON.parse((await call(assignee, '/api/dashboard?tz=UTC')).text);
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
     assert.deepEqual(ids(body.my_work).sort(), [first, second].sort());
@@ -669,7 +668,7 @@ test('equal dates and priorities keep the My Work order in each list', { skip },
   }
 });
 
-test('weekly tasks keep date then priority order and shared tasks stay only in My Work', { skip }, async (t) => {
+test('weekly tasks keep date then priority order, and shared tasks are in each list', { skip }, async (t) => {
   const work = await project('Week');
   const assignee = await fx.addPerson();
   const last = await task(work, { assignee, due: day(7), priority: 'p0' });
@@ -681,8 +680,8 @@ test('weekly tasks keep date then priority order and shared tasks stay only in M
   assertSameBytes(is.bytes, was.bytes, 'weekly order');
   const body = JSON.parse(is.text);
   const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
-  assert.deepEqual(ids(body.due_this_week), [high, low, last]);
-  assert.deepEqual(ids(body.in_progress), [high]);
+  assert.deepEqual(ids(body.due_this_week), [high, shared, low, last]);
+  assert.deepEqual(ids(body.in_progress), [high, shared]);
   assert.ok(ids(body.my_work).includes(shared));
   t.diagnostic('Home statements ' + is.statements);
   assert.equal(is.texts.filter((text) => OWN_LIST.test(text)).length, 0);

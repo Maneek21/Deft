@@ -6,7 +6,7 @@
  */
 export * from '../../src/lib/api';
 
-import { noteUnsentWrite } from '../../src/lib/unsent-write';
+import { noteSentWrite, noteUnsentWrite, watchWrite } from '../../src/lib/unsent-write';
 import {
   CHANNEL_MESSAGES,
   DESTINATION_MESSAGE_ID,
@@ -62,13 +62,15 @@ async function call(method: string, path: string, once?: boolean): Promise<Respo
   const override = typeof window !== 'undefined' ? await window.__deftApiOverride?.(method, bare, path) : undefined;
   if (override === 'network-error') {
     const error = new TypeError('Failed to fetch');
-    noteUnsentWrite(method, error); // as the real client does
+    noteUnsentWrite(method, error, path); // as the real client does
     throw error;
   }
   // A whole answer, for a test that reads its headers or its bytes.
   if ((override as unknown) instanceof Response) return override as unknown as Response;
   const found: Route & { headers?: Record<string, string> } = override ?? route(bare, method);
-  return jsonResponse(found.body, found.status ?? 200, found.headers);
+  const answer = jsonResponse(found.body, found.status ?? 200, found.headers);
+  if (method !== 'GET' && answer.ok) noteSentWrite(method, path);
+  return answer;
 }
 
 export const api = {
@@ -84,7 +86,14 @@ export const api = {
       setTimeout(() => refuse(new DOMException('signal timed out', 'TimeoutError')), limit);
     })]) : answer;
   },
-  patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
+  patch: async (path: string, body?: unknown) => {
+    // What a task may hold before the change is no part of it.
+    const { expected, ...change } = (body ?? {}) as { expected?: Record<string, unknown> };
+    window.__deftLastPatch = expected ? change : body;
+    window.__deftLastExpected = expected;
+    const answer = call('PATCH', path);
+    return window.__deftWatchesWrites ? watchWrite(path, answer) : answer;
+  },
   put: async (path: string, body?: unknown) => { window.__deftLastPut = body; return call('PUT', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
   upload: async (path: string, file?: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }) => {
@@ -102,6 +111,10 @@ declare global {
     __deftApiCalls?: Array<{ method: string; path: string }>;
     /** What the last PATCH sent. */
     __deftLastPatch?: unknown;
+    /** The values that the last PATCH of a task named for its fields. */
+    __deftLastExpected?: Record<string, unknown>;
+    /** A change that waits long for its answer is said, as with the real client. */
+    __deftWatchesWrites?: boolean;
     /** What the last PUT sent. */
     __deftLastPut?: unknown;
     /** What was sent with each file. */

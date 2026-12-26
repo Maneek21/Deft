@@ -5,12 +5,13 @@ import { useRouter, usePathname } from 'next/navigation';
 import { api } from '@/lib/api';
 import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
-  Search, Hash, CheckSquare, User, MessageSquare,
+  Search, Hash, CheckSquare, User, MessageCircle, MessageSquare,
   Sun, Plus, Settings, Bot, Tag, CalendarDays,
   BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer, Palette, X,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { stripHtml } from '@/lib/strip-html';
+import { isDirectChat } from '@/lib/chat-place';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { useTheme } from './theme-provider';
@@ -57,10 +58,11 @@ type ModuleSearchResult = {
 };
 
 type SearchResults = {
-  spaces: { id: string; name: string; type: string }[];
+  /** `label` and `space_label`: the other people in a direct message, as the server names them for the reader. */
+  spaces: { id: string; name: string; type: string; label?: string | null }[];
   tasks: { id: string; title: string; project_prefix: string; number: number; status: string }[];
   people: { id: string; name: string; email: string }[];
-  messages: { id: string; content: string; space_id: string; space_name: string; user_name: string }[];
+  messages: { id: string; content: string; space_id: string; space_name: string; space_type?: string; space_label?: string | null; user_name: string }[];
   tags: { id: string; name: string; color: string | null }[];
   modules: ModuleSearchResult[];
   wiki: WikiResult[];
@@ -104,7 +106,7 @@ export function CommandPalette() {
   const pathname = usePathname();
   const { user, org } = useAuth();
   const { saveStatus } = useOwnStatus();
-  const { openDmWith } = useChatContext();
+  const { openDmWith, presence } = useChatContext();
   // Defty by id: a guest's member list carries no one else's email (Q15).
   const deftyUserId = org?.defty_user_id ?? null;
   const { toggleTheme } = useTheme();
@@ -744,12 +746,19 @@ export function CommandPalette() {
                     }}
                     onClick={() => { router.push(`/chat?space=${item.id}`); close(); }}
                   >
-                    <span
-                      className="text-[11px] px-1.5 py-0.5 rounded"
-                      style={{ background: 'var(--surface-container-highest)', color: 'var(--on-surface-variant)', fontFamily: 'var(--font-mono)' }}
-                    >
-                      # {item.name}
-                    </span>
+                    {isDirectChat(item.type) ? (
+                      <>
+                        <MessageCircle size={14} strokeWidth={1.5} aria-label="Direct message" role="img" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+                        <span className="min-w-0 flex-1 truncate text-[13px]">{item.label ?? item.name}</span>
+                      </>
+                    ) : (
+                      <span
+                        className="text-[11px] px-1.5 py-0.5 rounded"
+                        style={{ background: 'var(--surface-container-highest)', color: 'var(--on-surface-variant)', fontFamily: 'var(--font-mono)' }}
+                      >
+                        # {item.name}
+                      </span>
+                    )}
                   </button>
                 )}
               />
@@ -802,12 +811,15 @@ export function CommandPalette() {
                   >
                     <User size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{item.name}</span>
-                    <span
-                      className="text-[11px] font-semibold uppercase px-1.5 py-0.5 rounded"
-                      style={{ background: 'rgba(48, 164, 108, 0.15)', color: 'var(--status-green)', letterSpacing: '0.05em' }}
-                    >
-                      Active
-                    </span>
+                    {presence.get(item.id) === 'online' && (
+                      <span
+                        className="text-[11px] font-semibold uppercase px-1.5 py-0.5 rounded"
+                        style={{ background: 'rgba(48, 164, 108, 0.15)', color: 'var(--status-green)', letterSpacing: '0.05em' }}
+                      >
+                        Active
+                      </span>
+                    )}
+                    {presence.get(item.id) === 'idle' && <span className="text-[11px]" style={{ color: 'var(--outline)' }}>Idle</span>}
                   </button>
                 )}
               />
@@ -831,7 +843,7 @@ export function CommandPalette() {
                   >
                     <MessageSquare size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{stripHtml(item.content)}</span>
-                    <span className="text-[11px]" style={{ color: 'var(--outline)' }}>#{item.space_name}</span>
+                    <span className="max-w-[45%] truncate text-[11px]" style={{ color: 'var(--outline)' }}>{isDirectChat(item.space_type) ? item.space_label ?? item.space_name : `#${item.space_name}`}</span>
                   </button>
                 )}
               />

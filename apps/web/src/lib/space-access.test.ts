@@ -5,6 +5,7 @@ import {
   isScopedSpaceListKey,
   isSpaceCacheKey,
   isSpaceOpen,
+  leavingRoom,
   mustLeaveLostSpace,
   onSpaceAccessLost,
   dropSpaceThread,
@@ -16,6 +17,7 @@ import {
 } from './space-access';
 import { chatViewFor } from './public-spaces';
 import { sessionSWRKey } from './session-cache';
+import { clearSessionLocalData } from './session-local-data';
 
 function fakeSocket() {
   const listeners = new Map<string, Set<(data: unknown) => void>>();
@@ -175,4 +177,11 @@ test("B4: a chat list read through the loss record can't bring back a chat lost 
   assert.deepEqual(later.map((space) => space.id), ['room-design']);
   // Without a record (no layout), the answer is kept as it is.
   assert.deepEqual((await readSpaceListThroughLedger(undefined, async () => [{ id: 'x', name: 'x' }])).map((space) => space.id), ['x']);
+});
+
+test('a room that one person was leaving is not one that the next person leaves', () => {
+  leavingRoom.begin('room-a');
+  assert.equal(leavingRoom.has('room-a'), true);
+  clearSessionLocalData();
+  assert.equal(leavingRoom.has('room-a'), false);
 });

@@ -1133,7 +1133,8 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
 
       // Zero writes occurred
       assert.equal(state.employeeUpdates.length, 0);
-      assert.equal(state.manageAgentCalls, 0);
+      // Asked once whether this person may manage the agent, as saving asks
+      assert.equal(state.manageAgentCalls, 1);
       assert.equal(
         (state.employees.find((e) => e.id === PRIVATE_EMP_ID)!.heartbeat_overrides as Record<string, any>).access_policy.preset,
         'private',

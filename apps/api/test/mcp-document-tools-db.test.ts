@@ -162,8 +162,26 @@ async function answer(result: Promise<{ content: Array<{ text: string }>; isErro
   return { isError: isError === true, content: parsed, text: body };
 }
 
-const person = (tool: string, args: Record<string, unknown>, ctx = personCtx(fx.people.member)) => answer(HUMAN_TOOLS[tool]!(args, ctx) as any);
-const employee = (tool: string, args: Record<string, unknown>, ctx = employeeCtx()) => answer(ALL_TOOLS[tool]!({ ...args, caller_employee_slug: ctx.employee_slug }, ctx as any) as any);
+type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
+const alreadyRead = new Set<string>();
+/** An agent reads a document before its first edit of it: an edit that replaces words it never read is refused. */
+async function readBeforeEdit(who: string, call: Call, tool: string, args: Record<string, unknown>): Promise<void> {
+  if (tool === 'document_get' || tool === 'note_get') alreadyRead.add(`${who} ${args.document_id ?? args.note_id}`);
+  const [read, id] = tool === 'document_edit' ? ['document_get', args.document_id] as const : tool === 'note_update' ? ['note_get', args.note_id] as const : [null, null];
+  if (!read || typeof id !== 'string' || alreadyRead.has(`${who} ${id}`)) return;
+  alreadyRead.add(`${who} ${id}`);
+  await call(read, read === 'document_get' ? { document_id: id } : { note_id: id });
+}
+const person = async (tool: string, args: Record<string, unknown>, ctx = personCtx(fx.people.member)) => {
+  const call: Call = async (name, input) => HUMAN_TOOLS[name]!(input, ctx);
+  await readBeforeEdit(ctx.user_id, call, tool, args);
+  return answer(call(tool, args) as any);
+};
+const employee = async (tool: string, args: Record<string, unknown>, ctx = employeeCtx()) => {
+  const call: Call = async (name, input) => ALL_TOOLS[name]!({ ...input, caller_employee_slug: ctx.employee_slug }, ctx as any);
+  await readBeforeEdit(ctx.employee_id, call, tool, args);
+  return answer(call(tool, args) as any);
+};
 
 async function editActions(documentId: string): Promise<any[]> {
   const { rows } = await fx.client.query(`SELECT * FROM agent_actions WHERE org_id = $1 AND action = 'edit_document'
@@ -275,6 +293,65 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
   assert.equal(refused.content.error, 'You can only comment on this document');
 });
 
+test('a person\'s own app is named on its suggestion, in history and on the highlight', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  const grantId = randomUUID();
+  await fx.client.query(`INSERT INTO oauth_grants (id, org_id, user_id, client_id, app_name, scopes) VALUES ($1, $2, $3, 'client-own-app', $4, '{write:workspace}')`,
+    [grantId, fx.orgId, member, 'Claude\u202e']);
+  const key = async (name: string) => {
+    const id = randomUUID();
+    await fx.client.query(`INSERT INTO mcp_tokens (id, org_id, user_id, principal_kind, name, token_hash, token_prefix, scopes)
+      VALUES ($1, $2, $3, 'human', $4, 'x', $5, '{write:workspace}')`, [id, fx.orgId, member, name, id.slice(0, 18)]);
+    return id;
+  };
+  const through = (extra: Record<string, unknown>) => ({ ...personCtx(member), ...extra });
+  const highlights = async (documentId: string) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, (await readCurrentDocument(documentId, fx.orgId))!);
+    const list = doc.getMap('deft_meta').get('agent_highlights') as Array<Record<string, unknown>>;
+    doc.destroy();
+    return list.map((h) => h.appName);
+  };
+  const cases: Array<[Record<string, unknown>, string | null]> = [
+    [{ grant_id: grantId }, 'Claude'],
+    [{ token_id: await key('Claude Code') }, 'Claude Code'],
+    // A key's own name is its owner's note: nobody else reads it.
+    [{ token_id: await key('Home laptop') }, null],
+    // Another person's connection names nothing.
+    [{ ...personCtx(member2), grant_id: grantId }, null],
+  ];
+  for (const [index, [extra, name]] of cases.entries()) {
+    const ctx = through(extra);
+    const owner = ctx.user_id;
+    const ownerName = (await fx.client.query('SELECT name FROM users WHERE id = $1', [owner])).rows[0].name;
+    await setMode(owner, 'suggest');
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`app${index}`), `Own app ${index}`);
+    const queued = await person('document_edit', replaceB(doc, 'Beta through an app'), ctx);
+    assert.equal(queued.content.landing, 'suggest', queued.text);
+    const list = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/suggestions`)).json() as any;
+    assert.equal(list.mine[0].app_name, name);
+    const other = await (await fx.request(fx.people.admin, 'GET', `/api/documents/${doc.id}/suggestions`)).json() as any;
+    assert.deepEqual(Object.keys(other.others[0]).sort(), ['asker_name', 'pending'], 'someone else reads neither the app nor the edit');
+    const { suggestion } = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/suggestions/${list.mine[0].id}`)).json() as any;
+    const applied = await fx.request(owner, 'POST', `/api/documents/${doc.id}/suggestions/${suggestion.id}/apply`, { block_ids: 'all', revision: suggestion.revision });
+    assert.equal(applied.status, 200, await applied.clone().text());
+
+    await setMode(owner, 'direct');
+    // Its own applied suggestion changed the text it had read.
+    assert.equal((await person('document_get', { document_id: doc.id }, ctx)).isError, false);
+    const direct = await person('document_edit', replaceB(doc, 'Beta again', {}), ctx);
+    assert.equal(direct.content.landing, 'direct', direct.text);
+    const { versions } = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/versions`)).json() as any;
+    const made = versions.filter((v: any) => v.kind === 'agent');
+    const maker = name ? `${name} (AI app)` : 'AI app';
+    assert.deepEqual(made.map((v: any) => [v.name, v.app_name]), Array(2).fill([`${maker}, at ${ownerName}'s request: Tighten the second paragraph`, name]));
+    assert.deepEqual(await highlights(doc.id), Array(2).fill(name ?? undefined));
+  }
+  await setMode(member, null);
+  await setMode(member2, null);
+});
+
 test('an employee sees a document only through its own grants, never an open drive\'s default role', { skip }, async () => {
   const word = token('grantword');
   // The open Workspace drive gives members edit by default; the employee gets nothing from it.
@@ -305,6 +382,16 @@ test('an employee sees a document only through its own grants, never an open dri
   const drive = await privateDrive([[fx.people.agentUser, 'comment']]);
   const inDrive = await employee('drive_list', {});
   assert.ok(inDrive.content.drives.some((row: any) => row.id === drive && row.role === 'comment'), text(inDrive.content));
+});
+
+test('an agent that cannot open a document is told what it needs, the same for one that does not exist', { skip }, async () => {
+  const doc = await twoBlocks(fx.workspaceDriveId, token('needsshare'), 'Open to everyone');
+  const refused = await employee('document_get', { document_id: doc.id });
+  assert.equal(refused.content.code, 'DOCUMENT_NOT_FOUND', refused.text);
+  assert.match(refused.content.error, /only when it is shared with the agent itself, even when everyone in the workspace can open it/);
+  assert.equal((await employee('document_get', { document_id: randomUUID() })).text, refused.text);
+  // A person's own app opens what the person can, and reads the plain refusal.
+  assert.equal((await person('document_get', { document_id: randomUUID() })).content.error, 'Document not found, or you can\'t open it');
 });
 
 test('an employee\'s document_edit with a mention from Sam lands by Sam\'s setting and is credited "Sam via {employee}"', { skip }, async () => {
@@ -2347,4 +2434,79 @@ test('note_update keeps a block added since note_get, and needs no new read afte
   const refused = await person('note_update', { note_id: doc.id, content: 'Fifth' });
   assert.equal(refused.isError, true, refused.text);
   assert.deepEqual((await blocks(doc.id)).map(([, body]) => body), ['Third', 'Fourth', 'Typed']);
+});
+
+// ---------------------------------------------------------------------------
+// An edit made from no read
+
+test('an edit that replaces or deletes without a read is refused and changes nothing; one that only adds goes in', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(member, 'direct');
+  const ask = await mention(member, 'Please tidy the plan');
+  // Straight to the tools: `person` and `employee` read first.
+  const asPerson = (tool: string, args: Record<string, unknown>) => answer(HUMAN_TOOLS[tool]!({ ...args, idempotency_key: randomUUID() }, personCtx(member)) as any);
+  const asEmployee = (tool: string, args: Record<string, unknown>) => {
+    const ctx = employeeCtx();
+    return answer(ALL_TOOLS[tool]!({ ...args, work_item_id: ask.workItemId, caller_employee_slug: ctx.employee_slug }, ctx as any) as any);
+  };
+  for (const [who, act] of [['person', asPerson], ['employee', asEmployee]] as const) {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`unread${who}`), 'Unread plan');
+    await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+    const as = await blocks(doc.id);
+    for (const op of [{ op: 'replace', block_id: doc.b, markdown: 'Beta' }, { op: 'delete', block_id: doc.b }]) {
+      const refused = await act('document_edit', { document_id: doc.id, summary: 'Tidy', ops: [op] });
+      assert.equal(refused.isError, true, who);
+      assert.equal(refused.content.code, 'READ_AGAIN', refused.text);
+      assert.match(refused.content.error, /Read the document again/);
+    }
+    assert.deepEqual(await blocks(doc.id), as, `${who}: nothing changed`);
+    const added = await act('document_edit', { document_id: doc.id, summary: 'Add', ops: [{ op: 'append', markdown: 'A last line' }] });
+    assert.equal(added.content.landing, 'direct', added.text);
+    const read = await act('document_get', { document_id: doc.id });
+    const edited = await act('document_edit', { document_id: doc.id, summary: 'Tidy', ops: [{ op: 'replace', block_id: doc.b, markdown: 'Beta' }], read_id: read.content.read_id });
+    assert.equal(edited.content.landing, 'direct', edited.text);
+  }
+  const note = await twoBlocks(fx.workspaceDriveId, token('unreadnote'), 'Unread note');
+  const rewritten = await asPerson('note_update', { note_id: note.id, content: 'All new' });
+  assert.equal(rewritten.isError, true, rewritten.text);
+  assert.match(rewritten.text, /^READ_AGAIN: .*note_get/);
+  assert.deepEqual((await blocks(note.id)).map(([, body]) => body), ['Alpha intro', 'Beta body']);
+});
+
+test('a spreadsheet with U+0000 is refused with the reason, before anything is stored', { skip }, async () => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'true';
+  try {
+    const { member } = fx.people;
+    const NUL = String.fromCharCode(0);
+    const count = async () => Number((await fx.client.query("SELECT count(*) FROM agent_actions WHERE org_id = $1 AND action = 'create_document'", [fx.orgId])).rows[0].count);
+    const before = await count();
+    for (const trust of ['conservative', 'standard']) {
+      const refused = await employee('document_create', { title: 'Stock', kind: 'spreadsheet', initial_rows: [[`Bol${NUL}ts`, 4]] }, employeeCtx({ trust }));
+      assert.equal(refused.isError, true, refused.text);
+      assert.match(refused.content.error, /U\+0000/);
+      const document = await employee('document_create', { title: 'Plan', markdown: `One${NUL}two` }, employeeCtx({ trust }));
+      assert.match(document.content.error, /U\+0000/, document.text);
+    }
+    assert.equal(await count(), before, 'no request is stored');
+
+    const sheet = await person('document_create', { title: 'Stock', kind: 'spreadsheet', initial_rows: [['Bolts', 4]], idempotency_key: token('nulsheet') });
+    const id = sheet.content.document_id as string;
+    await fx.client.query("INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'user', $4, 'edit')",
+      [randomUUID(), fx.orgId, id, fx.people.agentUser]);
+    const ask = await mention(member, 'Please fix the stock list');
+    const args = { document_id: id, summary: 'Fix', ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: `Bol${NUL}ts` }] }] };
+    for (const refused of [await person('sheet_write_cells', { ...args, idempotency_key: token('nulcells') }), await employee('sheet_write_cells', { ...args, work_item_id: ask.workItemId })]) {
+      assert.equal(refused.isError, true);
+      assert.deepEqual(refused.content, { error: 'Text in a spreadsheet can\'t hold the character U+0000', code: 'VALIDATION_ERROR' });
+    }
+    // With no reason to pass on, the general sentence.
+    const general = await person('sheet_write_cells', { ...args, ops: [{ op: 'paint' }], idempotency_key: token('nulgeneral') });
+    assert.match(general.content.error, /valid sheet operations/);
+  } finally {
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+  }
 });

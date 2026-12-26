@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import pg from 'pg';
+import { executeAction } from '../src/lib/agent-actions.js';
 import { setupSocket, getIO, type SocketUser } from '../src/socket.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
@@ -316,5 +317,42 @@ test('W2-a5a-1: any task event addressed to the org room is reduced to identifie
     assert.deepEqual(updated.data.changed_fields, ['comment_added']);
   } finally {
     await harness.close();
+  }
+});
+
+test('a blocker added or removed, by a person or by an agent, names the project of the task that waits', async () => {
+  const [elsewhere, blocker, waiting] = [randomUUID(), randomUUID(), randomUUID()];
+  await withClient(async (c) => {
+    await c.query("INSERT INTO projects(id, org_id, name, prefix) VALUES ($1,$2,'Waits','WTS')", [elsewhere, ORG]);
+    for (const [id, project] of [[blocker, PROJECT], [waiting, elsewhere]]) await c.query(
+      "INSERT INTO tasks(id, org_id, project_id, number, title, created_by, status) VALUES ($1,$2,$3,9001,'Link',$4,'todo')", [id, ORG, project, OWNER]);
+  });
+  const act = async (action: string) => {
+    const id = randomUUID();
+    const params = { source_task_identifier: waiting, target_task_identifier: blocker, type: 'blocked_by' };
+    await withClient((c) => c.query("INSERT INTO agent_actions(id, org_id, user_id, action, params, approval_tier, approval_status, approved_at) VALUES ($1,$2,$3,$4,$5,'full','approved',now())",
+      [id, ORG, OWNER, action, JSON.stringify(params)]));
+    const done = await executeAction(id, action, params, ORG, OWNER);
+    assert.equal(done.success, true, done.error);
+  };
+  const harness = await socketHarness({ other: principal(OTHER, `w2a5a-blockers-${stamp}`) });
+  try {
+    const other = await harness.open('other');
+    const told = () => other.events.filter((e) => e.event === 'task:updated' && e.data?.id === waiting).map((e) => e.data);
+    const link = await callTasks(OWNER, 'POST', `/api/tasks/${waiting}/dependencies`, { target_task_id: blocker, type: 'blocked_by' });
+    assert.equal(link.status, 201, link.text);
+    assert.equal((await callTasks(OWNER, 'DELETE', `/api/tasks/${blocker}/dependencies/${link.json.id}`)).status, 200);
+    await waitFor(() => told().length === 2, 'both changes of the person delivered');
+    await act('add_dependency');
+    await act('remove_dependency');
+    await waitFor(() => told().length === 4, 'both changes of the agent delivered');
+    assert.deepEqual(told(), Array(4).fill({ id: waiting, project_id: elsewhere, changed_fields: ['blockers'] }));
+    assert.deepEqual(other.events.filter((e) => e.event === 'task:updated' && !e.data?.project_id), [], 'no event leaves other open projects to guess');
+  } finally {
+    await harness.close();
+    await withClient(async (c) => {
+      await c.query('DELETE FROM task_relationships WHERE source_task_id = $1', [blocker]);
+      await c.query('DELETE FROM agent_actions WHERE org_id = $1', [ORG]);
+    });
   }
 });

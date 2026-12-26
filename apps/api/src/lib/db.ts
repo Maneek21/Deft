@@ -1,4 +1,4 @@
-import { handleDatabaseConnectionErrors, connectionFailure } from './database-connection-errors.js';
+import { connectionFailure, connectionGone, handleDatabaseConnectionErrors } from './database-connection-errors.js';
 import { sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -294,19 +294,6 @@ export async function withDbAdvisoryLease<T>(
     client.off('end', onEnd);
     client.release(releaseError);
   }
-}
-
-/** A driver or server error saying the connection itself is gone, not that the statement failed. */
-function connectionGone(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  while (error instanceof Error && !seen.has(error)) {
-    seen.add(error);
-    const code = (error as Error & { code?: unknown }).code;
-    if (typeof code === 'string' && /^(57P0[1-3]|08|ECONNRESET|EPIPE)/.test(code)) return true;
-    if (/connection terminated|client (?:has encountered a connection error and is|was closed and is) not queryable/i.test(error.message)) return true;
-    error = error.cause;
-  }
-  return false;
 }
 
 /**

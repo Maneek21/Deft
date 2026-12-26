@@ -140,3 +140,15 @@ test('deleting an agent employee revokes its service API key, MCP token, channel
   const hooks = await db.execute(sql`SELECT enabled FROM agent_webhooks WHERE org_id = ${ORG_ID} AND agent_employee_id = ${employeeId}`);
   assert.deepEqual((((hooks as any).rows ?? hooks) as Array<{ enabled: boolean }>).map((row) => row.enabled), [false]);
 });
+
+test('an agent can be connected as the superintendent', async () => {
+  const created = await app().request('/api/agent-employees', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Harbour Lead', role: 'superintendent', system_prompt: 'Keep the harbour in order.' }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const body = await created.json() as { employee: { role: string }; user_id: string };
+  employeeUserIds.push(body.user_id);
+  assert.equal(body.employee.role, 'superintendent');
+});

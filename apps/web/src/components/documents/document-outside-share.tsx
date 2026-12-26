@@ -13,13 +13,14 @@ import { api } from '@/lib/api';
 import {
   atMost, documentLinksKey, documentLinksPath, leftOutLabel, opensLabel, pictureOf, type DocumentCopyPreview, type DocumentLink, type DocumentLinks, type LoadImage,
 } from '@/lib/document-outside-links';
+import { copyText } from '@/lib/copy-text';
 import { FILE_LINK_DAY_OPTIONS, linkMaker, whyNotWorking, type MadeFileLink } from '@/lib/file-links';
 import { protectedFilePath } from '@/lib/protected-file';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { MenuSelect } from '@/components/controls/menu-select';
-import { absolute, copyText, LinkField, TurnOffLinkDialog } from '@/components/drive/file-links';
+import { absolute, LinkField, TurnOffLinkDialog } from '@/components/drive/file-links';
 import { fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
 import { OutsideDocument } from './outside-document';
 

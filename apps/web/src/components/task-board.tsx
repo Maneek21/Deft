@@ -23,6 +23,8 @@ import { StatusMark } from './status-mark';
 import { pickMobileColumn } from '@/lib/task-board-mobile';
 import { boardDrop, createFoldedColumns } from '@/lib/task-board-columns';
 import type { ResolvedStatus } from '@/hooks/use-project-resolved-config';
+import { byPlace } from '@/lib/task-list-changes';
+import { startsTask } from '@/lib/task-status-labels';
 import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 import { useSlidingIndicator } from '@/lib/motion';
 
@@ -62,9 +64,9 @@ type Props = {
   tasks: Task[];
   projectPrefix: string;
   onTaskClick: (task: Task) => void;
-  /** A drop: the new status, the new place, or both in one change. */
-  onMove: (taskId: string, to: { status?: string; sort_order?: number }) => void;
-  /** Left out where a task cannot be added, and then no column offers it. */
+  /** A drop: the new status, the new place, or both in one change. The place is a number, or the task it goes after. */
+  onMove: (taskId: string, to: { status?: string; sort_order?: number; after_task_id?: string }) => void;
+  /** Left out where a task cannot be added, and then no column offers it. Done and Cancelled never do. */
   onColumnAdd?: (status: string) => void;
   selectedTaskId: string | null;
   onDuplicate?: (taskId: string) => void;
@@ -193,7 +195,7 @@ export function TaskBoard({
           const effectiveStatus = pendingStatus[t.id] || t.status;
           return effectiveStatus === col.id;
         })
-        .sort((a, b) => a.sort_order - b.sort_order);
+        .sort(byPlace);
     }
     return map;
   }, [COLUMNS, tasks, pendingStatus]);
@@ -322,13 +324,13 @@ export function TaskBoard({
 
     if (!over) return;
 
-    const { status, sortOrder } = boardDrop({
-      draggedId,
-      originalStatus: tasks.find((t) => t?.id === draggedId)?.status,
-      overId: String(over.id),
-      columns: columnTasks,
-    });
-    if (status || sortOrder !== null) onMove(draggedId, { ...(status ? { status } : {}), ...(sortOrder !== null ? { sort_order: sortOrder } : {}) });
+    const dragged = tasks.find((t) => t?.id === draggedId);
+    const drop = boardDrop({ draggedId, originalStatus: dragged?.status, overId: String(over.id), columns: columnTasks });
+    const { status, sortOrder } = drop;
+    // The server makes no room for a subtask, which My Tasks shows as a card: it only changes column.
+    const afterId = dragged?.parent_task_id ? undefined : drop.afterId;
+    if (!status && sortOrder === null && !afterId) return;
+    onMove(draggedId, { ...(status ? { status } : {}), ...(sortOrder !== null ? { sort_order: sortOrder } : {}), ...(afterId ? { after_task_id: afterId } : {}) });
   }
 
   return (
@@ -353,7 +355,7 @@ export function TaskBoard({
                 id={col.id}
                 label={col.label}
                 count={colItems.length}
-                onAdd={onColumnAdd && (() => onColumnAdd(col.id))}
+                onAdd={onColumnAdd && startsTask(col.id) ? () => onColumnAdd(col.id) : undefined}
                 folded={folded.has(col.id)}
                 onToggleFold={() => foldedColumns.set(col.id, !folded.has(col.id))}
               >

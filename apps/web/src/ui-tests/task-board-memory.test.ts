@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { setActiveSessionCacheScope } from '../lib/session-cache';
 import { clearSessionLocalData } from '../lib/session-local-data';
+import { announceProjectChange } from '../lib/project-changes';
 import { boardsGeneration, forgetBoard, forgetBoards, keepBoard, keepProjects, KEPT_BOARDS_MAX, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '../lib/task-board-memory';
 
 const [HERE, THERE] = ['org-1:priya', 'org-2:priya'];
@@ -58,4 +59,14 @@ test('when what a person may see has changed everything goes, whoever listens is
   stop();
   forgetBoards();
   assert.equal(told, 1);
+});
+
+test('a project that is archived or deleted leaves every board across projects, also those of other people', () => {
+  for (const action of ['archived', 'deleted'] as const) {
+    for (const board of ['p1', 'p2', MY_TASKS_BOARD, 'person:rahul']) keepBoard(HERE, board, [{ id: 'a', project_id: 'p1' }]);
+    announceProjectChange({ id: 'p1', action: 'updated' });
+    assert.ok(keptBoard(HERE, 'person:rahul'));
+    announceProjectChange({ id: 'p1', action });
+    assert.deepEqual(['p1', 'p2', MY_TASKS_BOARD, 'person:rahul'].filter((board) => keptBoard(HERE, board)), ['p2'], action);
+  }
 });

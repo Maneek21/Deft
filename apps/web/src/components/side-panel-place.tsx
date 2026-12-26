@@ -13,7 +13,8 @@ const fillsScreen = () => window.innerWidth < 768;
 
 /** Whether a side panel fills the screen. */
 export function usePanelFillsScreen() {
-  const [fills, setFills] = useState(false);
+  // Known from the first draw: beside the room for one frame, a panel would leave a phone's room no width, and its place is lost.
+  const [fills, setFills] = useState(() => typeof window !== 'undefined' && fillsScreen());
   useEffect(() => {
     const check = () => setFills(fillsScreen());
     check();
@@ -23,7 +24,7 @@ export function usePanelFillsScreen() {
   return fills;
 }
 
-/** How a side panel stands: beside the conversation, over its right part, or over so much that the conversation is behind it. */
+/** How a side panel stands: beside the conversation, over its right part (the conversation wraps beside it), or over all of it. */
 export type PanelLies = 'beside' | 'over' | 'covers';
 
 /** How a side panel stands with a conversation this wide. */
@@ -34,7 +35,8 @@ export const panelLies = (room: number): PanelLies => {
 
 /**
  * The place of a side panel of Chat (a thread, Knowledge), in a row that is `relative`: beside the conversation, or over
- * its right edge when it would leave the conversation too narrow. On a phone the panel covers the screen by itself.
+ * its right edge when it would leave the conversation too narrow, or over all of it when nothing useful would be left.
+ * On a phone the panel covers the screen by itself.
  * `onLies` tells the conversation how it lies, so what can be pressed there keeps clear of it. `behind`: another panel lies
  * over this one, and nothing in it can be reached.
  */
@@ -66,7 +68,7 @@ export function SidePanelPlace({ onLies, behind = false, children }: { onLies?: 
       ref={ref}
       inert={behind}
       data-side-panel={over ? 'over' : 'beside'}
-      className={over ? 'contents md:absolute md:inset-y-0 md:right-0 md:z-30 md:flex md:shadow-[var(--shadow-pop)]' : 'contents'}
+      className={over ? `contents md:absolute md:inset-y-0 md:right-0 md:z-30 md:flex md:shadow-[var(--shadow-pop)] ${lies === 'covers' ? 'md:left-0 md:*:w-full' : ''}` : 'contents'}
     >
       {children}
     </div>

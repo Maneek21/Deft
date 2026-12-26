@@ -131,9 +131,10 @@ test('rule 4a: a document a guest can open takes suggestions only, whatever the 
   ]);
 });
 
-test('rule 5: the request. The model asking for a suggestion lowers; the asker\'s own phrase raises; the model\'s direct without it is a suggestion', () => {
+test('rule 5: the request. The model asking for a suggestion lowers; the asker\'s own phrase raises; the model\'s direct without it raises nothing', () => {
   const requestSuggest = { landing: 'suggest', reason: 'request_suggest' } as const;
   const requestDirect = { landing: 'direct', reason: 'request_direct' } as const;
+  const modeDirect = { landing: 'direct', reason: 'mode_direct' } as const;
   runTable([
     // Lowering always works, even over the asker's phrase.
     { name: 'suggest over the direct setting', input: { requestOverride: 'suggest', mode: 'direct' }, expect: requestSuggest },
@@ -145,12 +146,12 @@ test('rule 5: the request. The model asking for a suggestion lowers; the asker\'
     { name: 'the phrase alone while someone else is in', input: { askerMessageText: 'Fix the typos and apply it.', otherHumansOpen: true }, expect: requestDirect },
     { name: 'the phrase and the model asking direct', input: { requestOverride: 'direct', askerMessageText: 'Just do it', mode: 'suggest' }, expect: requestDirect },
     { name: '"don\'t suggest" on Autonomous', input: { askerMessageText: "Rewrite the summary, don't suggest", trustLevel: 'autonomous', mode: 'suggest' }, expect: requestDirect },
-    // The model asking direct without the phrase is a suggestion, whatever the setting.
+    // The model asking direct without the phrase is a suggestion, unless direct is the asker's own setting.
     { name: 'direct without the phrase, suggest setting', input: { requestOverride: 'direct', mode: 'suggest' }, expect: requestSuggest },
     { name: 'direct without the phrase, someone else in', input: { requestOverride: 'direct', otherHumansOpen: true }, expect: requestSuggest },
     { name: 'direct without the phrase, nobody else in', input: { requestOverride: 'direct' }, expect: requestSuggest },
-    { name: 'direct without the phrase, direct setting', input: { requestOverride: 'direct', mode: 'direct' }, expect: requestSuggest },
-    { name: 'direct with no message at all', input: { requestOverride: 'direct', askerMessageText: null, mode: 'direct' }, expect: requestSuggest },
+    { name: 'direct without the phrase, direct setting', input: { requestOverride: 'direct', mode: 'direct' }, expect: modeDirect },
+    { name: 'direct with no message at all', input: { requestOverride: 'direct', askerMessageText: null, mode: 'direct' }, expect: modeDirect },
     { name: 'direct with a negated phrase', input: { requestOverride: 'direct', askerMessageText: "Please don't just do it", mode: 'direct' }, expect: requestSuggest },
     { name: 'a request that is not one', input: { requestOverride: 'force' as never, mode: 'direct' }, expect: requestSuggest },
     // Neither the phrase nor a request: the setting decides (rule 6).
@@ -178,7 +179,7 @@ test('rule 6: the asker\'s setting, the same in every drive, the asker\'s own My
 
 test('askerRequestedDirect matches each phrase whole, in any letter case, and nothing else', () => {
   assert.deepEqual([...DIRECT_EDIT_PHRASES],
-    ['just do it', 'go ahead and edit', 'apply it', 'apply directly', 'make the change', 'edit it directly', "don't suggest"]);
+    ['just do it', 'go ahead and edit', 'apply it', 'apply directly', 'apply straight in', 'make the change', 'edit it directly', "don't suggest"]);
   const rows: Array<[string, boolean]> = [
     ...DIRECT_EDIT_PHRASES.map((phrase): [string, boolean] => [phrase, true]),
     ...DIRECT_EDIT_PHRASES.map((phrase): [string, boolean] => [`Tidy the intro. ${phrase.toUpperCase()}!`, true]),
@@ -324,9 +325,9 @@ test('the model asking for direct without the phrase in the asker\'s message get
   assert.deepEqual(land({ requestOverride: 'direct', askerMessageText: 'Rewrite the intro', mode: 'suggest' }), suggestion);
   assert.deepEqual(land({ requestOverride: 'direct', askerMessageText: 'Rewrite the intro', otherHumansOpen: true }), suggestion);
   assert.deepEqual(land({ requestOverride: 'direct', askerMessageText: 'Rewrite the intro', drive: MY_DRIVE, mode: 'suggest' }), suggestion);
-  // Even where the setting alone would put it straight in.
+  // Even where nobody else has it open.
   assert.deepEqual(land({ requestOverride: 'direct', askerMessageText: 'Rewrite the intro', otherHumansOpen: false }), suggestion);
-  assert.deepEqual(land({ requestOverride: 'direct', askerMessageText: 'Rewrite the intro', mode: 'direct' }), suggestion);
+  assert.deepEqual(land({ requestOverride: 'direct', askerMessageText: 'Rewrite the intro', mode: 'direct' }), { landing: 'direct', reason: 'mode_direct' }, 'the asker chose it');
 });
 
 // The controller's ruling on M5 (27 Nov): the asker's own words are the request.

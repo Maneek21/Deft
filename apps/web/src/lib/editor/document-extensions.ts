@@ -33,6 +33,7 @@ import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
+import { WordPaste } from './word-paste';
 import { WikiLink } from './wiki-link-extension';
 import { DocumentReadOnlyLinkNav, DocumentShortcuts, stripInheritedHeadingShortcuts } from './document-shortcuts';
 import { DocumentImageWithView } from './blocks/document-image';
@@ -376,6 +377,7 @@ export function createDocumentExtensions(i: {
 }): Extensions {
   return [
     ...documentViewExtensions('live', i.onPersonTagged),
+    WordPaste,
     Placeholder.configure({ placeholder: 'Type / for commands, [[ to link a document…' }),
     // The fragment the API stores and reads (@deft/doc-schema's DOCUMENT_FRAGMENT).
     Collaboration.configure({ document: i.ydoc, field: 'default' }),

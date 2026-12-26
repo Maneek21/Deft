@@ -116,6 +116,11 @@ async function open(browser: any, options: Options = {}) {
       posts.push({ path: url.pathname, body: request.postDataJSON() });
       return send(201, { id: `r-new-${posts.length}` });
     }
+    if (url.pathname === '/api/documents/doc1/shares' && method === 'POST') {
+      posts.push({ path: url.pathname, body: request.postDataJSON() });
+      for (const item of threads as any[]) delete item.agents_cannot_open;
+      return send(201, { id: 's1' });
+    }
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? [MIA, SAM]);
     if (url.pathname === '/api/groups' && method === 'GET') return send(200, [{ id: 'g1', name: 'Design team', handle: 'design', member_count: 3 }]);
     // The native-mention flag is off here.
@@ -274,6 +279,28 @@ test('6b final review I3: a person hidden from a guest reads as the neutral plac
     assert.equal(await bodyText(tab, '[data-comment-body="r1"]'), 'Unavailable reference');
     assert.equal(await tab.getByText('Hidden Hal').count(), 0, 'the hidden person is never named');
     assert.equal(await tab.getByText('u-hal').count(), 0, 'nor shown by id');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a thread says which agent cannot open the document, and someone who can edit shares it from there', async () => {
+  const browser = await launch();
+  const CODEX = { user_id: 'u-codex', name: 'Codex', message: 'Codex can’t open this yet. Share it with Codex, then ask again.' };
+  const asked = () => ({ ...thread('t1', doc(words('Shorter please'))), agents_cannot_open: [CODEX] });
+  try {
+    const reader = await open(browser, { role: 'comment', threads: [asked()] });
+    await reader.tab.getByText(CODEX.message).waitFor();
+    assert.equal(await reader.tab.getByRole('button', { name: /^Share with/ }).count(), 0, 'commenting is not enough to share');
+    await reader.tab.getByText('Someone who can edit this document can share it.').waitFor();
+
+    const { tab, posts, errors } = await open(browser, { role: 'edit', threads: [asked()] });
+    assert.equal(await tab.getByText(CODEX.message).count(), 1, 'said once');
+    await tab.getByRole('button', { name: 'Share with Codex (can comment)' }).press('Enter');
+    await tab.getByText('Codex can open and comment on this document now. Ask it again.').waitFor();
+    assert.deepEqual(posts.map((post) => post.body), [{ principal_type: 'user', principal_id: 'u-codex', role: 'comment', include_subpages: false }]);
+    await tab.getByText(CODEX.message).waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

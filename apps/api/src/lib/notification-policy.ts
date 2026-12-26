@@ -228,6 +228,7 @@ export async function createNotificationIfAllowed(
 export async function allowedNotifications(
   values: NotificationInsert[],
   options: NotificationPolicyOptions = {},
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<NotificationInsert[]> {
   if (values.length === 0) return [];
   const first = values[0]!;
@@ -236,7 +237,7 @@ export async function allowedNotifications(
     ? notificationChannelForType(String(first.type))
     : options.channel;
   const userIds = Array.from(new Set(values.map((value) => value.user_id)));
-  const recipients = await db
+  const recipients = await executor
     .select({
       id: users.id,
       notification_preferences: users.notification_preferences,
@@ -260,7 +261,7 @@ export async function allowedNotifications(
   // Only notifications that may name a task pay for the check.
   const hidesTask = new Set<NotificationInsert>();
   for (const value of values) {
-    if (noticeMayNameTask(value.metadata, value.link) && await noticeHidesTaskFrom(value)) hidesTask.add(value);
+    if (noticeMayNameTask(value.metadata, value.link) && await noticeHidesTaskFrom(value, executor)) hidesTask.add(value);
   }
   return values.flatMap((value) => {
     if (hidesTask.has(value)) return [];
@@ -291,16 +292,18 @@ export async function allowedNotifications(
 
 /**
  * Apply one shared policy context to many recipients with a single policy
- * read and a single insert.
+ * read and a single insert. With `executor` (the caller's transaction) the
+ * reads, the insert and the queued projection to attention are all part of it.
  */
 export async function createNotificationsIfAllowed(
   values: NotificationInsert[],
   options: NotificationPolicyOptions = {},
+  executor?: Pick<typeof db, 'select' | 'insert' | 'execute'>,
 ): Promise<Array<typeof notifications.$inferSelect>> {
   if (values.length === 0) return [];
   const traceEnabled = process.env.DEFT_CAPACITY_TRACE === '1';
   const startedAt = performance.now();
-  const allowed = await allowedNotifications(values, options);
+  const allowed = await allowedNotifications(values, options, executor);
   const policyReadAt = performance.now();
 
   if (allowed.length === 0) {
@@ -316,7 +319,7 @@ export async function createNotificationsIfAllowed(
     }
     return [];
   }
-  const insert = db.insert(notifications).values(allowed);
+  const insert = (executor ?? db).insert(notifications).values(allowed);
   const inserted = options.onConflictDoNothing ? await insert.onConflictDoNothing().returning() : await insert.returning();
   const insertedAt = performance.now();
   const byOrg = new Map<string, Array<typeof notifications.$inferSelect>>();
@@ -332,8 +335,10 @@ export async function createNotificationsIfAllowed(
         orgId,
         notificationIds: orgNotifications.map((notification) => notification.id),
         enqueuedAt: new Date().toISOString(),
-      }, { maxAttempts: 5 });
+      }, { maxAttempts: 5, executor });
     } catch (error) {
+      // The caller's transaction is void now, and its notices with it.
+      if (executor) throw error;
       attentionMode = 'synchronous_fallback';
       console.warn('[notification-policy] Attention queue insert failed; projecting synchronously');
       await syncNotificationsToAttention(orgNotifications);

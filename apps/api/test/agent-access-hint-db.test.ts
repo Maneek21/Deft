@@ -272,7 +272,7 @@ test('an agent asked in a comment on a document it cannot open: the writer is to
   } });
   const body = (...agents: string[]) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Make this friendlier ' },
     ...agents.map((id) => ({ type: 'nativeMention', attrs: { kind: 'person', id } }))] }] });
-  const EMBER = 'Ember can’t open this yet. Share it with Ember, then ask again.';
+  const EMBER = 'Ember can’t open this yet. An agent opens a document only when it is shared with the agent itself, even when everyone in the workspace can open it. Share it with Ember, then ask again.';
   const before = await events();
   const thread = await call(omar, 'POST', `/api/documents/${document}/comments`, { block_id: 'hint-b', body_json: body(open) });
   assert.equal(thread.status, 201, JSON.stringify(thread.json));
@@ -280,7 +280,7 @@ test('an agent asked in a comment on a document it cannot open: the writer is to
   const replies = `/api/documents/${document}/comments/${thread.json.id}/replies`;
   assert.equal((await call(omar, 'POST', replies, { body_json: body(open) })).json.agent_access_notice, EMBER);
   assert.equal((await call(omar, 'POST', replies, { body_json: body() })).json.agent_access_notice, EMBER, 'a reply that names nobody goes on with Ember, which still cannot read it');
-  assert.deepEqual((await call(omar, 'POST', replies, { body_json: body(open, robin) })).json.agent_access_notice.split(/(?<=\.) (?=Ember|Robin)/).sort(), [EMBER, ROBIN],
+  assert.deepEqual((await call(omar, 'POST', replies, { body_json: body(open, robin) })).json.agent_access_notice.split(/(?<=\.) (?=Ember can|Robin)/).sort(), [EMBER, ROBIN],
     'an agent they may not use: whom to ask, not to share it');
   const plain = await call(omar, 'POST', `/api/documents/${document}/comments`, { block_id: 'hint-b', body_json: body() });
   assert.equal(plain.status, 201, JSON.stringify(plain.json));
@@ -292,6 +292,33 @@ test('an agent asked in a comment on a document it cannot open: the writer is to
   const heard = await call(omar, 'POST', replies, { body_json: body(open) });
   assert.equal('agent_access_notice' in heard.json, false, JSON.stringify(heard.json));
   assert.equal(await events(), before + 1);
+});
+
+test('the hint about an agent that cannot open a document stays on the thread while it is true, for the writer alone', options, async () => {
+  const document = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Menu', json: {
+    type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'hint-c' }, content: [{ type: 'text', text: 'One.' }] }],
+  } });
+  const path = `/api/documents/${document}/comments`;
+  const body = (...agents: string[]) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Shorter please ' },
+    ...agents.map((id) => ({ type: 'nativeMention', attrs: { kind: 'person', id } }))] }] });
+  const hintsOf = async (reader: string) => ((await call(reader, 'GET', path)).json as any[]).map((thread) => thread.agents_cannot_open?.map((agent: any) => [agent.user_id, agent.name]));
+  const { id } = (await call(omar, 'POST', path, { block_id: 'hint-c', body_json: body() })).json;
+  assert.deepEqual(await hintsOf(omar), [undefined]);
+
+  // The name of the agent comes into the comment later. An agent the writer may not use is no matter of sharing.
+  const edited = await call(omar, 'PATCH', `${path}/${id}`, { body_json: body(open, robin) });
+  assert.equal(edited.status, 200, JSON.stringify(edited.json));
+  assert.match(edited.json.agent_access_notice, /Ember can’t open this yet\. An agent opens a document only when it is shared with the agent itself/);
+  assert.deepEqual(await hintsOf(omar), [[[open, 'Ember']]]);
+  assert.deepEqual(await hintsOf(omar), [[[open, 'Ember']]], 'also when the page is read again');
+  assert.deepEqual(await hintsOf(dana), [undefined], 'nobody else reads it');
+
+  await call(omar, 'PATCH', `${path}/${id}`, { resolved: true });
+  assert.deepEqual(await hintsOf(omar), [undefined], 'a resolved thread asks for nothing');
+  await call(omar, 'PATCH', `${path}/${id}`, { resolved: false });
+  assert.deepEqual(await hintsOf(omar), [[[open, 'Ember']]]);
+  await fx.share(document, { user: open }, 'comment');
+  assert.deepEqual(await hintsOf(omar), [undefined], 'gone once it is shared');
 });
 
 test('task delivery notices name only agents the person can see', options, async () => {

@@ -20,6 +20,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { CopyBranchNameButton } from './src/components/copy-branch-name-button';
 window.__copied = [];
+document.execCommand = () => false; // no other way to copy here (copy-buttons-mounted.test.ts has that one)
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async (text) => { if (window.__refuse) throw new Error('refused'); window.__copied.push(text); },
 } });

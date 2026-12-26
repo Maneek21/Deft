@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
+import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {
   const context = 'I have prepared a task titled "QA — approval status reconciliation" in the Northstar Launch project, assigned to you.';
@@ -84,4 +84,32 @@ test('Defty is told one name for the place, and its sentence about it becomes th
   assert.equal(normalizeApprovalSurfaceCopy(asTold), asTold, 'said once');
   assert.equal(normalizeApprovalSurfaceCopy(asTold.replace('Notifications, under Needs you', 'Inbox under the Approvals tab')), asTold);
   assert.equal(reconcileApprovalReplyText(asTold, 'Done.'), 'I drafted the task.\n\nDone.', 'and gone once it is decided');
+});
+
+test('a guest is told who approves, and never pointed to a card', () => {
+  for (const told of [
+    'I drafted a message for #harbour. Use the approval card below this message to approve or dismiss it.',
+    'I drafted a message for #harbour. Please check your Notifications under Needs you to approve or reject it.',
+    'I drafted a message for #harbour. It is waiting for your approval. The card will appear below.',
+    'I drafted a message for #harbour. Once you approve it, it is posted.',
+  ]) assert.equal(normalizeApprovalSurfaceCopy(told, true), `I drafted a message for #harbour.\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  const plain = 'I drafted a task to print the business card for Lina.';
+  assert.equal(normalizeApprovalSurfaceCopy(plain, true), `${plain}\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  assert.equal(reconcileApprovalReplyText(normalizeApprovalSurfaceCopy(plain, true), 'Done.'), `${plain}\n\nDone.`, 'gone once it is decided');
+});
+
+test('who has to approve is said once, also when Defty wrote it', () => {
+  const plain = 'I drafted a task to print the business card for Lina.';
+  for (const said of [
+    'An owner or admin has to approve it.',
+    'An owner or admin of the workspace has to approve it first.',
+    'An owner or an admin must approve this before it is created.',
+    'It needs approval from an owner or admin.',
+    'It has to be approved by an admin or owner of this workspace.',
+    APPROVAL_BY_OTHERS_COPY,
+  ]) assert.equal(normalizeApprovalSurfaceCopy(`${plain} ${said}`, true), `${plain}\n\n${APPROVAL_BY_OTHERS_COPY}`, said);
+  assert.equal(normalizeApprovalSurfaceCopy('I drafted the task, and an owner or admin has to approve it.', true), `I drafted the task.\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  // A sentence that says more stays.
+  const more = 'An owner or admin has to approve new members, says the handbook.';
+  assert.equal(normalizeApprovalSurfaceCopy(more, true), `${more}\n\n${APPROVAL_BY_OTHERS_COPY}`);
 });

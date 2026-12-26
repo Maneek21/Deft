@@ -9,6 +9,9 @@ import { STATUS_LABELS, statusLabel } from '@/lib/task-status-labels';
 import type { PriorityVocab, ResolvedStatus, CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { priorityFullLabel } from '@/hooks/use-project-resolved-config';
 import { AnchoredOverlay, AppBottomSheet } from '@/components/overlay-primitives';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { useToast } from '@/components/toast';
+import { send } from '@/lib/settings-request';
 import { Checkbox } from '@/components/controls/checkbox';
 import { DateField } from '@/components/controls/date-field';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -22,6 +25,7 @@ import {
   setTaskTableColumnVisibility,
   setTaskTableColumnWidth,
   taskTableColumnConfig,
+  TASK_COLUMN_WIDTH,
   TASK_TABLE_COLUMNS,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
@@ -41,6 +45,7 @@ export type Filters = {
 type Props = {
   filters: Filters;
   onChange: (filters: Filters) => void;
+  /** Offers a filter by project: only for a list across them. */
   projects?: { id: string; name: string; prefix: string; color: string | null }[];
   /** Resolved project vocabulary drives status chips and priority labels. */
   statuses?: ResolvedStatus[];
@@ -179,6 +184,35 @@ const MenuSearch = ({ value, onChange, label }: { value: string; onChange: (valu
     <input value={value} onChange={(event) => onChange(event.target.value)} placeholder={label} aria-label={label} className="deft-input px-2.5 text-[13px]" />
   </div>
 );
+/** The width of a column: used when the typing ends (Enter, leaving the field or the menu), never on the way there. Escape drops it. */
+function WidthField({ label, value, onCommit }: { label: string; value: number; onCommit: (width: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const leave = useRef(() => {});
+  const finish = () => {
+    if (draft === null) return;
+    leave.current = () => {};
+    setDraft(null);
+    const width = Math.round(Number(draft));
+    if (draft.trim() && Number.isFinite(width) && width !== value) onCommit(width);
+  };
+  useEffect(() => { leave.current = finish; });
+  // A click outside closes the menu before the field is left.
+  useEffect(() => () => leave.current(), []);
+  return (
+    <input
+      type="number"
+      min={TASK_COLUMN_WIDTH.min}
+      max={TASK_COLUMN_WIDTH.max}
+      value={draft ?? value}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={finish}
+      onKeyDown={(event) => { if (event.key === 'Enter') finish(); else if (event.key === 'Escape') leave.current = () => {}; }}
+      aria-label={label}
+      title={`${TASK_COLUMN_WIDTH.min} to ${TASK_COLUMN_WIDTH.max} pixels`}
+      className="deft-input min-h-7 w-[68px] flex-none px-1.5 text-[12px]"
+    />
+  );
+}
 const Line = () => <div role="separator" className="my-1.5 h-px bg-[var(--outline-variant)]" />;
 
 export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig, viewSwitcher, viewMenu, exportButton, tools }: Props) {
@@ -206,6 +240,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
   const [isMobile, setIsMobile] = useState(false);
   const [failed, setFailed] = useState<ReadonlySet<LoadName>>(() => new Set());
   const [viewError, setViewError] = useState<string | null>(null);
+  const [viewToDelete, setViewToDelete] = useState<SavedView | null>(null);
+  const toast = useToast();
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -282,13 +318,21 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     setSavedViews((current) => current.map((view) => view.id === updated.id ? updated : view));
   };
 
+  /** Views whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDeleteView = async (id: string) => {
-    const res = await api.delete(`/api/tasks/saved-views/${id}`);
-    if (res.ok) {
+    setViewToDelete(null);
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
+    const deleted = await send(api.delete(`/api/tasks/saved-views/${id}`));
+    if (deleted.ok) {
       setSavedViews(prev => prev.filter(v => v.id !== id));
       if (activeSavedViewId === id) setActiveSavedViewId(null);
       setViewError(null);
-    } else setViewError('The view was not deleted. Try again.');
+    } else {
+      deleting.current.delete(id);
+      toast({ message: `The view was not deleted. ${deleted.reason}`, tone: 'error' });
+    }
   };
 
   const hasActive =
@@ -469,7 +513,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                 {v.is_shared && <span className="flex-shrink-0 text-[12px] text-[var(--outline)]">Shared</span>}
               </button>
               {v.user_id === user?.id && (
-                <button type="button" onClick={() => void handleDeleteView(v.id)} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
+                <button type="button" onClick={() => { close(); if (!deleting.current.has(v.id)) setViewToDelete(v); }} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
                   <X size={14} aria-hidden="true" />
                 </button>
               )}
@@ -516,15 +560,10 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                       />
                       <button type="button" disabled={required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, -1))} aria-label={`Move ${column.label} left`} className="deft-icon-button"><ChevronLeft size={14} aria-hidden="true" /></button>
                       <button type="button" disabled={required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, 1))} aria-label={`Move ${column.label} right`} className="deft-icon-button"><ChevronRight size={14} aria-hidden="true" /></button>
-                      <input
-                        type="number"
-                        min={64}
-                        max={800}
-                        step={8}
+                      <WidthField
+                        label={`${column.label} width`}
                         value={taskTableColumnConfig(viewConfig, column.id).width ?? (column.width.endsWith('px') ? parseInt(column.width, 10) : 280)}
-                        onChange={(event) => onApplyViewConfig(setTaskTableColumnWidth(viewConfig, column.id, Number(event.target.value)))}
-                        aria-label={`${column.label} width`}
-                        className="deft-input min-h-7 w-[68px] flex-none px-1.5 text-[12px]"
+                        onCommit={(width) => onApplyViewConfig(setTaskTableColumnWidth(viewConfig, column.id, width))}
                       />
                     </div>
                   );
@@ -570,6 +609,17 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     </FilterMenu>
   );
 
+  const deleteView = viewToDelete && (
+    <ConfirmDialog
+      title="Delete this view?"
+      message={`"${viewToDelete.name}" will be deleted${viewToDelete.is_shared ? ' for everyone' : ''}. The tasks in it stay. This cannot be undone.`}
+      confirmLabel="Delete view"
+      danger
+      onConfirm={() => void handleDeleteView(viewToDelete.id)}
+      onCancel={() => setViewToDelete(null)}
+    />
+  );
+
   const clear = hasActive && (
     <button type="button" onClick={clearAll} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">Clear all</button>
   );
@@ -581,6 +631,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
         {viewMenu}
         {filterMenus}
         {viewsMenu}
+        {deleteView}
         {exportButton}
         {clear}
       </div>
@@ -595,6 +646,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
           {exportButton}
           {tools}
           {viewsMenu}
+          {deleteView}
         </div>
       </div>
       <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--ghost-border)] px-6 pb-3.5 pt-0.5">

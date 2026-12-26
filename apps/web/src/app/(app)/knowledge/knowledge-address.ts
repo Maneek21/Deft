@@ -52,5 +52,30 @@ export function scopeOfAddress(params: URLSearchParams): Partial<GraphScope> {
   return scope;
 }
 
+/** The address without the open page, its view named: the same before and after a page was opened or closed. */
+export function addressWithoutPage(params: URLSearchParams): string {
+  const rest = new URLSearchParams(params.toString());
+  rest.set('view', viewOfAddress(params));
+  rest.delete('slug');
+  rest.sort();
+  return rest.toString();
+}
+
+/**
+ * How many steps back the list stands that this page was opened from, with only pages opened out of each other between;
+ * 0 when there is none, as after a link from elsewhere, or when the browser cannot say.
+ */
+export function stepsBackToList(params: URLSearchParams): number {
+  const navigation = 'navigation' in window ? window.navigation : null;
+  const here = navigation?.currentEntry?.index ?? -1;
+  const entries = navigation?.entries() ?? [];
+  for (let i = here - 1; i >= 0; i -= 1) {
+    const url = entries[i]?.url ? new URL(entries[i]!.url!) : null;
+    if (url?.pathname !== window.location.pathname || addressWithoutPage(url.searchParams) !== addressWithoutPage(params)) return 0;
+    if (!url.searchParams.get('slug')) return here - i;
+  }
+  return 0;
+}
+
 /** What a fetched map is for: the channel and company memory matter only for a channel's map. */
 export const graphKeyOf = (scope: GraphScope) => (scope.mode === 'org' ? 'org' : `space|${scope.spaceId}|${scope.includeOrg}`);

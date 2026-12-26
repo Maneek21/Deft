@@ -19,6 +19,13 @@ export function normalizeSpaceTargetName(value: unknown): string {
     .replace(/^-+|-+$/g, '');
 }
 
+const THIS_ROOM = /^(?:here|(?:(?:in )?(?:this|the (?:current|same)|current|same)(?: (?:room|channel|chat|conversation|space|group|dm|thread))?))$/i;
+
+/** "this room", "this channel", "here": the conversation it is said in, not a room's name. With a # in front it is a name. */
+export function meansThisRoom(value: unknown): boolean {
+  return typeof value === 'string' && THIS_ROOM.test(value.trim().replace(/[-_\s]+/g, ' '));
+}
+
 function formatSpaceName(space: Pick<SpaceTargetRow, 'name'>) {
   return `#${space.name}`;
 }

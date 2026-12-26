@@ -306,8 +306,8 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
         assert.deepEqual([at.top, at.bottom, at.right], [0, 844, room], about);
         if (place === 'alone') assert.equal(at.left, 0, about);
         else assert.equal(at.right - at.left, 400, about);
-        if (place === 'beside') assert.deepEqual([at.talk, at.talkRight], [room - 400, at.left], about);
-        if (place === 'over') assert.equal(at.talk, room, about);
+        // The words wrap beside it either way.
+        if (place !== 'alone') assert.deepEqual([at.talk, at.talkRight], [room - 400, at.left], about);
         await page.getByRole('button', { name: panel === 'Thread' ? (width === 390 ? 'Back to the chat' : 'Close thread') : 'Close', exact: true }).click();
         await title.waitFor({ state: 'detached' });
         assert.deepEqual(errors, []);
@@ -781,7 +781,7 @@ test('a slow mention cannot replace a newer task dialog and waiting for projects
   } finally { await close(); }
 });
 
-test('sending a message sends no "stopped typing": nothing here ever says that somebody started', async () => {
+test('sending a message says "stopped typing" once, after "started" once', async () => {
   const { page, errors, close } = await open();
   try {
     await page.evaluate(() => {
@@ -794,7 +794,7 @@ test('sending a message sends no "stopped typing": nothing here ever says that s
     await page.keyboard.type('See you Friday');
     await page.getByRole('button', { name: /^Send message/ }).first().click();
     await page.waitForFunction(() => (window as any).__deftLastPost?.content?.includes('See you Friday'));
-    assert.deepEqual(await page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:'))), []);
+    assert.deepEqual(await page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:'))), ['typing:start', 'typing:stop']);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

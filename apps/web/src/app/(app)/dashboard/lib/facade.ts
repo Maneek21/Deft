@@ -26,6 +26,8 @@ export type Task = {
   priority: 'p0' | 'p1' | 'p2' | 'p3';
   project_prefix: string; project_name: string; number: number;
   due_date: string | null;
+  /** My Tasks does not list it. */
+  is_subtask?: boolean;
 };
 
 export type UnreadSpace = {

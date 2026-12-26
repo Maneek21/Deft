@@ -13,6 +13,7 @@ import * as bridgeSetup from '../lib/agent-bridge-setup';
 import * as documentAccess from '../lib/agent-document-access';
 import * as postingOnly from '../lib/agent-posting-only';
 import { countUiDebt } from '../lib/ui-debt';
+import * as copyTextLib from '../lib/copy-text';
 
 const { act, createElement } = React;
 const { Window } = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url))('happy-dom');
@@ -89,6 +90,7 @@ async function mountCompiled(
     react: React,
     'react/jsx-runtime': jsxRuntime,
     'lucide-react': icons,
+    '@/lib/copy-text': copyTextLib,
     ...fixtures,
   };
   const exports = {} as { default: React.ComponentType };

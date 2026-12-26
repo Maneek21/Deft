@@ -59,7 +59,7 @@ import { DOCUMENT_EDIT_ACTION, syncSuggestionWithAction } from './document-sugge
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { markWorkIntentConvertedForAction, markWorkIntentFailedForAction } from './work-intents.js';
 import { forcedApprovalFailure } from './test-failure-switches.js';
-import { isTerminalRefusalResult, wikiProposalRefusal, wikiProposalRefusalCode } from './wiki-proposal-target.js';
+import { isTerminalRefusalResult, TERMINAL_REFUSAL_RESULT, wikiProposalRefusal, wikiProposalRefusalCode } from './wiki-proposal-target.js';
 import { CONNECTED_TOOL_UNAVAILABLE_ERROR } from './connected-tool-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
@@ -487,13 +487,16 @@ export async function executeClaimedApproval(
     // Idempotency keys are single-use terminal claims. A failed approved edge
     // mutation is never reopened after the executor scrubbed its raw key.
     // A typed wiki proposal refusal keeps its code, so a replay can name it.
+    // Any other final refusal keeps the mark alone, so a plan does not run the step again.
+    const finalRefusal = isTerminalRefusalResult(execResult.result) || error === CONNECTED_TOOL_UNAVAILABLE_ERROR;
     const refusal = wikiProposalRefusalCode(row.action, execResult.result, error);
     const [written] = await db
       .update(agentActions)
       .set({
         result: refusal
           ? wikiProposalRefusal(refusal)
-          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null : null,
+          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null
+            : finalRefusal ? TERMINAL_REFUSAL_RESULT : null,
         error,
         executed_at: new Date(),
       })

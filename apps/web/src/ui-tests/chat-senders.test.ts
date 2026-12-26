@@ -245,8 +245,10 @@ test('the profile card keeps the shape and says the state, and only a person is 
 test('a thread that opens by itself knows what kind of sender wrote its first message', async () => {
   const document = await show('channel');
   const window = document.defaultView;
-  // An agent answers in the thread of another agent's message: the thread opens for the reader.
-  window.__deftDeliver('message:new', { ...message('answer', 'Forge', 'agent', 9), space_id: 's1', parent_id: 'forge', metadata: { is_agent_reply: true } });
+  // An agent answers what the reader asked: the thread opens. An answer to somebody else opens nothing here.
+  window.__deftDeliver('message:new', message('priya', 'Priya Shah', 'human', 8, { metadata: { note: 'kept' } }));
+  window.__deftDeliver('message:new', { ...message('other', 'Forge', 'agent', 9), space_id: 's1', parent_id: 'nadia', metadata: { is_agent_reply: true } });
+  window.__deftDeliver('message:new', { ...message('answer', 'Forge', 'agent', 9), space_id: 's1', parent_id: 'priya', metadata: { is_agent_reply: true } });
   const started = Date.now();
   while (!window.__senders.opened) {
     assert.ok(Date.now() - started < 5_000, 'the thread opens');
@@ -254,7 +256,7 @@ test('a thread that opens by itself knows what kind of sender wrote its first me
   }
   // Nothing of it is left out: the thread shows this copy when its own read fails.
   const { id, user_kind, metadata } = window.__senders.opened;
-  assert.deepEqual({ id, user_kind, metadata: JSON.parse(JSON.stringify(metadata)) }, { id: 'forge', user_kind: 'agent', metadata: { is_agent_reply: true, model: 'forge-1' } });
+  assert.deepEqual({ id, user_kind, metadata: JSON.parse(JSON.stringify(metadata)) }, { id: 'priya', user_kind: 'human', metadata: { note: 'kept' } });
 });
 
 test('a channel read before joining shows who wrote each message, and so does its thread', async () => {

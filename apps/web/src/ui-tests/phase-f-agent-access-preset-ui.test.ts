@@ -241,6 +241,33 @@ test('the preview names people and teams as removed only when they lose access',
   assert.match(maybe, /People no longer chosen: Ben Park\. Anyone in a chosen team can still use it\./);
 });
 
+test('the preview goes by the people who gain or lose the agent, and names them', () => {
+  const nobody = { names: [], more: 0 };
+  const html = (current: object, proposed: object, audience: object) => renderToStaticMarkup(createElement(AccessPresetSection, {
+    employeeName: 'Ops Helper', canManage: true, accessProfile: SCOPED_PRIVATE_PROFILE, preset: 'private', teams: TEAMS, members: MEMBERS,
+    selectedTeamIds: new Set<string>(), selectedUserIds: new Set<string>(),
+    preview: {
+      current: { project_ids: null, space_ids: null, legacy_broad_project_access: false, allowed_user_ids: [], allowed_team_ids: [], ...current },
+      proposed: { project_ids: null, space_ids: null, legacy_broad_project_access: false, allowed_user_ids: [], allowed_team_ids: [], ...proposed },
+      warnings: [], changes_broad_project_access: false, audience,
+    } as unknown as AccessPresetTransitionPreview,
+  })).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+  // From a team of one to that one person: nobody loses anything.
+  const same = html({ preset: 'team', allowed_team_ids: ['team-eng'] }, { preset: 'private', allowed_user_ids: ['user-ben'] }, { gains: nobody, loses: nobody });
+  assert.match(same, /The same people can use it/);
+  assert.doesNotMatch(same, /Fewer people|More people|no longer|People added/);
+
+  const fewer = html({ preset: 'team', allowed_team_ids: ['team-eng'] }, { preset: 'private' }, { gains: nobody, loses: { names: ['Ben Park', 'Cleo Diaz'], more: 3 } });
+  assert.match(fewer, /Fewer people can use it/);
+  assert.match(fewer, /Will no longer be able to use it: Ben Park, Cleo Diaz and 3 others/);
+
+  const other = html({ preset: 'private', allowed_user_ids: ['user-ben'] }, { preset: 'private', allowed_user_ids: ['user-cleo'] },
+    { gains: { names: [], more: 1 }, loses: { names: ['Ben Park'], more: 0 } });
+  assert.match(other, /Other people can use it/);
+  assert.match(other, /Will be able to use it: 1 person .*Will no longer be able to use it: Ben Park/);
+});
+
 test('AccessPresetSection SSR renders all three presets, team audience pickers, the notice on an agent nobody chose for, and what will change', () => {
   const wideningPreview: AccessPresetTransitionPreview = {
     current: {

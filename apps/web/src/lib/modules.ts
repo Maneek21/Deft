@@ -13,6 +13,7 @@ import {
   limitIssueLines,
   type ReadableIssueReport,
 } from '@deft/shared/module-issues';
+import { secureAddressNeeded } from './secure-address';
 
 /** A manifest the browser refused, explained in at most three plain lines. */
 export class ModuleManifestError extends Error {
@@ -461,6 +462,8 @@ export async function previewModuleManifestJson(value: string): Promise<ModuleMa
   } catch (error) {
     throw new ModuleManifestError(readableManifestReport(error, value));
   }
+  const insecure = secureAddressNeeded('Checking an app file needs');
+  if (insecure) throw new Error(insecure);
   return {
     manifest,
     moduleId: manifest.id,

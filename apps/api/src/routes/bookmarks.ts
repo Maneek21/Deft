@@ -4,10 +4,15 @@ import { db } from '../lib/db.js';
 import { messageBookmarks, messages, users, spaces } from '@deft/db/schema';
 import { loadMessageForMember, loadMessagesForReader } from '../lib/space-membership.js';
 import { getMessageAttachments } from '../lib/message-attachments.js';
+import { emitToUser } from '../socket.js';
 
 const MESSAGE_NOT_FOUND = { error: 'Message not found', code: 'NOT_FOUND' } as const;
 
 export const bookmarkRoutes = new Hono();
+
+/** The flag on the message follows in each open room, thread and window of this person. */
+const tellSaved = (user: { id: string; org_id: string }, messageId: string, saved: boolean) =>
+  emitToUser(user.org_id, user.id, 'bookmark:changed', { message_id: messageId, saved });
 
 // GET /api/bookmarks — list current user's saved messages in the active org.
 // A bookmark whose message the caller can no longer read is omitted.
@@ -74,6 +79,7 @@ bookmarkRoutes.post('/', async (c) => {
       .set({ org_id: user.org_id, space_id: message.space_id, created_at: new Date() })
       .where(eq(messageBookmarks.id, existing.id))
       .returning();
+    tellSaved(user, message.id, true);
     return c.json(rehomed, 201);
   }
 
@@ -84,6 +90,7 @@ bookmarkRoutes.post('/', async (c) => {
     space_id: message.space_id,
   }).returning();
 
+  tellSaved(user, message.id, true);
   return c.json(bookmark, 201);
 });
 
@@ -104,6 +111,7 @@ bookmarkRoutes.delete('/:messageId', async (c) => {
     return c.json({ error: 'Bookmark not found', code: 'NOT_FOUND' }, 404);
   }
 
+  tellSaved(user, messageId, false);
   return c.json({ success: true });
 });
 

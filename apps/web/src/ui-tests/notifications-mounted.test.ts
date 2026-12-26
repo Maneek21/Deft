@@ -73,7 +73,7 @@ function App() {
     bell ? createElement(Bell) : null);
 }
 createRoot(document.getElementById('root')).render(createElement(SWRConfig,
-  { value: { shouldRetryOnError: Boolean(window.retrying), errorRetryInterval: 100, dedupingInterval: 0, refreshInterval: 0, revalidateOnFocus: false } }, createElement(App)));`;
+  { value: { shouldRetryOnError: Boolean(window.retrying), errorRetryInterval: 100, dedupingInterval: window.deduping ?? 0, refreshInterval: 0, revalidateOnFocus: false } }, createElement(App)));`;
 
 let css = '';
 let js = '';
@@ -127,9 +127,9 @@ const request = (hoursAgo: number): Row => ({ ...listOf(1)[0]!, id: 'ask', kind:
   metadata: { document_id: 'doc-1', access_request_id: 'req-1', document_title: 'Board deck', role_requested: 'edit' } });
 const reminders = (length: number) => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
 
-/** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. */
-type Options = { retry?: boolean; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
-async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate, retry = false }: Options) {
+/** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. `deduping`: a list read this short ago is not read again. */
+type Options = { retry?: boolean; deduping?: number; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
+async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate, retry = false, deduping = 0 }: Options) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: mobile });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -174,7 +174,7 @@ async function open(t: any, { width, height, touch = false, mobile = false, at =
     return reply(route, []);
   });
   await page.goto(`${ORIGIN}${at}`);
-  await page.evaluate((on: boolean) => { (window as any).retrying = on; }, retry);
+  await page.evaluate(([on, ms]: [boolean, number]) => { Object.assign(window, { retrying: on, deduping: ms }); }, [retry, deduping]);
   await page.addScriptTag({ content: js });
   return { page, server };
 }
@@ -439,6 +439,69 @@ test('in Activity a read that only failed does not hide that the other was refus
     assert.equal(await page.locator('[data-notification]').count(), 0);
     assert.equal(await button(page, 'Try again').count(), 0);
   }
+});
+
+test('a notice that comes while the page is open stays new: only what was new when the page opened is marked by itself', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(3) });
+  await row(page, 'n3').waitFor();
+  await readAgain(page);
+  server.rows = [{ ...listOf(1, { state: 'open_unseen' })[0]!, id: 'back', title: 'BCN-30 was given to you' }, ...server.rows];
+  server.unseen = 1;
+  await readAgain(page);
+  await row(page, 'back').getByText('New', { exact: true }).waitFor({ state: 'attached' });
+  await readAgain(page);
+  await page.waitForTimeout(200);
+  assert.deepEqual(server.posted, []);
+  // Opened again, it has been on screen.
+  const again = await open(t, { width: 1280, height: 800, rows: server.rows, unseen: 1 });
+  await row(again.page, 'back').waitFor();
+  await again.page.waitForTimeout(200);
+  assert.deepEqual(again.server.posted, ['mark-all-seen']);
+  assert.deepEqual(server.errors, []);
+});
+
+for (const soon of [true, false]) {
+  test(`the page opened again ${soon ? 'at once, its list not read again: what comes then stays new' : 'later: what came meanwhile is marked by itself, what comes then stays new'}`, async (t) => {
+    const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(3), deduping: 2_000 });
+    const to = (path: string) => page.evaluate((href: string) => { window.history.pushState({}, '', href); window.dispatchEvent(new PopStateEvent('popstate')); }, path);
+    const comes = (id: string) => { server.rows = [{ ...listOf(1, { state: 'open_unseen' })[0]!, id, title: 'BCN-30 was given to you' }, ...server.rows]; server.unseen = 1; };
+    await row(page, 'n3').waitFor();
+    await to('/elsewhere');
+    await page.getByText('Page /elsewhere').waitFor();
+    if (!soon) { await page.waitForTimeout(2_100); comes('meanwhile'); }
+    await to('/inbox');
+    await row(page, soon ? 'n3' : 'meanwhile').waitFor();
+    await page.waitForTimeout(300);
+    assert.deepEqual(server.posted, soon ? [] : ['mark-all-seen']);
+    server.rows = server.rows.map((one) => ({ ...one, state: 'open_seen' }));
+    await page.waitForTimeout(2_000);
+    comes('back');
+    await readAgain(page);
+    await row(page, 'back').getByText('New', { exact: true }).waitFor({ state: 'attached' });
+    await page.waitForTimeout(200);
+    assert.deepEqual(server.posted, soon ? [] : ['mark-all-seen']);
+    assert.deepEqual(server.errors, []);
+  });
+}
+
+test('the page opened again in a tab nobody looks at: what comes then stays new', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(3), deduping: 2_000 });
+  const to = (path: string) => page.evaluate((href: string) => { window.history.pushState({}, '', href); window.dispatchEvent(new PopStateEvent('popstate')); }, path);
+  await row(page, 'n3').waitFor();
+  await to('/elsewhere');
+  await page.getByText('Page /elsewhere').waitFor();
+  // A hidden tab draws no frames.
+  await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+  await to('/inbox');
+  await row(page, 'n3').waitFor({ state: 'attached' });
+  await page.waitForTimeout(2_000);
+  server.rows = [{ ...listOf(1, { state: 'open_unseen' })[0]!, id: 'back', title: 'BCN-30 was given to you' }, ...server.rows];
+  server.unseen = 1;
+  await readAgain(page);
+  await row(page, 'back').getByText('New', { exact: true }).waitFor({ state: 'attached' });
+  await page.waitForTimeout(200);
+  assert.deepEqual(server.posted, []);
+  assert.deepEqual(server.errors, []);
 });
 
 test('"These were not marked as seen" stands on its own tab, and goes when a retry works', async (t) => {
