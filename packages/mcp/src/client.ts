@@ -236,7 +236,7 @@ function toolErrorMessage(result: CallToolResult): string {
 export class MCPClientManager {
   private pool = new Map<string, PoolEntry>();
   private health = new Map<string, HealthEntry>();
-  /** How often a connection was closed on purpose: its settings changed, or it is gone. What began before says nothing about it now. */
+  /** How often a connection was closed because its settings changed or it is gone. What began before says nothing about it now. */
   private closings = new Map<string, number>();
   private orgConnectionCount = new Map<string, Set<string>>();
   private toolCache = new ToolCache();
@@ -285,6 +285,9 @@ export class MCPClientManager {
 
     const client = await this.connectFreshClient(config, `deft-mcp-${config.connectionSlug}`, to);
 
+    // Others may have connected meanwhile, or this one was closed to make room for them.
+    if (!this.pool.has(config.connectionId)) await this.enforceOrgLimit(config.orgId);
+
     // Its settings changed while it connected: it was made with the old ones.
     if (this.closingsOf(config.connectionId) !== begun) {
       await client.close().catch(() => {});
@@ -311,10 +314,15 @@ export class MCPClientManager {
   }
 
   /**
-   * Disconnect a specific connection and remove from pool.
+   * Disconnect a connection whose settings changed or that is gone, and remove it from the pool.
    */
-  async disconnect(connectionId: string, clearHealth = true): Promise<void> {
-    if (clearHealth) this.closings.set(connectionId, this.closingsOf(connectionId) + 1);
+  async disconnect(connectionId: string): Promise<void> {
+    this.closings.set(connectionId, this.closingsOf(connectionId) + 1);
+    await this.closeKept(connectionId, true);
+  }
+
+  /** Closes the kept connection. With the same settings it can be made again at any time. */
+  private async closeKept(connectionId: string, clearHealth: boolean): Promise<void> {
     const entry = this.pool.get(connectionId);
     if (!entry) {
       this.toolCache.invalidate(connectionId);
@@ -340,7 +348,7 @@ export class MCPClientManager {
 
   /**
    * Whether a failure says nothing about the connection as it is now: another client than the one that failed is kept,
-   * or it was closed on purpose since the attempt began.
+   * or its settings changed since the attempt began.
    */
   private isReplaced(connectionId: string, failed: Client | undefined, begun: number): boolean {
     const kept = this.pool.get(connectionId);
@@ -351,7 +359,7 @@ export class MCPClientManager {
   private async noteFailure(connectionId: string, failed: Client | undefined, begun: number): Promise<void> {
     if (this.isReplaced(connectionId, failed, begun)) return;
     this.recordFailure(connectionId);
-    await this.disconnect(connectionId, false);
+    await this.closeKept(connectionId, false);
   }
 
   /**
@@ -502,7 +510,7 @@ export class MCPClientManager {
           firstFailureAt: 0,
           backoffUntil: Date.now() + BACKOFF_DURATION_MS,
         });
-        await this.disconnect(config.connectionId, false);
+        await this.closeKept(config.connectionId, false);
         this.onAuthError?.(
           config.connectionId,
           "Auth token expired — reconnect required"
@@ -666,7 +674,7 @@ export class MCPClientManager {
     }
 
     if (lruId) {
-      await this.disconnect(lruId);
+      await this.closeKept(lruId, true);
     }
   }
 
@@ -710,7 +718,7 @@ export class MCPClientManager {
       const now = Date.now();
       for (const [connectionId, entry] of this.pool) {
         if (now - entry.lastUsed > IDLE_TIMEOUT_MS) {
-          this.disconnect(connectionId).catch(() => {
+          this.closeKept(connectionId, true).catch(() => {
             // Ignore cleanup errors
           });
         }

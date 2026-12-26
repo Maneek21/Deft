@@ -296,6 +296,33 @@ test('what began with the settings of before leaves the new ones alone, whether 
   assert.equal(await manager.connect(connectionConfig), renewed);
 });
 
+test('a connection closed to make room for another is still good when it comes through, and the limit holds', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const limit = process.env.MCP_MAX_CONNECTIONS_PER_ORG;
+  process.env.MCP_MAX_CONNECTIONS_PER_ORG = '1';
+  t.after(() => { if (limit === undefined) delete process.env.MCP_MAX_CONNECTIONS_PER_ORG; else process.env.MCP_MAX_CONNECTIONS_PER_ORG = limit; });
+  const closed: string[] = [];
+  const arrive: Array<() => void> = [];
+  (manager as any).connectFreshClient = (config: { connectionId: string }) => new Promise((resolve) => {
+    const name = `${config.connectionId === connectionConfig.connectionId ? 'a' : 'b'}${arrive.length}`;
+    arrive.push(() => resolve({ name, close: async () => { closed.push(name); } }));
+  });
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const first = manager.connect(connectionConfig), second = manager.connect(connectionConfig);
+  await turn();
+  arrive[0]!();
+  assert.equal(((await first) as any).name, 'a0');
+  const other = manager.connect({ ...connectionConfig, connectionId: 'other' });
+  await turn();
+  arrive[2]!();
+  assert.equal(((await other) as any).name, 'b2');
+  arrive[1]!();
+  assert.equal(((await second) as any).name, 'a1');
+  assert.deepEqual(closed, ['a0', 'b2'], 'one at a time');
+  assert.equal(((await manager.connect(connectionConfig)) as any).name, 'a1');
+});
+
 test('a tool server that never answers is given up after the limit, whichever way it hangs', async (t) => {
   const reply = (id: unknown, result: unknown) => JSON.stringify({ jsonrpc: '2.0', id, result });
   // One hangs at once, one after the handshake, and one lists page after page, each soon enough.
