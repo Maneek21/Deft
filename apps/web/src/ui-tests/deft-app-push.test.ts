@@ -763,7 +763,7 @@ test('a call rings by the phone\'s own alert only where the server sends one her
     if (silent === 'the server') f.server.state.holdStatus = held;
     else app.call = async (method, params) => { await new Promise<void>((resolve) => { held.push(resolve); }); return call(method, params); };
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const late = assert.rejects(appPushRings('ana:org'), undefined, `${silent} takes too long`);
+    const late = assert.rejects(appPushRings('ana:org'), /did not answer/, `${silent} takes too long`);
     while (!held.length) await new Promise((resolve) => { setImmediate(resolve); });
     t.mock.timers.tick(3_000);
     t.mock.timers.reset();

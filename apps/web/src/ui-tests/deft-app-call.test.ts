@@ -10,7 +10,7 @@ import { act, createElement } from 'react';
 import { openPage } from './appearance-dom';
 import { settled } from './appearance-server';
 import { HuddleRingToast } from '@/components/huddle-ring-toast';
-import { sessionHeldBy } from '@/lib/session-local-data';
+import { clearSessionLocalData, sessionHeldBy } from '@/lib/session-local-data';
 
 type Ring = Parameters<typeof HuddleRingToast>[0]['rings'][0];
 const RING = { id: 'r1', huddle_id: 'h1', space_id: 's1', space_name: 'yard', created_by_name: 'Kai Moreno', participants: [{}] } as unknown as Ring;
@@ -24,6 +24,8 @@ async function setup(t: TestContext, phoneRings: () => Promise<boolean>) {
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
     t.after(() => { if (saved) Object.defineProperty(globalThis, name, saved); else delete (globalThis as Record<string, unknown>)[name]; });
   };
+  // Without locks: a call holds them a moment longer than its test (lib/call-ring.ts), and the next one would wait.
+  put('navigator', { userAgent: 'test' });
   put('IntersectionObserver', class { observe() {} disconnect() {} });
   put('AudioContext', class {
     state = 'running'; currentTime = 0; destination = {};
@@ -58,11 +60,12 @@ test('the phone rings by itself: the page is silent; else, and when nobody can s
   });
 });
 
-for (const how of ['dismissed', 'signed out, and somebody else signed in']) test(`${how} while the server is asked: nothing rings, and nothing is kept for the next person`, async (t) => {
+for (const how of ['dismissed', 'signed out, and somebody else signed in', 'the session refused by the server, the page not left yet']) test(`${how} while the server is asked: nothing rings, and nothing is kept for the next person`, async (t) => {
   let answer: (rings: boolean) => void = noop;
   const f = await setup(t, () => new Promise((resolve) => { answer = resolve; }));
   assert.equal(f.sounds(), 0, 'still asking');
   if (how === 'dismissed') await f.show([]);
+  else if (how.startsWith('the session')) clearSessionLocalData();
   else {
     await f.close();
     sessionHeldBy('ben');

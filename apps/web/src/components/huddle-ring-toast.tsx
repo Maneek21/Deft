@@ -5,6 +5,7 @@ import { AlertCircle, Headphones, X } from 'lucide-react';
 import type { HuddleRing } from '@/hooks/use-huddle';
 import type { HuddleClientError } from '@/lib/huddle-types';
 import { ringForCall } from '@/lib/call-ring';
+import { sessionHolder } from '@/lib/session-local-data';
 import { huddleErrorTitle, huddlePlace } from '@/lib/huddle-call';
 
 const AUTO_DISMISS_MS = 15000;
@@ -67,9 +68,10 @@ function RingCard({
     if (soundPlayedRef.current) return;
     soundPlayedRef.current = true;
     void (async () => {
+      const person = sessionHolder();
       if (await phoneRings?.().catch(() => false)) return;
-      // Dismissed, over, or signed out while the phone and the server were asked.
-      if (shownRef.current) await ringForCall(ring, place);
+      // Dismissed, over, or the session ended while the phone and the server were asked.
+      if (shownRef.current && sessionHolder() === person) await ringForCall(ring, place);
     })();
   }, [ring, place, phoneRings]);
 
