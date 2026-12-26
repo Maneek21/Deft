@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { formatRelative } from '@/lib/time';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import {
@@ -625,6 +626,7 @@ function SubscriptionRow({
   const [syncing, setSyncing] = useState(false);
   const [justSynced, setJustSynced] = useState(false);
   const [err, setErr] = useState('');
+  const [asking, setAsking] = useState(false);
 
   const sync = async () => {
     setSyncing(true);
@@ -643,12 +645,18 @@ function SubscriptionRow({
     }
   };
 
+  /** Its removal is on its way or done: a second one does nothing. */
+  const removing = useRef(false);
   const remove = async () => {
+    setAsking(false);
+    if (removing.current) return;
+    removing.current = true;
     setErr('');
     // A 404 means the row was already gone, which is the same outcome.
     const status = await api.delete(`/api/ics/subscriptions/${sub.id}`).then((r) => r.status, () => 0);
-    if ((status >= 200 && status < 300) || status === 404) onRemove(sub.id);
-    else setErr(status === 403 ? 'You don’t have access to remove this calendar.' : 'Could not remove this calendar. Try again.');
+    if ((status >= 200 && status < 300) || status === 404) return onRemove(sub.id);
+    removing.current = false;
+    setErr(status === 403 ? 'You don’t have access to remove this calendar.' : 'Could not remove this calendar. Try again.');
   };
 
   const toggleActive = async () => {
@@ -759,7 +767,7 @@ function SubscriptionRow({
           </button>
           <button
             type="button"
-            onClick={remove}
+            onClick={() => { if (!removing.current) setAsking(true); }}
             title="Remove subscription"
             className="deft-icon-button"
           >
@@ -767,6 +775,16 @@ function SubscriptionRow({
           </button>
         </div>
       </div>
+      {asking && (
+        <ConfirmDialog
+          title="Remove this calendar?"
+          message={`"${displayLabel}" and its events will no longer show in Deft. The calendar itself stays as it is. To see it here again, you need its address.`}
+          confirmLabel="Remove calendar"
+          danger
+          onConfirm={() => void remove()}
+          onCancel={() => setAsking(false)}
+        />
+      )}
     </div>
   );
 }

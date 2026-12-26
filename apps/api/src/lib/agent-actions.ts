@@ -2265,7 +2265,8 @@ export async function executeAction(
             .from(tasks)
             .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
           const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-            ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+            // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+            ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
             : await lockQuery;
           if (!locked || locked.is_deleted) return;
           lockedTaskFound = true;
@@ -2296,6 +2297,13 @@ export async function executeAction(
           }
           statusChanged = true;
           updatedTaskRow = updated;
+          // Finishing a repeating task and making the next one: both, or neither.
+          await spawnNextRecurringTaskIfNeeded({
+            task: updated,
+            nextStatus: params.new_status,
+            actorUserId: userId,
+            finishedBy: { visibleTo: userId, approvedIn: actionId },
+          }, tx);
           await startTaskRules(tx, {
             orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
           });
@@ -2303,13 +2311,6 @@ export async function executeAction(
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
         if (statusChanged) {
-          await spawnNextRecurringTaskIfNeeded({
-            task: updatedTaskRow,
-            nextStatus: params.new_status,
-            actorUserId: userId,
-            finishedBy: { visibleTo: userId, approvedIn: actionId },
-          });
-
           await db.insert(taskActivity).values({
             org_id: orgId,
             task_id: taskId,

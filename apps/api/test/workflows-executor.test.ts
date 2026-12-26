@@ -215,3 +215,30 @@ test('executor validates label org scope — cross-org label_id fails gracefully
     assert.match(runs.rows[0].result.actions[0].error, /label not in org/);
   });
 });
+
+test('a notice from a rule opens the task it is about', async () => {
+  const { handleWorkflowExecute } = await import('../src/workers/handlers/workflow-execute.js');
+  await withClient(async (c) => {
+    const { rows: [waiting] } = await c.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by, assignee_id, is_deleted)
+       VALUES (gen_random_uuid()::text, $1, $2, 2, 'wf-exec waiting', 'todo', 'p2', $3, $3, false) RETURNING id`,
+      [ORG_ID, projectId, USER_ID],
+    );
+    const { rows: [{ prefix }] } = await c.query('SELECT prefix FROM projects WHERE id = $1', [projectId]);
+    try {
+      await c.query(`INSERT INTO task_relationships (id, source_task_id, target_task_id, type) VALUES (gen_random_uuid()::text, $1, $2, 'blocks')`, [taskId, waiting.id]);
+      await c.query(`UPDATE workflow_rules SET action_config = $1 WHERE id = $2`,
+        [JSON.stringify({ actions: [{ kind: 'notify', user_id: USER_ID }, { kind: 'unblock_dependents' }] }), ruleId]);
+      await handleWorkflowExecute({
+        id: 'test-job-wf-4', name: 'workflow-execute',
+        data: { workflow_id: ruleId!, task_id: taskId!, actor_user_id: USER_ID, org_id: ORG_ID },
+      });
+      const { rows } = await c.query(`SELECT link, metadata->>'task_id' AS task_id FROM notifications WHERE user_id = $1 ORDER BY link`, [USER_ID]);
+      assert.deepEqual(rows, [{ link: `/tasks?task=${prefix}-1`, task_id: taskId }, { link: `/tasks?task=${prefix}-2`, task_id: waiting.id }]);
+    } finally {
+      await c.query('DELETE FROM notifications WHERE user_id = $1', [USER_ID]);
+      await c.query('DELETE FROM task_relationships WHERE target_task_id = $1', [waiting.id]);
+      await c.query('DELETE FROM tasks WHERE id = $1', [waiting.id]);
+    }
+  });
+});

@@ -25,6 +25,8 @@ import { ModuleIcon } from './modules/module-primitives';
 import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
+import { createCoalescedRefetch } from '@/lib/task-event-refetch';
+import { getSocket } from '@/lib/socket';
 import { onProjectChange } from '@/lib/project-changes';
 import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { formatRelative } from '@/lib/time';
@@ -486,6 +488,8 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const projects = useProjectList(sessionCacheScope).projects ?? [];
+  const listed = useRef(projects);
+  listed.current = projects;
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
@@ -496,6 +500,33 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     if (action !== 'updated') changeProjectList(sessionCacheScope, (now) => now.filter((project) => project.id !== id));
     readProjectList(sessionCacheScope).catch(() => {});
   }), [sessionCacheScope]);
+
+  // The number beside a project counts its tasks: read again once after several were made or deleted.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    // Nobody sees the numbers of a tab in the background: they are read once when it is shown again.
+    let missed = false;
+    const recount = createCoalescedRefetch(() => {
+      missed = document.hidden;
+      if (!missed) readProjectListAgain(sessionCacheScope).catch(() => {});
+    }, 1000, 5000);
+    const onTask = (task?: { project_id?: string }) => {
+      const id = task?.project_id;
+      if (!id || listed.current.some((project) => project.id === id)) recount.schedule();
+    };
+    const onShown = () => { if (missed && !document.hidden) recount.schedule(); };
+    socket.on('task:created', onTask);
+    socket.on('task:deleted', onTask);
+    document.addEventListener('visibilitychange', onShown);
+    return () => {
+      recount.cancel();
+      socket.off('task:created', onTask);
+      socket.off('task:deleted', onTask);
+      document.removeEventListener('visibilitychange', onShown);
+    };
+  }, [sessionCacheScope]);
 
   const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;

@@ -412,7 +412,15 @@ test('the channel panel: a row leaves only when the server agreed, and nothing s
     answers: (method) => (method === 'DELETE' ? { status: 500, body: { error: 'x', code: 'X' } } : method === 'POST' || method === 'PATCH' ? { abort: true } : undefined),
   });
   await page.getByText(ENTRY.title).click();
+  const deletes = () => page.evaluate(() => (window as any).__deftApiCalls?.filter((call: any) => call.method === 'DELETE').length ?? 0);
+  const asked = page.getByRole('dialog', { name: 'Delete this entry?' });
   await page.getByRole('button', { name: 'Delete' }).click();
+  await asked.getByText(`"${ENTRY.title}" will be deleted for everyone in this chat. This cannot be undone.`).waitFor();
+  await asked.getByRole('button', { name: 'Cancel' }).click();
+  await asked.waitFor({ state: 'detached' });
+  assert.equal(await deletes(), 0, 'nothing is deleted before the answer');
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await asked.getByRole('button', { name: 'Delete entry' }).click();
   await page.getByRole('alert').filter({ hasText: 'The entry could not be deleted.' }).waitFor();
   assert.ok(await page.getByText(ENTRY.title).isVisible(), 'the row is still there');
   await page.getByRole('button', { name: 'Edit' }).click();
@@ -429,6 +437,24 @@ test('the channel panel: a row leaves only when the server agreed, and nothing s
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await page.getByText(ENTRY.title).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('the channel panel: an entry that is being deleted is not deleted twice', async (t) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { page, calls } = await open(t, '/panel', { answers: (method) => (method === 'DELETE' ? { wait: held, body: {} } : undefined) });
+  await page.getByText(ENTRY.title).click();
+  const asked = page.getByRole('dialog', { name: 'Delete this entry?' });
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await asked.getByRole('button', { name: 'Delete entry' }).click();
+  await asked.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.waitForTimeout(200);
+  assert.equal(await asked.count(), 0);
+  release();
+  await page.waitForTimeout(200);
+  assert.equal(calls.filter((call: string) => call.startsWith('DELETE ')).length, 1);
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'could not be deleted' }).count(), 0);
 });
 
 test('Skills: a fork that fails says so by its button; a skill opens without its numbers; a refused delete stands by Delete', async (t) => {

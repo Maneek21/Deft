@@ -403,11 +403,57 @@ test('a team that cannot be loaded is not "no team chosen"', async () => {
   assert.doesNotMatch(page.text(), /Select a team/);
 });
 
+for (const [what, file, list, row, first, confirm, says] of [
+  ['a tag', 'app/(app)/settings/tags/page.tsx', '/api/tags', { id: 'x1', name: 'launch', color: null, count: 3 }, 'Delete tag launch', 'Delete tag',
+    '#launch will be deleted for everyone and taken off the 3 items that have it. This cannot be undone.'],
+  ['an outside calendar', 'app/(app)/settings/calendar/page.tsx', '/api/ics/subscriptions', { id: 'x1', ics_url: 'https://cal.example.test/a.ics', label: 'Harbour tides', is_active: true, sync_interval_min: 60, last_synced_at: null, last_error: null, last_event_count: 0 },
+    /^Remove subscription$/, 'Remove calendar', '"Harbour tides" and its events will no longer show in Deft.'],
+] as const) {
+  test(`${what} goes only after a question that names it`, async () => {
+    const page = await show(file, { api: (method, at) => method === 'DELETE' ? { body: {} } : at === list ? { body: [row] } : undefined });
+    const press = async () => {
+      const target: any = await page.until('the button', () => page.all('button').find((one) => (typeof first === 'string' ? page.nameOf(one) === first : first.test(one.getAttribute('title') ?? ''))));
+      target.click();
+      return page.until('the question', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]')) as Promise<any>;
+    };
+    const deletes = () => page.calls.filter((call) => call.method === 'DELETE').map((call) => call.path);
+    const asked = await press();
+    assert.ok(asked.textContent.includes(says), asked.textContent);
+    await page.click('Cancel', asked);
+    await page.until('the box closes', () => !page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+    assert.deepEqual(deletes(), []);
+    await page.click(confirm, await press());
+    await page.until('it is deleted', () => deletes().length === 1);
+    assert.deepEqual(deletes(), [`${list}/x1`]);
+  });
+  test(`${what} that is being deleted is not deleted twice`, async () => {
+    let answer = () => {};
+    const wait = new Promise<void>((resolve) => { answer = resolve; });
+    const page = await show(file, { api: (method, at) => method === 'DELETE' ? { wait, status: 500, body: { error: 'x', code: 'X' } } : at === list ? { body: [row] } : undefined });
+    const target: any = await page.until('the button', () => page.all('button').find((one) => (typeof first === 'string' ? page.nameOf(one) === first : first.test(one.getAttribute('title') ?? ''))));
+    const question = () => page.document.querySelector('[role="dialog"], [role="alertdialog"]') as any;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+    target.click();
+    await page.click(confirm, await page.until('the question', question));
+    await page.until('the box closes', () => !question());
+    target.click();
+    await settle();
+    assert.equal(Boolean(question()), false);
+    answer();
+    await settle();
+    // One that failed can be asked for again.
+    target.click();
+    await page.click(confirm, await page.until('the question', question));
+    await page.until('the second delete', () => page.calls.filter((call) => call.method === 'DELETE').length === 2);
+  });
+}
+
 /** A refused delete leaves the thing on the page and says so. */
 const REFUSALS: Array<[string, string, string, object, string[]]> = [
   ['a tool server', 'app/(app)/settings/integrations/page.tsx', '/api/mcp-connections', { id: 'c1', name: 'Zapier MCP', transport: 'sse', is_active: true, last_connected_at: null, connection_error: null, tools_cache: [], default_trust_tier: 'quick' }, ['Delete Zapier MCP', 'Confirm']],
   ['a mention group', 'app/(app)/settings/groups/page.tsx', '/api/groups', { id: 'g1', name: 'Zapier MCP', handle: 'press', description: null, member_count: 0 }, ['Delete Zapier MCP', 'Delete group']],
   ['a task rule', 'app/(app)/settings/workflows/page.tsx', '/api/workflows', { id: 'r1', name: 'Zapier MCP', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true }, ['Delete Zapier MCP', 'Delete task rule']],
+  ['a tag', 'app/(app)/settings/tags/page.tsx', '/api/tags', { id: 't1', name: 'Zapier MCP', color: null, count: 2 }, ['Delete tag Zapier MCP', 'Delete tag']],
 ];
 
 for (const [what, file, list, row, clicks] of REFUSALS) {

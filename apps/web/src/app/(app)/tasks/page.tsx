@@ -75,7 +75,9 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
-import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
+import { deletedProjectText } from '@/lib/deleted-project';
+import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import type { SignOffMark } from '@/lib/task-sign-offs';
@@ -140,6 +142,14 @@ function taskFromDetail(detail: any, projects: Project[]): Task {
   };
 }
 
+/** What happens to the subtasks of a task that is deleted, after "Its" or "Their": some of their titles, or how many there are. */
+function keptSubtasks(subtasks: string[] | number): string {
+  const count = typeof subtasks === 'number' ? subtasks : subtasks.length;
+  const titles = typeof subtasks === 'number' ? [] : subtasks.slice(0, 5).map((title) => `"${title}"`);
+  const names = titles.length ? `: ${titles.join(', ')}${count > titles.length ? ` and ${count - titles.length} more` : ''}` : '';
+  return `${count === 1 ? 'subtask stays and becomes a task' : `${count} subtasks stay and become tasks`} of ${count === 1 ? 'its' : 'their'} own${names}.`;
+}
+
 /** The order My Tasks comes in from the server; a project's is byPlace. */
 const byLastChange = (a: Task, b: Task) => Date.parse(b.updated_at) - Date.parse(a.updated_at);
 
@@ -180,7 +190,7 @@ function openBoard(scope: string | null, board: string | null, view: TaskSurface
 }
 
 /** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
-type OwnChanges = { row: Task; adds: Array<Partial<Task>>; last: Promise<unknown> };
+type OwnChanges = { row: Task; adds: Array<Partial<Task>> };
 
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
@@ -325,7 +335,7 @@ export default function TasksPage() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
-  const [pendingDelete, setPendingDelete] = useState<Pick<Task, 'id' | 'title'> | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<(Pick<Task, 'id' | 'title'> & { /** Their titles, or how many there are. */ subtasks: string[] | number }) | null>(null);
   const [pendingBulkAction, setPendingBulkAction] = useState<{
     title: string;
     message: string;
@@ -542,10 +552,12 @@ export default function TasksPage() {
     requestedTablePageRef.current = at;
     const began = marks.begin();
     const readIn = boardsGeneration();
+    const place = taskChangeSent();
     const token = localStorage.getItem('deft-access-token');
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
       changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
+      tasksRead(rows.map((row) => row.id), place);
       readAgain(marks.again(began, rows));
     };
     const current = () => request === taskLoadSeqRef.current
@@ -630,6 +642,7 @@ export default function TasksPage() {
       const wholeRead = taskLoadSeqRef.current;
       const session = api.getAccessToken();
       const began = marks.begin();
+      const place = taskChangeSent();
       // A whole read that began meanwhile has the changes too.
       const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
       const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
@@ -643,6 +656,7 @@ export default function TasksPage() {
           const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
           return next === now.tasks ? null : { tasks: next };
         });
+        tasksRead(rows.map((row) => row.id), place);
         readAgain(marks.again(began, rows));
         return true;
       } catch {
@@ -796,9 +810,16 @@ export default function TasksPage() {
     bulkRunning.current = true;
     try {
       const ids = Array.from(selectedTaskIds);
+      const { add_label_ids: added = [], remove_label_ids: removed = [], ...fields } = (pendingBulkAction.updates ?? {}) as Record<string, unknown> & { add_label_ids?: string[]; remove_label_ids?: string[] };
+      const things = [...thingsOf(fields), ...[...added, ...removed].map((id) => `label.${id}`)];
+      const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
+      const session = api.getAccessToken();
+      await Promise.all(made.map((change) => change.turn));
+      if (!isSameWebSession(session, api.getAccessToken())) return;
       const res = await (pendingBulkAction.danger
         ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
         : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+      for (const change of made) { if (res?.ok) change.saved(); else change.failed(); }
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
@@ -819,8 +840,8 @@ export default function TasksPage() {
           toast({ message: pendingBulkAction.success });
         }
       } else {
-        const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
-        toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+        const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
+        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error' });
       }
     } finally {
       bulkRunning.current = false;
@@ -843,10 +864,17 @@ export default function TasksPage() {
 
   const handleBulkDelete = () => {
     const count = selectedTaskIds.size;
+    const chosen = tasks.filter((task) => selectedTaskIds.has(task.id));
+    // A subtask that is selected itself goes too, and is not one that stays.
+    const subtasks = chosen.reduce((sum, task) => sum + task.subtask_count - (task.parent_task_id && selectedTaskIds.has(task.parent_task_id) ? 1 : 0), 0);
     setPendingBulkAction({
-      title: 'Delete selected tasks?',
-      message: `Soft-delete ${count} selected task${count === 1 ? '' : 's'}? Their history will be preserved.`,
-      confirmLabel: 'Delete tasks',
+      title: count === 1 ? 'Delete the selected task?' : `Delete ${count} tasks?`,
+      message: [
+        count === 1 ? 'It will be deleted for everyone.' : 'They will be deleted for everyone.',
+        ...(subtasks > 0 ? [`${count === 1 ? 'Its' : 'Their'} ${keptSubtasks(subtasks)}`] : []),
+        'This cannot be undone.',
+      ].join(' '),
+      confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
       success: `${count} task${count === 1 ? '' : 's'} deleted`,
     });
@@ -1047,12 +1075,15 @@ export default function TasksPage() {
       } : {}),
       ...(patch.label_ids ? { labels: orgLabels.filter((label) => patch.label_ids!.includes(label.id)) } : {}),
     };
-    // Changes of one task go one after the other, each on the version the one before it left. Until the last is
-    // answered the row shows all of them, and no read puts an older one in its place.
-    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [], last: Promise.resolve() };
+    // Changes of one task go one after the other (lib/task-saves.ts), each on the version the one before it left.
+    // Until the last is answered the row shows all of them, and no read puts an older one in its place.
+    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [] };
     ownChanges.current.set(taskId, own);
     own.adds.push(add);
     const arrived = marks.changing(taskId);
+    const { label_ids: labelIds, ...fields } = patch;
+    const before = previousTask.labels.map((label) => label.id);
+    const made = startTaskChange(taskId, [...thingsOf(fields), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])]);
     const show = () => {
       const row: Task = Object.assign({}, own.row, ...own.adds);
       setTasks((prev) => prev.map((task) => (task.id === taskId ? row : task)));
@@ -1060,41 +1091,36 @@ export default function TasksPage() {
     };
     show();
     const session = api.getAccessToken();
-    const change = async (before: Promise<unknown>) => {
-      await before;
+    const answer = await made.send(async () => {
       const res = isSameWebSession(session, api.getAccessToken())
-        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }, { keepalive: true }).catch(() => null)
         : null;
-      const updated = res?.ok ? await res.json().catch(() => ({})) : null;
-      if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
-      own.adds.splice(own.adds.indexOf(add), 1);
-      return { res, updated };
-    };
-    const answer = change(own.last);
-    own.last = answer;
-    const { res, updated } = await answer;
+      return { res, updated: res?.ok ? await res.json().catch(() => ({})) : null };
+    });
+    const { res, updated } = answer ?? { res: null, updated: null };
+    if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
+    own.adds.splice(own.adds.indexOf(add), 1);
     show();
     arrived();
     if (own.adds.length === 0) {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
+    if (updated) made.saved();
+    else made.failed();
+    // Not sent: a later change of the same counts.
+    if (!answer) return true;
     if (updated) {
       showAgentDispatchNotice(updated);
       return true;
     }
 
-    let projectDeleted: string | null = null;
-    let code = '';
-    try {
-      const body = await res?.json();
-      code = typeof body?.code === 'string' ? body.code : '';
-      projectDeleted = projectDeletedText(body);
-    } catch {}
-
+    const body = await res?.json().catch(() => null) as { code?: unknown } | null | undefined;
+    const code = body?.code;
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
+      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
+        : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
     if (code === 'TASK_STALE') await loadTask(taskId);
     return false;
   };
@@ -1108,13 +1134,25 @@ export default function TasksPage() {
     router.push('/tasks?' + params.toString(), { scroll: false });
   };
 
-  const handleTaskUpdated = (updatedTask: any) => {
-    marks.changed(updatedTask.id);
-    setTasks((prev) => prev.map((t) => (t.id === updatedTask.id ? { ...t, ...listRow(updatedTask) } : t)));
-    if (selectedTask?.id === updatedTask.id) {
-      setSelectedTask(updatedTask);
-    }
+  /** Shows what is saved of a task. The changes of it made in the list that are on their way stay on top. */
+  const showSaved = (id: string, parts: (task: Task) => any) => {
+    marks.changed(id);
+    const own = ownChanges.current.get(id);
+    const adds: Partial<Task> = Object.assign({}, ...(own?.adds ?? []));
+    if (own) own.row = { ...own.row, ...listRow(parts(own.row)) };
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...listRow(parts(t)), ...adds } : t)));
+    // As it is now: the answer may come after another task was opened, or this one closed.
+    setSelectedTask((open) => (open?.id === id ? { ...open, ...parts(open), ...adds } : open));
   };
+  const handleTaskUpdated = (updatedTask: any) => showSaved(updatedTask.id, () => updatedTask);
+  // What an open task saved, also one that is closed by now.
+  const showSave = (save: TaskSave) => {
+    showSaved(save.id, (task) => savedParts(task, save));
+    if (save.again) readAgain([save.id]);
+  };
+  const showSaveRef = useRef(showSave);
+  showSaveRef.current = showSave;
+  useEffect(() => onTaskSaved((save) => showSaveRef.current(save)), []);
 
   // Fix 1: sync filter changes to URL
   const handleFiltersChange = useCallback((next: Filters) => {
@@ -1207,7 +1245,7 @@ export default function TasksPage() {
     const intent = inlineCreateIntentRef.current.intent;
     const intentKey = await intent.keyFor(body);
     const res = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!res.ok) return await deletedProjectText(res) ?? false;
+    if (!res.ok) return `Task was not created. ${taskRefusalText(res.status, await res.json().catch(() => null))}`;
     const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
     intent.acknowledgeSuccess(intentKey);
     await loadTasks();
@@ -1216,28 +1254,43 @@ export default function TasksPage() {
   };
 
   const handleDuplicate = async (taskId: string) => {
-    const res = await api.post(`/api/tasks/${taskId}/duplicate`);
-    if (res.ok) {
-      const copy = await res.json().catch(() => null) as Record<string, unknown> | null;
+    const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/duplicate`));
+    if (answer.ok) {
+      const copy = answer.data as Record<string, unknown> | null;
       await loadTask(copy?.id);
       showAgentDispatchNotice(copy);
       return;
     }
-    const projectDeleted = await deletedProjectText(res);
-    if (projectDeleted) toast({ message: projectDeleted, tone: 'error' });
+    toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error' });
   };
 
-  const handleDeleteTask = (taskId: string) => {
+  /** Tasks whose question before deleting is on its way. */
+  const asking = useRef(new Set<string>());
+  /** Tasks whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
+  const handleDeleteTask = async (taskId: string) => {
+    if (asking.current.has(taskId) || deleting.current.has(taskId)) return;
+    asking.current.add(taskId);
     const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
-    setPendingDelete({ id: taskId, title: task?.title ?? '' });
+    // Read now: someone may have added one since the list was read.
+    const detail = await api.fetch(`/api/tasks/${taskId}`, { once: true }).then((res) => (res.ok ? res.json() : null)).catch(() => null) as { subtasks?: Array<{ title: string }> } | null;
+    asking.current.delete(taskId);
+    setPendingDelete({ id: taskId, title: task?.title ?? '', subtasks: detail?.subtasks?.map((subtask) => subtask.title) ?? task?.subtask_count ?? 0 });
   };
 
   const runPendingDelete = async () => {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;
     setPendingDelete(null);
+    if (deleting.current.has(taskId)) return;
+    deleting.current.add(taskId);
     const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
-    if (!res?.ok) { toast({ message: await deletedProjectText(res) ?? 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    if (!res?.ok) {
+      deleting.current.delete(taskId);
+      const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
+      toast({ message: `The task was not deleted. ${reason}`, tone: 'error' });
+      return;
+    }
     marks.deleted([taskId]);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
@@ -1902,7 +1955,11 @@ export default function TasksPage() {
       {pendingDelete && (
         <ConfirmDialog
           title="Delete this task?"
-          message={`${pendingDelete.title ? `"${pendingDelete.title}" will be deleted. ` : ''}This cannot be undone.`}
+          message={[
+            ...(pendingDelete.title ? [`"${pendingDelete.title}" will be deleted for everyone.`] : []),
+            ...((typeof pendingDelete.subtasks === 'number' ? pendingDelete.subtasks : pendingDelete.subtasks.length) > 0 ? [`Its ${keptSubtasks(pendingDelete.subtasks)}`] : []),
+            'This cannot be undone.',
+          ].join(' ')}
           confirmLabel="Delete task"
           danger
           onConfirm={() => void runPendingDelete()}

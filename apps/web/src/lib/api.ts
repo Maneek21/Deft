@@ -526,10 +526,10 @@ class ApiClient {
     });
   }
 
-  async patch(path: string, body?: unknown, options?: { signal: AbortSignal }) {
+  async patch(path: string, body?: unknown, options?: { signal?: AbortSignal; keepalive?: boolean }) {
     return this.fetch(path, {
       method: 'PATCH',
-      ...(options && { signal: options.signal }),
+      ...options,
       body: body ? JSON.stringify(body) : undefined,
     });
   }

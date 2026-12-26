@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { noticeConcernsChat } from '@/lib/knowledge-dot';
 import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { Callout } from '@/components/controls/callout';
 import { WikiTypeTile, refusalWords, wikiTypeVisual } from '@/components/wiki-marks';
 import { useAuth } from '@/lib/auth-context';
@@ -78,6 +79,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [deleteFailedId, setDeleteFailedId] = useState<string | null>(null);
+  const [entryToDelete, setEntryToDelete] = useState<KnowledgeEntry | null>(null);
   // Only the newest load counts.
   const request = useRef(0);
 
@@ -141,7 +143,12 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   }, [spaceId]);
 
   // A row leaves only when the server agreed.
+  /** Entries whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDelete = async (id: string) => {
+    setEntryToDelete(null);
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
     setDeleteFailedId(null);
     try {
       const res = await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
@@ -151,6 +158,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
       // A read begun before the delete may still bring the page: only a new one counts.
       void loadRef.current();
     } catch {
+      deleting.current.delete(id);
       setDeleteFailedId(id);
     }
   };
@@ -235,7 +243,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
                 onEdit={() => { setEditingId(entry.id); setExpandedId(entry.id); }}
                 onCancelEdit={() => setEditingId(null)}
                 onSaved={() => { setEditingId(null); reread(); }}
-                onDelete={() => handleDelete(entry.id)}
+                onDelete={() => { if (!deleting.current.has(entry.id)) setEntryToDelete(entry); }}
                 deleteFailed={deleteFailedId === entry.id}
                 spaceId={spaceId}
               />
@@ -243,6 +251,17 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
           </div>
         )}
       </div>
+
+      {entryToDelete && (
+        <ConfirmDialog
+          title="Delete this entry?"
+          message={`"${entryToDelete.title}" will be deleted for everyone in this chat. This cannot be undone.`}
+          confirmLabel="Delete entry"
+          danger
+          onConfirm={() => void handleDelete(entryToDelete.id)}
+          onCancel={() => setEntryToDelete(null)}
+        />
+      )}
     </div>
   );
 }

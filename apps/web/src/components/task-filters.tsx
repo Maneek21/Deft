@@ -9,6 +9,9 @@ import { STATUS_LABELS, statusLabel } from '@/lib/task-status-labels';
 import type { PriorityVocab, ResolvedStatus, CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { priorityFullLabel } from '@/hooks/use-project-resolved-config';
 import { AnchoredOverlay, AppBottomSheet } from '@/components/overlay-primitives';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { useToast } from '@/components/toast';
+import { send } from '@/lib/settings-request';
 import { Checkbox } from '@/components/controls/checkbox';
 import { DateField } from '@/components/controls/date-field';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -206,6 +209,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
   const [isMobile, setIsMobile] = useState(false);
   const [failed, setFailed] = useState<ReadonlySet<LoadName>>(() => new Set());
   const [viewError, setViewError] = useState<string | null>(null);
+  const [viewToDelete, setViewToDelete] = useState<SavedView | null>(null);
+  const toast = useToast();
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -282,13 +287,21 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     setSavedViews((current) => current.map((view) => view.id === updated.id ? updated : view));
   };
 
+  /** Views whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDeleteView = async (id: string) => {
-    const res = await api.delete(`/api/tasks/saved-views/${id}`);
-    if (res.ok) {
+    setViewToDelete(null);
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
+    const deleted = await send(api.delete(`/api/tasks/saved-views/${id}`));
+    if (deleted.ok) {
       setSavedViews(prev => prev.filter(v => v.id !== id));
       if (activeSavedViewId === id) setActiveSavedViewId(null);
       setViewError(null);
-    } else setViewError('The view was not deleted. Try again.');
+    } else {
+      deleting.current.delete(id);
+      toast({ message: `The view was not deleted. ${deleted.reason}`, tone: 'error' });
+    }
   };
 
   const hasActive =
@@ -469,7 +482,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                 {v.is_shared && <span className="flex-shrink-0 text-[12px] text-[var(--outline)]">Shared</span>}
               </button>
               {v.user_id === user?.id && (
-                <button type="button" onClick={() => void handleDeleteView(v.id)} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
+                <button type="button" onClick={() => { close(); if (!deleting.current.has(v.id)) setViewToDelete(v); }} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
                   <X size={14} aria-hidden="true" />
                 </button>
               )}
@@ -570,6 +583,17 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     </FilterMenu>
   );
 
+  const deleteView = viewToDelete && (
+    <ConfirmDialog
+      title="Delete this view?"
+      message={`"${viewToDelete.name}" will be deleted${viewToDelete.is_shared ? ' for everyone' : ''}. The tasks in it stay. This cannot be undone.`}
+      confirmLabel="Delete view"
+      danger
+      onConfirm={() => void handleDeleteView(viewToDelete.id)}
+      onCancel={() => setViewToDelete(null)}
+    />
+  );
+
   const clear = hasActive && (
     <button type="button" onClick={clearAll} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">Clear all</button>
   );
@@ -581,6 +605,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
         {viewMenu}
         {filterMenus}
         {viewsMenu}
+        {deleteView}
         {exportButton}
         {clear}
       </div>
@@ -595,6 +620,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
           {exportButton}
           {tools}
           {viewsMenu}
+          {deleteView}
         </div>
       </div>
       <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--ghost-border)] px-6 pb-3.5 pt-0.5">

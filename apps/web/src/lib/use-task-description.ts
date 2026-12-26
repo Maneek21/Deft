@@ -5,6 +5,7 @@ import { hasTaskDescription, taskDescriptionBlocks, taskDescriptionHtml, taskDes
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
 import { hasUnsavedDescription } from './task-detail-updates';
+import { startTaskChange } from './task-saves';
 import { taskDescriptionPreview } from './editor/task-description';
 import {
   combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
@@ -130,7 +131,9 @@ export function useTaskDescription(options: Options) {
     const canSend = () => !writing.refusal && !writing.other && sameWriter(writing);
     if (descriptionDraftKey) pendingWrites.set(descriptionDraftKey, writing);
     writing.saving++;
-    const operation = writing.queue.then(async () => {
+    // In its turn among the changes of this task. It names no thing, so a later one does not take its place.
+    const own = startTaskChange(taskId, []);
+    const operation = writing.queue.then(() => own.send(async () => {
       if (!canSend()) return;
       writing.view?.setSaveNotice('Saving description…');
       const base = writing.base;
@@ -141,6 +144,8 @@ export function useTaskDescription(options: Options) {
           return api.patch(`/api/tasks/${taskId}`, body);
         }, base, html);
       }
+      // With the panel closed nobody else tells the list.
+      if (saved?.kind === 'saved') own.saved(writing.view ? undefined : { row: saved.task });
       if (!canSend()) return;
       if (saved?.kind === 'changed') {
         cancelDescriptionSave(writing);
@@ -158,7 +163,7 @@ export function useTaskDescription(options: Options) {
         writing.view?.setSaveNotice('Description saved');
       }
       if (saved) writing.view?.onSaved(saved.task);
-    }).catch(error => {
+    })).catch(error => {
       if (!sameWriter(writing) || writing.refusal) return;
       if (error instanceof DescriptionRefused) {
         writing.refusal = error.message;
@@ -185,6 +190,7 @@ export function useTaskDescription(options: Options) {
       else if (writing.revision === revision) writing.view.setSaveNotice('Description not saved. Try again before leaving.');
       throw error;
     }).finally(() => {
+      own.failed();
       writing.saving--;
       if (!writing.saving && descriptionDraftKey && pendingWrites.get(descriptionDraftKey) === writing) {
         pendingWrites.delete(descriptionDraftKey);

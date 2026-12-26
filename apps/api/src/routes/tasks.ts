@@ -9,13 +9,14 @@ import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
-import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
+import { nativeCreate, nativeCreateKey, nativeCreateRequestHash, NativeCreateError } from '../lib/native-create.js';
 import { accessHints, agentAccessLine, agentAccessNotice, mentionNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
 import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
+import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -283,6 +284,9 @@ async function resolveMentions(content: string | null | undefined, orgId: string
   return plainMentionIds(plain, members).filter((id) => id !== authorId);
 }
 
+/** One id for one notice of a comment, so that a comment sent again adds only the notices that are not there yet. */
+const commentNoticeId = (commentId: string, whom: string) => nativeCreateRequestHash(['task_comment_notice', commentId, whom]);
+
 /**
  * Task 6.4 — create `mention` notifications for each resolved user + emit the
  * socket event so their notification panel updates live. Silently no-ops when
@@ -297,8 +301,10 @@ async function dispatchMentionNotifications(params: {
   taskPrefix: string;
   taskNumber: number;
   surface: 'description' | 'comment';
+  /** The comment that is told about: each person is told of it once. */
+  commentId?: string;
 }): Promise<string[]> {
-  const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface } = params;
+  const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface, commentId } = params;
   const mentionedIds = await resolveMentions(content, orgId, authorId);
   if (mentionedIds.length === 0) return [];
 
@@ -314,6 +320,7 @@ async function dispatchMentionNotifications(params: {
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), visibleTaskSql(userId))).limit(1);
       if (!seen) continue;
       const notification = await createNotificationIfAllowed({
+        ...(commentId ? { id: commentNoticeId(commentId, `mention:${userId}`) } : {}),
         org_id: orgId,
         user_id: userId,
         type: 'mention',
@@ -321,7 +328,7 @@ async function dispatchMentionNotifications(params: {
         body: snippet,
         link,
         metadata: { task_id: taskId, surface },
-      }, { channel: 'tasks', isMention: true });
+      }, { channel: 'tasks', isMention: true, onConflictDoNothing: true });
       if (notification) {
         await emitVisibleNotification(notification);
       }
@@ -563,6 +570,28 @@ taskRoutes.patch('/bulk', async (c) => {
     return c.json({ error: 'Failed to bulk update tasks', code: 'INTERNAL_ERROR' }, 500);
   }
 });
+/**
+ * Deletes tasks that this person may delete. Their subtasks stay: whoever deletes a task may not be allowed to delete
+ * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
+ */
+async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, userId: string): Promise<void> {
+  const { gone, kept } = await db.transaction(async (tx) => {
+    const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
+      .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+      .returning({ id: tasks.id, project_id: tasks.project_id });
+    const subtasks = await tx.update(tasks).set({ parent_task_id: null, updated_at: new Date() })
+      .where(and(inArray(tasks.parent_task_id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+      .returning({ id: tasks.id });
+    const activity = [...deleted.map(({ id }) => ({ id, action: 'deleted' })), ...subtasks.map(({ id }) => ({ id, action: 'parent_deleted' }))];
+    if (activity.length > 0) {
+      await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
+    }
+    return { gone: deleted, kept: subtasks.map(({ id }) => id) };
+  });
+  for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
+  if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
+}
+
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
 taskRoutes.post('/bulk-delete', async (c) => {
   try {
@@ -586,16 +615,7 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: 'You cannot delete every selected task', code: 'FORBIDDEN' }, 403);
     }
 
-    await db.transaction(async (tx) => {
-      await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() }).where(inArray(tasks.id, taskIds));
-      await tx.insert(taskActivity).values(taskIds.map((taskId) => ({
-        org_id: user.org_id, task_id: taskId, user_id: user.id, action: 'deleted',
-      })));
-    });
-
-    for (const taskId of taskIds) {
-      emitOrgTaskEvent(user.org_id, 'task:deleted', { id: taskId });
-    }
+    await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
 
     return c.json({ success: true, deleted: taskIds.length, deleted_ids: taskIds });
   } catch (err) {
@@ -1532,6 +1552,27 @@ taskRoutes.get('/:id/comments', async (c) => {
   }
 });
 
+/** Whether the task's activity shows a change of assignee at or after a comment. */
+async function assigneeChangedSinceComment(orgId: string, taskId: string, commentId: string): Promise<boolean> {
+  const [change] = await db.select({ id: taskActivity.id }).from(taskActivity).where(and(
+    eq(taskActivity.org_id, orgId), eq(taskActivity.task_id, taskId),
+    inArray(taskActivity.action, ['assigned', 'field_changed']), inArray(taskActivity.field, ['assignee_id', 'assignee']),
+    sql`${taskActivity.created_at} >= (select ${taskComments.created_at} from ${taskComments} where ${taskComments.id} = ${commentId})`,
+  )).limit(1);
+  return Boolean(change);
+}
+
+/** Whether an agent employee has the event of a comment already, as the assignee of its task. */
+async function assigneeAgentHeardComment(orgId: string, taskId: string, commentId: string): Promise<boolean> {
+  const [event] = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+    eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.kind, 'task.commented'), eq(agentChannelEvents.source_id, taskId),
+    sql`${agentChannelEvents.payload}->>'comment_id' = ${commentId}`,
+    // An event of a mention says whether it went to the assignee.
+    sql`coalesce(${agentChannelEvents.payload}->>'is_assignee', 'true') = 'true'`,
+  )).limit(1);
+  return Boolean(event);
+}
+
 // POST /api/tasks/:id/comments — add comment
 taskRoutes.post('/:id/comments', async (c) => {
   try {
@@ -1552,21 +1593,41 @@ taskRoutes.post('/:id/comments', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const comment = await db.transaction(async tx => {
-      const [inserted] = await tx.insert(taskComments).values({
-        org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content,
-      }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-        { kind: 'task_comment', id: inserted!.id }, parsed.data.content);
-      return inserted;
-    });
-
-    // Create activity log entry
-    await db.insert(taskActivity).values({
-      org_id: user.org_id,
-      task_id: taskId,
-      user_id: user.id,
-      action: 'commented',
+    // Read again with the task held, so that it is not deleted or closed to this person before the comment is saved.
+    const holdOpenTask = async (tx: CoreDatabaseTransaction) => {
+      // The account before the task, as someone's removal holds them (membership-guard.ts).
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).for('share');
+      const [open] = await tx.select({ id: tasks.id }).from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
+      if (!open) throw new NativeCreateError('Task not found', 'NOT_FOUND', 404);
+    };
+    const { value: comment, replayed } = await nativeCreate({
+      orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
+      key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
+      replay: async (tx, id) => {
+        await holdOpenTask(tx);
+        const [found] = await tx.select().from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1);
+        return found;
+      },
+      create: async (tx) => {
+        await holdOpenTask(tx);
+        // Under the task's row lock, so a comment that waited for a change comes after it.
+        const now = sql`statement_timestamp()`;
+        const [inserted] = await tx.insert(taskComments).values({
+          org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content, created_at: now, updated_at: now,
+        }).returning();
+        await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'task_comment', id: inserted!.id }, parsed.data.content);
+        await tx.insert(taskActivity).values({
+          org_id: user.org_id,
+          task_id: taskId,
+          user_id: user.id,
+          action: 'commented',
+          created_at: now,
+        });
+        return inserted!;
+      },
     });
 
     // Get user info for response
@@ -1576,6 +1637,17 @@ taskRoutes.post('/:id/comments', async (c) => {
       kind: users.kind,
     }).from(users).where(eq(users.id, user.id)).limit(1);
 
+    const answer = {
+      ...comment,
+      user_name: userData?.name ?? null,
+      user_avatar: userData?.avatar_url ?? null,
+      user_kind: userData?.kind ?? null,
+    };
+    // Also when it is sent again because its first answer was lost: the server may have stopped before it told everyone.
+    // Each notice below is written once for this comment, so nobody is told twice. The task may have another assignee
+    // since: the comment is not for them.
+    let forAssignee = !replayed;
+
     // Notify task assignee about the comment (if not the commenter) and
     // dispatch `mention` notifications for any @-mentions in the body.
     let commentProjectPrefix: string | null | undefined;
@@ -1583,6 +1655,8 @@ taskRoutes.post('/:id/comments', async (c) => {
     try {
       const [commentedTask] = await db.select({ assignee_id: tasks.assignee_id, number: tasks.number, title: tasks.title, project_id: tasks.project_id })
         .from(tasks).where(eq(tasks.id, taskId)).limit(1);
+      // After both reads of the assignee.
+      if (replayed) forAssignee = !await assigneeChangedSinceComment(user.org_id, taskId, comment.id);
       const [proj] = await db.select({ prefix: projects.prefix })
         .from(projects)
         .where(eq(projects.id, commentedTask?.project_id ?? ''))
@@ -1592,8 +1666,9 @@ taskRoutes.post('/:id/comments', async (c) => {
       const number = commentedTask?.number ?? 0;
       const taskId_str = `${prefix}-${number}`;
 
-      if (commentedTask?.assignee_id && commentedTask.assignee_id !== user.id) {
+      if (forAssignee && commentedTask?.assignee_id && commentedTask.assignee_id !== user.id) {
         const notification = await createNotificationIfAllowed({
+          id: commentNoticeId(comment.id, 'assignee'),
           org_id: user.org_id,
           user_id: commentedTask.assignee_id,
           type: 'task_updated',
@@ -1601,7 +1676,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           body: storedMessagePreview(parsed.data.content) || null,
           link: `/tasks?task=${taskId_str}`,
           metadata: { task_id: taskId },
-        }, { channel: 'tasks' });
+        }, { channel: 'tasks', onConflictDoNothing: true });
         if (notification) {
           await emitVisibleNotification(notification);
         }
@@ -1618,6 +1693,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           taskPrefix: prefix,
           taskNumber: number,
           surface: 'comment',
+          commentId: comment.id,
         });
       }
     } catch (err) {
@@ -1633,7 +1709,7 @@ taskRoutes.post('/:id/comments', async (c) => {
     const mentionDispatch = await publishTaskCommentMentionsForEmployees({
       orgId: user.org_id,
       task,
-      commentId: comment!.id,
+      commentId: comment.id,
       content: parsed.data.content,
       mentionedUserIds: mentionedAgentUserIds,
       actorUserId: user.id,
@@ -1644,34 +1720,34 @@ taskRoutes.post('/:id/comments', async (c) => {
       },
     });
 
-    await publishTaskChannelEventForAssignee({
-      orgId: user.org_id,
-      task,
-      actorUserId: user.id,
-      kind: 'task.commented',
-      idempotencyKey: `comment:${comment!.id}`,
-      projectPrefix: commentProjectPrefix,
-      skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
-      skipUserIds: mentionDispatch.publishedUserIds,
-      payload: {
-        comment_id: comment!.id,
-        commenter_id: user.id,
-        commenter_name: userData?.name ?? null,
-        content: parsed.data.content,
-      },
-    });
+    if (forAssignee && !(replayed && await assigneeAgentHeardComment(user.org_id, taskId, comment.id))) {
+      await publishTaskChannelEventForAssignee({
+        orgId: user.org_id,
+        task,
+        actorUserId: user.id,
+        kind: 'task.commented',
+        idempotencyKey: `comment:${comment.id}`,
+        projectPrefix: commentProjectPrefix,
+        skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
+        skipUserIds: mentionDispatch.publishedUserIds,
+        payload: {
+          comment_id: comment.id,
+          commenter_id: user.id,
+          commenter_name: userData?.name ?? null,
+          content: parsed.data.content,
+        },
+      });
+    }
 
     // Only the person who wrote it reads this.
     const accessNotice = await mentionNotice(user.org_id, user.id, mentionedAgentUserIds, parsed.data.content);
     return c.json({
-      ...comment,
-      user_name: userData?.name ?? null,
-      user_avatar: userData?.avatar_url ?? null,
-      user_kind: userData?.kind ?? null,
+      ...answer,
       ...(accessNotice ? { agent_access_notice: accessNotice } : {}),
     }, 201);
   } catch (err) {
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
+    if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to create task comment:');
     return c.json({ error: 'Failed to create comment', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2396,7 +2472,7 @@ taskRoutes.patch('/:id', async (c) => {
       if (parsed.data.assignee_id !== undefined && keepsAssignee) {
         return c.json(await withoutHiddenParent(existingTask, user.org_id, user.id));
       }
-      return c.json({ error: 'No fields to update', code: 'VALIDATION_ERROR' }, 400);
+      return c.json({ error: 'No fields to update', code: 'NO_CHANGE' }, 400);
     }
 
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
@@ -2408,7 +2484,7 @@ taskRoutes.patch('/:id', async (c) => {
     let committedAssignmentRevisionId: string | null = null;
     // Telling others about the new status is a job written with the change. It
     // is held while the request still does what comes first: closing Inbox
-    // items, making the next recurring task, handing the task to its agent.
+    // items, handing the task to its agent.
     const statusActivityId = crypto.randomUUID();
     const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
@@ -2444,7 +2520,8 @@ taskRoutes.patch('/:id', async (c) => {
         const [lockedTask] = await tx.select()
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          .for('update');
+          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+          .for('no key update');
         if (!lockedTask || lockedTask.is_deleted) {
           taskDeleted = true;
           return null;
@@ -2515,6 +2592,8 @@ taskRoutes.patch('/:id', async (c) => {
           }
         }
         await writeActivity(tx);
+        // Finishing a repeating task and making the next one: both, or neither.
+        await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: updateData.status, actorUserId: user.id }, tx);
         const ruleChanges: TaskRuleChange[] = [];
         if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
         if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
@@ -2635,15 +2714,6 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
-    // After the task update is committed, check for recurring task
-    if (updatedTask) {
-      await spawnNextRecurringTaskIfNeeded({
-        task: updatedTask,
-        nextStatus: updateData.status,
-        actorUserId: user.id,
-      });
-    }
-
     // Notify assignee (if changed)
     let agentDispatchOnUpdate: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
     if (assigneeActuallyChanged) {
@@ -2738,22 +2808,10 @@ taskRoutes.delete('/:id', async (c) => {
       .limit(1);
 
     if (!canDeleteTask(user, existingTask, member?.role ?? null)) {
-      return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
+      return c.json({ error: 'Only the person who made this task, its assignee, or an owner or admin can delete it', code: 'FORBIDDEN' }, 403);
     }
 
-    await db.update(tasks)
-      .set({ is_deleted: true })
-      .where(eq(tasks.id, taskId));
-
-    // Create activity log entry
-    await db.insert(taskActivity).values({
-      org_id: user.org_id,
-      task_id: taskId,
-      user_id: user.id,
-      action: 'deleted',
-    });
-
-    emitOrgTaskEvent(user.org_id, 'task:deleted', { id: taskId });
+    await deleteTasksKeepingSubtasks([taskId], user.org_id, user.id);
 
     return c.json({ success: true });
   } catch (err) {
