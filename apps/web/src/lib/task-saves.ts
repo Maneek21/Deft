@@ -254,7 +254,7 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
       for (const { thing, known, mine, says } of values) {
         // After "Use mine" only what the message named.
         const sent = replaces ? [] : [...known.sent].filter(([at]) => at < made || (now && at === made)).map(([, one]) => one);
-        const list = [...mine.replaces, ...sent].slice(-20).filter((one, at, every) => every.indexOf(one) === at);
+        const list = [...mine.replaces, ...sent.slice(-20)].filter((one, at, every) => every.indexOf(one) === at);
         if (!says || list.some((one) => typeof one === 'object' && one !== null)) continue;
         if (thing.startsWith(CUSTOM)) all.metadata = { ...all.metadata, [thing.slice(CUSTOM.length)]: list };
         else all[thing] = list;
