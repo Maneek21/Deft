@@ -1127,8 +1127,8 @@ export default function TasksPage() {
     if (places.size > 0) setTasks((prev) => prev.map((row) => (places.has(row.id) ? { ...row, sort_order: places.get(row.id)! } : row)));
   };
 
-  /** `tryAgain`: from the message about it, which goes when this is saved. */
-  const handleTaskPatch = async (taskId: string, patch: TaskPatch, tryAgain = false): Promise<boolean> => {
+  /** `tryAgain`: from the message about it, which goes when this is saved. `replaces`: the title that the message named, and the only one that may go. */
+  const handleTaskPatch = async (taskId: string, patch: TaskPatch, tryAgain = false, replaces?: string): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
     if (!previousTask) return false;
 
@@ -1181,11 +1181,14 @@ export default function TasksPage() {
     const answer = await made.send(async () => {
       if (move) sent = ++moves.current.sent;
       const res = isSameWebSession(session, api.getAccessToken())
-        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }, { keepalive: true }).catch(() => null)
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(replaces === undefined ? { expected_updated_at: own.row.updated_at } : { expected: { title: [replaces] } }) }, { keepalive: true }).catch(() => null)
         : null;
-      return { res, updated: res?.ok ? await res.json().catch(() => ({})) : null };
+      const body = await res?.json().catch(() => null) as any;
+      // The title is this one already.
+      const same = replaces !== undefined && body?.code === 'NO_CHANGE';
+      return { res, body, same, updated: res?.ok ? body ?? {} : same ? {} : null };
     });
-    const { res, updated } = answer ?? { res: null, updated: null };
+    const { res, updated, same } = answer ?? { res: null, updated: null, same: false };
     if (updated) {
       const { moved: _moved, ...row } = updated;
       own.row = { ...own.row, ...add, ...listRow(row) };
@@ -1215,14 +1218,16 @@ export default function TasksPage() {
     if (!answer) return true;
     if (updated) {
       showAgentDispatchNotice(updated);
+      if (same) void loadTask(taskId);
       return true;
     }
 
-    const body = await res?.json().catch(() => null) as { code?: unknown; current_task?: { title?: unknown } | null } | null | undefined;
+    const body = answer.body as { code?: unknown; current?: { title?: unknown }; current_task?: { title?: unknown } | null } | null | undefined;
     const code = body?.code;
     if (patch.title !== undefined) {
       // The box keeps the words, so nothing was put back; the message goes once a title was saved.
-      const newer = code === 'TASK_STALE' && typeof body?.current_task?.title === 'string' && body.current_task.title !== previousTask.title ? body.current_task.title : null;
+      const now = code === 'FIELD_CHANGED' ? body?.current?.title : code === 'TASK_STALE' ? body?.current_task?.title : undefined;
+      const newer = typeof now === 'string' && (code === 'FIELD_CHANGED' || now !== previousTask.title) ? now : null;
       const say = () => toast({
         message: newer !== null ? `The title was changed to “${newer}” meanwhile, so “${patch.title}” was not saved.`
           : `The title “${patch.title}” was not saved. ${res ? taskRefusalText(res.status, body) : 'Check your connection and try again.'}`,
@@ -1230,7 +1235,7 @@ export default function TasksPage() {
         once: unsavedNotice(taskId, 'title'),
         ...(code !== 'PROJECT_DELETED' && { action: {
           label: newer !== null ? 'Use mine' : 'Try again',
-          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true); return null; }),
+          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? now : replaces); return null; }),
         } }),
       });
       // Once the message that asked has gone.
@@ -1239,7 +1244,7 @@ export default function TasksPage() {
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
-    if (code === 'TASK_STALE' && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
+    if ((code === 'TASK_STALE' || code === 'FIELD_CHANGED') && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
 

@@ -6119,3 +6119,48 @@ test('Use mine of a title replaces just the one that the message named, also whe
     assert.deepEqual(errors, []);
   }
 });
+
+test('Use mine of a title in the table works at once, before the table is read again, and replaces just the title that was named', async (t) => {
+  for (const third of [null, 'Trim on Monday']) {
+    const { page, errors } = await orderedServer(t, { at: '/tasks?project=p1&view=table' }, false);
+    await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await colleague(page, { title: 'Theirs' });
+    const read = await catchNext(page, 'GET /api/tasks/table', 'released');
+    await page.getByLabel('Title for FEST-4').fill('Mine');
+    await page.getByLabel('Title for FEST-4').press('Enter');
+    await messages(page).getByText('The title was changed to “Theirs” meanwhile, so “Mine” was not saved.').waitFor();
+    await read.caught();
+    // Another field in between does not matter; another title does.
+    await colleague(page, { priority: 'p3', ...(third && { title: third }) });
+    await pressUseMine(page).click();
+    await page.waitForFunction(() => (window as any).__patches.length === 2);
+    assert.deepEqual((await patches(page)).at(-1), { change: { title: 'Mine' }, expected: { title: ['Theirs'] } });
+    if (third) {
+      await messages(page).getByText(`The title was changed to “${third}” meanwhile, so “Mine” was not saved.`).waitFor();
+      assert.equal((await kept(page)).title, third);
+      await pressUseMine(page).click();
+    }
+    await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
+    assert.deepEqual([(await kept(page)).title, (await kept(page)).priority], ['Mine', 'p3']);
+    await read.release();
+    await page.getByRole('button', { name: 'Mine', exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Title for FEST-4').count(), 0, 'the box closes with it');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a title of the table that is the new one by then counts as saved', async (t) => {
+  const { page } = await orderedServer(t, { at: '/tasks?project=p1&view=table' }, false);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await colleague(page, { title: 'Theirs' });
+  await page.getByLabel('Title for FEST-4').fill('Mine');
+  await page.getByLabel('Title for FEST-4').press('Enter');
+  await pressUseMine(page).waitFor();
+  await colleague(page, { title: 'Mine' });
+  await refuse(page, { 'PATCH /api/tasks/t4': { status: 400, body: { error: 'No fields to update', code: 'NO_CHANGE' } } });
+  await pressUseMine(page).click();
+  await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Mine', exact: true }).waitFor();
+});
