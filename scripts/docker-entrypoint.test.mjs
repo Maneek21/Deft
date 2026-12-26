@@ -336,7 +336,7 @@ test('started as another user, it changes no owner and no user', async (t) => {
   assert.equal(stderr, '');
 });
 
-test('a stop does not wait for a web server that keeps its connections open', async (t) => {
+test('a stop does not wait for a web server that keeps its connections open', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createFixture({
     api: idleServer('api'),
     web: '#!/bin/sh\ntrap \'\' TERM\necho ready >> "$TERMINATION_MARKER"\nwhile :; do sleep 0.1; done\n',
