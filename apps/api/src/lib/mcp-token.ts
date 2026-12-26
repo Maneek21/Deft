@@ -506,9 +506,9 @@ async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): 
   }
 
   const liveEmployeeWithHash = and(
-    olderKeyIsOn(),
     eq(agentEmployees.is_active, true),
     eq(agentEmployees.is_deleted, false),
+    olderKeyIsOn(),
   );
   const cacheKey = verifiedBearerKey(bearer);
 
