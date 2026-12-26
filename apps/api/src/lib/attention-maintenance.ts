@@ -1,6 +1,7 @@
 import { and, eq, inArray, lt, notInArray, sql } from 'drizzle-orm';
 import { agentActions, attentionItems } from '@deft/db/schema';
 import { db } from './db.js';
+import { againAfterDeadlock } from './deadlock.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 import { resolveApprovalItemsWithoutReviewer, resolveAttentionBySource, transitionAttentionItem } from './attention.js';
 import {
@@ -212,9 +213,10 @@ export async function maintainAttentionSystem(
   // The notices of an item that goes count as read, in the same statement: the item's events, the record that they
   // were shown, go with it, and an unread notice without one is raised as new (ensureAttentionBackfillForUser).
   // A published tag's event names its delivery, and the notice has the delivery's id (native-mentions.ts).
-  // `updated_at` stays, so that old-records-retention.ts sees how old the notice is.
+  // `updated_at` stays, so that old-records-retention.ts sees how old the notice is. Run again when somebody marks
+  // the same notices read at that moment, in another order.
   const eventRetentionCutoff = new Date(now.getTime() - 365 * 24 * 60 * 60_000);
-  const cleaned = await db.execute(sql`WITH gone AS (
+  const cleaned = await againAfterDeadlock(() => db.execute(sql`WITH gone AS (
       DELETE FROM attention_items WHERE state IN ('resolved', 'expired', 'superseded')
         AND resolved_at < ${eventRetentionCutoff.toISOString()}::timestamp RETURNING id, org_id, user_id
     ), settled AS (
@@ -223,7 +225,7 @@ export async function maintainAttentionSystem(
         AND n.id = substring(ae.source_event_id from position(':' in ae.source_event_id) + 1)
         AND n.org_id = gone.org_id AND n.user_id = gone.user_id AND NOT n.is_read
     )
-    SELECT id FROM gone`);
+    SELECT id FROM gone`));
 
   return {
     expired: expired.length + expiredModuleActionCount + expiredExternalDecisions.length,
