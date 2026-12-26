@@ -103,7 +103,7 @@ export function useDriveFavorites(): DriveFavorites {
     items,
     ready: documents.data !== undefined && (!caps.enabled || files.data !== undefined || files.error !== undefined),
     failed: documents.data === undefined && documents.error !== undefined,
-    full: (documents.data?.documents.length ?? 0) >= HOME_LIST_LIMIT || (fileRows?.length ?? 0) >= HOME_LIST_LIMIT,
+    full: (documents.data?.documents?.length ?? 0) >= HOME_LIST_LIMIT || (fileRows?.length ?? 0) >= HOME_LIST_LIMIT,
     filesFailed: caps.enabled && files.data === undefined && files.error !== undefined,
     retry: () => { void rereadDocuments(); if (caps.enabled) void rereadFiles(); },
     isStarred,
