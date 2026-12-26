@@ -611,6 +611,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
   let sourceType: AttentionSourceType = 'notification';
   let sourceId = notification.id;
   let dedupeKey = explicitDedupe ?? `notification:${notification.id}`;
+  let body = notification.body;
 
   // Widened: the document kinds exist only through upgrade SQL (lib/notification-types.ts).
   switch (notification.type as AnyNotificationType) {
@@ -619,8 +620,12 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceType = 'message';
       sourceId = messageId ?? notification.id;
       dedupeKey = explicitDedupe ?? `mention:${sourceId}`;
-      // In a task or a comment on one: there is no message to ask who may read it, the notice's own rule names the task.
-      if (!messageId && taskId) sourceType = 'notification';
+      // In a task or a comment on one: the notice's own rule asks for the task (native-mention-visibility.ts). The entry
+      // says who and where, as that of a name picked from the list, and none of the words.
+      if (!messageId && taskId) {
+        sourceType = 'notification';
+        body = null;
+      }
       break;
     case 'message':
       lane = metadata.action_required === true || metadata.is_direct_message !== false ? 'needs_you' : 'updates';
@@ -768,7 +773,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
     sourceId,
     sourceEventId: `notification:${notification.id}`,
     title: notification.title,
-    body: notification.body,
+    body,
     link: notification.link,
     metadata: { ...metadata, legacy_notification_id: notification.id },
     occurredAt: notification.created_at,
