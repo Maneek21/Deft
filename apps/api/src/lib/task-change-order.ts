@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 /** When a change was made, in the count of one browser: `at` grows with each change made there, also over a reload. */
@@ -10,10 +9,12 @@ type Values = Record<string, unknown>;
 /** The fields with one value: the last one chosen counts. */
 const FIELDS = ['title', 'status', 'priority', 'assignee_id', 'due_date', 'start_date', 'estimation', 'recurrence'];
 const CUSTOM = 'metadata.';
+/** No id of a field is longer; a longer one is not remembered, so that what is remembered stays small. */
+const LONGEST_ID = 200;
 /** What `change` names of these, a field of the project as `metadata.<id>`. */
 export const orderedThings = (change: Values): string[] => [
   ...FIELDS.filter((field) => change[field] !== undefined),
-  ...Object.keys((change.metadata ?? {}) as Values).map((id) => `${CUSTOM}${id}`),
+  ...Object.keys((change.metadata ?? {}) as Values).filter((id) => id.length <= LONGEST_ID).map((id) => `${CUSTOM}${id}`),
 ];
 
 /** Takes `things` out of a change and out of the values it expects. */
@@ -42,7 +43,7 @@ export function createTaskChangeOrder({ most = 20_000, keptMs = 10 * 60_000, now
   const newest = new Map<string, { at: number; until: number }>();
   const ending = new Map<string, Promise<void>>();
   const keyOf = (who: Who, { browser }: ChangeOrder, taskId: string, thing: string) =>
-    createHash('sha256').update(JSON.stringify([who.orgId, who.userId, browser, taskId, thing])).digest('base64');
+    JSON.stringify([who.orgId, who.userId, browser, taskId, thing]);
   return {
     /** Those of `things` of which something later was made. */
     later(who: Who, order: ChangeOrder, taskId: string, things: string[]): Set<string> {
