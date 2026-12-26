@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { Hono } from 'hono';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { orgMembers, orgs, projects, spaceMembers, spaces, taskActivity, tasks, users } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
@@ -185,6 +185,46 @@ test('a subtask of a subtask stays under it when the task above both is deleted'
   assert.deepEqual([await history(middle), await history(lowest)], [['parent_deleted'], []]);
   const shown = await listed();
   assert.deepEqual([top, middle, lowest].map((id) => shown.includes(id)), [false, true, false], 'it is listed in the task it belongs to');
+});
+
+/** Asks to delete `ids` while `changes` are made but not yet saved, and saves them once the asking waits for them. */
+async function deleteDuring(changes: Array<[text: string, id: string]>, ids: string[]) {
+  const other = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  try {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    await other.query('BEGIN');
+    for (const [text, id] of changes) await other.query(text, [id]);
+    const asking = app.request('/tasks/bulk-delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task_ids: ids }) });
+    for (let waits = false; !waits;) {
+      waits = (await db.execute(sql`select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid))`)).rows.length > 0;
+    }
+    await other.query('COMMIT');
+    const answer = await asking;
+    return { status: answer.status, body: await answer.json() as Record<string, unknown> };
+  } finally {
+    await other.end();
+  }
+}
+const GONE = 'UPDATE tasks SET is_deleted = true WHERE id = $1';
+const CLOSED = `UPDATE tasks SET assignee_id = NULL, metadata = '{"visibility":"restricted"}' WHERE id = $1`;
+
+test('several tasks deleted together: the answer names those that this deleted, and no other', async () => {
+  const theirs = () => make('Of a colleague', { created_by: colleague, assignee_id: maker });
+  const NOT_FOUND = { error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' };
+
+  // One goes by somebody else, the other is closed to this person at the same moment.
+  const gone = await make('Goes'), closed = await theirs();
+  assert.deepEqual(await deleteDuring([[GONE, gone], [CLOSED, closed]], [gone, closed]), { status: 404, body: NOT_FOUND });
+  assert.deepEqual([(await row(closed)).is_deleted, await history(gone), await history(closed)], [false, [], []]);
+
+  const mine = await make('Mine'), closedToo = await theirs();
+  assert.deepEqual(await deleteDuring([[CLOSED, closedToo]], [closedToo, mine]), { status: 200, body: { success: true, deleted: 1, deleted_ids: [mine] } });
+  assert.deepEqual([(await row(mine)).is_deleted, (await row(closedToo)).is_deleted], [true, false]);
+
+  const goneToo = await make('Goes too'), left = await make('Left');
+  assert.deepEqual(await deleteDuring([[GONE, goneToo]], [goneToo, left]), { status: 200, body: { success: true, deleted: 1, deleted_ids: [left] } });
+  assert.deepEqual([await history(goneToo), await history(left)], [[], ['deleted']]);
 });
 
 test('a task deleted twice at the same moment is told once, with its project', async () => {

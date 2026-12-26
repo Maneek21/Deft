@@ -595,8 +595,9 @@ taskRoutes.patch('/bulk', async (c) => {
  * Deletes tasks that this person may delete. Their subtasks stay: whoever deletes a task may not be allowed to delete
  * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
  * Asked again with the tasks held: `lost` are those that are not this person's to delete any more, and stay.
+ * `deleted` are those that this deleted, without one that somebody else deleted at the same moment.
  */
-async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ lost: string[] }> {
+async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId: string): Promise<{ deleted: string[]; lost: string[] }> {
   const { gone, kept, lost } = await db.transaction(async (tx) => {
     await holdAccount(tx, userId);
     // With their subtasks, in id order: this and a change of many wait for each other instead of deadlocking.
@@ -624,7 +625,7 @@ async function deleteTasksKeepingSubtasks(asked: string[], orgId: string, userId
   for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
   // A guest reads these tasks again without being told that they had a parent.
   if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] }, undefined, { task_ids: kept });
-  return { lost };
+  return { deleted: gone.map(({ id }) => id), lost };
 }
 
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
@@ -650,11 +651,10 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: 'You cannot delete every selected task', code: 'FORBIDDEN' }, 403);
     }
 
-    const { lost } = await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
-    if (lost.length === taskIds.length) {
+    const { deleted } = await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
+    if (deleted.length === 0) {
       return c.json({ error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' }, 404);
     }
-    const deleted = taskIds.filter((id) => !lost.includes(id));
 
     return c.json({ success: true, deleted: deleted.length, deleted_ids: deleted });
   } catch (err) {
