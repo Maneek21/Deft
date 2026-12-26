@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
 import { yDocToJson } from '@deft/doc-schema';
+import { createEmptySnapshot, sheetToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { PAPER_EDITOR_CLASS, paperPage, paperTaskView, type PaperRow } from '../../test/mounted/paper-169';
 import { tapSize } from '../../test/mounted/tap-area';
@@ -71,8 +72,11 @@ async function bundle(): Promise<{ js: string; css: string }> {
 import { createRoot } from 'react-dom/client';
 import DocumentRoute from ${JSON.stringify(page)};
 import { AuthProvider } from ${JSON.stringify(auth)};
+import { usePathname } from 'next/navigation';
 window.__deftTestParams = { documentId: 'doc1' };
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DocumentRoute)));`,
+// Any other address is another page of the app: the document's page closes, the tab stays.
+const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen)));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -171,8 +175,8 @@ function serverDoc(texts: string | string[], imageFileId?: string) {
 type Collab =
   | { mode: 'close'; code: number; reason: string }
   | { mode: 'sync'; doc: Y.Doc; scope?: 'read-write' | 'readonly'; awareness?: () => Array<{ clientId: number; clock: number; state: unknown }>;
-      /** While true, a connection opens and is closed at its first message. */
-      down?: () => boolean };
+      /** While true, or a close code, a connection opens and is closed at its first message. */
+      down?: () => boolean | number };
 
 /**
  * Plays /collab for one tab: closes with a code, or authenticates, sends the
@@ -188,8 +192,9 @@ async function playCollab(tab: any, collab: Collab) {
       ws.close({ code: collab.code, reason: collab.reason });
       return;
     }
-    if (collab.down?.()) {
-      ws.onMessage(() => ws.close({ code: 1011 }));
+    const down = collab.down?.();
+    if (down) {
+      ws.onMessage(() => ws.close({ code: down === true ? 1011 : down }));
       return;
     }
     const onUpdate = (update: Uint8Array, origin: unknown) => { if (origin !== ws) ws.send(frames.update(name, update)); };
@@ -1949,7 +1954,7 @@ test('a document asks before it closes while the server has not confirmed a chan
     };
     await settles(false, 'nothing typed: it does not ask');
 
-    const notice = tab.getByText('You’re offline. Keep this page open until you reconnect, or your latest changes will be lost.');
+    const notice = tab.getByText('You’re offline. Keep this tab open until you reconnect, or your latest changes will be lost.');
     const drop = async () => {
       down = true;
       await sockets.at(-1).close({ code: 1011 });
@@ -2570,6 +2575,107 @@ test('170: on touch a whole task row opens the task, 44 px tall, and its status 
     assert.equal(hits[0]!.menu, true, 'the status menu is above it');
     assert.deepEqual(errors, []);
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** Leaves the document inside the app: a link in the side menu, or the browser's Back. */
+const LEAVE: Record<string, (tab: any) => Promise<void>> = {
+  link: (tab) => tab.evaluate(() => (window as any).__deftRouter.push('/tasks')),
+  back: (tab) => tab.goBack(),
+};
+const returns = (tab: any) => tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1'));
+const asksBeforeClosing = (tab: any): Promise<boolean> => tab.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+async function eventually(check: () => boolean | Promise<boolean>, what: string, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (!(await check())) {
+    assert.ok(Date.now() < end, what);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+for (const kind of ['document', 'spreadsheet'] as const) {
+  test(`text typed offline in a ${kind} is there after leaving inside the app, and reaches the server`, async () => {
+    const browser = await launch();
+    try {
+      for (const way of ['link', 'back']) for (const comesBackFirst of [true, false]) {
+        const what = `${way}, ${comesBackFirst ? 'back before the connection' : 'never back'}`;
+        const doc = kind === 'document' ? serverDoc('Ship the checkout redesign.').doc : sheetToYDoc(createEmptySnapshot());
+        const saved = () => JSON.stringify(kind === 'document' ? yDocToJson(doc) : yDocToSnapshot(doc)).includes('Typed offline');
+        let down = false;
+        const { tab, errors, sockets } = await open(browser, 1280, {
+          document: { live: true, content_json: undefined, kind }, collab: { mode: 'sync', doc, down: () => down }, ready: null,
+        });
+        const place = kind === 'document' ? tab.locator('.ProseMirror').getByText('Ship the checkout redesign.') : tab.getByRole('gridcell').first();
+        await place.waitFor();
+        // A page of the app before this one, for Back.
+        await tab.evaluate(() => { history.replaceState(null, '', '/tasks'); history.pushState(null, '', '/d/doc1'); });
+
+        down = true;
+        await sockets.at(-1).close({ code: 1011 });
+        await tab.getByText(/You’re offline\./).waitFor();
+        await place.click();
+        if (kind === 'document') await tab.keyboard.press('End');
+        // A sheet's cell is still open for typing when the page goes.
+        await tab.keyboard.type('Typed offline');
+        await LEAVE[way]!(tab);
+        await tab.getByText('Another page').waitFor();
+        assert.equal(await asksBeforeClosing(tab), true, `${what}: the tab still asks before it closes`);
+
+        if (comesBackFirst) {
+          await returns(tab);
+          await tab.locator(kind === 'document' ? '.ProseMirror' : '[role="grid"]').getByText('Typed offline').first().waitFor();
+          assert.equal(saved(), false, `${what}: shown before the server has it`);
+        }
+        down = false;
+        await eventually(saved, `${what}: the server has it`, 30_000);
+        await eventually(async () => !(await asksBeforeClosing(tab)), `${what}: confirmed, so nothing is asked`);
+        if (!comesBackFirst) {
+          await tab.waitForTimeout(200);
+          const opened = sockets.length;
+          await returns(tab);
+          await eventually(() => sockets.length === opened + 1, `${what}: the connection was closed once confirmed`);
+          await tab.locator(kind === 'document' ? '.ProseMirror' : '[role="grid"]').getByText('Typed offline').first().waitFor();
+        }
+        assert.deepEqual(errors, []);
+        await tab.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+test('leaving a document with nothing typed keeps no connection, and neither does lost access or signing out', async () => {
+  const browser = await launch();
+  try {
+    for (const after of ['nothing', 'no access', 'signed out'] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      let down: boolean | number = false;
+      const { tab, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down },
+      });
+      await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').waitFor();
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText(/You’re offline\./).waitFor();
+      if (after !== 'nothing') {
+        await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+        await tab.keyboard.type('Typed offline');
+      }
+      await LEAVE.link!(tab);
+      await tab.getByText('Another page').waitFor();
+      if (after === 'no access') down = 4403;
+      if (after === 'signed out') await tab.evaluate(() => localStorage.clear());
+      await eventually(async () => !(await asksBeforeClosing(tab)), `${after}: nothing is asked`);
+      // The reconnecting stops: at most the try on its way still opens.
+      await tab.waitForTimeout(after === 'signed out' ? 6_000 : 500);
+      const settled = sockets.length;
+      await tab.waitForTimeout(3_000);
+      assert.equal(sockets.length, settled, `${after}: no further tries`);
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }

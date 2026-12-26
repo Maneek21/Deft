@@ -68,7 +68,8 @@ import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
-import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
+import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
+import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import { liveContentOf } from '@/lib/document-live-content';
@@ -148,20 +149,20 @@ export function collabNotice(status: CollabStatus, everLive: boolean, editable: 
     case 'read_only': return 'This workspace is paused.';
     case 'offline':
       if (!everLive) return 'Can’t connect right now. This is a read-only copy; trying again.';
-      return editable ? 'You’re offline. Keep this page open until you reconnect, or your latest changes will be lost.' : 'You’re offline.';
+      return editable ? 'You’re offline. Keep this tab open until you reconnect, or your latest changes will be lost.' : 'You’re offline.';
     case 'connecting': return everLive ? 'Reconnecting…' : null;
     default: return null;
   }
 }
 
-type Session = ReturnType<typeof createDocumentProvider>;
 type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean };
 
 /**
  * One live connection for the document while `documentId` is set. A too-large
- * refusal throws the Y.Doc away and opens a fresh one from the server.
+ * refusal throws the Y.Doc away and opens a fresh one from the server. With a
+ * change the server hasn't confirmed, the connection outlives the page (lib/collab-session.ts).
  */
-function useCollab(documentId: string | null, onStatus: (status: CollabStatus) => void) {
+function useCollab(scope: string | null, documentId: string | null, onStatus: (status: CollabStatus) => void) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
@@ -171,7 +172,8 @@ function useCollab(documentId: string | null, onStatus: (status: CollabStatus) =
   useEffect(() => {
     if (!documentId) return;
     let session: Session | null = null;
-    session = createDocumentProvider({
+    session = openDocumentSession({
+      scope,
       documentId,
       onStatus: (status) => {
         onStatusRef.current(status);
@@ -185,16 +187,16 @@ function useCollab(documentId: string | null, onStatus: (status: CollabStatus) =
           ...prev,
           status,
           everLive: prev.everLive || status === 'live',
-          readOnlyScope: status === 'live' ? prev.session.provider.authorizedScope === 'readonly' : prev.readOnlyScope,
+          readOnlyScope: prev.session.readOnlyScope,
         } : prev));
       },
     });
-    setCollab({ session, status: 'connecting', everLive: false, readOnlyScope: false });
+    setCollab({ session, status: session.status, everLive: session.everLive, readOnlyScope: session.readOnlyScope });
     return () => {
-      session?.destroy();
+      session?.release();
       setCollab(null);
     };
-  }, [documentId, generation]);
+  }, [scope, documentId, generation]);
 
   return { collab, tooLarge, dismissTooLarge: () => setTooLarge(false) };
 }
@@ -455,29 +457,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // A reconnect may follow a role change: read the document (and the role) again.
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
-  const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
-  // Changes the server hasn't confirmed are only in this page, so it asks before it is closed or reloaded. The status
-  // can't tell (it still says live for half a minute after the connection is gone), and neither can the provider's
-  // count alone: every new connection starts it at one, changes or not.
-  const writing = collab?.everLive && !collab.readOnlyScope ? collab.session : null;
-  useEffect(() => {
-    if (!writing) return;
-    const { provider, ydoc } = writing;
-    let unconfirmed = false;
-    const changed = (_update: Uint8Array, origin: unknown) => { if (origin !== provider) unconfirmed = true; };
-    const counted = ({ number }: { number: number }) => { if (number === 0) unconfirmed = false; };
-    const ask = (event: BeforeUnloadEvent) => {
-      if (unconfirmed) { event.preventDefault(); event.returnValue = ''; }
-    };
-    ydoc.on('update', changed);
-    provider.on('unsyncedChanges', counted);
-    window.addEventListener('beforeunload', ask);
-    return () => {
-      ydoc.off('update', changed);
-      provider.off('unsyncedChanges', counted);
-      window.removeEventListener('beforeunload', ask);
-    };
-  }, [writing]);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, onStatus);
+  useEffect(() => { if (lostAccess) dropDocumentSession(scope, documentId); }, [lostAccess, scope, documentId]);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null; kind?: string | null; avatar_url?: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).

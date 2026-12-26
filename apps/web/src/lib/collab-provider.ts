@@ -121,7 +121,7 @@ export type DocumentProviderSeams = {
 };
 
 export function createDocumentProvider(i: { documentId: string; onStatus: (s: CollabStatus) => void; seams?: DocumentProviderSeams }): {
-  provider: HocuspocusProvider; ydoc: Y.Doc; destroy(): void;
+  provider: HocuspocusProvider; ydoc: Y.Doc; retry(): void; destroy(): void;
 } {
   const seams = i.seams ?? {};
   const currentToken = seams.getAccessToken ?? (() => api.getAccessToken());
@@ -227,6 +227,10 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   return {
     provider,
     ydoc,
+    /** Connects now, instead of at the next try. */
+    retry() {
+      if (!destroyed) void socket.connect();
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;
