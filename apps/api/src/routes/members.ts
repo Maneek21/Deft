@@ -799,12 +799,12 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
 const isIn = (locked: LockedMembership | null) => Boolean(locked?.membership?.is_active && locked.account?.password_hash && locked.account.email_verified);
 
 /**
- * Whether isIn holds for whoever an open invitation is for: the account its link names; without one, as when an address
+ * The account an open invitation is for, and whether isIn holds for it: the one its link names; without one, as when an address
  * is looked up (lib/account-sign-in.ts), the account with exactly this address, or the only one with it in other capital letters.
  */
-async function invitedIsIn(orgId: string, open: Array<{ email: string | null }>): Promise<(email: string | null, userId: string | undefined) => boolean> {
+async function invitedAccounts(orgId: string, open: Array<{ email: string | null }>): Promise<(email: string | null, userId: string | undefined) => { id: string; is_in: boolean } | undefined> {
   const addresses = [...new Set(open.flatMap((row) => row.email?.toLowerCase() ?? []))];
-  if (addresses.length === 0) return () => false;
+  if (addresses.length === 0) return () => undefined;
   const address = sql<string>`lower(${users.email})`;
   const people = await db.select({
     id: users.id, email: users.email, address,
@@ -815,9 +815,8 @@ async function invitedIsIn(orgId: string, open: Array<{ email: string | null }>)
   for (const person of people) byAddress.set(person.address, [...byAddress.get(person.address) ?? [], person]);
   return (email, userId) => {
     const accounts = byAddress.get(email?.toLowerCase() ?? '') ?? [];
-    const invited = userId ? accounts.find((person) => person.id === userId)
+    return userId ? accounts.find((person) => person.id === userId)
       : accounts.find((person) => person.email === email) ?? (accounts.length === 1 ? accounts[0] : undefined);
-    return Boolean(invited?.is_in);
   };
 }
 
@@ -841,18 +840,19 @@ async function listOrgInvites(orgId: string) {
 
   const claimsOf = new Map(rows.map((row) => [row.id, decodeInviteClaims(row.token)]));
   const invited = rows.flatMap((row) => (row.accepted_at ? [] : claimsOf.get(row.id)?.user_id ?? []));
-  const [ownersAlone, isInNow] = await Promise.all([
+  const [ownersAlone, accountOf] = await Promise.all([
     protectedMemberIds(db, orgId, [...new Set(invited)]),
-    invitedIsIn(orgId, rows.filter((row) => !row.accepted_at)),
+    invitedAccounts(orgId, rows.filter((row) => !row.accepted_at)),
   ]);
 
   return rows.map((row) => {
     const claims = claimsOf.get(row.id);
+    const account = row.accepted_at ? undefined : accountOf(row.email, claims?.user_id);
     return {
       id: row.id,
       email: row.email ?? claims?.email ?? '',
       role: claims?.role ?? 'member',
-      user_id: claims?.user_id ?? null,
+      user_id: claims?.user_id ?? account?.id ?? null,
       invited_by: row.invited_by,
       inviter_name: row.inviter_name,
       accepted_by: row.accepted_by,
@@ -860,7 +860,7 @@ async function listOrgInvites(orgId: string) {
       expires_at: compactDate(row.expires_at),
       created_at: compactDate(row.created_at),
       updated_at: compactDate(row.updated_at),
-      status: inviteStatus({ ...row, is_in: !row.accepted_at && isInNow(row.email, claims?.user_id) }),
+      status: inviteStatus({ ...row, is_in: Boolean(account?.is_in) }),
       // Only the owner can send it again or revoke it.
       ...(!row.accepted_at && claims?.user_id ? { owner_only: ownersAlone.has(claims.user_id) } : {}),
     };
@@ -1169,18 +1169,18 @@ memberRoutes.get('/directory', async (c) => {
       isAdmin ? listOrgInvites(user.org_id) : Promise.resolve([]),
     ]);
 
+    // By the account too: another one may have the address in other capital letters.
+    const invited = (email: string, userId: string | null) => `${email.toLowerCase()} ${userId ?? ''}`;
     const activePendingInvites = new Map<string, (typeof inviteRows)[number]>();
     for (const invite of inviteRows) {
       if (invite.status === 'pending' && invite.email) {
-        activePendingInvites.set(invite.email.toLowerCase(), invite);
+        activePendingInvites.set(invited(invite.email, invite.user_id), invite);
       }
     }
 
     const now = new Date();
     const members = rows.map((row) => {
-      const sent = row.email ? activePendingInvites.get(row.email.toLowerCase()) : undefined;
-      // Another account may have this address in other capital letters.
-      const invite = sent?.user_id && sent.user_id !== row.member_id ? undefined : sent;
+      const invite = row.email ? activePendingInvites.get(invited(row.email, row.member_id)) ?? activePendingInvites.get(invited(row.email, null)) : undefined;
       const statusExpired = row.status_expires_at && new Date(row.status_expires_at) < now;
       const taskStats = stats.tasks.get(row.member_id) ?? { open: 0, total: 0 };
       const lifecycle_status = row.is_active
