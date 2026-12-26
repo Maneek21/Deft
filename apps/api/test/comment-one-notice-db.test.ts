@@ -71,9 +71,9 @@ after(async () => {
 });
 
 /** `who` comments on the task, and the mention jobs run. */
-async function comment(who: string, content: string, task = f.taskId) {
+async function comment(who: string, content: string, task = f.taskId, key?: string) {
   const response = await app.request(`/api/tasks/${task}/comments`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-user': who }, body: JSON.stringify({ content }),
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-user': who, ...(key && { 'idempotency-key': key }) }, body: JSON.stringify({ content }),
   });
   assert.equal(response.status, 201, await response.clone().text());
   const jobs = async (name: string) => (await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${f.orgId} AND name = ${name} RETURNING data`)).rows.map((row) => row.data as any);
@@ -113,6 +113,22 @@ for (const assigned of [true, false]) {
     assert.equal(has.inbox.length, 1);
     assert.ok(has.inbox[0][2].startsWith(`/tasks?task=${f.taskId}&comment=`), has.inbox[0][2]);
     assert.equal(await alerts(), 1);
+  });
+}
+
+for (const native of ['true', 'false']) {
+  test(`a comment that is sent again tells nothing more (mentions ${native === 'true' ? 'on' : 'off'})`, { skip }, async () => {
+    process.env.DEFT_NATIVE_MENTIONS_ENABLED = native;
+    const contents = ['please check', '<p>@Sam please check</p>', ...(native === 'true' ? [`${tag(f.samId)} please check`, `${tag(f.samId)} please check, @Sam`] : [])];
+    for (const [at, content] of contents.entries()) {
+      const key = randomUUID();
+      for (let sending = 0; sending < 3; sending += 1) {
+        await comment(f.ownerId, content, f.taskId, key);
+        const { told } = await sam();
+        assert.equal(told.length, at + 1, `${content}, sending ${sending + 1}: ${told.join(', ')}`);
+        assert.equal(told.filter((title) => title.includes('mentioned')).length, at);
+      }
+    }
   });
 }
 
