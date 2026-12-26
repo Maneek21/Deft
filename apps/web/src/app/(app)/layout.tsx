@@ -73,6 +73,7 @@ import { BottomNotices } from '@/components/bottom-notices';
 import { dropCopyByHand } from '@/lib/copy-text';
 import { NotificationToasts } from '@/components/notification-toasts';
 import { isToastShown, Toasts, useToast, withdrawToast } from '@/components/toast';
+import { PushOffNotice } from '@/components/push-off-notice';
 import { LostChangesNotice } from '@/components/documents/lost-changes-notice';
 import {
   addNotificationToast,
@@ -969,6 +970,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
             )}
             <Toasts key={user.id} />
+            <PushOffNotice />
             <LostChangesNotice />
             <NotificationToasts
               stack={notificationToasts}

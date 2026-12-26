@@ -210,6 +210,17 @@ export default function ProfileSettingsPage() {
     }
   };
 
+  // /settings/profile#notifications opens them (components/push-off-notice.tsx).
+  useEffect(() => {
+    const follow = () => { if (window.location.hash === '#notifications') setSection('preferences'); };
+    follow();
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
+  useEffect(() => {
+    if (section === 'preferences' && window.location.hash === '#notifications') document.getElementById('notifications')?.scrollIntoView({ block: 'center' });
+  }, [section]);
+
   // The pressed link is gone with its section, so the focus goes on at the one that opens.
   const openNotifications = () => {
     flushSync(() => setSection('preferences'));
@@ -375,7 +386,7 @@ export default function ProfileSettingsPage() {
                     <input value={notificationKeywords} onChange={(e) => setNotificationKeywords(e.target.value)} placeholder="launch, buyer, blocker, invoice" className="deft-input w-full" />
                     <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. A message in a channel you're in that uses one of these words or phrases alerts you. Muted channels stay silent.</span>
                   </label>
-                  <BrowserNotificationSettings />
+                  <div id="notifications"><BrowserNotificationSettings /></div>
                   <MissedMailSetting />
                 </div>
                 <p className="min-w-0 text-[12px] md:col-span-2">

@@ -117,10 +117,14 @@ export function endBrowserPush(refreshToken: string | null = null, { next = null
   return Promise.race([Promise.all([told, work]), wait(LOG_OUT_MS)]).then(() => {});
 }
 
+/** Set by a sign-in in this tab until its person was told that notifications are off here. Does not say who. */
+const JUST_SIGNED_IN = 'deft-just-signed-in';
+
 /** Before `nextAccessToken` is stored: the notifications of whoever is signed in end, unless it is the same person. */
 export function beginSignIn(nextAccessToken: string): void {
   const before = storedToken();
   if (before && !isSamePerson(before, nextAccessToken)) void endBrowserPush(readStoredRefreshToken(), { next: nextAccessToken });
+  try { sessionStorage.setItem(JUST_SIGNED_IN, '1'); } catch { /* storage is refused: nobody is told */ }
 }
 
 /** `before`: the subscription that was there when this began, undefined when that was not known. */
@@ -138,6 +142,7 @@ async function endHere(refreshToken: string | null, next: string | null, before?
 
 /** The person this page has asked about, unless the answer never came. */
 let checkedFor: string | undefined;
+let checking: Promise<void> = Promise.resolve();
 
 // Also when a page opens and nobody is signed in: the sign-in may have ended with no page open. While a session is
 // stored, somebody is: keepOnlyPushOf decides then.
@@ -148,7 +153,7 @@ onSessionEnd(() => {
 onSessionHeld((person) => {
   if (checkedFor === person || !pushSupported()) return;
   checkedFor = person;
-  void keepOnlyPushOf(person);
+  checking = keepOnlyPushOf(person);
 });
 
 /** One tab at a time turns notifications on, or ends those of the person before. */
@@ -179,6 +184,25 @@ async function keepOnlyPushOf(person: string): Promise<void> {
     // Asked again with the next sign-in check.
     if (checkedFor === person) checkedFor = undefined;
   }
+}
+
+/**
+ * Whether the person who has just signed in is to hear that notifications are off in this browser: it allows them, the
+ * server has them, and there is no subscription. Asked by the app for somebody whose own setting is on; true once.
+ */
+export async function takePushOffNotice(): Promise<boolean> {
+  const signedIn = () => { try { return sessionStorage.getItem(JUST_SIGNED_IN) !== null; } catch { return false; } };
+  if (!pushSupported() || !('Notification' in window) || Notification.permission !== 'granted' || !signedIn()) return false;
+  const person = sessionHolder();
+  // What the person before left goes first.
+  await checking;
+  await work;
+  if (await thisBrowserPush() !== null || sessionHolder() !== person) return false;
+  const response = await api.fetch('/api/push/status', { requestTimeoutMs: 10_000 }).catch(() => null);
+  if (!response?.ok || (await response.json().catch(() => null))?.configured !== true) return false;
+  if (sessionHolder() !== person || !signedIn()) return false;
+  sessionStorage.removeItem(JUST_SIGNED_IN);
+  return true;
 }
 
 /** This browser's subscription for the person signed in. The one that somebody else left here is ended, not taken over. */

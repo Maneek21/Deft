@@ -31,12 +31,14 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider, useAuth } from ${at('lib/auth-context.tsx')};
 import { BrowserNotificationSettings } from ${at('components/browser-notification-settings.tsx')};
 import { InviteAccept } from ${at('app/invite/invite-accept.tsx')};
+import { PushOffNotice } from ${at('components/push-off-notice.tsx')};
+import { Toasts } from ${at('components/toast.tsx')};
 function Page() {
   const auth = useAuth();
   window.__auth = auth;
   if (location.pathname === '/invite') return h(InviteAccept, { token: 'invitation' });
   if (auth.loading) return h('p', null, 'Loading');
-  return auth.user ? h('div', null, h('p', null, 'Signed in as ' + auth.user.id), h(BrowserNotificationSettings)) : h('p', null, 'Nobody is signed in');
+  return auth.user ? h('div', null, h('p', null, 'Signed in as ' + auth.user.id), h(BrowserNotificationSettings), h(Toasts, { key: auth.user.id }), h(PushOffNotice)) : h('p', null, 'Nobody is signed in');
 }
 createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(Page)));`,
       resolveDir: web, loader: 'tsx',
@@ -570,6 +572,7 @@ test('the same person signs in again: their notifications stay, in every tab', a
   await settle(f.page);
   assert.deepEqual(await f.kept(), KEPT);
   assert.deepEqual([...f.state.rows], [[hashOf(HERE), 'ana']]);
+  assert.equal(await other.getByText(OFF).count() + await f.page.getByText(OFF).count(), 0);
 });
 
 test('a mistyped password ends nothing; then the same person keeps their notifications, and another ends them', async (t) => {
@@ -617,3 +620,48 @@ for (const how of ['the password', 'a recovery code']) {
     assert.equal(await f.page.evaluate(() => localStorage.getItem('deft-refresh-token')), null);
   });
 }
+
+// One line after a sign-in, where the person's notifications are off in this browser.
+const OFF = 'Notifications are off in this browser.';
+/** The sign-in before ran out and took the subscription along; then `person` signs in. */
+async function backIn(t: test.TestContext, person: string, options: Options = {}) {
+  const f = await open(t, { user: null, rows: {}, ...options });
+  await f.ended();
+  await f.page.evaluate((id: string) => (window as any).__auth.login(id, 'x'), person);
+  await f.signedIn(person);
+  return f;
+}
+for (const person of ['ana', 'ben']) {
+  test(`after a sign-in that ran out, ${person} hears once that notifications are off here`, async (t) => {
+    const f = await backIn(t, person);
+    await f.page.getByText(OFF).waitFor();
+    await f.page.getByRole('button', { name: 'Turn on' }).click();
+    assert.equal(await f.page.evaluate(() => (window as any).__went), '/settings/profile#notifications');
+    await f.page.reload();
+    await f.signedIn(person);
+    const other = await f.tab();
+    await f.signedIn(person, other);
+    await settle(other);
+    assert.equal(await f.page.getByText(OFF).count() + await other.getByText(OFF).count(), 0);
+    // The next sign-in says it again.
+    await f.page.evaluate(async (id: string) => { await (window as any).__auth.logout(); await (window as any).__auth.login(id, 'x'); }, person);
+    await f.page.getByText(OFF).waitFor();
+    assert.equal(await f.page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes('push-off')), false);
+  });
+}
+for (const [why, options] of Object.entries({
+  'whose setting is off': { setting: false }, 'where the browser does not allow them': { permission: 'default' },
+  'where the browser refuses them': { permission: 'denied' }, 'where the server has none': { configured: false },
+} as Record<string, Options>)) {
+  test(`nobody hears it ${why}`, async (t) => {
+    const f = await backIn(t, 'ana', options);
+    await settle(f.page);
+    assert.equal(await f.page.getByText(OFF).count(), 0);
+  });
+}
+test('a sign-in that was there when the page opened says nothing', async (t) => {
+  const f = await open(t, { rows: {} });
+  await f.ended();
+  await settle(f.page);
+  assert.equal(await f.page.getByText(OFF).count(), 0);
+});

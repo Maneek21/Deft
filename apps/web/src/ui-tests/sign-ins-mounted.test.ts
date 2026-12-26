@@ -54,7 +54,7 @@ const OLD = { id: 'b'.repeat(64), signed_in_at: '2026-12-18T14:30:00.000Z', expi
 const OTHER = { id: 'c'.repeat(64), signed_in_at: '2026-12-10T08:05:00.000Z', expires_in_ms: DAY, current: false, workspace: 'Harbor Bakery' };
 type Reply = { status?: number; body: unknown };
 /** `push`: this browser's notification subscription; `null` has none, 'broken' cannot be read, 'held' waits for window.__tellPush(). `clock`: what the device's clock says. */
-type Options = { rows: unknown[]; role?: string; answer?: (method: string, path: string) => Reply | null | Promise<Reply>; push?: string | null; clock?: Date; wholePage?: boolean };
+type Options = { rows: unknown[]; role?: string; answer?: (method: string, path: string) => Reply | null | Promise<Reply>; push?: string | null; clock?: Date; wholePage?: boolean; hash?: string };
 
 async function open(t: { after(run: () => Promise<void>): void }, options: Options) {
   const context = await browser.newContext();
@@ -90,7 +90,7 @@ async function open(t: { after(run: () => Promise<void>): void }, options: Optio
     } });
     if (!('PushManager' in window)) window.PushManager = class {};
   `);
-  await tab.goto('http://127.0.0.1/settings/profile');
+  await tab.goto(`http://127.0.0.1/settings/profile${options.hash ?? ''}`);
   await tab.addScriptTag({ content: script });
   return { tab, seen };
 }
@@ -312,4 +312,17 @@ test('Availability & notifications opens that section with the focus on its head
   const heading = tab.getByRole('heading', { name: 'Availability and preferences' });
   await heading.waitFor();
   assert.equal(await heading.evaluate((element: Element) => element === document.activeElement), true);
+});
+
+test('a link to the browser notifications opens them, also on the page itself', async (t) => {
+  const there = await open(t, { rows: [HERE], wholePage: true, hash: '#notifications' });
+  const card = (tab: any) => tab.getByRole('heading', { name: 'Browser notifications' });
+  await card(there.tab).waitFor();
+  const here = await open(t, { rows: [HERE], wholePage: true });
+  await here.tab.getByRole('button', { name: 'Identity' }).or(here.tab.getByRole('tab', { name: 'Identity' })).first().waitFor();
+  assert.equal(await card(here.tab).isVisible(), false);
+  await here.tab.evaluate(() => { window.location.hash = 'notifications'; });
+  await card(here.tab).waitFor();
+  const box = await card(here.tab).boundingBox();
+  assert.ok(box.y >= 0 && box.y < 720, `in view: ${box.y}`);
 });
