@@ -208,9 +208,10 @@ test('an accepted invitation is not made to repeat', opts, async () => {
 test('Home, Defty and the personal AI apps give the same dates', opts, async () => {
   const { member, member2, owner } = fx.people;
   // On a whole minute, and at least one away: it must still be ahead when the last question is asked.
+  // It lasts one minute, so that no date runs on past midnight into the next day.
   const soon = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 120_000);
   const start = new Date(soon.getTime() - 14 * DAY);
-  const event = await create({ title: 'Stand-up repeat', start: start.toISOString(), end: new Date(start.getTime() + 1_800_000).toISOString(),
+  const event = await create({ title: 'Stand-up repeat', start: start.toISOString(), end: new Date(start.getTime() + 60_000).toISOString(),
     repeat: { frequency: 'daily', timezone: 'UTC' }, metadata: { attendees: [{ email: emails.get(member2) }] } });
   const today = soon.toISOString().slice(0, 10);
   await call(member, 'DELETE', `/api/events/${event.id}?date=${new Date(soon.getTime() + DAY).toISOString().slice(0, 10)}`);
