@@ -58,20 +58,22 @@ async function playChime(): Promise<boolean> {
 
 /** One tab at a time, until one of them has rung for this call. */
 async function onceInThisBrowser(huddleId: string, ring: () => Promise<boolean>): Promise<void> {
-  if (!navigator.locks) { await ring(); return; }
+  const once = async () => {
+    if (rang().includes(huddleId) || !await ring()) return false;
+    keepRang(huddleId);
+    return true;
+  };
+  if (!navigator.locks) { await once(); return; }
   let turn = false;
   try {
     await navigator.locks.request('deft-call-ring', async () => {
       turn = true;
-      if (rang().includes(huddleId)) return;
-      if (!await ring()) return;
-      keepRang(huddleId);
       // The other tabs read it a moment later.
-      await wait(100);
+      if (await once()) await wait(100);
     });
   } catch {
     // A browser that refuses storage may refuse this too.
-    if (!turn) await ring();
+    if (!turn) await once();
   }
 }
 
@@ -96,8 +98,9 @@ export async function ringForCall(call: Pick<HuddleRing, 'huddle_id' | 'space_id
   await onceInThisBrowser(call.huddle_id, async () => {
     const worker = await navigator.serviceWorker?.getRegistration('/deft-sw.js').catch(() => undefined);
     if ((await worker?.getNotifications({ tag }).catch(() => []))?.length) return true;
+    const tellWorker = () => worker?.active?.postMessage({ type: 'deft-call-rang', tag });
     const played = await playChime();
-    if (played) worker?.active?.postMessage({ type: 'deft-call-rang', tag });
+    if (played) tellWorker();
     // Permission is asked for only in Settings: this is not something the person pressed.
     if (document.hasFocus() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return played;
     const title = place ? `Huddle in ${place}` : 'Huddle';
@@ -105,6 +108,7 @@ export async function ringForCall(call: Pick<HuddleRing, 'huddle_id' | 'space_id
     try {
       if (worker?.active) {
         await worker.showNotification(title, { ...options, icon: ICON, badge: ICON, data: { url: `/chat?space=${encodeURIComponent(call.space_id)}` } });
+        if (!played) tellWorker();
       } else {
         const alert = new Notification(title, options);
         alert.onclick = () => { window.focus(); alert.close(); };
