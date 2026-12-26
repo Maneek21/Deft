@@ -693,6 +693,40 @@ test('a Sign out counts at once: the page may close while a renewal is still on 
   assert.ok(f.button('Enable'));
 });
 
+test('what names this phone\'s row to the server is sent while no renewal can change it, and never waits for one that hangs', async (t) => {
+  const { withThisAppPush } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const before = app.endpoint()!;
+  const named: unknown[] = [];
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => { end = resolve; });
+  const answer = withThisAppPush(app, 'ana:org', async (push) => { named.push(push); await ended; return 'done'; });
+  app.tokenChanged();
+  await f.changed();
+  assert.deepEqual(named, [sha(before)]);
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [before], 'the renewal waits');
+  await f.run(end);
+  assert.equal(await answer, 'done');
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()], 'and comes after it');
+
+  const held: Array<() => void> = [];
+  f.server.state.holdSubscribe = held;
+  app.tokenChanged();
+  await f.changed();
+  assert.equal(held.length, 1, 'the server does not answer');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = withThisAppPush(app, 'ana:org', async (push) => { named.push(push); return 'done'; });
+  t.mock.timers.tick(10_000);
+  t.mock.timers.reset();
+  assert.equal(await late, 'done');
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held.forEach((resolve) => resolve()));
+  assert.deepEqual(named, [sha(before), undefined], 'sent once, without the hash: every row stays');
+});
+
 test('Remove while this phone\'s subscription is being renewed also removes the new row', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);

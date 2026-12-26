@@ -60,7 +60,7 @@ type Options = { rows: unknown[]; role?: string; answer?: (method: string, path:
 type PhoneApp = { own?: object; toRemove?: object[]; subscription?: string; silent?: boolean };
 
 async function open(t: { after(run: () => Promise<void>): void }, options: Options) {
-  const context = await browser.newContext();
+  const context = await browser.newContext({ timezoneId: 'UTC' });
   t.after(() => context.close());
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
@@ -180,6 +180,24 @@ test('everywhere else keeps the phone app’s own notifications, which no browse
     await dialog.getByText('this_browser_push' in body ? 'Notifications in the others stop' : 'Notifications there go on until you remove', { exact: false }).waitFor();
     await dialog.getByRole('button', { name: 'Sign out everywhere else' }).click();
     await f.tab.getByText('Signed out everywhere else.').waitFor();
+    assert.deepEqual(f.seen.map((call) => call.body), [body], name);
+  }
+});
+
+test('everywhere else names the phone app’s row as it is at the press, not when the question was asked', async (t) => {
+  const row = (digit: string) => ({ account: 'user-a:org', endpoint: `https://relay.example.test/v1/push/${digit}`, hash: digit.repeat(64) });
+  for (const [name, key, value, body, done] of [
+    ['renewed meanwhile', 'deft-app-push', { ...row('2'), id: 'd1' }, { this_browser_push: '2'.repeat(64) }, 'Signed out everywhere else.'],
+    ['a renewal without an answer meanwhile', 'deft-app-push-remove', [{ ...row('2'), unsure: true }], {},
+      'Signed out everywhere else. Notifications there go on until you remove that browser under Availability & notifications.'],
+  ] as Array<[string, string, unknown, object, string]>) {
+    const f = await open(t, { rows: [HERE, OLD], app: { own: { ...row('1'), id: 'd1' }, subscription: row('1').endpoint } });
+    await f.tab.getByRole('button', { name: 'Sign out everywhere else' }).click();
+    const dialog = f.tab.getByRole('dialog', { name: 'Sign out everywhere else?' });
+    await dialog.getByText('Notifications in the others stop', { exact: false }).waitFor();
+    await f.tab.evaluate(([at, kept]: string[]) => localStorage.setItem(at!, kept!), [key, JSON.stringify(value)]);
+    await dialog.getByRole('button', { name: 'Sign out everywhere else' }).click();
+    await f.tab.getByText(done, { exact: true }).waitFor();
     assert.deepEqual(f.seen.map((call) => call.body), [body], name);
   }
 });

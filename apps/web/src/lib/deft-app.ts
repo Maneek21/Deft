@@ -210,14 +210,36 @@ const signedOutOf = (hash: string) => rowsToRemove().some((row) => row.hash === 
  * none, undefined when that cannot be told, also after a save whose answer never came.
  */
 export function thisAppPush(app: DeftApp, account: string | null): Promise<string | null | undefined> {
-  const hash = inTurn(async () => {
-    if (!account || rowsToRemove().some((row) => row.unsure && row.account === account)) return undefined;
-    const own = readOwnDevice();
-    if (own?.account === account) return own.hash;
-    const { subscription } = await pushState(app);
-    return subscription ? pushEndpointHash(subscription.endpoint) : null;
+  return within(inTurn(() => ownHash(app, account)), REQUEST_MS).catch(() => undefined);
+}
+
+async function ownHash(app: DeftApp, account: string | null): Promise<string | null | undefined> {
+  if (!account || rowsToRemove().some((row) => row.unsure && row.account === account)) return undefined;
+  const own = readOwnDevice();
+  if (own?.account === account) return own.hash;
+  const { subscription } = await pushState(app);
+  return subscription ? pushEndpointHash(subscription.endpoint) : null;
+}
+
+/**
+ * Sends with what `thisAppPush` says now, while this phone's subscription cannot be renewed: the server would take the
+ * renewed row for another browser's. When it is not this one's turn in time, it is sent with undefined.
+ */
+export function withThisAppPush<T>(app: DeftApp, account: string | null, send: (push: string | null | undefined) => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let sent: Promise<T> | null = null;
+    const once = (push: string | null | undefined) => {
+      clearTimeout(late);
+      if (!sent) {
+        sent = send(push);
+        sent.then(resolve, reject);
+      }
+      return sent;
+    };
+    const late = setTimeout(() => { once(undefined); }, REQUEST_MS);
+    // An answer that never comes does not keep a renewal or a sign-out waiting.
+    inTurn(async () => within(once(await ownHash(app, account).catch(() => undefined)), REQUEST_MS)).catch(() => undefined);
   });
-  return within(hash, REQUEST_MS).catch(() => undefined);
 }
 
 /** The app's permission and this phone's own row among the person's devices. */
