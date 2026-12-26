@@ -1634,6 +1634,8 @@ taskRoutes.post('/:id/comments', async (c) => {
     }
 
     let mentionsQueued = false;
+    // The notices of a comment are deleted after a time, so an older one sent again tells nobody anew.
+    let tellsAgain = true;
     // Read again with the task held, so that it is not deleted or closed to this person before the comment is saved.
     const holdOpenTask = async (tx: CoreDatabaseTransaction) => {
       await holdAccount(tx, user.id);
@@ -1647,8 +1649,10 @@ taskRoutes.post('/:id/comments', async (c) => {
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => {
         await holdOpenTask(tx);
-        const [found] = await tx.select().from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1);
-        return found;
+        const [found] = await tx.select({ comment: taskComments, recent: sql<boolean>`${taskComments.created_at} > now() - interval '1 day'` })
+          .from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1);
+        tellsAgain = found?.recent === true;
+        return found?.comment;
       },
       create: async (tx) => {
         await holdOpenTask(tx);
@@ -1684,6 +1688,7 @@ taskRoutes.post('/:id/comments', async (c) => {
       user_avatar: userData?.avatar_url ?? null,
       user_kind: userData?.kind ?? null,
     };
+    if (!tellsAgain) return c.json(answer, 201);
     // Also when it is sent again because its first answer was lost: the server may have stopped before it told everyone.
     // Each notice below is written once for this comment, so nobody is told twice. The task may have another assignee
     // since: the comment is not for them.
