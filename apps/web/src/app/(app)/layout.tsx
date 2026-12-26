@@ -11,6 +11,7 @@ import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext, type OrgMember } from '@/lib/chat-context';
 import { onConnectionReturn } from '@/lib/connection-return';
 import { announceProjectsAgain } from '@/lib/project-changes';
+import { readByTheFrame } from '@/lib/shared-lists';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { Sidebar } from '@/components/sidebar';
 import { CommandPalette } from '@/components/command-palette';
@@ -44,7 +45,7 @@ import {
   onSpaceAccessLost,
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
-import useSWR, { mutate as swrMutate } from 'swr';
+import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
@@ -100,6 +101,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
   const { pageContext } = useAppHeaderContext();
   return <AppHeader onMenuClick={onMenuClick} pageContext={pageContext} />;
 }
+
+const FRAME_LISTS = { use: [readByTheFrame] };
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
@@ -865,6 +868,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const HuddleOverlay = callParts()?.Screen;
 
   return (
+    <SWRConfig value={FRAME_LISTS}>
     <ChatContext.Provider
       value={{
         spaces,
@@ -971,5 +975,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </ExperienceNavigationProvider>
       </AppHeaderProvider>
     </ChatContext.Provider>
+    </SWRConfig>
   );
 }
