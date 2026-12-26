@@ -207,7 +207,8 @@ async function getLabelsForTasks(taskIds: string[]) {
   return result;
 }
 
-async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: string) {
+/** A deleted task is not found, except by a delete asked a second time (`deletedToo`), which gets the same answer. */
+async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: string, deletedToo = false) {
   const [found] = await db.select({
     task: {
       id: tasks.id,
@@ -242,6 +243,7 @@ async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: 
       and(
         eq(tasks.id, taskId),
         eq(tasks.org_id, orgId),
+        deletedToo ? undefined : eq(tasks.is_deleted, false),
         visibleTaskCondition(userId),
       )
     )
@@ -249,8 +251,8 @@ async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: 
   return found ?? null;
 }
 
-async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: string) {
-  return (await getVisibleTaskWithProject(taskId, orgId, userId))?.task ?? null;
+async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: string, deletedToo = false) {
+  return (await getVisibleTaskWithProject(taskId, orgId, userId, deletedToo))?.task ?? null;
 }
 
 /**
@@ -2900,7 +2902,7 @@ taskRoutes.delete('/:id', async (c) => {
     const user = c.get('user');
     const taskId = c.req.param('id');
 
-    const existingTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
+    const existingTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id, true);
     if (!existingTask) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }

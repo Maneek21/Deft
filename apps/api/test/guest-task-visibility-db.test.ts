@@ -355,6 +355,23 @@ test('task comments, activity, attachments, watchers, dependencies and subtree o
   assert.ok(attachments.text.includes(fileIn), 'the guest lists the files of a task in their project');
 });
 
+test('a deleted task and its parts are not found, also for the guest it names; deleting it again is no error', async () => {
+  const at = `/api/tasks/${taskIds.outAssigned}`;
+  const parts = ['', '/comments', '/activity', '/attachments', '/watchers', '/assignees', '/dependencies', '/subtree', '/reactions', '/wiki-links'];
+  const statuses = (who: string) => Promise.all(parts.map(async (part) => (await get(who, at + part)).status));
+  assert.deepEqual(await statuses(guest), parts.map(() => 200));
+  await c.query('UPDATE tasks SET is_deleted = true WHERE id = $1', [taskIds.outAssigned]);
+  try {
+    for (const who of [guest, member]) {
+      assert.deepEqual(await statuses(who), parts.map(() => 404));
+      assert.equal((await call(who, `${at}/comments`, { method: 'POST', body: { content: 'late' } })).status, 404);
+    }
+    assert.equal((await call(owner, at, { method: 'DELETE' })).status, 200);
+  } finally {
+    await c.query('UPDATE tasks SET is_deleted = false WHERE id = $1', [taskIds.outAssigned]);
+  }
+});
+
 test('writes to a hidden task by a guest are refused like an unknown task', async () => {
   const attempts: Array<[string, string, unknown]> = [
     ['PATCH', '', { title: 'guest edit' }],
