@@ -6,7 +6,7 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { directChatPersonNameSql } from '../lib/direct-chat-people.js';
+import { directChatPersonToldSql, namedOthersSql } from '../lib/direct-chat-people.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
@@ -301,8 +301,11 @@ spaceRoutes.get('/', async (c) => {
       const memberRows = await db.select({
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
-        name: directChatPersonNameSql(user),
+        name: users.name,
+        told: directChatPersonToldSql(user),
         present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
+        // On the reader's own row: who else the chat is named after.
+        named: sql<string | null>`CASE WHEN ${users.id} = ${user.id} THEN ${namedOthersSql(users.name)} END`,
       })
         .from(spaceMembers)
         .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
@@ -313,6 +316,7 @@ spaceRoutes.get('/', async (c) => {
         ))
         .where(inArray(spaceMembers.space_id, dmSpaceIds));
       for (const row of memberRows) {
+        if (!row.present && !row.told) continue;
         if (!row.present) {
           pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name }]);
           continue;
@@ -320,6 +324,14 @@ spaceRoutes.get('/', async (c) => {
         const existing = memberIdsBySpace.get(row.space_id) ?? [];
         existing.push(row.user_id);
         memberIdsBySpace.set(row.space_id, existing);
+      }
+      // Somebody removed from the workspace has no row in the chat any more: where the reader is told of nobody else, its name tells who they were.
+      const others = new Set(memberRows.flatMap((row) => (row.user_id !== user.id && (row.present || row.told) ? row.space_id : [])));
+      const typeOf = new Map(orgSpaces.map((space) => [space.id, space.type]));
+      for (const row of memberRows) {
+        if (!row.named || others.has(row.space_id)) continue;
+        pastMembersBySpace.set(row.space_id, (typeOf.get(row.space_id) === 'group_dm' ? row.named.split(', ') : [row.named])
+          .map((name, index) => ({ id: `${row.space_id}:${index}`, name })));
       }
     }
 
@@ -383,6 +395,7 @@ spaceRoutes.get('/unread', async (c) => {
 const browseQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
   include_joined: z.enum(['1', 'true', '0', 'false']).optional(),
 });
 
@@ -398,7 +411,7 @@ spaceRoutes.get('/browse', async (c) => {
     if (!(await canSelfJoinPublicSpaces(user.id, user.org_id))) {
       return c.json({ error: 'Browsing spaces is not available', code: 'FORBIDDEN' }, 403);
     }
-    const { q, limit } = parsed.data;
+    const { q, limit, offset } = parsed.data;
     const includeJoined = parsed.data.include_joined === '1' || parsed.data.include_joined === 'true';
     const isMember = sql<boolean>`(${spaceMembers.id} IS NOT NULL)`;
     const memberCount = sql<number>`(
@@ -427,7 +440,8 @@ spaceRoutes.get('/browse', async (c) => {
       .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, user.id)))
       .where(and(...conditions))
       .orderBy(sql`lower(${nameOrderSql(spaces.name)})`, asc(spaces.id))
-      .limit(limit);
+      .limit(limit)
+      .offset(offset);
 
     return c.json({ spaces: rows });
   } catch (err) {

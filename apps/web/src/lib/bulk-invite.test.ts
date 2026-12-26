@@ -485,6 +485,19 @@ test('an address that is invited already is not called a member, and can get a n
   ]);
 });
 
+test('the invitation of somebody who is in at once is known by its id, for what became of its email', () => {
+  const sent: BulkInviteRowResult[] = [{
+    email: 'Back@northstar.example', status: 'invited', code: null, message: 'Invitation created', inviteUrl: 'https://deft.example/invite#token=back',
+    expiresAt: null, pendingInviteId: null, buySeatsUrl: null, emailed: true,
+  }];
+  const invites = [
+    { id: 'now', email: 'back@northstar.example', expires_at: '2027-01-02T00:00:00.000Z', status: 'accepted' as const },
+    { id: 'before', email: 'back@northstar.example', expires_at: null, status: 'expired' as const },
+  ];
+  assert.deepEqual(reconcileUncertainInvites(sent, invites), [{ ...sent[0], pendingInviteId: 'now', expiresAt: '2027-01-02T00:00:00.000Z' }]);
+  assert.deepEqual(reconcileUncertainInvites(sent, []), sent);
+});
+
 test('an invitation that ran out counts as invited, and one only the owner can send again offers nothing to others', () => {
   const invites = [
     { id: 'in', email: 'here@northstar.example', expires_at: null, status: 'accepted' as const },

@@ -341,9 +341,10 @@ test('removing a person names the agents that stop and counts every key that end
     });
     const people = [member('viewer', 'Viewer', 'owner'), member('leaver', 'Lena Leaver', 'member')];
     const zero = { spaces: 0, teams: 0, groups: 0, primary_open_tasks: 0, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_oauth_grants: 0 };
-    let agents = [{ id: 'elder', name: 'Elder', owner_only: true }, { id: 'robin', name: 'Robin', owner_only: false }];
+    let agents: Array<{ id: string; name: string; owner_only: boolean; personal?: boolean }> = [{ id: 'elder', name: 'Elder', owner_only: true }, { id: 'robin', name: 'Robin', owner_only: false }];
     const keys = { active_mcp_tokens: 3, active_api_keys: 1, active_channel_keys: 2 };
-    for (const [names, text] of [[agents, 'Robin will pause. You can take it over from the agents list. Elder will pause. Only the workspace owner can take it over.'], [agents.slice(1), 'Robin will pause. You can take it over from the agents list.'], [[], null]] as const) {
+    for (const [names, text] of [[agents, 'Robin will pause. You can take it over from the agents list. Elder will pause. Only the workspace owner can take it over.'], [agents.slice(1), 'Robin will pause. You can take it over from the agents list.'],
+      [[{ id: 'claude', name: 'Claude (Lena)', owner_only: false, personal: true }], 'Claude (Lena) will pause. You can delete it from the agents list.'], [[], null]] as const) {
       agents = [...names];
       const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
         if (at === '/api/members/directory') return { members: people, invites: [{ id: 'invite', status: 'pending', user_id: 'leaver', email: 'leaver@example.test', role: 'member' }], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } };

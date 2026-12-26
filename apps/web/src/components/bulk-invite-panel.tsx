@@ -700,7 +700,7 @@ export function BulkInvitePanel({
           </div>
 
           <p className="text-[11px]" style={{ color: 'var(--muted)' }}>
-            Every created invite stays in Pending invites below so you can reissue a fresh link or revoke it any time.
+            An invitation stays in Pending invites below until the person is in. There you can make a fresh link or revoke it.
           </p>
 
           {!sending && (
