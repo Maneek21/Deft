@@ -29,7 +29,7 @@ import { wholeCharacterEnd } from '@deft/shared';
 import type { MentionLabelResolver } from './mention-preview-text.js';
 import { messagePreviewText, withoutMarkdown } from './message-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
-import { pushAgentFor } from './push-endpoint.js';
+import { isPhoneEndpoint, pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { assertNotPaused } from './paused-start.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
@@ -690,8 +690,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   let suppressedReason: 'source_access_revoked' | 'read_in_chat' | 'shown_in_app' | undefined;
   const failures: string[] = [];
   for (const subscription of subscriptions) {
+    let phone = false;
     try {
       const revealed = revealPushSubscription(subscription);
+      phone = isPhoneEndpoint(revealed.endpoint);
       // Checked and pinned on every send: a stored endpoint that now
       // resolves to an internal address is never contacted.
       const agent = await pushAgentFor(revealed.endpoint);
@@ -707,7 +709,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       await db.update(webPushSubscriptions).set({ failure_count: 0, last_used_at: new Date(), updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
     } catch (error) {
       const statusCode = typeof error === 'object' && error && 'statusCode' in error ? Number((error as { statusCode?: unknown }).statusCode) : null;
-      if (statusCode === 404 || statusCode === 410) {
+      if ((statusCode === 404 || statusCode === 410) && phone) {
+        // Kept, switched off: the phone makes a new one by itself, unless its person removed it (`/api/push/status`).
+        await db.update(webPushSubscriptions).set({ is_active: false, updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
+      } else if (statusCode === 404 || statusCode === 410) {
         await db.delete(webPushSubscriptions).where(eq(webPushSubscriptions.id, subscription.id));
       } else {
         failures.push(error instanceof Error ? error.message : String(error));

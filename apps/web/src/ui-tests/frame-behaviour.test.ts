@@ -14,8 +14,8 @@ const { Window } = createRequire(path.join(web, '../../packages/doc-schema/packa
 let code = '';
 before(async () => { code = await frameScript(); });
 
-type Data = { width?: number; items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
-async function open(t: any, { user = {}, folded = false, width = 1280, ...data }: Data = {}) {
+type Data = { width?: number; items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'>; before?: (window: any) => void };
+async function open(t: any, { user = {}, folded = false, width = 1280, before, ...data }: Data = {}) {
   const window = new Window({ url: `${ORIGIN}/chat?space=space-a`, width, height: 800, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   t.after(() => window.happyDOM.close());
   const document = window.document;
@@ -28,6 +28,7 @@ async function open(t: any, { user = {}, folded = false, width = 1280, ...data }
   window.localStorage.setItem('deft-sidebar-collapsed', String(folded));
   window.__deftTestData = { spaces: SPACES, people: PEOPLE, ...data };
   window.eval(`window.__deftApiOverride = ${SERVER}`);
+  before?.(window);
   window.eval(code);
   const until = async (what: string, check: () => unknown) => {
     for (const start = Date.now(); !check();) {
@@ -59,6 +60,17 @@ async function open(t: any, { user = {}, folded = false, width = 1280, ...data }
   return { window, document, until, named, press, click, aside, moons, menuItem, userMenu, list, bell, openBell, data: window.__deftTestData, active: () => document.activeElement as any };
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+for (const known of [true, false]) test(`in the phone app the shell looks after the subscription only for a known workspace (${known ? 'known' : 'not known'})`, async (t) => {
+  const calls: string[] = [];
+  await open(t, { before(window) {
+    window.__deftTestNoOrg = !known;
+    window.localStorage.setItem('deft-app-push', JSON.stringify({ account: 'u-priya:', id: 'd1', endpoint: 'https://relay.example.test/v1/push/1', hash: 'h' }));
+    window.deftApp = { version: 1, platform: 'ios', call: async (method: string) => { calls.push(method); return { permission: 'granted', subscription: null }; } };
+  } });
+  await settle();
+  assert.equal(calls.length > 0, known, calls.join(', '));
+});
 
 test('Do Not Disturb shows one moon and the words once, and Clear in the menu ends it everywhere', async (t) => {
   const app = await open(t);

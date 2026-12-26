@@ -1668,6 +1668,9 @@ app (iOS 16.4 or later) and enabling notifications there.
 Push endpoints require HTTPS on port 443 and every resolved address must be public,
 including on self-hosted installs. Private-network push servers cannot subscribe.
 
+The Deft phone apps get their alerts through a push relay (`mobile/push-relay`), which passes
+on encrypted messages it cannot read. A self-hosted server needs the VAPID settings and no other setting for it.
+
 ## What's Not In Self-Hosted v1
 
 - Managed hosting or one-click cloud deployments

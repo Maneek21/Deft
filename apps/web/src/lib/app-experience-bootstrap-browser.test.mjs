@@ -122,3 +122,39 @@ test('native app document print frame renders and enters print under the real pa
   server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
  }
 });
+
+test('in the phone app one item is printed from the page itself, and nothing else of it', {timeout:30000}, async()=>{
+ const compiled=await build({stdin:{contents:`
+  import {printExperienceDocument} from './app-experience-safe-document';
+  window.printItem=(title)=>printExperienceDocument({format:'html',content:'<p>App document body</p><img src="https://foreign.invalid/pixel"><script>window.bad=true<\/script>'},title,[{label:'From',value:'sender@example.test'}]);
+ `,resolveDir:fileURLToPath(new URL('.',import.meta.url)),loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife'});
+ const browser=await chromium.launch({headless:true,...(process.env.DEFT_TEST_BROWSER_EXECUTABLE?{executablePath:process.env.DEFT_TEST_BROWSER_EXECUTABLE}:{})});
+ try{
+  const page=await browser.newPage(),requests=[];
+  page.on('request',request=>requests.push(request.url()));
+  await page.setContent('<main>The rest of the page</main>');
+  // As the apps do it: print() returns at once, and afterprint comes when the panel is closed.
+  await page.evaluate(()=>{
+   window.deftApp={version:1,platform:'ios',call:async()=>({})};window.prints=0;
+   window.print=()=>{window.prints++;window.dispatchEvent(new Event('beforeprint'));};
+  });
+  await page.addScriptTag({content:compiled.outputFiles[0].text});
+  const item=page.locator('[data-print-item]'),body=page.getByText('App document body'),rest=page.getByText('The rest of the page');
+  for(const [at,title] of ['First item','Second item'].entries()){
+   await page.evaluate(name=>window.printItem(name),title);
+   await page.waitForFunction(count=>window.prints===count,at+1);
+   assert.equal(await page.locator('iframe').count(),0);assert.equal(await item.count(),1);
+   assert.equal(await body.isVisible(),false,'it is never seen on the screen');assert.equal(await rest.isVisible(),true);
+   await page.emulateMedia({media:'print'});
+   assert.equal(await rest.isVisible(),false);assert.equal(await body.isVisible(),true);
+   assert.equal(await page.getByRole('heading',{includeHidden:true}).innerText(),title);
+   assert.equal(await page.getByText('sender@example.test').isVisible(),true);
+   assert.equal(await body.evaluate(element=>getComputedStyle(element).fontSize),'14px');
+   await page.emulateMedia({media:'screen'});
+   if(at===1)await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
+  }
+  assert.equal(await item.count(),0);
+  assert.equal(await page.evaluate(()=>window.bad),undefined);
+  assert.equal(requests.some(url=>url.includes('pixel')),false);
+ }finally{await browser.close();}
+});

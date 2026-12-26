@@ -3,6 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -54,7 +55,9 @@ const OLD = { id: 'b'.repeat(64), signed_in_at: '2026-12-18T14:30:00.000Z', expi
 const OTHER = { id: 'c'.repeat(64), signed_in_at: '2026-12-10T08:05:00.000Z', expires_in_ms: DAY, current: false, workspace: 'Harbor Bakery' };
 type Reply = { status?: number; body: unknown };
 /** `push`: this browser's notification subscription; `null` has none, 'broken' cannot be read, 'held' waits for window.__tellPush(). `clock`: what the device's clock says. */
-type Options = { rows: unknown[]; role?: string; answer?: (method: string, path: string) => Reply | null | Promise<Reply>; push?: string | null; clock?: Date; wholePage?: boolean };
+type Options = { rows: unknown[]; role?: string; answer?: (method: string, path: string) => Reply | null | Promise<Reply>; push?: string | null; clock?: Date; wholePage?: boolean; app?: PhoneApp };
+/** Inside the phone app: what the page remembers of its own device, and the subscription the app has. */
+type PhoneApp = { own?: object; toRemove?: object[]; subscription?: string; silent?: boolean };
 
 async function open(t: { after(run: () => Promise<void>): void }, options: Options) {
   const context = await browser.newContext();
@@ -89,6 +92,16 @@ async function open(t: { after(run: () => Promise<void>): void }, options: Optio
       addEventListener() {},
     } });
     if (!('PushManager' in window)) window.PushManager = class {};
+    const app = ${JSON.stringify(options.app ?? null)};
+    if (app) {
+      if (app.own) localStorage.setItem('deft-app-push', JSON.stringify(app.own));
+      if (app.toRemove) localStorage.setItem('deft-app-push-remove', JSON.stringify(app.toRemove));
+      const state = { permission: 'granted', subscription: app.subscription ? { endpoint: app.subscription, keys: {} } : null };
+      window.deftApp = { version: 1, platform: 'ios', call: async (method) => {
+        if (app.silent) throw { code: 'INTERNAL', message: 'no' };
+        return method === 'push.state' ? state : {};
+      } };
+    }
   `);
   await tab.goto('http://127.0.0.1/settings/profile');
   await tab.addScriptTag({ content: script });
@@ -146,6 +159,28 @@ test('everywhere else names this browser’s notifications, or leaves them out w
     if (body === null) assert.match(f.seen[0]!.body.this_browser_push, /^[0-9a-f]{64}$/);
     else assert.deepEqual(f.seen[0]!.body, body);
     assert.equal(await f.tab.getByRole('button', { name: 'Sign out everywhere else' }).count(), 0);
+  }
+});
+
+test('everywhere else keeps the phone app’s own notifications, which no browser knows of', async (t) => {
+  const row = (account: string, digit: string) => ({ account, endpoint: `https://relay.example.test/v1/push/${digit}`, hash: digit.repeat(64) });
+  const ENDPOINT = 'https://relay.example.test/v1/push/new';
+  const hashed = createHash('sha256').update(ENDPOINT).digest('hex');
+  for (const [name, app, body] of [
+    ['its own row', { own: { ...row('user-a:org', '1'), id: 'd1' }, subscription: row('', '1').endpoint }, { this_browser_push: '1'.repeat(64) }],
+    ['its own row, whose keys the app forgot', { own: { ...row('user-a:org', '1'), id: 'd1', off: true } }, { this_browser_push: '1'.repeat(64) }],
+    ['a subscription nobody remembers', { subscription: ENDPOINT }, { this_browser_push: hashed }],
+    ['notifications are off here', {}, { this_browser_push: null }],
+    ['a save without an answer: either endpoint may be on the server', { own: { ...row('user-a:org', '1'), id: 'd1' }, toRemove: [{ ...row('user-a:org', '2'), unsure: true }] }, {}],
+    ['the app does not say', { silent: true }, {}],
+  ] as Array<[string, PhoneApp, object]>) {
+    const f = await open(t, { rows: [HERE, OLD], app });
+    await f.tab.getByRole('button', { name: 'Sign out everywhere else' }).click();
+    const dialog = f.tab.getByRole('dialog', { name: 'Sign out everywhere else?' });
+    await dialog.getByText('this_browser_push' in body ? 'Notifications in the others stop' : 'Notifications there go on until you remove', { exact: false }).waitFor();
+    await dialog.getByRole('button', { name: 'Sign out everywhere else' }).click();
+    await f.tab.getByText('Signed out everywhere else.').waitFor();
+    assert.deepEqual(f.seen.map((call) => call.body), [body], name);
   }
 });
 

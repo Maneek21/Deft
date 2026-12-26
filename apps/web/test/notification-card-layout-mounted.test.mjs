@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
@@ -52,18 +53,25 @@ async function assets() {
 ${output('.css')}` };
 }
 
+const APP_ENDPOINT = 'https://relay.example.test/v1/push/k1.abc';
 const DEVICE = { id: 'd1', endpoint_hash: 'stub', device_name: 'Google Chrome', user_agent: null, last_used_at: null, created_at: '2026-01-01T00:00:00Z' };
 const PUSH_ON = { enabled: true, email: false, chat: true, tasks: true, approvals: true, calendar: false, agents: true, quiet_hours: { enabled: true, start: '22:00', end: '08:00' } };
 /** The card's states, as stand-in answers (no server, no push service). */
 const STATES = {
   'enabled, one device, quiet hours on': { permission: 'granted', card: { configured: true, push: PUSH_ON, devices: [DEVICE], currentDeviceId: 'd1' } },
   'ready to enable': { permission: 'default', card: { configured: true, push: { enabled: false }, devices: [], currentDeviceId: null } },
+  // Inside the phone app (lib/deft-app.ts): a stand-in for its bridge answers instead of the browser. The hash is that
+  // of the endpoint the stand-in gives.
+  'enabled, in the phone app': { app: 'granted', card: { configured: true, push: PUSH_ON, devices: [
+    { ...DEVICE, endpoint_hash: createHash('sha256').update(APP_ENDPOINT).digest('hex'), device_name: 'iPhone app' }, { ...DEVICE, id: 'd2' }], currentDeviceId: null } },
+  'ready to enable, in the phone app': { app: 'prompt', card: { configured: true, push: { enabled: false }, devices: [], currentDeviceId: null } },
+  'not allowed, in the phone app': { app: 'denied', card: { configured: true, push: { enabled: false }, devices: [], currentDeviceId: null } },
 };
 const CHIPS = ['Email', 'Chat', 'Tasks', 'Approvals', 'Calendar', 'Agents'];
 
 /** Everything the assertions need, measured in the page. */
-function measure(chipLabels) {
-  const card = [...document.querySelectorAll('h4')].find((node) => node.textContent.trim() === 'Browser notifications').closest('.rounded-xl');
+function measure({ chipLabels, heading }) {
+  const card = [...document.querySelectorAll('h4')].find((node) => node.textContent.trim() === heading).closest('.rounded-xl');
   const box = (node) => {
     const rect = node.getBoundingClientRect();
     const style = getComputedStyle(node);
@@ -110,6 +118,7 @@ test('Browser notifications card: one height, one text size per kind, the page\'
     for (const [width, height] of [[1440, 960], [390, 844], [360, 740], [320, 640]]) {
       for (const theme of ['light', 'dark']) {
         for (const [stateName, state] of Object.entries(STATES)) {
+          if (state.app && width > 390) continue;
           await t.test(`${width}x${height}, ${theme}, ${stateName}`, async () => {
             const page = await browser.newPage({ viewport: { width, height } });
             page.setDefaultTimeout(8000);
@@ -119,22 +128,33 @@ test('Browser notifications card: one height, one text size per kind, the page\'
               await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body:
                 `<!doctype html><html class="${theme}"><body style="margin:0"><div id="root"></div></body></html>` }));
               await page.goto('http://127.0.0.1/settings/profile');
-              await page.evaluate(({ card, permission }) => {
+              await page.evaluate(({ card, permission, app, endpoint }) => {
                 window.__card = card;
+                if (app) {
+                  // A web view has none of the three, and must not need them.
+                  delete window.Notification;
+                  delete window.PushManager;
+                  window.deftApp = { version: 1, platform: 'ios', call: async () => ({ permission: app, subscription: app === 'granted' ? { endpoint, keys: { p256dh: 'x', auth: 'y' } } : null }) };
+                  return;
+                }
                 // The card asks the browser three things before it shows its controls; answer them here.
                 Object.defineProperty(window, 'Notification', { configurable: true, value: { permission, requestPermission: async () => permission } });
                 if (!('serviceWorker' in navigator)) Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {} });
                 if (!('PushManager' in window)) Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} });
-              }, state);
+              }, { ...state, endpoint: APP_ENDPOINT });
               await page.addStyleTag({ content: css });
               await page.addScriptTag({ content: js });
               const enabled = stateName.startsWith('enabled');
               await page.getByRole('button', { name: enabled ? 'Send test' : 'Enable', exact: true }).waitFor();
               if (enabled) await page.locator('input[type="time"]').first().waitFor();
+              if (state.app === 'granted') await page.locator('[data-enabled-badge]').waitFor();
+              if (state.app === 'denied') await page.getByText('Notifications are off for Deft').waitFor();
               await page.evaluate(() => document.fonts.ready);
               // For a person to look at: set DEFT_CARD_SHOTS to a folder and each case leaves a screenshot there.
-              if (process.env.DEFT_CARD_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_CARD_SHOTS, `${width}-${theme}-${enabled ? "enabled" : "ready"}.png`) });
-              const m = await page.evaluate(measure, CHIPS);
+              if (process.env.DEFT_CARD_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_CARD_SHOTS, `${width}-${theme}-${stateName.replace(/[^a-z]+/g, "-")}.png`) });
+              const heading = state.app ? 'Phone notifications' : 'Browser notifications';
+              assert.deepEqual(await page.locator('h4').allTextContents(), [heading]);
+              const m = await page.evaluate(measure, { chipLabels: CHIPS, heading });
               const where = `${width}px ${theme}`;
 
               // One height for every control in the card: the height of the page's own buttons.

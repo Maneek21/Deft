@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { BellRing, Check, Monitor, Send, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BellRing, Check, Monitor, Send, Smartphone, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { appPushAccount, appPushErrorText, appPushStatus, deftApp, enableAppPush, isAppDevice, isPermissionRefusal, onAppPushChanged, refreshAppPush, rememberedAppPush, removeAppDevice } from '@/lib/deft-app';
 import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 
 type PushPreferences = {
@@ -48,6 +49,9 @@ const CATEGORIES: Array<{ key: keyof Pick<PushPreferences, 'email' | 'chat' | 't
   { key: 'agents', label: 'Agents' },
 ];
 
+/** `permission`: says again what the line about a refused permission says. */
+type Message = { text: string; error?: boolean; permission?: boolean };
+
 function decodeApplicationKey(value: string) {
   const padding = '='.repeat((4 - value.length % 4) % 4);
   const decoded = atob((value + padding).replace(/-/g, '+').replace(/_/g, '/'));
@@ -75,7 +79,7 @@ function browserLabel() {
 const TIME_SIZE = `deft-input h-8 min-h-8! max-[720px]:h-11 max-[720px]:min-h-11! pointer-coarse:h-11 pointer-coarse:min-h-11! px-2! text-[13px] leading-none [color-scheme:light] dark:[color-scheme:dark] w-0 max-w-[7rem]! flex-1 sm:w-[7rem] sm:flex-none max-sm:[&::-webkit-calendar-picker-indicator]:hidden`;
 
 export function BrowserNotificationSettings() {
-  const { user, refreshUser } = useAuth();
+  const { user, org, refreshUser } = useAuth();
   const [preferences, setPreferences] = useState<PushPreferences>(DEFAULT_PUSH);
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
@@ -84,22 +88,60 @@ export function BrowserNotificationSettings() {
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<Message | null>(null);
 
-  const supported = useMemo(() => typeof window !== 'undefined'
+  // Inside the Deft phone app the app takes the place of the browser's service worker (lib/deft-app.ts).
+  const app = useMemo(() => deftApp(), []);
+  const account = appPushAccount(user, org);
+  const supported = useMemo(() => app !== null || (typeof window !== 'undefined'
     && 'Notification' in window
     && 'serviceWorker' in navigator
-    && 'PushManager' in window, []);
+    && 'PushManager' in window), [app]);
+
+  // Answers can come in another order than they were asked for: one that is older than what is shown is dropped.
+  const loads = useRef({ asked: 0, shown: 0 });
+  /** How many renewals of this phone's subscription are under way. */
+  const renewing = useRef(0);
+
+  /** Inside the app: whose card this is. What was started for somebody else, or before it closed, shows nothing. */
+  const shownFor = useRef<string | null | undefined>(undefined);
 
   const loadStatus = async () => {
+    // Without a session the answer is 401, and that would send a page nobody is signed in on to "session expired".
+    if (app && (!account || shownFor.current !== account)) return;
+    const load = ++loads.current.asked;
+    // The devices asked for now may lack the row a renewal is about to make.
+    const renewed = renewing.current > 0;
     const response = await api.get('/api/push/status');
     if (!response.ok) return;
     const body = await response.json();
+    // Before the list is shown: without it nobody could tell this phone's own row from the others.
+    const status = app
+      ? await (renewed ? rememberedAppPush(app, account) : appPushStatus(app, account, body.devices ?? [])).catch(() => null)
+      : null;
+    if (load < loads.current.shown) return;
+    loads.current.shown = load;
     setConfigured(Boolean(body.configured));
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
     setWorkspacePreviews(body.message_previews === true);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
-    setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
+    if (app) {
+      if (status) setPermission(status.permission);
+      setCurrentDeviceId(status?.deviceId ?? null);
+      return;
+    }
+    const current = supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null;
+    if (load === loads.current.shown) setCurrentDeviceId(current);
+  };
+
+  /** Shows what is known, then saves a new push address if the phone has one and shows this phone's new row. */
+  const refreshInApp = async () => {
+    if (!app || !account) return;
+    renewing.current += 1;
+    void loadStatus();
+    await refreshAppPush(app, account).catch(() => undefined);
+    renewing.current -= 1;
+    await loadStatus();
   };
 
   useEffect(() => {
@@ -114,9 +156,33 @@ export function BrowserNotificationSettings() {
   }, [user?.notification_preferences?.push]);
 
   useEffect(() => {
+    if (app) return;
     setPermission(supported ? Notification.permission : 'unsupported');
     void loadStatus();
   }, [supported]);
+
+  useEffect(() => {
+    if (!app) return;
+    shownFor.current = account;
+    void refreshInApp();
+    // Whoever is here next does not see this person's devices, nor an answer still on its way.
+    return () => {
+      shownFor.current = undefined;
+      loads.current.shown = ++loads.current.asked;
+      setDevices([]);
+      setCurrentDeviceId(null);
+      setMessage(null);
+    };
+  }, [app, account]);
+
+  useEffect(() => {
+    if (!app) return;
+    const stop = onAppPushChanged(() => { void refreshInApp(); });
+    // Back from the phone's own settings, where the permission may have changed.
+    const shown = () => { if (!document.hidden) void loadStatus(); };
+    document.addEventListener('visibilitychange', shown);
+    return () => { stop?.(); document.removeEventListener('visibilitychange', shown); };
+  }, [app, account]);
 
   const savePreferences = async (next: PushPreferences) => {
     setPreferences(next);
@@ -128,7 +194,7 @@ export function BrowserNotificationSettings() {
   const enable = async () => {
     if (!supported || !configured || !publicKey) return;
     setBusy(true);
-    setMessage('');
+    setMessage(null);
     try {
       const nextPermission = await Notification.requestPermission();
       setPermission(nextPermission);
@@ -148,22 +214,40 @@ export function BrowserNotificationSettings() {
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not register this browser');
       await savePreferences({ ...preferences, enabled: true });
       await loadStatus();
-      setMessage('Browser notifications enabled');
+      setMessage({ text: 'Browser notifications enabled' });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not enable browser notifications');
+      setMessage({ text: error instanceof Error ? error.message : 'Could not enable browser notifications', error: true });
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const enableInApp = async () => {
+    if (!app || !account || !configured || !publicKey) return;
+    // A late answer says nothing to the next person.
+    const say = (next: Message) => { if (shownFor.current === account) setMessage(next); };
+    setBusy(true);
+    setMessage(null);
+    try {
+      await enableAppPush(app, account, publicKey);
+      await savePreferences({ ...preferences, enabled: true });
+      say({ text: 'Notifications enabled' });
+    } catch (error) {
+      say({ text: appPushErrorText(error), error: true, permission: isPermissionRefusal(error) });
+    } finally {
+      await loadStatus().catch(() => undefined);
       setBusy(false);
     }
   };
 
   const update = async (next: PushPreferences) => {
     setBusy(true);
-    setMessage('');
+    setMessage(null);
     try {
       await savePreferences(next);
-      setMessage('Preferences saved');
+      setMessage({ text: 'Preferences saved' });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not save preferences');
+      setMessage({ text: error instanceof Error ? error.message : 'Could not save preferences', error: true });
     } finally {
       setBusy(false);
     }
@@ -173,6 +257,11 @@ export function BrowserNotificationSettings() {
 
   const removeDevice = async (id: string) => {
     setBusy(true);
+    if (app && account && (id === currentDeviceId || isAppDevice(account, id))) {
+      if (await removeAppDevice(app, account, id).catch(() => false)) await loadStatus();
+      setBusy(false);
+      return;
+    }
     const response = await api.delete(`/api/push/${id}`);
     if (response.ok) await loadStatus();
     setBusy(false);
@@ -180,10 +269,10 @@ export function BrowserNotificationSettings() {
 
   const test = async () => {
     setBusy(true);
-    setMessage('');
+    setMessage(null);
     const response = await api.post('/api/push/test');
     const body = await response.json().catch(() => ({}));
-    setMessage(response.ok && body.sent > 0 ? 'Test notification sent' : body.error || 'No registered device received the test');
+    setMessage(response.ok && body.sent > 0 ? { text: 'Test notification sent' } : { text: body.error || 'No registered device received the test', error: true });
     setBusy(false);
   };
 
@@ -195,7 +284,7 @@ export function BrowserNotificationSettings() {
             <BellRing size={17} />
           </div>
           <div>
-            <h4 className="text-[13px] font-semibold text-[var(--on-surface)]">Browser notifications</h4>
+            <h4 className="text-[13px] font-semibold text-[var(--on-surface)]">{app ? 'Phone notifications' : 'Browser notifications'}</h4>
             <p className="mt-0.5 text-[11px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
               Only time-sensitive work leaves Deft. Every alert opens the source item.
             </p>
@@ -206,15 +295,17 @@ export function BrowserNotificationSettings() {
             <Check size={13} /> Enabled
           </span>
         ) : (
-          <button type="button" onClick={enable} disabled={busy || !supported || !configured || permission === 'denied'} aria-busy={busy || undefined} className="deft-btn deft-btn-primary">
+          <button type="button" onClick={app ? enableInApp : enable} disabled={busy || !supported || !configured || permission === 'denied'} aria-busy={busy || undefined} className="deft-btn deft-btn-primary">
             <BellRing size={13} /> Enable
           </button>
         )}
       </div>
 
       {!supported && <p className="text-[11px]" style={{ color: 'var(--status-review-fg)' }}>This browser does not support Web Push.</p>}
-      {supported && !configured && <p className="text-[11px]" style={{ color: 'var(--status-review-fg)' }}>Your Deft administrator has not configured browser notifications yet.</p>}
-      {supported && configured && permission === 'denied' && <p className="text-[11px]" style={{ color: 'var(--danger)' }}>Notifications are blocked in browser settings. Allow them there, then reload this page.</p>}
+      {supported && !configured && <p className="text-[11px]" style={{ color: 'var(--status-review-fg)' }}>Your Deft administrator has not configured {app ? 'notifications' : 'browser notifications'} yet.</p>}
+      {supported && configured && permission === 'denied' && <p className="text-[11px]" style={{ color: 'var(--danger)' }}>{app
+        ? 'Notifications are off for Deft in this phone’s settings. Allow them there, then come back.'
+        : 'Notifications are blocked in browser settings. Allow them there, then reload this page.'}</p>}
 
       {preferences.enabled && (
         <>
@@ -253,7 +344,7 @@ export function BrowserNotificationSettings() {
           <div className="space-y-2">
             {devices.map((device) => (
               <div key={device.id} className="flex items-center justify-between gap-3 text-[12px]">
-                <span className="inline-flex min-w-0 items-center gap-2" style={{ color: 'var(--on-surface-variant)' }}><Monitor size={13} /><span className="truncate">{device.device_name || 'Browser device'}</span></span>
+                <span className="inline-flex min-w-0 items-center gap-2" style={{ color: 'var(--on-surface-variant)' }}>{/ app$/.test(device.device_name ?? '') ? <Smartphone size={13} aria-hidden="true" className="shrink-0" /> : <Monitor size={13} aria-hidden="true" className="shrink-0" />}<span className="truncate">{device.device_name || 'Browser device'}</span></span>
                 <button type="button" onClick={() => void removeDevice(device.id)} disabled={busy} aria-label="Remove device" className="deft-icon-button shrink-0"><Trash2 size={13} /></button>
               </div>
             ))}
@@ -264,7 +355,8 @@ export function BrowserNotificationSettings() {
           </div>
         </>
       )}
-      {message && <p className="text-[11px]" style={{ color: message.includes('Could not') || message.includes('blocked') ? 'var(--danger)' : 'var(--on-surface-variant)' }}>{message}</p>}
+      {/* A refused permission has its own line above while it lasts. */}
+      {message && !(message.permission && permission === 'denied') && <p role={message.error ? 'alert' : 'status'} className="text-[11px]" style={{ color: message.error ? 'var(--danger)' : 'var(--on-surface-variant)' }}>{message.text}</p>}
     </div>
   );
 }
