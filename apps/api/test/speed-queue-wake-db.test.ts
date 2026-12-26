@@ -1066,7 +1066,7 @@ function measuredClockOffset(from: number): number {
  */
 function noticesWithoutWake(payloads: string[], evidence: WakeEvidence): number {
   const left = new Map<string, number>();
-  const arrived = [...evidence.asked.flatMap((poll) => (poll.payload?.startsWith(`${poll.queue}:`) && poll.payload.endsWith('!') ? [poll.payload] : [])),
+  const arrived = [...evidence.asked.flatMap((poll) => (poll.payload?.endsWith('!') && parseQueueWakePayload(poll.payload)?.queue === poll.queue ? [poll.payload] : [])),
     ...evidence.heard.flatMap((notice) => (notice.payload.endsWith('!') ? [] : [notice.payload]))];
   for (const payload of arrived) left.set(payload, (left.get(payload) ?? 0) + 1);
   return payloads.filter((payload) => {
@@ -1074,6 +1074,22 @@ function noticesWithoutWake(payloads: string[], evidence: WakeEvidence): number 
     left.set(payload, count - 1);
     return count <= 0;
   }).length;
+}
+
+const PLAIN_WRITE_EVERY_MS = 200;
+
+/**
+ * How long each plain write took from when it was due: on their one
+ * connection a write behind a stalled one waits too, so a disk that stands
+ * still for a second makes five slow writes, not one.
+ */
+function fromWhenDue(took: number[]): number[] {
+  let behind = 0;
+  return took.map((ms) => {
+    const sinceDue = behind + ms;
+    behind = Math.max(0, sinceDue - PLAIN_WRITE_EVERY_MS);
+    return sinceDue;
+  });
 }
 
 /**
@@ -1097,16 +1113,16 @@ function plainWrites() {
     END $$`;
   const writes = backgroundWork();
   writes.run(() => observer.query('SELECT set_config($1, $2, false)', [took, '']));
-  const timer = setInterval(() => writes.run(() => observer.query(write)), 200);
+  const timer = setInterval(() => writes.run(() => observer.query(write)), PLAIN_WRITE_EVERY_MS);
   return {
     async stop(): Promise<number> {
       clearInterval(timer);
       await writes.drain();
       const { rows: [{ ms }] } = await observer.query('SELECT current_setting($1) AS ms', [took]);
       const { rowCount } = await observer.query('DELETE FROM job_queue WHERE queue = $1', [queue]);
-      const each = String(ms).split(',').map(Number);
+      const each = ms ? String(ms).split(',').map(Number) : [];
       assert.equal(each.length, rowCount, 'every plain write timed');
-      return timingStats(each, 1).p95Ms;
+      return timingStats(fromWhenDue(each), 1).p95Ms;
     },
   };
 }
@@ -1114,7 +1130,7 @@ function plainWrites() {
 /** Plain writes with a p95 above this, in real ms: the machine itself was stalling. */
 const UNEVEN_WRITE_P95_MS = 20;
 const MAX_MEASUREMENTS = 3;
-/** One tick of the old loop in these measurements, in real ms (1 s, clock x10): a p95 later by more is slower on any machine. */
+/** One tick of the old loop in these measurements, in real ms (1 s, clock x10): a p95 later by more is not put down to the machine. */
 const OLD_TICK_MS = 100;
 
 /** A time comparison that did not hold, by `overMs` in real ms: with the old loop on the same machine, or with production's own number. */
@@ -1161,8 +1177,9 @@ async function judgeMeasured<R>(measure: (round: number) => Promise<R>,
 /**
  * Successful claims (one per job picked up, no empty polls) by the cause of
  * their run. `ownWake` says whether a claimed job's own wake had come by the
- * time its claim came back; a pickup by a run with a fallback among its
- * reasons and no wake of its own is one that needed the fallback.
+ * time its claim came back, or right behind it; a pickup by a run with a
+ * fallback among its reasons and no wake of its own is one that needed the
+ * fallback.
  */
 function pickupAttribution(claims: ClaimRecord[], ownWake: (claim: ClaimRecord) => boolean = () => false) {
   const got = claims.filter((claim) => claim.got);
@@ -1530,6 +1547,7 @@ test('own wake: a pickup is held against its own job\'s wake; a notice lost, lat
   assert.equal(had(later, { heard, asked: [poll(check + 1, 'fallback')] }, { wakesFrom: check + 1 }), false, 'a fallback later than its own check');
   assert.equal(had(later, { heard }, { sentAt: check }), true, 'a claim sent no later than its own check');
   assert.equal(noticesWithoutWake([own, own], { heard: [{ payload: own, at: 1 }, { payload: own, at: 1 }], asked: [poll(1, 'notify', own)] }), 1, 'two due jobs of one moment ask twice');
+  assert.equal(noticesWithoutWake([own], { heard: [], asked: [poll(1, 'notify', own, 'q')] }), 1, 'a poll of another queue');
   assert.equal(noticesWithoutWake([`${queue}:1050`, `${queue}:1051`], { heard, asked: [] }), 1, 'a later job\'s notice must be heard');
 });
 
@@ -1543,6 +1561,12 @@ test('own wake: a run counts the wakes asked for since the run before it, not th
   causes.request('q', 'fallback', true);
   const second = causes.take('q', false);
   assert.ok(second.wakesFrom >= started && second.wakesFrom < performance.now() - 1, 'not for the next, which counts from the first run\'s start');
+});
+
+test('plain writes: one that waits behind a stalled one is slow too', () => {
+  assert.deepEqual(fromWhenDue([1_000, 1, 1, 1, 1, 1, 1]), [1_000, 801, 602, 403, 204, 5, 1]);
+  assert.deepEqual(fromWhenDue([1, 150, 1]), [1, 150, 1], 'none was due yet');
+  assert.deepEqual(fromWhenDue([]), []);
 });
 
 test('measuring again: only on a stalling machine, at most three times; the old loop must be met in one of them', async () => {
@@ -1568,7 +1592,7 @@ test('measuring again: only on a stalling machine, at most three times; the old 
   assert.equal(await judged(stalled(agent), stalled(close), stalled(agent)), 'passed after 3', 'as close as this machine can tell, once');
   assert.equal(await judged(stalled(close), stalled(close), even(close)), 'failed on agent (old loop) after 3', 'an even machine can tell');
   const slower = { missed: [miss('agent', 'old loop', OLD_TICK_MS + 1)], plainWriteP95Ms: 3 * OLD_TICK_MS };
-  assert.equal(await judged(slower, slower, slower), 'failed on agent (old loop) after 3', 'later by more than a tick is slower on any machine');
+  assert.equal(await judged(slower, slower, slower), 'failed on agent (old loop) after 3', 'later by more than a tick is not put down to the machine');
 });
 
 /** The base renewJobLease statement: $1 id, $2 lock token, $3 lease ms. */
