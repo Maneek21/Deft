@@ -316,6 +316,8 @@ test('something only known by its id is said in words, and its id is kept for De
     assert.ok(!text.includes(id), `${action} keeps the id off the card`);
     assert.deepEqual(codes, [`${code}: ${action === 'module_record_task_link' ? 'module_record:' : ''}${id}`]);
   }
+  // A field that has no words of its own here is called by its name, without its "id".
+  assert.deepEqual(read('add_event', { calendar_id: id, attendee_ids: [id] }).codes, [`Calendar ID: ${id}`, `Attendee ID: ${id}`]);
   assert.deepEqual(read('create_document', { title: 'T', drive_id: id }, { content_withheld: true }), { text: 'Drive: not named here, see Details', codes: [`Drive ID: ${id}`] });
   // A name that was found stands alone, and a connected tool's fields stay exactly as they are sent.
   assert.deepEqual(read('task_update', { task_id: 'ENG-7', patch: { assignee_id: id, project_id: other } }, {}, { [`members:${id}`]: 'Noah Chen', [`projects:${other}`]: 'Northstar' }),

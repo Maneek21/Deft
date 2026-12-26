@@ -386,7 +386,7 @@ function connectedBlocks(params: Params): ReviewBlock[] {
 
 /** Keeps the ids for Details, each once, and gives the words that stand in their place. */
 function notNamed(codes: ApprovalContent['codes'], key: string, ids: string[]): string {
-  const label = `${labelOf(key)} ID`;
+  const label = `${labelOf(key).replace(/ ids?$/i, '')} ID`;
   for (const id of ids) if (!codes.some((code) => code.id === id && code.label === label)) codes.push({ label, id });
   return NOT_NAMED;
 }
