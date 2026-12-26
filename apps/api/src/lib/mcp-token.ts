@@ -350,7 +350,7 @@ const liveKeyToken = sql`${keyToken} and ${mcpTokens.revoked_at} is null`;
 const onAgentRow = sql`exists (select 1 from ${agentEmployees} where ${agentEmployees.org_id} = ${apiKeys.org_id}
   and ${agentEmployees.id} = ${apiKeys.agent_employee_id} and ${agentEmployees.mcp_token_hash} = ${apiKeys.key_hash})`;
 const offInList = sql`exists (select 1 from ${apiKeys} off_row where off_row.org_id = ${apiKeys.org_id}
-  and off_row.key_hash = ${apiKeys.key_hash} and not off_row.is_active)`;
+  and off_row.agent_employee_id = ${apiKeys.agent_employee_id} and off_row.key_hash = ${apiKeys.key_hash} and not off_row.is_active)`;
 /** Whether this `api_keys` row is a key that signs an agent in (it may have ended). */
 export const isAgentKeySql = sql<boolean>`(exists (${keyToken}) or ${onAgentRow})`;
 /** Whether the key is on. An agent's key is on until it ends; as at sign-in, its token decides before the agent's row. */
@@ -479,6 +479,7 @@ const olderKeyIsOn = () => and(
   // An older key that was switched off in the list of keys has ended.
   notExists(db.select({ id: apiKeys.id }).from(apiKeys).where(and(
     eq(apiKeys.org_id, agentEmployees.org_id),
+    eq(apiKeys.agent_employee_id, agentEmployees.id),
     eq(apiKeys.key_hash, agentEmployees.mcp_token_hash),
     eq(apiKeys.is_active, false),
   ))),

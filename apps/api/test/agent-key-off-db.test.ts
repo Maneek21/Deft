@@ -182,7 +182,9 @@ test('an older key that has ended is still listed as a key of its agent, and is 
 test('an older key that is off in the list signs nobody in, also when it was checked a moment ago', async () => {
   const agent = await connectedAgent('Plover', maya), other = await ws.agent('Dunlin', maya);
   const key = await olderKey(agent), otherKey = await olderKey(other);
+  mcpTokenVerificationCacheForTests.clear();
   assert.deepEqual([await use(key.raw), await use(key.raw), await use(otherKey.raw)], [200, 200, 200]);
+  assert.ok(mcpTokenVerificationCacheForTests.stats().hits > 0, 'the check is remembered');
   await db.execute(sql`UPDATE api_keys SET is_active = false WHERE id = ${key.id}`);
   assert.deepEqual([await use(key.raw), await use(otherKey.raw)], [401, 200]);
   mcpTokenVerificationCacheForTests.clear();
@@ -191,6 +193,8 @@ test('an older key that is off in the list signs nobody in, also when it was che
   const again = await as(maya, 'PUT', `/api/api-keys/${key.id}`, { is_active: true });
   assert.deepEqual([again.status, again.body], [409, ENDED]);
   assert.deepEqual(await pageOf(agent), { on: true, has: false, masked: null });
+  await ok(as(maya, 'DELETE', `/api/api-keys/${key.id}`));
+  assert.equal(await use(key.raw), 401, 'also when it is taken off the list');
   assert.equal(await use((await newKey(maya, agent)).raw), 200, 'a new key works');
   assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
 });
@@ -465,6 +469,18 @@ for (const [how, leave] of Object.entries(departures)) {
     } finally {
       await elsewhere.drop();
     }
+  });
+
+  test(`${how}: an older key that was off already is cleared from the agent`, async () => {
+    const lena = await ws.person('Lena', 'admin');
+    const agent = await connectedAgent(`Greenshank ${how}`, maya);
+    const key = await olderKey(agent, lena);
+    await db.execute(sql`UPDATE api_keys SET is_active = false WHERE id = ${key.id}`);
+    assert.equal(await endingKeys(lena), 0);
+    await ok(leave(lena));
+    const row = await one<{ held: boolean; ended: number }>(sql`SELECT mcp_token_hash IS NOT NULL AS held,
+      (SELECT count(*)::int FROM mcp_tokens WHERE agent_employee_id = ${agent.id} AND revoked_at IS NOT NULL) AS ended FROM agent_employees WHERE id = ${agent.id}`);
+    assert.deepEqual([row, await use(key.raw)], [{ held: false, ended: 1 }, 401]);
   });
 
   test(`${how}: an agent keeps the key that somebody else made before theirs`, async () => {
