@@ -4,58 +4,66 @@ import { onSessionEnd, onSessionHeld, sessionHolder } from './session-local-data
 /** The last calls that rang here and the person they rang for, for the other tabs. */
 const RANG_KEY = 'deft-call-rang';
 const RANG_KEPT = 20;
-type Rang = { person?: string; calls: string[] };
-/** The same for this page alone, where the browser refuses storage. */
+type Rang = { person: string; calls: string[] };
+/** The same for this page alone, where the browser refuses storage or the page does not know the person yet. */
 let rangInPage: string[] = [];
 
-/** Null for nothing, and for what an earlier version kept, which does not say for whom. */
+/** Null for nothing, and for what does not say for whom. */
 function storedRang(): Rang | null {
   try {
     const kept = JSON.parse(localStorage.getItem(RANG_KEY) ?? 'null') as Partial<Rang> | null;
-    if (!kept || !Array.isArray(kept.calls)) return null;
-    return { person: typeof kept.person === 'string' ? kept.person : undefined, calls: kept.calls.filter((id): id is string => typeof id === 'string') };
+    if (!kept || !Array.isArray(kept.calls) || typeof kept.person !== 'string') return null;
+    return { person: kept.person, calls: kept.calls.filter((id): id is string => typeof id === 'string') };
   } catch {
     return null; // Refused.
   }
 }
 
 /** What rang for somebody else counts for nothing. */
-const isTheirs = (kept: Rang) => Boolean(kept.person && sessionHolder() && kept.person !== sessionHolder());
+const isTheirs = (kept: Rang) => Boolean(sessionHolder() && kept.person !== sessionHolder());
 
 function rang(): string[] {
   const kept = storedRang();
   return kept && !isTheirs(kept) ? [...kept.calls, ...rangInPage] : rangInPage;
 }
 
-function store(calls: string[]): void {
+function store(person: string, calls: string[]): void {
   try {
-    localStorage.setItem(RANG_KEY, JSON.stringify({ person: sessionHolder() ?? storedRang()?.person, calls }));
+    localStorage.setItem(RANG_KEY, JSON.stringify({ person, calls }));
     rangInPage = [];
   } catch {
     rangInPage = calls;
   }
 }
-const keepRang = (huddleId: string) => store([...new Set([...rang(), huddleId])].slice(-RANG_KEPT));
+const withCall = (calls: string[], huddleId: string) => [...new Set([...calls, huddleId])].slice(-RANG_KEPT);
+function keepRang(huddleId: string): void {
+  const person = sessionHolder();
+  if (person) store(person, withCall(rang(), huddleId));
+  else rangInPage = withCall(rangInPage, huddleId);
+}
 
 const tellWorker = (message: object) => {
   void navigator.serviceWorker?.getRegistration('/deft-sw.js').then((worker) => worker?.active?.postMessage(message)).catch(() => {});
 };
 
-function forgetRang(): void {
-  rangInPage = [];
+/** Not what rang in this page: that goes with its session. */
+function forgetStored(): void {
   try { localStorage.removeItem(RANG_KEY); } catch { /* refused: nothing is kept there */ }
   tellWorker({ type: 'deft-calls-forget' });
 }
 
-/** What rang for one person says nothing about the next one: here, in the other tabs, and in public/deft-sw.js. A page that nobody was signed in on, as one that just opened, had nothing to forget. */
-onSessionEnd((held) => { if (held) forgetRang(); });
+/** What rang for one person says nothing about the next one: here, in the other tabs, and in public/deft-sw.js. A page that nobody was signed in on, as one that just opened, leaves what the others keep. */
+onSessionEnd((held) => {
+  rangInPage = [];
+  if (held) forgetStored();
+});
 
 /** The person before may have only closed the tab, or their session ran out with no page open: nothing was forgotten then. */
 function callsFor(person: string): void {
   const kept = storedRang();
-  if (kept && isTheirs(kept)) forgetRang();
+  if (kept && isTheirs(kept)) forgetStored();
   // Also when no call has rung yet: an alert that the server sends from now on is this person's.
-  if (kept?.person !== person) store(rang());
+  if (kept?.person !== person) store(person, rang());
   tellWorker({ type: 'deft-calls-for', person });
 }
 const ICON = '/brand/deft-icon.png';

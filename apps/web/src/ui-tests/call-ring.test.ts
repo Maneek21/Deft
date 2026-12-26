@@ -91,6 +91,8 @@ beforeEach(() => {
     resume = () => new Promise(() => {});
     close = async () => {};
   });
+  // Each test begins with nobody signed in, and nothing that rang.
+  clearSessionLocalData();
   stop = answerCallWorker();
 });
 afterEach(() => { stop(); for (const [name, was] of saved) { if (was) Object.defineProperty(globalThis, name, was); else delete (globalThis as any)[name]; } saved.clear(); });
@@ -171,6 +173,7 @@ test('a browser that never had alerts switched on still rings', async () => {
 });
 
 test('two calls at a time: each tab, however late, rings for neither again; the last twenty are known', async () => {
+  sessionHeldBy('u-ana');
   const other = { ...ring, huddle_id: 'h2' };
   await ringForCall(ring, '#yard');
   await ringForCall(other, '#yard');
@@ -371,6 +374,37 @@ for (const stopped of [false, true]) for (const how of ['only closed the tab', '
     assert.deepEqual([...store], [['deft-call-rang', JSON.stringify({ person: 'u-ben', calls: ['h2'] })]], 'ids only');
   });
 }
+
+test('a page that does not know the person yet rings once, and keeps that to itself until it does', async () => {
+  focused = true;
+  await ringForCall(ring, '#yard');
+  await ringForCall(ring, '#yard');
+  assert.deepEqual([heard(), [...store]], [['chime'], []]);
+  sessionHeldBy('u-ana');
+  await ringForCall(ring, '#yard');
+  assert.deepEqual([heard(), [...store]], [['chime'], [['deft-call-rang', JSON.stringify({ person: 'u-ana', calls: ['h1'] })]]]);
+  // Without a person again: what is stored stays that person's.
+  sessionHeldBy(undefined);
+  await ringForCall({ ...ring, huddle_id: 'h2' }, '#yard');
+  assert.deepEqual([heard().length, [...store]], [2, [['deft-call-rang', JSON.stringify({ person: 'u-ana', calls: ['h1'] })]]]);
+  // The next one signs in where the page never knew the one before.
+  await sessionEnds();
+  sessionHeldBy('u-ben');
+  for (const huddle_id of ['h1', 'h2']) await ringForCall({ ...ring, huddle_id }, '#yard');
+  assert.deepEqual([heard().length, [...store]], [4, [['deft-call-rang', JSON.stringify({ person: 'u-ben', calls: ['h1', 'h2'] })]]]);
+});
+
+test('an entry that names no person counts for nothing, and nobody takes it over', async () => {
+  focused = true;
+  for (const [n, person] of [undefined, 'u-ana'].entries()) {
+    await sessionEnds();
+    store.set('deft-call-rang', JSON.stringify({ calls: ['h1', 'h9'] }));
+    if (person) await opensFor(person);
+    await ringForCall({ ...ring, huddle_id: 'h1' }, '#yard');
+    assert.equal(heard().length, n + 1);
+  }
+  assert.deepEqual([...store], [['deft-call-rang', JSON.stringify({ person: 'u-ana', calls: ['h1'] })]]);
+});
 
 test('the worker itself keeps calls apart by person, where the browser refuses storage', async () => {
   const refuse = () => { throw new DOMException('refused', 'SecurityError'); };
