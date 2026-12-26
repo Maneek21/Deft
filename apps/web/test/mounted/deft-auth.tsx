@@ -64,7 +64,8 @@ export function useAuth(): ReturnType<typeof realUseAuth> {
     login: async () => {},
     verifyTwoStep: async () => {},
     signup: async () => {},
-    logout: async () => {},
+    // For a test that asks whether it was called, and how.
+    logout: async (options) => { const page = window as { __deftLogOuts?: unknown[] }; page.__deftLogOuts = [...page.__deftLogOuts ?? [], options ?? null]; },
     replaceUser,
     refreshUser: async () => {},
     updateOrg,
