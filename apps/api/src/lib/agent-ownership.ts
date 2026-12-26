@@ -23,6 +23,7 @@ import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL,
 import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { db } from './db.js';
 import { mergeAccessPolicyIntoHeartbeatOverrides } from './agent-access-policy.js';
+import { JS_WHITESPACE } from './agent-channel-authority.js';
 import { isOwnAgent } from './agent-personal-program.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
@@ -150,12 +151,15 @@ export async function agentsWhoseOwnerLeft(orgId: string, agents: ReadonlyArray<
   return new Set(rows.map(row => row.id));
 }
 
+/** Their agents that do not say yet that their owner has left. */
+const ownedUnmarked = (orgId: string, memberId: string) => and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, memberId),
+  ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND), eq(agentEmployees.is_deleted, false),
+  sql`${agentEmployees.heartbeat_overrides}->>'owner_left' is distinct from 'true'`);
+
 // A return also covers owners who left before departures recorded a marker.
 // Keep the marker separate from editable settings, until takeover commits.
 export async function rememberDepartedOwnerInTx(tx: AgentManagementTx, orgId: string, memberId: string) {
-  const owned = and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, memberId),
-    ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND), eq(agentEmployees.is_deleted, false),
-    sql`${agentEmployees.heartbeat_overrides}->>'owner_left' is distinct from 'true'`);
+  const owned = ownedUnmarked(orgId, memberId);
   const accounts = tx.select({ id: agentEmployees.user_id }).from(agentEmployees).where(owned);
   const locked = await tx.select({ id: users.id }).from(users).where(inArray(users.id, accounts)).orderBy(users.id).for('no key update');
   if (!locked.length) return;
@@ -163,6 +167,32 @@ export async function rememberDepartedOwnerInTx(tx: AgentManagementTx, orgId: st
     heartbeat_overrides: sql`(case when jsonb_typeof(${agentEmployees.heartbeat_overrides}) = 'object'
       then ${agentEmployees.heartbeat_overrides} else '{}'::jsonb end) || '{"owner_left":true}'::jsonb`,
   }).where(and(owned, inArray(agentEmployees.user_id, locked.map(row => row.id))));
+}
+
+/**
+ * The agents of somebody invited back, in the invitation's transaction: those
+ * they owned need a new owner (`rememberDepartedOwnerInTx`), and one that is
+ * shared with people by name is theirs to use once they are named again. Only
+ * they are taken off those lists: how each agent is shared, and everything
+ * else in its settings, stays as it is saved at that moment.
+ */
+export async function returnToAgentsInTx(tx: AgentManagementTx, orgId: string, memberId: string) {
+  const settings = agentEmployees.heartbeat_overrides;
+  const list = sql`${settings} #> '{access_policy,allowed_user_ids}'`;
+  const entries = sql`jsonb_array_elements(case when jsonb_typeof(${list}) = 'array' then ${list} else '[]'::jsonb end)`;
+  // Read as lib/agent-access-policy.ts reads it.
+  const isTheirs = sql`btrim(named.entry #>> '{}', ${JS_WHITESPACE}) = ${memberId}`;
+  const naming = and(eq(agentEmployees.org_id, orgId), sql`exists (select 1 from ${entries} named(entry) where ${isTheirs})`);
+  // All accounts at once and before any agent, like every change of an agent:
+  // `manageAgent` reads the settings under this lock and writes them back.
+  const affected = tx.select({ id: agentEmployees.user_id }).from(agentEmployees)
+    .where(or(naming, ownedUnmarked(orgId, memberId)));
+  await tx.select({ id: users.id }).from(users).where(inArray(users.id, affected)).orderBy(users.id).for('no key update');
+  await rememberDepartedOwnerInTx(tx, orgId, memberId);
+  await tx.update(agentEmployees).set({
+    heartbeat_overrides: sql`jsonb_set(${settings}, '{access_policy,allowed_user_ids}', coalesce((
+      select jsonb_agg(named.entry order by named.place) from ${entries} with ordinality named(entry, place) where ${isTheirs} is not true), '[]'::jsonb))`,
+  }).where(naming);
 }
 
 // A room grant cannot be lowered for a single member. Leave an unjoined
