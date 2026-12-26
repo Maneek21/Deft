@@ -132,6 +132,8 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     for (const id of [high, low]) {
       await db.update(invites).set({ updated_at: new Date() }).where(eq(invites.id, id));
       assert.equal((await invite('tie')).json.invite_id, high);
+      const { json } = await request('GET', '/api/members/directory', undefined, here.tokens.owner);
+      assert.deepEqual(json.invites.filter((row: Json) => row.email === address('tie')).slice(0, 2).map((row: Json) => row.id), [high, low], 'the list has the same order');
     }
   });
 

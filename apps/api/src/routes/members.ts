@@ -807,7 +807,7 @@ async function listOrgInvites(orgId: string) {
     .from(invites)
     .leftJoin(users, eq(invites.invited_by, users.id))
     .where(eq(invites.org_id, orgId))
-    .orderBy(desc(invites.created_at));
+    .orderBy(desc(invites.created_at), desc(invites.id));
 
   const claimsOf = new Map(rows.map((row) => [row.id, decodeInviteClaims(row.token)]));
   const invited = rows.flatMap((row) => (row.accepted_at ? [] : claimsOf.get(row.id)?.user_id ?? []));
