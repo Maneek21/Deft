@@ -1,5 +1,7 @@
 # Native Email presentation cache
 
+> **Old design note from October 2026.** Email is now a separate App.
+
 Repeated message opening currently retrieves and parses the original MIME again.
 The target is zero provider fetches for a warm, unchanged, authorized reader.
 

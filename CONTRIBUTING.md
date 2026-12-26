@@ -34,7 +34,7 @@ pnpm dev
 
 The web app runs at `http://localhost:3000`; the API runs at `http://localhost:3001`.
 
-Use `pnpm db:seed` for the production-safe platform bundle. The following development seeds reset the database and must never be used against production data:
+Use `pnpm db:seed` for the production-safe platform bundle. To load a demo instead, create a new, empty database, run `pnpm db:push-full` and then one of these seeds, before you start the app. Both refuse a database that already holds data, so drop and recreate it to load them again:
 
 ```bash
 pnpm db:seed:demo
