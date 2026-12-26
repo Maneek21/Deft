@@ -1152,7 +1152,8 @@ export function SpaceChat({
     }
     await goToMessage(pin.message_id, 'That message is further back. Select it again to keep looking.');
   };
-  const goToMessage = async (messageId: string, further: string) => {
+  /** `toTop`: when it is further back than was read, the list goes to its top, where more can be loaded. */
+  const goToMessage = async (messageId: string, further: string, toTop = false) => {
     if (goingTo.current === messageId) return;
     goingTo.current = messageId;
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
@@ -1178,6 +1179,10 @@ export function SpaceChat({
         const cursor = earlierCursorRef.current;
         if (!cursor || page === GO_TO_MAX_PAGES) {
           sayFailed(cursor ? further : "Couldn't find that message. Try again.");
+          if (cursor && toTop) {
+            listEnd.pressed();
+            if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+          }
           return;
         }
         page += 1;
@@ -1264,7 +1269,7 @@ export function SpaceChat({
       if (goToMessageId) {
         // Once the messages are drawn. Until it is found the room stands at its end.
         setTimeout(() => {
-          if (!cancelled && visit.isCurrent()) void goToMessageRef.current(goToMessageId, 'That message is further back. Select “Load earlier messages” to keep looking.');
+          if (!cancelled && visit.isCurrent()) void goToMessageRef.current(goToMessageId, 'That message is further back. Select “Load earlier messages” to keep looking.', true);
         }, 50);
       } else {
         setTimeout(() => {

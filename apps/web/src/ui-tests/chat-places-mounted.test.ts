@@ -52,8 +52,9 @@ const CHAT = `(() => {
     if (method === 'GET' && rooms[space] && bare === '/api/messages/' + space) {
       const before = new URLSearchParams(full.split('?')[1] || '').get('cursor');
       const upTo = before ? rooms[space].findIndex((one) => one.id === before) : rooms[space].length;
-      const page = rooms[space].slice(Math.max(0, upTo - 50), upTo);
-      return { body: { messages: page, next_cursor: page.length === 50 ? page[0].id : null } };
+      const size = w.__pageSize || 50;
+      const page = rooms[space].slice(Math.max(0, upTo - size), upTo);
+      return { body: { messages: page, next_cursor: page.length === size ? page[0].id : null } };
     }
     if (method === 'GET' && bare.endsWith('/thread')) return { body: { parent: rooms['space-a'].find((one) => one.id === space), replies: [] } };
     if (method === 'POST' && w.__answers && w.__answers[bare]) return w.__answers[bare];
@@ -81,8 +82,8 @@ const CHAT = `(() => {
   };
 })()`;
 
-type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC' }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50 }: Options = {}) {
   const session = await browser.newContext({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -103,9 +104,9 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
   await page.goto(`${ORIGIN}${at}`);
   await page.evaluate((data: any) => {
     const w = window as any;
-    Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
+    Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __pageSize: data.pageSize, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine });
+  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine, pageSize });
   await page.evaluate(CHAT);
   await page.addScriptTag({ content: js });
   // A link of the app goes through its router (the frame's stand-in for next/link only calls onClick).
@@ -215,6 +216,18 @@ test('a link to a message that is not there says so', async (t) => {
   const page = await open(t, { at: '/chat?space=space-b&message=gone' });
   await page.getByText("Couldn't find that message. Try again.").waitFor();
   assert.ok(await row(page, 'b0').isVisible(), 'the room is shown');
+});
+
+test('a link to a message more than twenty pages back leads to where the search goes on', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-a&message=a2', pageSize: 6 });
+  await page.getByText('That message is further back. Select “Load earlier messages” to keep looking.').waitFor();
+  await page.waitForTimeout(300);
+  const { top: from, bottom } = await list(page);
+  const more = page.getByRole('button', { name: 'Load earlier messages' });
+  const at = (await more.boundingBox())!;
+  assert.ok(at.y >= from && at.y + at.height <= bottom, `the button is at ${at.y}, the list from ${from} to ${bottom}`);
+  await more.click();
+  await row(page, 'a28').waitFor({ state: 'attached' });
 });
 
 test('a linked message stays in view while pictures above it load, until the person scrolls', async (t) => {
