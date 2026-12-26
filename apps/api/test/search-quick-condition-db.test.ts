@@ -58,7 +58,7 @@ test('a sign with a small and a capital form is found in both', async () => {
 test('a long message is read in a time that grows with its length', async () => {
   const long = (start: string, part: string, end: string) => start + part.repeat(Math.floor(60_000 / part.length)) + end;
   for (const message of [
-    long('<p>', '<p "" ', '<p "<p>'), long('<p>', '<a "" ', '"<a>'), long('<p>', '<a "', ''), long('<p>', '&lt;@a|', ''), long('<p>&lt;@a|', '&', '&gt;'), long('', '&lt;@a|&gt;', ''),
+    long('<p>', '<p "" ', '<p "<p>'), long('<p>', '<a "" ', '"<a>'), long('<p>', '<a "', ''), long('<p>', "<a '", ''), long('<p>', '<a ', ''), long('<p>', '<p>', ''), long('<p>', '&lt;@a|', ''), long('<p>&lt;@a|', '&', '&gt;'), long('', '&lt;@a|&gt;', ''),
     long('```', 'a', '`'), long('', '\n```a', ''), long('', '[[file:', ''), long('', '[a](', ''),
     long('', '[', 'a](/x " [a](/) "z'), long('', '[a](/x', ' " [a](/) "z'), long('', '[[file:a:b:', '][[file:a:b:c]]'), long('', '[[deft:', '][[deft:a]]'), long('', '\\*', ''),
   ]) {
