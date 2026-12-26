@@ -239,3 +239,16 @@ test('whoever loses the task before their change holds it changes nothing, and h
     assert.deepEqual(await history(), [], way);
   }
 });
+
+test('a change that waited while the project was deleted is refused and writes nothing', async () => {
+  try {
+    for (const change of [{ title: 'Mine' }, { status: 'done', expected: { status: ['todo'] } }]) {
+      const answer = await between(TASK_ROW, ['UPDATE projects SET is_deleted = true WHERE id = $1', [project]], () => patch(mara, change));
+      assert.deepEqual([answer.status, answer.body.code], [409, 'PROJECT_DELETED']);
+      await c.query('UPDATE projects SET is_deleted = false WHERE id = $1', [project]);
+      assert.deepEqual([(await held()).title, (await held()).status, await history()], ['Trim', 'todo', []]);
+    }
+  } finally {
+    await c.query('UPDATE projects SET is_deleted = false WHERE id = $1', [project]);
+  }
+});

@@ -50,6 +50,7 @@ import {
   withTaskAssignmentRevision,
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
+import { holdAccount, tasksStillOpen } from '../lib/task-held.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
@@ -1617,12 +1618,11 @@ taskRoutes.post('/:id/comments', async (c) => {
     let mentionsQueued = false;
     // Read again with the task held, so that it is not deleted or closed to this person before the comment is saved.
     const holdOpenTask = async (tx: CoreDatabaseTransaction) => {
-      // The account before the task, as someone's removal holds them (membership-guard.ts).
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      await holdAccount(tx, user.id);
       await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).for('share');
-      const [open] = await tx.select({ id: tasks.id }).from(tasks)
-        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
+      const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
       if (!open) throw new NativeCreateError('Task not found', 'NOT_FOUND', 404);
+      if (open.project_deleted) throw new ProjectDeletedError();
     };
     const { value: comment, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
@@ -2529,6 +2529,7 @@ taskRoutes.patch('/:id', async (c) => {
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
     let taskDeleted = false;
+    let projectDeleted = false;
     let unexpectedNow: Record<string, unknown> | null = null;
     let assigneeRefused = false;
     let noChange = false;
@@ -2571,18 +2572,16 @@ taskRoutes.patch('/:id', async (c) => {
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
     updatedTask = await db.transaction(async (tx) => {
-      // The account before the task, as someone's removal holds them (membership-guard.ts).
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      await holdAccount(tx, user.id);
       const column: typeof existingTask.status = updateData.status ?? existingTask.status;
       const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
         orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
       });
       // Read again with the task held, so that it is not deleted or closed to this person before anything is written.
       const stillTheirs = async () => {
-        const [open] = await tx.select({ id: tasks.id }).from(tasks)
-          .innerJoin(orgMembers, and(eq(orgMembers.org_id, tasks.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
-        return Boolean(open);
+        const open = (await tasksStillOpen(tx, user.org_id, user.id, [taskId])).get(taskId);
+        projectDeleted = open?.project_deleted === true;
+        return Boolean(open) && !projectDeleted;
       };
       // The column is not the one the person saw.
       if (placed === null) {
@@ -2736,6 +2735,7 @@ taskRoutes.patch('/:id', async (c) => {
         ...invalidStatusTransition.value,
       }, 400);
     }
+    if (projectDeleted) return c.json(PROJECT_DELETED, 409);
     if (taskDeleted) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
