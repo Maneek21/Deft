@@ -195,8 +195,8 @@ export const NOT_ONE_ROOM = '*';
 
 /** Comment replies are visible to everyone with view access, including through
  * a drive, folder or chat share. Reuse the document access check for each reader. */
-export async function documentCommentAudience(orgId: string, documentId: string, askerId: string): Promise<DeftyAudience> {
-  const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
+export async function documentCommentAudience(orgId: string, documentId: string, askerId: string, executor: Executor = db): Promise<DeftyAudience> {
+  const rows = (await executor.execute(sql`SELECT ${READER_FIELDS}
     FROM documents conv
     CROSS JOIN (
       SELECT DISTINCT candidates.user_id FROM (${documentViewersQuery(orgId, [documentId])}) candidates
@@ -208,8 +208,8 @@ export async function documentCommentAudience(orgId: string, documentId: string,
 }
 
 /** Who reads an answer given on the task `taskId`: everyone who can see the task (task-visibility.ts). */
-export async function taskAudience(orgId: string, taskId: string, askerId: string): Promise<DeftyAudience> {
-  const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
+export async function taskAudience(orgId: string, taskId: string, askerId: string, executor: Executor = db): Promise<DeftyAudience> {
+  const rows = (await executor.execute(sql`SELECT ${READER_FIELDS}
     FROM tasks conv
     JOIN LATERAL (
       SELECT task_member.user_id FROM org_members task_member WHERE task_member.org_id = conv.org_id AND task_member.is_active = true

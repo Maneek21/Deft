@@ -10,6 +10,31 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
+
+A small update for people who run Deft on their own server. If you open Deft by a plain `http` address, install it: sending messages and creating tasks did not work there.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or 171.5, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.5 runs on the same database.
+
+### Fixed
+
+- **Deft on a plain `http` address**, such as `http://192.168.1.20:3000`: sending in chat, answers in a thread, new tasks, calendar events, approvals in chat and the dialogs of apps work as they do over `https`. Copy buttons, the microphone, calls and browser notifications still need `https`: browsers allow them nowhere else.
+- **The web app and the API at two addresses**, as in the Docker setup: updating an uploaded app and opening an app's files work.
+- **Older connection tools connect again.** A tool that speaks an older version of MCP and adds the `Mcp-Method` and `Mcp-Name` headers was refused.
+- Long comments and messages with many quotation marks are read faster.
+
+### Settings
+
+- `.env.example` no longer offers `R2_*` settings. Deft never read them: uploaded files are kept on your server, in the uploads folder. If you set one, Deft says so when it starts. Back up the uploads folder together with the database; `pnpm selfhost:backup` takes both.
+
+### Guides
+
+- The guides describe 171.5: what guests can open, what is sent to your AI provider, and how to move from 170 or 171.
+
 ## [0.3.0-preview.171.5] — 2026-12-25 (prerelease)
 
 A small update for workspaces with guests: a Knowledge page keeps to the room it came from, and skills stay with your team. If you invite guests, install it.

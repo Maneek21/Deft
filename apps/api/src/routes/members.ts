@@ -7,6 +7,7 @@ import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
+import { nameOrderSql } from '../lib/name-order.js';
 import { againAfterDeadlock, waitAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor } from '../lib/avatar-address.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
@@ -603,7 +604,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
       .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId), readableRoom))
-      .orderBy(spaces.name)
+      .orderBy(nameOrderSql(spaces.name), spaces.id)
       .limit(12),
     db.select({
       id: teams.id,
@@ -624,7 +625,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .from(userGroupMembers)
       .innerJoin(userGroups, eq(userGroups.id, userGroupMembers.group_id))
       .where(and(eq(userGroups.org_id, orgId), eq(userGroupMembers.user_id, memberId)))
-      .orderBy(userGroups.name)
+      .orderBy(nameOrderSql(userGroups.name), userGroups.id)
       .limit(12),
     db.select({
       id: tasks.id,

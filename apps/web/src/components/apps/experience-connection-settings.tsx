@@ -31,12 +31,14 @@ export function ExperienceConnectionSettings(props: SettingsProps) {
   const [initialRevision,setInitialRevision]=useState(0),[discoveredRecords,setDiscoveredRecords]=useState(false);
   const appOwnedRecords=props.appOwnedRecords??discoveredRecords;
   if (!user || !org || !sessionCacheScope || user.role === 'guest') return null;
+  // Without https, GenericConnectionSettings says so. What reads the kind of records does not run then, so the settings for one kind wait.
+  const insecure=!!secureAddressNeeded('Account connections need'),unknownRecords=insecure&&props.appOwnedRecords===undefined;
   return <div key={`${sessionCacheScope}/${props.installationId}`} className="space-y-4">
-    {props.appOwnedRecords!==false&&<ExperienceInitialConnectConsent {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope} onRecords={setDiscoveredRecords} onConfigured={()=>setInitialRevision(value=>value+1)}/>}
+    {!insecure&&props.appOwnedRecords!==false&&<ExperienceInitialConnectConsent {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope} onRecords={setDiscoveredRecords} onConfigured={()=>setInitialRevision(value=>value+1)}/>}
     <GenericConnectionSettings key={initialRevision} {...props} appOwnedRecords={appOwnedRecords} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>
-    <ExperienceConsentContinuation {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>
+    {!insecure&&<ExperienceConsentContinuation {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>}
     {appOwnedRecords&&<ExperienceConnectionForms {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>}
-    <LegacyConnectionSettingsGate appOwnedRecords={appOwnedRecords}>{(user.role === 'member' || !props.sessionId) && <OwnerConnectionSettings {...props} ownerId={user.id} orgId={org.id}/>}</LegacyConnectionSettingsGate>
+    <LegacyConnectionSettingsGate appOwnedRecords={appOwnedRecords||unknownRecords}>{(user.role === 'member' || !props.sessionId) && <OwnerConnectionSettings {...props} ownerId={user.id} orgId={org.id}/>}</LegacyConnectionSettingsGate>
   </div>;
 }
 

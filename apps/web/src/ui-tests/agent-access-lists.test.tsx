@@ -275,7 +275,7 @@ test('a typed handle outside pasted Markdown still gets a notice', async t => {
 
 test('the sender reads that an agent is not in the room, with "Add to room" only where they may add it', async () => {
   const { sayAgentsNotInRoom, onAddAgentToRoom } = await import('@/lib/agent-access');
-  const said: Array<{ message: string; action?: { label: string; run: () => Promise<void> } }> = [];
+  const said: Array<{ message: string; action?: { label: string; run: () => Promise<void | 'stay'> } }> = [];
   const line = (can_add: boolean) => ({ agents_not_in_room: [{ user_id: 'ember', message: 'Ember isn’t in this room, so it can’t see your message.', can_add }] });
   sayAgentsNotInRoom(line(true), 'room-1', (toast) => said.push(toast));
   sayAgentsNotInRoom(line(false), 'room-1', (toast) => said.push(toast));

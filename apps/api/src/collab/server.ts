@@ -188,7 +188,7 @@ import {
   MAX_FRAME_BYTES, MIN_RESERVED_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN, TIME_ZONE_WAIT_MS,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
@@ -570,9 +570,6 @@ async function settledBy<T>(work: Iterable<Promise<T>>, until: number): Promise<
   clearTimeout(timer);
   return running;
 }
-
-/** How long storing a sheet waits for its workspace's time zone. */
-const TIME_ZONE_WAIT_MS = 2_000;
 
 /** The unchecked write machinery of each server, reachable only through writeDocument. */
 const writers = new WeakMap<CollabServer, (i: WriteInput) => Promise<WriteResult>>();

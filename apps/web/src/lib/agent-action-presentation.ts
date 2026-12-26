@@ -874,6 +874,15 @@ export function approvalLevel(action: AgentActionForPresentation & { review_leve
   return action.action === 'wiki_create' && newPageScope(action.params) === 'unknown' ? 'confirm' : action.review_level ?? 'confirm';
 }
 
+const guestRoom = ({ room_name }: { room_name: string | null }) => (cleanText(room_name) ? `#${cleanText(room_name)}` : 'the channel it came from');
+
+/** Said on its own line: the change closes a page to guests who read it now, and how it stays open to them. */
+export function guestsLosePage(action: AgentActionForPresentation): string {
+  if (!action.guest_readers || action.guest_readers.reads || !KNOWLEDGE_ACTIONS.has(action.action)) return '';
+  const room = guestRoom(action.guest_readers);
+  return `Guests in ${room} will no longer see this page.${room.startsWith('#') ? ` To keep it open for them, ask in ${room} instead.` : ''}`;
+}
+
 /** Who will see it once it is there, as far as the place says. */
 export function approvalAudience(action: AgentActionForPresentation): string {
   const { target } = action;
@@ -886,9 +895,7 @@ export function approvalAudience(action: AgentActionForPresentation): string {
     return 'people with access to this task will see it';
   }
   if (action.guest_readers && KNOWLEDGE_ACTIONS.has(action.action)) {
-    const room = cleanText(action.guest_readers.room_name);
-    const guests = room ? `guests in #${room}` : 'guests in the channel it came from';
-    return action.guest_readers.reads ? `everyone in the workspace and ${guests} will see it` : `everyone in the workspace will see it, but ${guests} no longer will`;
+    return `everyone in the workspace${action.guest_readers.reads ? ` and guests in ${guestRoom(action.guest_readers)}` : ''} will see it`;
   }
   if (!target || !cleanText(target.name)) return '';
   if (KNOWLEDGE_ACTIONS.has(action.action)) {

@@ -28,7 +28,7 @@ const nothing = () => {};
 const states = [{ key: 'notes', label: 'Notes' }], scope = {}, exposure = { exposure_id: '${ID}', exposure_epoch: 1, expires_at: '${SOON}' };
 createRoot(document.getElementById('root')).render(window.which === 'gate'
   ? <PrivateStateRecoveryGate sessionId="s1" exposure={exposure} states={states} currentTarget="${DIGEST}" dismissalScope={scope} onContinue={nothing} />
-  : <ExperienceConnectionSettings installationId="${ID}" experienceKey="main" appOwnedRecords={false} ensureAuthority={nothing} disabled={false} onBusy={nothing} onConnectionNavigation={nothing} />);`,
+  : <ExperienceConnectionSettings installationId="${ID}" experienceKey="main" appOwnedRecords={window.which === 'records' ? true : undefined} ensureAuthority={nothing} disabled={false} onBusy={nothing} onConnectionNavigation={nothing} />);`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
@@ -76,8 +76,16 @@ test('the check of an app file says that it needs https', async () => {
 });
 
 test('the account connections of an app say that they need https', async () => {
-  const { tab } = await mount('connections');
-  await tab.getByText('Account connections need an https address. Open this workspace with https.').waitFor();
+  // The setup screen, which does not know yet whether the app keeps records of its own, and an app that does.
+  for (const which of ['connections', 'records']) {
+    const { tab } = await mount(which);
+    const said = 'Account connections need an https address. Open this workspace with https.';
+    await tab.getByText(said).waitFor();
+    await tab.waitForTimeout(500);
+    const shown = (await tab.locator('#root').innerText()).split('\n').map((line: string) => line.trim()).filter(Boolean);
+    assert.deepEqual(shown, [said, 'Manage connection & diagnostics', ...(which === 'records' ? ['Additional account connections could not be loaded.', 'Reload connections'] : [])]);
+    await tab.close();
+  }
 });
 
 test('the check of saved app data says that it needs https, and does not try again by itself', async () => {

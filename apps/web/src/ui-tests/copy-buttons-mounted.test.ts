@@ -21,17 +21,24 @@ before(async () => {
       contents: `import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentBridgeSetup } from ${from('components/agent-bridge-setup.tsx')};
+import { CopyOnce } from ${from('components/copy-once.tsx')};
 import { CopyByHand } from ${from('components/copy-by-hand.tsx')};
 import { AppDialog, AppMenu } from ${from('components/overlay-primitives.tsx')};
 import { copyOrShow } from ${from('lib/copy-text.ts')};
 import { useRouter } from 'next/navigation';
 function App() {
-  const [button, setButton] = useState(true), [dialog, setDialog] = useState(false), [menu, setMenu] = useState(null);
+  const [button, setButton] = useState(true), [sheet, setSheet] = useState(true), [secret, setSecret] = useState(false), [dialog, setDialog] = useState(false), [menu, setMenu] = useState(null);
   const router = useRouter();
+  window.copy = copyOrShow;
+  window.showSecret = () => setSecret(true);
   window.go = (to) => router.push(to);
   window.dropButton = () => setButton(false);
   return <>
     {button && <button onClick={async () => { window.said = await copyOrShow('first line\\nsecond line'); }}>Copy</button>}
+    {button && <button onMouseDown={(event) => event.preventDefault()} onClick={() => { void copyOrShow('without focus'); }}>Copy unfocused</button>}
+    {sheet && <button onClick={() => { void copyOrShow('from a sheet'); setSheet(false); }}>Copy and close</button>}
+    {secret && <CopyOnce label="Secret" value="made-up-secret" />}
+    <input aria-label="Word" defaultValue="one two three" /><p id="words">Some words to select</p>
     <button onClick={(event) => setMenu(event.currentTarget)}>Options</button>
     <AppMenu open={!!menu} onClose={() => setMenu(null)} anchorRef={{ current: menu }} ariaLabel="Options" items={[{ label: 'Copy link', onSelect: () => { void copyOrShow('the link'); } }]} />
     <button onClick={() => setDialog(true)}>Open</button>
@@ -141,6 +148,96 @@ test('the shown text goes with its page, its person and its button', async () =>
   }
 });
 
+/** The browser answers a copy only when the test lets it: `window.refuse()` or `window.allow()`. */
+const late = (tab: any) => tab.evaluate(`document.execCommand = () => false; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+  writeText: () => new Promise((resolve, reject) => { window.asked = (window.asked ?? 0) + 1; window.allow = resolve; window.refuse = () => reject(new Error('refused')); }) } });`);
+const settled = (tab: any) => tab.evaluate(() => new Promise<void>((resolve) => { setTimeout(() => requestAnimationFrame(() => resolve()), 50); }));
+
+test('a late refusal shows the text only while its page, its person and its button are there', async () => {
+  for (const end of ["go('/other')", '__deftSignOut()', 'dropButton()']) {
+    const tab = await mount(PLAIN);
+    await late(tab);
+    await tab.getByRole('button', { name: 'Copy', exact: true }).click();
+    await tab.evaluate(`window.${end}`);
+    await settled(tab);
+    await tab.evaluate('window.refuse()');
+    await settled(tab);
+    assert.equal(await byHand(tab).count(), 0, end);
+    await tab.close();
+  }
+  const tab = await mount(PLAIN);
+  await late(tab);
+  // A chosen item is gone by then, in a menu or in a sheet that closes with it.
+  for (const [open, name, text] of [['Options', 'Copy link', 'the link'], [null, 'Copy and close', 'from a sheet'], [null, 'Copy', 'first line\nsecond line']] as const) {
+    if (open) await tab.getByRole('button', { name: open }).click();
+    const item = tab.getByRole(open ? 'menuitem' : 'button', { name, exact: true });
+    await item.click();
+    if (name !== 'Copy') await item.waitFor({ state: 'detached' });
+    await settled(tab);
+    await tab.evaluate('window.refuse()');
+    await byHand(tab).waitFor();
+    assert.equal(await byHand(tab).getByLabel('Text to copy').inputValue(), text);
+    await tab.keyboard.press('Escape');
+    await byHand(tab).waitFor({ state: 'detached' });
+  }
+});
+
+test('the text belongs to the pressed button, also one that takes no focus, pressed with the mouse or the keyboard', async () => {
+  for (const press of ['mouse', 'keyboard']) {
+    const tab = await mount(PLAIN, true);
+    await tab.getByLabel('Paste here').focus();
+    const button = tab.getByRole('button', { name: press === 'mouse' ? 'Copy unfocused' : 'Copy', exact: true });
+    if (press === 'mouse') await button.click(); else await button.press('Enter');
+    await byHand(tab).waitFor();
+    await tab.evaluate('window.dropButton()');
+    await byHand(tab).waitFor({ state: 'detached' });
+    await tab.close();
+  }
+});
+
+test('a secret that was copied once is masked for good, and its button copies nothing more', async () => {
+  const tab = await mount(PLAIN);
+  await late(tab);
+  await tab.evaluate('window.showSecret()');
+  const button = tab.locator('label:text-is("Secret") + div button');
+  await button.click();
+  await button.click({ force: true });
+  assert.equal(await tab.evaluate('window.asked'), 1, 'one copy at a time');
+  await tab.evaluate('window.allow()');
+  await tab.getByRole('button', { name: 'Copied' }).waitFor();
+  // Longer than a Copy button elsewhere takes to offer itself again.
+  await tab.waitForTimeout(2300);
+  await button.click({ force: true });
+  await settled(tab);
+  assert.equal(await tab.evaluate('window.asked'), 1);
+  assert.equal(await tab.getByRole('button', { name: 'Copied' }).isDisabled(), true);
+  assert.equal(await tab.evaluate(() => [...document.querySelectorAll('input, textarea')].some((field) => (field as HTMLInputElement).value.includes('made-up-secret'))), false);
+});
+
+test('a copy through a text field takes all of it, and gives back the focus and what was selected', async () => {
+  const tab = await mount(PLAIN);
+  await tab.evaluate(`document.execCommand = () => {
+    const field = document.activeElement;
+    window.field = { size: getComputedStyle(field).fontSize, text: field.value.slice(field.selectionStart, field.selectionEnd), scrolled: scrollY };
+    return true;
+  }; document.body.style.paddingTop = '3000px'; scrollTo(0, 2500);`);
+  const top = await tab.evaluate(() => scrollY);
+  const word = tab.getByLabel('Word');
+  await word.evaluate((field: HTMLInputElement) => { field.focus({ preventScroll: true }); field.setSelectionRange(4, 7, 'backward'); });
+  await tab.evaluate(`window.copy('all\\nof it')`);
+  assert.deepEqual(await tab.evaluate('window.field'), { size: '16px', text: 'all\nof it', scrolled: top });
+  assert.deepEqual(await word.evaluate((field: HTMLInputElement) => [document.activeElement === field, field.selectionStart, field.selectionEnd, field.selectionDirection]), [true, 4, 7, 'backward']);
+  assert.equal(await tab.evaluate(() => scrollY), top);
+  // Words of the page.
+  await tab.evaluate(() => {
+    (document.activeElement as HTMLElement).blur();
+    const words = document.getElementById('words')!.firstChild!;
+    getSelection()!.setBaseAndExtent(words, 10, words, 5);
+  });
+  await tab.evaluate(`window.copy('again')`);
+  assert.deepEqual(await tab.evaluate(() => [String(getSelection()), getSelection()!.anchorOffset, getSelection()!.focusOffset]), ['words', 10, 5]);
+});
+
 test('the setup code of an own agent is on the page, to select, and its button copies it', async () => {
   const tab = await mount(PLAIN);
   const field = tab.getByLabel('Setup code', { exact: true });
@@ -153,7 +250,7 @@ test('the setup code of an own agent is on the page, to select, and its button c
 });
 
 test('every Copy button uses the shared helper', () => {
-  const files = execFileSync('git', ['grep', '--untracked', '-lE', 'clipboard[?]?[.]writeText', '--', 'src'], { cwd: web, encoding: 'utf8' }).trim().split('\n');
-  // The sheet copies cells with their formulas itself.
-  assert.deepEqual(files.filter((file) => !/\.test\.tsx?$|\/sheets\/|sheet-clipboard/.test(file)), ['src/lib/copy-text.ts']);
+  const files = execFileSync('git', ['grep', '--untracked', '-lE', 'clipboard[?]?[.]write', '--', 'src'], { cwd: web, encoding: 'utf8' }).trim().split('\n');
+  // The sheet copies cells with their formulas itself. A shared record asks for its reference first, and then uses the helper.
+  assert.deepEqual(files.filter((file) => !/\.test\.tsx?$|\/sheets\/|sheet-clipboard/.test(file)), ['src/components/apps/private-resource-sharing.tsx', 'src/lib/copy-text.ts']);
 });

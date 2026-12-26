@@ -103,6 +103,16 @@ test('an exported folder that cannot be synced is not complete', async () => {
   assert.equal(existsSync(join(dir, 'made', 'SHA256SUMS')), false);
 });
 
+test('an exported folder whose staging file cannot be removed is not complete', async () => {
+  for (const links of [true, false]) {
+    noLinks = !links;
+    stuck = (path) => path.endsWith('SHA256SUMS.partial');
+    const root = join(dir, 'made', links ? 'linked' : 'copied');
+    await assert.rejects(writeFolder(root), /EBUSY/);
+    assert.equal(existsSync(join(root, 'SHA256SUMS')), false);
+  }
+});
+
 test('where links are not possible the copied checksums are synced too', async () => {
   noLinks = true;
   await writeFolder(join(dir, 'made'));

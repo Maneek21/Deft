@@ -39,6 +39,7 @@ import { closeDb, db } from '../src/lib/db.js';
 import { driveFileDisk } from '../src/lib/drive-file-store.js';
 import { discardUnrecordedFile, purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
+import { createMcpDriveUploadService } from '../src/lib/mcp-drive-upload.js';
 import { issueEmployeeToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
@@ -420,10 +421,19 @@ test('a file whose record is unsure because the connection broke keeps its bytes
     return (await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form })).status;
   };
   const drive = async () => (await upload(who.member, driveId, 'notes.txt')).status;
-  for (const send of [drive, chat]) {
+  const actor = { id: who.member.id, org_id: fx!.orgId };
+  const service = createMcpDriveUploadService({ driveFilesEnabled: () => true, precheckUpload: async () => undefined, signingSecret: () => 'made-up-secret-of-32-characters-x' });
+  const agent = async () => {
+    const ticket = await service.prepare({ actor, mode: 'create', drive_id: driveId, name: 'notes.txt', mime_type: 'text/plain', size_bytes: Buffer.byteLength(TEXT) });
+    await service.receive(ticket.upload_id, ticket.upload_token, Buffer.from(TEXT), 'text/plain');
+    return service.finalize({ actor, upload_id: ticket.upload_id }).then(() => 201, (error) => { assert.equal(error, failure); return 500; });
+  };
+  for (const send of [drive, chat, agent]) {
     for (const [error, kept] of [
       [new Error('Failed query: commit', { cause: new Error('Connection terminated unexpectedly') }), true],
       [new Error('Failed query: commit', { cause: Object.assign(new Error('read ETIMEDOUT'), { code: 'ETIMEDOUT' }) }), true],
+      [new Error('Failed query: commit', { cause: Object.assign(new Error('write ECONNABORTED'), { code: 'ECONNABORTED' }) }), true],
+      [new Error('Failed query: commit', { cause: new Error('Query read timeout') }), true],
       [new Error('Failed query: insert', { cause: Object.assign(new Error('stand-in'), { code: '23514' }) }), false],
     ] as const) {
       failure = error;
