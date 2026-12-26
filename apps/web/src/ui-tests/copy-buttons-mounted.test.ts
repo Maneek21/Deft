@@ -24,21 +24,29 @@ import { AgentBridgeSetup } from ${from('components/agent-bridge-setup.tsx')};
 import { CopyOnce } from ${from('components/copy-once.tsx')};
 import { CopyByHand } from ${from('components/copy-by-hand.tsx')};
 import { AppDialog, AppMenu } from ${from('components/overlay-primitives.tsx')};
-import { copyOrShow } from ${from('lib/copy-text.ts')};
+import { copyOrShow, dropCopyByHand } from ${from('lib/copy-text.ts')};
+import { clearSessionLocalData } from ${from('lib/session-local-data.ts')};
 import { useRouter } from 'next/navigation';
 function App() {
-  const [button, setButton] = useState(true), [sheet, setSheet] = useState(true), [secret, setSecret] = useState(false), [dialog, setDialog] = useState(false), [menu, setMenu] = useState(null);
+  const [button, setButton] = useState(true), [sheet, setSheet] = useState(true), [connected, setConnected] = useState(true), [secret, setSecret] = useState(false), [dialog, setDialog] = useState(false), [menu, setMenu] = useState(null);
   const router = useRouter();
   window.copy = copyOrShow;
+  window.openSheet = () => setSheet(true);
   window.showSecret = () => setSecret(true);
   window.go = (to) => router.push(to);
   window.dropButton = () => setButton(false);
+  window.dropAccess = dropCopyByHand;
+  window.endSession = clearSessionLocalData;
+  // As lib/auth-context.tsx does while the connection is interrupted: nothing of the app is on the screen.
+  window.setConnected = setConnected;
+  if (!connected) return <p>Reconnecting to Deft</p>;
   // The button goes in the moment the text is shown, and nothing else on the page changes after that.
   window.dropAtOnce = () => { window.MutationObserver = class { observe() { [...document.querySelectorAll('button')].find((one) => one.textContent === 'Copy')?.remove(); } disconnect() {} }; };
   return <>
     {button && <button onClick={async () => { window.said = await copyOrShow('first line\\nsecond line'); }}>Copy</button>}
     {button && <button onMouseDown={(event) => event.preventDefault()} onClick={() => { void copyOrShow('without focus'); }}>Copy unfocused</button>}
-    {sheet && <button onClick={() => { void copyOrShow('from a sheet'); setSheet(false); }}>Copy and close</button>}
+    {sheet && <button data-closes-itself="" onClick={() => { void copyOrShow('from a sheet'); setSheet(false); }}>Copy and close</button>}
+    {sheet && <button onClick={() => { void copyOrShow('given up'); setSheet(false); }}>Copy and go</button>}
     {secret && <CopyOnce label="Secret" value="made-up-secret" />}
     <input aria-label="Word" defaultValue="one two three" /><p id="words">Some words to select</p>
     <button onClick={(event) => setMenu(event.currentTarget)}>Options</button>
@@ -150,6 +158,33 @@ test('the shown text goes with its page, its person and its button', async () =>
   }
 });
 
+/** What ends the place that a text was copied from while its button, or the menu it was chosen in, may stay. */
+const ENDS = ["go('/page?space=room-b')", "go('/page?task=FEST-4')", "go('/page?slug=paper')", 'endSession()', 'dropAccess()', 'setConnected(false)'];
+const copyLink = async (tab: any) => {
+  await tab.getByRole('button', { name: 'Options' }).click();
+  await tab.getByRole('menuitem', { name: 'Copy link' }).click();
+};
+
+test('the shown text goes with the room, task or page of the address, the access to it, the session, and the connection', async () => {
+  const tab = await mount(PLAIN, true);
+  for (const end of ENDS) {
+    await copyLink(tab);
+    await byHand(tab).waitFor();
+    await tab.evaluate(`window.${end}`);
+    await byHand(tab).waitFor({ state: 'detached' });
+  }
+  await tab.evaluate('window.setConnected(true)');
+  await tab.getByRole('button', { name: 'Options' }).waitFor();
+  await settled(tab);
+  assert.equal(await byHand(tab).count(), 0, 'nor does it come back');
+  // Something else in the address is no other place.
+  await copyLink(tab);
+  await byHand(tab).waitFor();
+  await tab.evaluate("window.go('/page?slug=paper&view=board')");
+  await settled(tab);
+  assert.equal(await byHand(tab).count(), 1);
+});
+
 test('the shown text goes also when its button went before anything watched it', async () => {
   const tab = await mount(PLAIN, true);
   await tab.evaluate('window.dropAtOnce()');
@@ -176,8 +211,26 @@ test('a late refusal shows the text only while its page, its person and its butt
     assert.equal(await byHand(tab).count(), 0, end);
     await tab.close();
   }
+  for (const end of ENDS) {
+    const tab = await mount(PLAIN);
+    await late(tab);
+    await copyLink(tab);
+    await tab.evaluate(`window.${end}`);
+    await settled(tab);
+    await tab.evaluate('window.refuse()');
+    await settled(tab);
+    assert.equal(await byHand(tab).count(), 0, end);
+    await tab.close();
+  }
   const tab = await mount(PLAIN);
   await late(tab);
+  // Closed with the press, and not one that says so of itself: given up.
+  await tab.getByRole('button', { name: 'Copy and go' }).click();
+  await tab.getByRole('button', { name: 'Copy and go' }).waitFor({ state: 'detached' });
+  await tab.evaluate('window.refuse()');
+  await settled(tab);
+  assert.equal(await byHand(tab).count(), 0);
+  await tab.evaluate('window.openSheet()');
   // A chosen item is gone by then, in a menu or in a sheet that closes with it.
   for (const [open, name, text] of [['Options', 'Copy link', 'the link'], [null, 'Copy and close', 'from a sheet'], [null, 'Copy', 'first line\nsecond line']] as const) {
     if (open) await tab.getByRole('button', { name: open }).click();

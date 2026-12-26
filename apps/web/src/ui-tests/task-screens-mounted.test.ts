@@ -5977,3 +5977,18 @@ test('a field that waits behind another change of the task is not sent once some
   assert.equal((await kept(page)).metadata.paper, 'Coated');
   assert.equal(await page.locator('[data-toast]').count(), 0);
 });
+
+test('a link shown to copy by hand goes when the task is not there any more, also when the panel stays for a half-written comment', async (t) => {
+  const { page } = await open(t, { at: AT_T4 });
+  await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false; });
+  await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+  await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+  await page.keyboard.type('Half a thought');
+  await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+  await page.getByRole('menuitem', { name: 'Copy link' }).click();
+  const byHand = page.getByRole('dialog', { name: 'Couldn’t copy' });
+  await byHand.waitFor();
+  await refuseTask(page);
+  await panelOf(page).getByText('This task is no longer available').waitFor();
+  await byHand.waitFor({ state: 'detached' });
+});

@@ -686,6 +686,31 @@ test('mounted: a 403 or 404 on the read-only copy ends the page: nothing cached 
   }
 });
 
+test('mounted: a link shown to copy by hand goes when the document may not be opened any more', async () => {
+  const browser = await launch();
+  try {
+    let lost = false;
+    const { tab } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'close', code: 4503, reason: 'paused' },
+      content: () => (lost ? { status: 403, body: { error: 'Document not found', code: 'NOT_FOUND' } } : { status: 200, body: { document: { ...DOCUMENT, live: true } } }),
+    });
+    await tab.getByText('This workspace is paused.').waitFor();
+    await tab.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false; });
+    await tab.waitForTimeout(5500);
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Copy link' }).click();
+    const byHand = tab.getByRole('dialog', { name: 'Couldn’t copy' });
+    await byHand.waitFor();
+    lost = true;
+    await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await byHand.waitFor({ state: 'detached' });
+    await tab.getByText('You don\'t have access to this document').waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted: an editor uploads images with POST /api/upload?document_id= from the toolbar and by pasting', async () => {
   const browser = await launch();
   try {

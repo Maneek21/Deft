@@ -70,6 +70,7 @@ import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
+import { dropCopyByHand } from '@/lib/copy-text';
 import { NotificationToasts } from '@/components/notification-toasts';
 import { isToastShown, Toasts, useToast, withdrawToast } from '@/components/toast';
 import { LostChangesNotice } from '@/components/documents/lost-changes-notice';
@@ -632,10 +633,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         .catch(() => undefined);
       void swrMutate(isSpaceSectionsKey, (current: SpaceSection[] | undefined) => current && withChannelIn(current, spaceId, null)).catch(() => undefined);
       const leave = () => {
+        dropCopyByHand();
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
       };
-      if (open && leavingRoom.has(spaceId)) router.replace(addressAfterLeaving(spacesRef.current, spaceId));
+      if (open && leavingRoom.has(spaceId)) {
+        dropCopyByHand();
+        router.replace(addressAfterLeaving(spacesRef.current, spaceId));
+      }
       else if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) leave();
       // Made a guest, they lost the public room too, and this page may still hold their old role: the server says.
       else if (open) void api.get(publicSpaceDetailsPath(spaceId)).then((res) => {

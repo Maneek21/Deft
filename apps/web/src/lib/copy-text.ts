@@ -1,3 +1,5 @@
+import { onSessionEnd } from './session-local-data';
+
 /** Copies `text` and says whether that worked, also on a page opened by a plain http address, which has no clipboard of its own. */
 export async function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
@@ -45,7 +47,7 @@ function keepSelection(): () => void {
 }
 
 /** Shows a text to copy by hand; false when what asked for it is no longer there. */
-type Show = (text: string) => Promise<boolean>;
+type Show = (text: string) => boolean;
 let atPress: (() => Show) | null = null;
 
 /** Set by the one CopyByHand on the page (components/copy-by-hand.tsx): `begin` is asked when a copy starts, what it gives when the browser refused it. */
@@ -54,11 +56,23 @@ export function onCopyRefused(begin: () => Show): () => void {
   return () => { if (atPress === begin) atPress = null; };
 }
 
+const onDropped = new Set<() => void>();
+/** Set by the same CopyByHand; returns how to stop. */
+export function onCopyDropped(drop: () => void): () => void {
+  onDropped.add(drop);
+  return () => { onDropped.delete(drop); };
+}
+/** What the text was copied from may not be read here any more: it goes from the screen, and does not come later. */
+export function dropCopyByHand(): void {
+  for (const drop of [...onDropped]) drop();
+}
+onSessionEnd(dropCopyByHand);
+
 /** As copyText; a copy the browser refuses is said in a dialog, with the text selected to copy by hand. `failed`: neither copied nor shown. */
 export async function copyOrShown(text: string): Promise<'copied' | 'shown' | 'failed'> {
   const show = atPress?.();
   if (await copyText(text)) return 'copied';
-  return (await show?.(text)) ? 'shown' : 'failed';
+  return show?.(text) ? 'shown' : 'failed';
 }
 
 /** As copyOrShown, for the button of a message on screen (components/toast.tsx): shown to copy by hand, it is not copied yet, so the message stays. */

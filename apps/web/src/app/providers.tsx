@@ -4,7 +4,7 @@ import { ThemeProvider } from '@/components/theme-provider';
 import { CopyByHand } from '@/components/copy-by-hand';
 import { AuthProvider } from '@/lib/auth-context';
 import { LinkTokenBoundary } from '@/lib/use-link-token';
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { useParams, usePathname } from 'next/navigation';
 import { documentServedWithoutCoop, followLinksWithFullLoads } from '@/lib/oauth-popup-marker';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
@@ -35,7 +35,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <LinkTokenBoundary>
-      <ThemeProvider><AuthProvider>{children}<CopyByHand /></AuthProvider></ThemeProvider>
+      <ThemeProvider><AuthProvider>{children}<Suspense fallback={null}><CopyByHand /></Suspense></AuthProvider></ThemeProvider>
     </LinkTokenBoundary>
   );
 }

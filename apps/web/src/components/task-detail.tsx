@@ -20,7 +20,7 @@ import { hasTaskDescription, isRichText, taskDescriptionHtml, taskDescriptionTex
 import { stripHtml } from '@/lib/strip-html';
 import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
-import { copyOrShow } from '@/lib/copy-text';
+import { copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { isSignedInStill } from '@/lib/session-writer';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
@@ -1209,6 +1209,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if ((res.status !== 403 && res.status !== 404) || !panelOpen.current) return;
     access.current.refused = true;
     access.current.refusedAt.set(taskId, taskChangeSent());
+    dropCopyByHand();
     keepForCopy();
     setRefused(true);
     setLoading(false);

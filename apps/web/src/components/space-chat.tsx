@@ -3427,6 +3427,8 @@ function MobileMessageAction({
   return (
     <button
       type="button"
+      // The sheet closes with most of them (components/copy-by-hand.tsx).
+      data-closes-itself=""
       onClick={onClick}
       aria-expanded={expanded}
       className={className}

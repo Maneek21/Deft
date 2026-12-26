@@ -63,7 +63,7 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import { isComposingKey } from '@/lib/composing-key';
-import { copyOrShow } from '@/lib/copy-text';
+import { copyOrShow, dropCopyByHand } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
@@ -443,6 +443,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const [lost, setLost] = useState(false);
   const loseAccess = useCallback(() => {
     setLost(true);
+    dropCopyByHand();
     // Nothing of the document stays cached in this tab, either.
     if (docKey) void mutateCache(docKey, undefined, { revalidate: false });
     if (contentKey) void mutateCache(contentKey, undefined, { revalidate: false });
