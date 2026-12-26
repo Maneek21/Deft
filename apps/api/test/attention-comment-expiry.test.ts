@@ -60,7 +60,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   }
   stub('db', { db: {
     transaction: (run: (executor: typeof tx) => Promise<unknown>) => run(tx),
-    select, selectDistinct: select, delete: retention,
+    select, selectDistinct: select, execute: async () => ({ rows: [] }),
     update: (table: unknown) => {
       if (table !== agentActions) return retention(table);
       // External decisions have a separate expiry pass outside the comment transaction.
@@ -85,6 +85,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('sheet-agent-tools', { resolveSheetCommentA1Target: mock.fn() });
   stub('sheets-flag', { sheetsEnabled: mock.fn() });
   stub('document-access', { documentRoleFor: mock.fn(), roleAtLeast: mock.fn() });
+  stub('document-edit-landing', { guestCanOpenDocument: mock.fn() });
   stub('agent-document-write-tools', { liveBlockIds: mock.fn() });
   stub('notification-policy', { createNotificationIfAllowed: mock.fn() });
   stub('notification-types', { asStoredNotificationType: mock.fn() });

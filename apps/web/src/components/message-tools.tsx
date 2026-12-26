@@ -32,6 +32,27 @@ export function MessageMenuItem({ icon, label, onClick, danger = false, expanded
   );
 }
 
+/**
+ * The times that open under Remind me, maybe past the menu's edge: the first one (`selector`) comes into view, again
+ * whenever the menu gets another size (it is placed anew for its new height).
+ */
+export function useTimesInView(openFor: string | null, selector: string) {
+  useEffect(() => {
+    const first = openFor ? document.querySelector(selector) : null;
+    const menu = first?.closest('[role="menu"]');
+    if (!first || !menu) return;
+    const sized = new ResizeObserver(() => first.scrollIntoView({ block: 'nearest' }));
+    sized.observe(menu);
+    // From the first scroll on, the person moves the list themselves.
+    const stop = () => {
+      sized.disconnect();
+      for (const move of ['wheel', 'touchmove']) menu.removeEventListener(move, stop);
+    };
+    for (const move of ['wheel', 'touchmove']) menu.addEventListener(move, stop, { passive: true });
+    return stop;
+  }, [openFor, selector]);
+}
+
 /** What the arrow keys move between in a message's menu. */
 const MENU_ITEMS = 'button:not(:disabled), a[role="menuitem"]';
 

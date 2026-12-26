@@ -6,6 +6,7 @@
  */
 export * from '../../src/lib/api';
 
+import { noteUnsentWrite } from '../../src/lib/unsent-write';
 import {
   CHANNEL_MESSAGES,
   DESTINATION_MESSAGE_ID,
@@ -59,7 +60,11 @@ async function call(method: string, path: string, once?: boolean): Promise<Respo
   // third argument and may return a promise, so a test can hold a response
   // and release it later. 'network-error' models a failed fetch.
   const override = typeof window !== 'undefined' ? await window.__deftApiOverride?.(method, bare, path) : undefined;
-  if (override === 'network-error') throw new TypeError('Failed to fetch');
+  if (override === 'network-error') {
+    const error = new TypeError('Failed to fetch');
+    noteUnsentWrite(method, error); // as the real client does
+    throw error;
+  }
   // A whole answer, for a test that reads its headers or its bytes.
   if ((override as unknown) instanceof Response) return override as unknown as Response;
   const found: Route & { headers?: Record<string, string> } = override ?? route(bare, method);

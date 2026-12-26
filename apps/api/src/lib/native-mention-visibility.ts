@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
-import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql, wikiPageTextFromOwnRoomsSql } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
@@ -54,7 +54,8 @@ const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
 // never needs it.
 //
 // `planOnce` ends each branch's EXISTS in OFFSET 0 (see planOnceSql), for the
-// mention-delivery rule inside the Inbox and notification rules: it changes no
+// mention-delivery rule inside the Inbox and notification rules and for the
+// mentioned pages of a text (resolveNativeMentions): it changes no
 // result, only how many times PostgreSQL plans the branches.
 export function nativeSourceAccessSql(
   userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
@@ -77,11 +78,12 @@ export function nativeSourceAccessSql(
         AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR EXISTS (
+        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR (EXISTS (
             SELECT 1 FROM space_members gsm JOIN spaces gs ON gs.id = gsm.space_id
             WHERE gsm.user_id = ${userId} AND gs.org_id = w.org_id AND (gs.id = w.space_id OR gs.id = w.origin_space_id)
               AND EXISTS (SELECT 1 FROM org_members gom WHERE gom.org_id = w.org_id
-                AND gom.user_id = ${userId} AND gom.is_active = true))))
+                AND gom.user_id = ${userId} AND gom.is_active = true))
+            AND ${wikiPageTextFromOwnRoomsSql(userId, { org_id: sql`w.org_id`, id: sql`w.id`, origin_space_id: sql`w.origin_space_id`, origin_message_id: sql`w.origin_message_id` })})))
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id
@@ -204,15 +206,16 @@ export function nativeNotificationAccessSql(
  * names nothing outside the shape, and false on any other (fail closed). Read the shape first, on the snapshot the
  * rule runs on or on rows locked until it has run: `noticeShapeColumns`, `noticeShapeOf`.
  */
-export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'signOff', boolean>>;
+export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'signOff' | 'leaders', boolean>>;
 
 /** Any notice: the whole rule. */
 export const EVERY_NOTICE: NoticeShape = Object.freeze({
-  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, signOff: true,
+  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, signOff: true, leaders: true,
 });
 
 /**
  * What a notice names, from its own columns: each test is never null. `work`: a task or a project (noticeNamesGuestHiddenTaskSql).
+ * `leaders`: the team pulse, a strain alert and the weekly team digest, which are written for who leads the workspace.
  * `space` and `message` only without a mention delivery, `drive` only without a document: the rule (noticeAccessSql) asks
  * for a place only in the ELSE of its delivery check and for a drive only after its document check, so a notice naming
  * both is answered without them, and is outside every shape that lacks the delivery or the document.
@@ -231,7 +234,19 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
         OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
       FROM jsonb_object_keys(${noticeObjectSql(metadata)}) noticed_key), false))`,
     signOff: sql<boolean>`(${named.signOffId} IS NOT NULL)`,
+    leaders: noticeForLeadersSql(metadata),
   };
+}
+
+/** Whether a notice is a team pulse, a strain alert or a weekly team digest. Never null. */
+export function noticeForLeadersSql(metadata: SQL): SQL<boolean> {
+  return sql<boolean>`(COALESCE(${metadata}->>'type' IN ('manager_pulse', 'burnout_alert'), false) OR ${metadata}->'digest_full' IS NOT NULL)`;
+}
+
+/** Those are written for the owners and the admins, and shown to a reader only while they are one. */
+export function leadsWorkspaceSql(userId: string | SQL, orgId: SQL): SQL {
+  return sql`EXISTS (SELECT 1 FROM org_members notice_leader WHERE notice_leader.org_id = ${orgId}
+    AND notice_leader.user_id = ${userId} AND notice_leader.is_active = true AND notice_leader.role IN ('owner', 'admin'))`;
 }
 
 /** The shape covering every one of `rows`, read with `noticeShapeColumns`. */
@@ -239,7 +254,7 @@ export function noticeShapeOf(rows: ReadonlyArray<Record<keyof NoticeShape, unkn
   const names = (part: keyof NoticeShape) => rows.some((row) => row[part] !== false);
   return Object.freeze({
     wiki: names('wiki'), delivery: names('delivery'), space: names('space'), message: names('message'),
-    document: names('document'), drive: names('drive'), work: names('work'), signOff: names('signOff'),
+    document: names('document'), drive: names('drive'), work: names('work'), signOff: names('signOff'), leaders: names('leaders'),
   });
 }
 
@@ -346,8 +361,10 @@ function noticeAccessSql(
       ELSE true END)` : sql``}${
     shape.work ? sql`
     AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``})`;
-  const condition = !shape.signOff ? named
+  const withSignOff = !shape.signOff ? named
     : sql`(${named} AND (${signOffId} IS NULL OR ${signOffNoticeVisibleSql(userId, signOffId, orgId)}))`;
+  const condition = !shape.leaders ? withSignOff
+    : sql`(${withSignOff} AND (NOT ${names.leaders} OR ${leadsWorkspaceSql(userId, orgId)}))`;
   return {
     condition,
     left: {
@@ -365,7 +382,8 @@ function noticeAccessSql(
  * `task_ids` or `blocking_deps` arrays, or by a `/tasks?task=` link holding a key (`PREFIX-N`,
  * any prefix) or a task id. Also true when it names a project the guest may
  * not see (project-visibility.ts): the project of a named task, a metadata
- * key ending in `project_id`, or a `/tasks?project=` link. Always false for
+ * key ending in `project_id`, or a `/tasks?project=` link; or a mention in an
+ * update of a project whose updates they may not read. Always false for
  * an owner, admin or member.
  *
  * One lookup (a scalar subquery), no IN or EXISTS: PostgreSQL plans this on
@@ -404,7 +422,9 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
     LIMIT 1), false)
     -- A notice may also name a project directly: a metadata key ending in
     -- project_id (or projectId), or a /tasks?project= link. Hidden when the
-    -- guest may not see that project (project-visibility.ts).
+    -- guest may not see that project (project-visibility.ts). A mention in an
+    -- update of the project is read as the updates are (readsProjectUpdatesSql):
+    -- there a task of the project does not count.
     OR COALESCE((
       SELECT true FROM (
           SELECT named_project.value AS project_id FROM jsonb_each_text(${object}) named_project
@@ -413,7 +433,7 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
         ) noticed_ref
       -- A lookup by the project's key, not a join: a join let the planner
       -- test every project of the workspace (and scan its tasks) per notice.
-      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'))} IS NOT TRUE
+      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'), sql`${metadata}->>'project_update_id' IS NULL`)} IS NOT TRUE
         FROM projects noticed_named_project
         WHERE noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}), false)
       LIMIT 1), false)))`;

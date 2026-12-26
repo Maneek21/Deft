@@ -98,6 +98,7 @@ function home({ role = 'member', data = core() as ReturnType<typeof core> | null
     './grid/add-widget-drawer': { AddWidgetDrawer: marker('drawer') },
     './lib/use-layout-storage': { useLayoutStorage: () => ({ layout: { version: 2, placements }, setLayout: () => {}, reset: () => {} }) },
     './lib/use-dialog-a11y': { useDialogA11y: () => {} },
+    './lib/standup-html': { standupHtml: (value: string) => value },
     './lib/registry': { getWidget: () => undefined },
     './lib/dashboard-helpers': helpers,
     '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },

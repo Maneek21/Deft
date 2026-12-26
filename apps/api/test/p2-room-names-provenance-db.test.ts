@@ -491,6 +491,9 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
           origin_space_id: privSpaceId,
           origin_space_name: privRoomName,
           title: `Quarterly Runway Policy ${run}`,
+          // No text of the private room: a page with that is closed to the guest (knowledge-page-source-room-db.test.ts).
+          source_space_id: privSpaceId,
+          changed_fields: ['confidence'],
         }),
         privAuthor.id,
         JSON.stringify({
@@ -834,6 +837,7 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       const guestUpdateLog = logGuest.json.entries.find((e: any) => e.page_id === guestPrivAuthorPageId && e.operation === 'update');
       assert.ok(guestUpdateLog, 'guest should see ops log for shared-room org page');
       assert.equal(guestUpdateLog.details.source_message_id, null);
+      assert.equal(guestUpdateLog.details.source_space_id, null);
       assert.equal(guestUpdateLog.details.origin_space_id, null);
       assert.equal(guestUpdateLog.details.origin_space_name, null);
       assert.equal(guestUpdateLog.details.space_id, null, 'guest log unjoined public space_id must be null');

@@ -216,3 +216,12 @@ test('blockHash is pinned: block id removed, mention id kept, null attribute and
   // sha256 of {"content":[{"text":"Ask ","type":"text"},{"attrs":{"id":"user_1","kind":"person"},"type":"nativeMention"}],"type":"paragraph"}
   assert.equal(blockHash(node), 'e21004a33f5a39ca9bf036a53aef5b0e34a6de1b4e904cc1345373c960b55d6a');
 });
+
+test('a document read from its live state holds only text the database can store', () => {
+  const live = jsonToYDoc({ type: 'doc', content: [paragraph(blockId(1), [text('before')])] } as JSONContent);
+  const block = live.getXmlFragment(DOCUMENT_FRAGMENT).get(0) as Y.XmlElement;
+  (block.get(0) as Y.XmlText).insert(6, ' a\0b \\u0000');
+  const json = yDocToJson(live);
+  assert.equal(jsonToText(json), 'before a\ufffdb \\u0000');
+  assert.doesNotMatch(JSON.stringify(json).replaceAll('\\\\', ''), /\\u0000/);
+});

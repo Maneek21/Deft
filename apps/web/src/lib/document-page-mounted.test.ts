@@ -138,8 +138,11 @@ function readVarString(bytes: Uint8Array, at: { pos: number }): string {
 }
 const frames = {
   authenticated: (name: string, scope: 'read-write' | 'readonly') => concat(varString(name), [2], [2], varString(scope)),
+  syncStep1: (name: string, vector: Uint8Array) => concat(varString(name), [0], [0], varBytes(vector)),
   syncStep2: (name: string, update: Uint8Array) => concat(varString(name), [0], [1], varBytes(update)),
   update: (name: string, update: Uint8Array) => concat(varString(name), [0], [2], varBytes(update)),
+  /** The server's answer to a change of the client: it is in the server's copy. */
+  applied: (name: string) => concat(varString(name), [8], [1]),
   awareness: (name: string, states: Array<{ clientId: number; clock: number; state: unknown }>) => concat(varString(name), [1],
     varBytes(concat(varUint(states.length), ...states.flatMap((s) => [Buffer.from(varUint(s.clientId)), Buffer.from(varUint(s.clock)), varString(JSON.stringify(s.state))])))),
 };
@@ -167,7 +170,9 @@ function serverDoc(texts: string | string[], imageFileId?: string) {
 
 type Collab =
   | { mode: 'close'; code: number; reason: string }
-  | { mode: 'sync'; doc: Y.Doc; scope?: 'read-write' | 'readonly'; awareness?: () => Array<{ clientId: number; clock: number; state: unknown }> };
+  | { mode: 'sync'; doc: Y.Doc; scope?: 'read-write' | 'readonly'; awareness?: () => Array<{ clientId: number; clock: number; state: unknown }>;
+      /** While true, a connection opens and is closed at its first message. */
+      down?: () => boolean };
 
 /**
  * Plays /collab for one tab: closes with a code, or authenticates, sends the
@@ -181,6 +186,10 @@ async function playCollab(tab: any, collab: Collab) {
     const name = 'doc:doc1';
     if (collab.mode === 'close') {
       ws.close({ code: collab.code, reason: collab.reason });
+      return;
+    }
+    if (collab.down?.()) {
+      ws.onMessage(() => ws.close({ code: 1011 }));
       return;
     }
     const onUpdate = (update: Uint8Array, origin: unknown) => { if (origin !== ws) ws.send(frames.update(name, update)); };
@@ -198,6 +207,7 @@ async function playCollab(tab: any, collab: Collab) {
       const step = readVarUint(bytes, at);
       if (step === 0) {
         ws.send(frames.syncStep2(name, Y.encodeStateAsUpdate(collab.doc)));
+        ws.send(frames.syncStep1(name, Y.encodeStateVector(collab.doc)));
         sendAwareness();
         setTimeout(sendAwareness, 600);
         setTimeout(sendAwareness, 1500);
@@ -205,6 +215,7 @@ async function playCollab(tab: any, collab: Collab) {
         // The client's own changes (sync step 2 or an update) land on the server's copy.
         const length = readVarUint(bytes, at);
         Y.applyUpdate(collab.doc, bytes.subarray(at.pos, at.pos + length), ws);
+        ws.send(frames.applied(name));
       }
     });
   });
@@ -1915,6 +1926,75 @@ test('U13 fix 1 (live): an open comparison follows an agent\'s edit, then a Rest
     assert.deepEqual(restores, ['v-named']);
     assert.deepEqual(errors, []);
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a document asks before it closes while the server has not confirmed a change, and says so when offline', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down = false;
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down },
+    });
+    const asks = () => tab.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    const settles = async (expected: boolean, what: string) => {
+      const until = Date.now() + 8_000;
+      while (await asks() !== expected) {
+        assert.ok(Date.now() < until, what);
+        await tab.waitForTimeout(50);
+      }
+    };
+    await settles(false, 'nothing typed: it does not ask');
+
+    const notice = tab.getByText('You’re offline. Keep this page open until you reconnect, or your latest changes will be lost.');
+    const drop = async () => {
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await notice.waitFor();
+    };
+    await drop();
+    // Connections that open and are refused again: nothing of this page is at stake.
+    const before = sockets.length;
+    const until = Date.now() + 15_000;
+    while (sockets.length < before + 2) {
+      assert.ok(Date.now() < until, 'it tries to reconnect');
+      await tab.waitForTimeout(50);
+    }
+    assert.equal(await asks(), false, 'offline with nothing typed: it does not ask');
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' Typed offline.');
+    assert.equal(await asks(), true, 'offline with a change: it asks');
+
+    down = false;
+    await notice.waitFor({ state: 'detached' });
+    await settles(false, 'confirmed after the reconnect: it does not ask');
+    assert.ok(JSON.stringify(yDocToJson(doc)).includes('Typed offline.'), 'the server has the change');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a document somebody can only read never asks before it closes, and says nothing of changes', async () => {
+  const browser = await launch();
+  try {
+    for (const role of ['view', 'comment'] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      let down = false;
+      const { tab, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined, role }, collab: { mode: 'sync', doc, scope: 'readonly', down: () => down },
+      });
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText('You’re offline.', { exact: true }).waitFor();
+      assert.equal(await tab.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), false, role);
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }

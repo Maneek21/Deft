@@ -13,11 +13,11 @@
 // file, which sweepStaleDriveFileParts removes once it is an hour old (the
 // worker sweeps every half hour). A write
 // that stalls (STALL_MS without a byte) or runs past MAX_UPLOAD_MS is
-// cancelled. Concurrent streams are capped per process (and uploads per
-// person) by the slots below, so slow clients can't hold the machine. Files
-// for chat, tasks and documents (routes/upload.ts) are written here too and
-// share the upload slots, waiting a while for one. A download's slot is freed
-// however it ends (deliverWithRelease).
+// cancelled. Concurrent streams are capped per process (and uploads and
+// downloads per person) by the slots below, so slow clients can't hold the
+// machine. Files for chat, tasks and documents (routes/upload.ts) are written
+// here too and share the upload slots, waiting a while for one. A download's
+// slot is freed however it ends (deliverWithRelease).
 import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -70,6 +70,7 @@ function partPathFor(key: string): string {
 const MAX_UPLOADS = 6;
 const MAX_UPLOADS_PER_PERSON = 3;
 const MAX_DOWNLOADS = 16;
+const MAX_DOWNLOADS_PER_PERSON = 8;
 /** How long waitForDriveUploadSlot waits for a slot. */
 export const UPLOAD_SLOT_WAIT_MS = 30_000;
 let uploads = 0;
@@ -77,6 +78,7 @@ let downloads = 0;
 const uploadsByPerson = new Map<string, number>();
 /** Uploads waiting for a slot, oldest first. */
 const waitingUploads = new Set<{ userId: string; give: (release: () => void) => void }>();
+const downloadsByPerson = new Map<string, number>();
 
 /** A slot for one upload by `userId`, or null when the process or the person has too many running. Call the answer once, when done. */
 export function takeDriveUploadSlot(userId: string): (() => void) | null {
@@ -120,15 +122,19 @@ export async function waitForDriveUploadSlot(
   });
 }
 
-/** A slot for one download, or null when too many are running. Call the answer once, when the stream ends. */
-export function takeDriveDownloadSlot(): (() => void) | null {
-  if (downloads >= MAX_DOWNLOADS) return null;
+/** A slot for one download by `userId`, or null when the process or the person has too many running. Call the answer once, when the stream ends. */
+export function takeDriveDownloadSlot(userId: string): (() => void) | null {
+  const mine = downloadsByPerson.get(userId) ?? 0;
+  if (downloads >= MAX_DOWNLOADS || mine >= MAX_DOWNLOADS_PER_PERSON) return null;
   downloads += 1;
+  downloadsByPerson.set(userId, mine + 1);
   let released = false;
   return () => {
     if (released) return;
     released = true;
     downloads -= 1;
+    const left = (downloadsByPerson.get(userId) ?? 1) - 1;
+    if (left <= 0) downloadsByPerson.delete(userId); else downloadsByPerson.set(userId, left);
   };
 }
 
@@ -172,8 +178,8 @@ export type StreamedSizeLimit = {
  * more is refused as soon as it arrives, fewer at the end. It answers once
  * the bytes and the file's entry in the folder are on disk. On any failure
  * nothing is left under `key`.
- * The caller removes the stored file (discardDriveFile) when the database
- * write that records it fails.
+ * The caller removes the stored file when it is not recorded in the
+ * database (discardUnrecordedFile, lib/drive-files.ts).
  */
 export async function writeDriveFileStream(
   key: string, body: ReadableStream<Uint8Array>, expected: number | StreamedSizeLimit, signal?: AbortSignal,
@@ -187,6 +193,7 @@ export async function writeDriveFileStream(
   const release = await reserveStorage(localFileStore.rootDir, reserve);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;
+  let linked = false;
   const reader = body.getReader();
   const deadline = Date.now() + MAX_UPLOAD_MS;
   try {
@@ -220,18 +227,15 @@ export async function writeDriveFileStream(
     handle = null;
     // link, not rename: it refuses to replace an existing key.
     await link(partPath, finalPath);
-    try {
-      await driveFileDisk.syncDirectory(localFileStore.rootDir);
-    } catch (error) {
-      await unlink(finalPath).catch(() => undefined);
-      throw error;
-    }
+    linked = true;
+    await driveFileDisk.syncDirectory(localFileStore.rootDir);
     await unlink(partPath).catch(() => undefined);
     created = false;
     return { size, contentSha256: `sha256:${hash.digest('hex')}`, head: Buffer.concat(headChunks, headBytes) };
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     if (handle) await handle.close().catch(() => undefined);
+    if (linked) await unlink(finalPath).catch(() => undefined);
     if (created) await unlink(partPath).catch(() => undefined);
     if (isDiskFullError(error) && storageLimitApplies()) {
       console.warn('[workspace-limit] the disk refused a file write (ENOSPC)');
@@ -244,7 +248,7 @@ export async function writeDriveFileStream(
   }
 }
 
-/** Removes a stored drive file whose database write failed. */
+/** Removes stored bytes that no database write has tried to record; after one has, discardUnrecordedFile (lib/drive-files.ts). */
 export async function discardDriveFile(key: string): Promise<void> {
   await unlink(pathFor(key)).catch(() => undefined);
 }
@@ -291,6 +295,13 @@ export const DELIVERY_STALL_MS = 60_000;
 /** No download runs longer than this (50 MiB at about 0.25 Mbit/s). */
 export const MAX_DELIVERY_MS = 30 * 60_000;
 
+/** Why a download was ended early, for the server's log: one line. Where in the code it happened says nothing here. */
+function endedEarly(why: string): Error {
+  const error = new Error(why);
+  error.stack = `${error.name}: ${why}`;
+  return error;
+}
+
 /**
  * `source` as a response body that calls `release` exactly once, whichever
  * comes first: every byte delivered, the client cancelling, a read failing,
@@ -309,7 +320,7 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   let stall: ReturnType<typeof setTimeout> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let out: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const onAbort = () => fail(new Error('The client went away'));
+  const onAbort = () => fail(endedEarly('The client went away'));
   const finish = () => {
     if (finished) return;
     finished = true;
@@ -327,13 +338,13 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   };
   const arm = () => {
     clearTimeout(stall);
-    stall = setTimeout(() => fail(new Error('The download stopped being read')), limits.stallMs);
+    stall = setTimeout(() => fail(endedEarly('The download stopped being read')), limits.stallMs);
     stall.unref?.();
   };
   return new ReadableStream<Uint8Array>({
     start(controller) {
       out = controller;
-      deadline = setTimeout(() => fail(new Error('The download took too long')), limits.maxMs);
+      deadline = setTimeout(() => fail(endedEarly('The download took too long')), limits.maxMs);
       deadline.unref?.();
       arm();
       if (options.signal?.aborted) onAbort();

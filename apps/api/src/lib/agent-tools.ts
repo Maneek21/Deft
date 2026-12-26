@@ -787,7 +787,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'search_documents',
     description:
-      'Search the documents the caller can open, by words in their title or text. Returns up to `limit` matches (default 8, at most 20), each with its title, drive name, a short snippet and its /d/ link. Use read_document for the full text. In a shared chat, a match that not everyone there can open comes back as { id, withheld: true }: never guess or describe it; the caller is told privately.',
+      'Search the documents the caller can open, by words in their title or text. Returns up to `limit` matches (default 8, at most 20), each with its title, drive name, a short snippet and its /d/ link. Use read_document for the full text. In a shared chat, matches that not everyone there can open are left out, and some_left_out: true says that something was: never guess what or how many; the caller is told privately.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -826,7 +826,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'list_drive',
     description:
-      'With no drive_id, list the drives the caller can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents the caller can open there. In a shared chat, a drive or document that not everyone there can see comes back as { id, withheld: true }.',
+      'With no drive_id, list the drives the caller can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents the caller can open there. In a shared chat, drives and documents that not everyone there can see are left out, and some_left_out: true says that something was: never guess what or how many. A drive_id that not everyone there can see comes back as { id, withheld: true }.',
     input_schema: {
       type: 'object' as const,
       properties: {

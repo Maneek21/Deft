@@ -495,6 +495,18 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
     const res = await makeApp(GUEST_SHARED_ID).request(path);
     assert.equal(res.status, 200, `shared guest should read visible employee ${path}`);
   }
+  // What the agent does is mostly for others: a guest gets none of it, a member does.
+  const calledAt = randomUUID();
+  await client.query("INSERT INTO agent_mcp_call_audit (id, org_id, employee_id, tool_name, success) SELECT $1, org_id, id, 'task_query', true FROM agent_employees WHERE id = $2", [calledAt, VISIBLE_EMPLOYEE_ID]);
+  const activityOf = async (uid: string) => (await (await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/activity`)).json()) as unknown[];
+  assert.deepEqual(await activityOf(GUEST_SHARED_ID), []);
+  for (const uid of [MEMBER_VISIBLE_ID, OWNER_ID]) assert.ok((await activityOf(uid)).length > 0, uid);
+  const elsewhere = randomUUID();
+  await client.query(`INSERT INTO agent_session_turns (id, org_id, employee_id, trigger_kind, space_id, input_messages_json, latency_ms, result, created_at)
+    VALUES ($1, $2, $3, 'mention', $4, '[]', 10, 'success', now())`, [elsewhere, ORG_ID, VISIBLE_EMPLOYEE_ID, PRIVATE_SPACE_ID]);
+  const turnsOf = async (uid: string) => ((await (await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/turns`)).json()) as { turns: Array<{ id: string }> }).turns.map((turn) => turn.id).sort();
+  assert.ok(!(await turnsOf(GUEST_SHARED_ID)).includes(elsewhere), 'a turn in a room the guest is not in');
+  assert.deepEqual(await turnsOf(MEMBER_VISIBLE_ID), [VISIBLE_TURN_ID, elsewhere].sort());
 
   for (const uid of [GUEST_SHARED_ID, MEMBER_VISIBLE_ID]) {
     const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
@@ -515,13 +527,15 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
 });
 
 test('036 Counts: group and team member counts (and agent counts) follow person visibility in REST and MCP', async () => {
-  // Groups REST list: GUEST_SHARED_ID sees 1 in GROUP_MIXED_ID and 0 in GROUP_HIDDEN_ONLY_ID
+  // Groups REST list: a guest gets the groups they are in, and in GROUP_MIXED_ID they see one person beside themselves
+  await client.query(`INSERT INTO user_group_members (id, group_id, user_id) VALUES ($1, $2, $3)`, [randomUUID(), GROUP_MIXED_ID, GUEST_SHARED_ID]);
   const guestGroupsRes = await makeApp(GUEST_SHARED_ID).request('/api/groups');
+  await client.query(`DELETE FROM user_group_members WHERE group_id = $1 AND user_id = $2`, [GROUP_MIXED_ID, GUEST_SHARED_ID]);
   assert.equal(guestGroupsRes.status, 200);
   const guestGroups = (await guestGroupsRes.json()) as Array<{ id: string; member_count: number }>;
   const guestGroupMap = new Map(guestGroups.map((g) => [g.id, Number(g.member_count)]));
-  assert.equal(guestGroupMap.get(GROUP_MIXED_ID), 1, 'guest group list member_count counts only visible people');
-  assert.equal(guestGroupMap.get(GROUP_HIDDEN_ONLY_ID), 0, 'group with no visible members stays listed with count 0');
+  assert.equal(guestGroupMap.get(GROUP_MIXED_ID), 2, 'guest group list member_count counts only visible people');
+  assert.equal(guestGroupMap.has(GROUP_HIDDEN_ONLY_ID), false, 'a group the guest is not in is not listed');
 
   // Non-guest sees full counts
   const memberGroupsRes = await makeApp(MEMBER_VISIBLE_ID).request('/api/groups');
@@ -531,7 +545,8 @@ test('036 Counts: group and team member counts (and agent counts) follow person 
   assert.equal(memberGroupMap.get(GROUP_MIXED_ID), 3);
   assert.equal(memberGroupMap.get(GROUP_HIDDEN_ONLY_ID), 2);
 
-  // Teams REST list: GUEST_SHARED_ID sees 2 visible members; member sees 4
+  // Teams REST list: GUEST_SHARED_ID sees 2 visible members; member sees 4. The guest gets the team, for its room is one of theirs.
+  await client.query('UPDATE teams SET default_space_id = $2 WHERE id = $1', [TEAM_ID, SHARED_SPACE_ID]);
   const guestTeamsRes = await makeApp(GUEST_SHARED_ID).request('/api/teams');
   assert.equal(guestTeamsRes.status, 200);
   const guestTeams = (await guestTeamsRes.json()) as Array<{ id: string; member_count: number }>;

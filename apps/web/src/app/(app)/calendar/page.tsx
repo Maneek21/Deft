@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
@@ -8,7 +8,7 @@ import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from 
 import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
-  briefFor, bucketByDay, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
+  briefFor, bucketByDay, dayAfter, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
 } from '@/lib/calendar';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 import { MonthView } from '@/components/calendar/month-view';
@@ -36,6 +36,11 @@ function anchorFromParams(viewParam: CalendarView, dateParam: Date | null): Date
   return base;
 }
 
+/** The first of `days` that is in the month, else its first day. */
+function dayInMonth(month: Date, days: Array<Date | null>): Date {
+  return days.find((day) => day?.getFullYear() === month.getFullYear() && day.getMonth() === month.getMonth()) ?? month;
+}
+
 export default function CalendarPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -54,6 +59,8 @@ export default function CalendarPage() {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  /** The day Week or Day was on before Month, which only knows its month. */
+  const dayBefore = useRef<Date | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
 
@@ -62,7 +69,7 @@ export default function CalendarPage() {
 
   // Feature 4: Create event modal
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [createDefaults, setCreateDefaults] = useState<{ date?: string; start?: string; end?: string }>({});
+  const [createDefaults, setCreateDefaults] = useState<{ date?: string; start?: string; endDate?: string; end?: string }>({});
 
   // Feature 7: Event detail modal
   const [selectedEvent, setSelectedEvent] = useState<CalEvent | null>(null);
@@ -211,17 +218,20 @@ export default function CalendarPage() {
     setAnchor(nextAnchor);
     setQuery(view, nextAnchor);
     setSelectedDay(null);
+    dayBefore.current = null;
   }, [view, setQuery]);
 
   const handleViewChange = useCallback((v: CalendarView) => {
-    const nextAnchor = v === 'month'
-      ? new Date(anchor.getFullYear(), anchor.getMonth(), 1)
-      : new Date();
+    if (v === view) return;
+    const chosen = parseCalendarDateParam(selectedDay);
+    const day = chosen ?? (view === 'month' ? dayInMonth(anchor, [dayBefore.current, new Date()]) : anchor);
+    if (v === 'month') dayBefore.current = day;
+    const nextAnchor = v === 'month' ? new Date(day.getFullYear(), day.getMonth(), 1) : day;
     setView(v);
     setAnchor(nextAnchor);
     setQuery(v, nextAnchor);
     setSelectedDay(null);
-  }, [anchor, setQuery]);
+  }, [anchor, selectedDay, setQuery, view]);
 
   const handleSelectDay = useCallback((dateKey: string) => {
     setSelectedDay((prev) => (prev === dateKey ? null : dateKey));
@@ -248,7 +258,9 @@ export default function CalendarPage() {
     setCreateDefaults({
       date: dateKey,
       start: `${String(hour).padStart(2, '0')}:00`,
-      end: `${String(Math.min(hour + 1, 23)).padStart(2, '0')}:00`,
+      // The last hour ends at midnight, which is the next day.
+      endDate: hour === 23 ? dayAfter(dateKey) : dateKey,
+      end: `${String((hour + 1) % 24).padStart(2, '0')}:00`,
     });
     setShowCreateModal(true);
   }, []);
@@ -436,6 +448,7 @@ export default function CalendarPage() {
           onCreated={handleEventCreated}
           defaultDate={createDefaults.date}
           defaultStart={createDefaults.start}
+          defaultEndDate={createDefaults.endDate}
           defaultEnd={createDefaults.end}
         />
       )}

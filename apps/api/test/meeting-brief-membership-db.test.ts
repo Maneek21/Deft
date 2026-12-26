@@ -52,9 +52,9 @@ const actualPrep = await import('../src/lib/meeting-prep-automation.js');
 const scheduled: string[] = [];
 mock.module(new URL('../src/lib/meeting-prep-automation.ts', import.meta.url).href, { namedExports: {
   ...actualPrep,
-  generateMeetingPrep: async (eventId: string, now?: Date) => {
+  generateMeetingPrep: async (eventId: string) => {
     scheduled.push(eventId);
-    return actualPrep.generateMeetingPrep(eventId, now);
+    return actualPrep.generateMeetingPrep(eventId);
   },
 } });
 
@@ -270,7 +270,7 @@ test('a rescheduled meeting\'s brief is returned once', () => withFixture(async 
   await c.query(`UPDATE events SET timestamp = timestamp + interval '5 minutes' WHERE id=$1`, [f.eventB]);
   const second = await generateMeetingPrep(f.eventB);
   assert.equal(second.brief?.id, first.brief!.id);
-  assert.equal(Number((await c.query('SELECT count(*) AS n FROM automation_runs WHERE result_entity_id=$1', [first.brief!.id])).rows[0].n), 2);
+  assert.deepEqual((await c.query('SELECT id FROM automation_runs WHERE result_entity_id=$1', [first.brief!.id])).rows, [{ id: second.run!.id }], 'the run that wrote it');
   assert.deepEqual((await readBriefs(f.orgB, f.person, [f.eventB])).map((row) => row.id), [first.brief!.id]);
 }));
 

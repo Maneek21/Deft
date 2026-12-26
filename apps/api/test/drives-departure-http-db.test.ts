@@ -9,7 +9,9 @@
  * - only the owner lists frozen drives (GET /api/drives/frozen) and hands one
  *   on (POST /api/drives/:id/handover); the new holder is told;
  * - owners and admins list the private drives no active member holds full on
- *   in their own name (GET /api/drives/without-manager).
+ *   in their own name (GET /api/drives/without-manager);
+ * - what named the person alone (drives, shared documents) ends, and someone
+ *   invited back starts without it, and leads no project or team.
  *
  * Fix round 1 adds: a freeze survives a later removal with a replacement; a
  * removal that waited for another hands nothing over; the replacement's
@@ -36,7 +38,8 @@ import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { createDocumentInTx } from '../src/lib/documents.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { onDocumentAccessChanged, type DocumentAccessChange } from '../src/lib/document-access-events.js';
@@ -426,7 +429,7 @@ test('a private drive whose last full member leaves is listed under drives witho
     const listed = drives.find((row) => row.id === drive);
     assert.ok(listed, `listed for ${who}`);
     assert.equal(listed.name, 'Orphaned plans');
-    assert.equal(listed.member_count, 2);
+    assert.equal(listed.member_count, 1);
     assert.equal(drives.find((row) => row.id === managed), undefined);
     assert.equal(drives.find((row) => row.id === fx!.workspaceDriveId), undefined, 'open drives are managed by owners and admins');
   }
@@ -475,6 +478,76 @@ test('revoking a not-yet-accepted invite that deactivates its user freezes that 
   } finally {
     await fx.client.query('DELETE FROM invites WHERE id = $1', [inviteId]);
   }
+});
+
+for (const { left, role } of [{ left: 'now', role: 'guest' }, { left: 'earlier', role: 'guest' }, { left: 'now', role: 'member' }] as const) {
+  test(`someone who left ${left} and is invited back as a ${role} starts without what they were named on`, async (t) => {
+    if (!fx) return t.skip(SKIP);
+    const { admin, member, member2, owner } = fx.people;
+    const back = await person('Invited Back');
+    const own = await fx.insertDrive({ kind: 'personal', ownerUserId: back });
+    const staff = await fx.insertDrive({ kind: 'private', name: 'Staff files' });
+    await fx.addDriveMember(staff, { user: member }, 'full');
+    await fx.addDriveMember(staff, { user: back }, 'edit');
+    const managed = await fx.insertDrive({ kind: 'private', name: 'Only they managed it' });
+    await fx.addDriveMember(managed, { user: back }, 'full');
+    await fx.addDriveMember(managed, { user: member2 }, 'view');
+    const doc = await fx.insertDocument({ driveId: await fx.insertDrive({ kind: 'private' }), title: 'Shared by name' });
+    await fx.share(doc, { user: back }, 'edit');
+    await fx.share(doc, { user: member }, 'comment');
+    await fx.share(doc, { space: fx.spaces.team }, 'view');
+    const [projectId, teamId] = [randomUUID(), randomUUID()];
+    await fx.client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, $5)',
+      [projectId, fx.orgId, 'Led', `L${projectId.slice(0, 6)}`, back]);
+    await fx.client.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id) VALUES ($1, $2, 'Led', $3, 'private', $4)`,
+      [teamId, fx.orgId, `led-${teamId.slice(0, 8)}`, back]);
+    const leads = async () => {
+      const { rows: [row] } = await fx!.client.query(`SELECT (SELECT lead_id FROM projects WHERE id = $1) AS project,
+        (SELECT lead_user_id FROM teams WHERE id = $2) AS team`, [projectId, teamId]);
+      return [row.project, row.team];
+    };
+    try {
+      assert.deepEqual([await driveRoleFor(back, fx.orgId, staff), await driveRoleFor(back, fx.orgId, managed), await documentRoleFor(back, fx.orgId, doc)],
+        ['edit', 'full', 'edit']);
+      if (left === 'now') await call(owner, 'DELETE', `/api/members/${back}`, {}, 200);
+      else await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, back]);
+      assert.deepEqual(await leads(), [back, back], 'who led stays to be read until they are back');
+
+      const { rows: [{ email }] } = await fx.client.query('SELECT email FROM users WHERE id = $1', [back]);
+      await call(owner, 'POST', '/api/members/invite', { email, role }, 201);
+      assert.equal(await isActiveMember(back), true);
+      assert.deepEqual([await driveRoleFor(back, fx.orgId, staff), await driveRoleFor(back, fx.orgId, managed), await documentRoleFor(back, fx.orgId, doc)],
+        [null, null, null]);
+      const { drives } = await call(back, 'GET', '/api/drives', undefined, 200);
+      assert.deepEqual((drives as Array<{ id: string }>).filter((row) => row.id === staff || row.id === managed), []);
+      assert.deepEqual(await leads(), [null, null]);
+
+      // Nothing changes for the others, and no drive is lost.
+      assert.deepEqual(await membersOf(staff), [[member, 'full']]);
+      assert.deepEqual(await membersOf(managed), [[member2, 'view']]);
+      assert.equal(await documentRoleFor(member, fx.orgId, doc), 'comment');
+      assert.equal(await documentRoleFor(member2, fx.orgId, doc), 'view');
+      assert.ok((await withoutManager(admin)).drives.some((row) => row.id === managed), 'an admin can name a new manager');
+      assert.deepEqual(await membersOf(own), [[back, 'full']], 'their own drive stays theirs');
+      assert.equal((await driveState(own)).frozen, left === 'now');
+    } finally {
+      await fx.client.query('DELETE FROM invites WHERE org_id = $1', [fx.orgId]);
+      await fx.client.query('DELETE FROM teams WHERE id = $1', [teamId]);
+      await fx.client.query('DELETE FROM projects WHERE id = $1', [projectId]);
+    }
+  });
+}
+
+test('someone made a guest keeps the drives and documents they are named on', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const changed = await person('Now A Guest');
+  const drive = await fx.insertDrive({ kind: 'private' });
+  await fx.addDriveMember(drive, { user: changed }, 'edit');
+  const doc = await fx.insertDocument({ driveId: await fx.insertDrive({ kind: 'private' }) });
+  await fx.share(doc, { user: changed }, 'comment');
+  await call(fx.people.owner, 'PATCH', `/api/members/${changed}`, { role: 'guest' }, 200);
+  assert.equal(await driveRoleFor(changed, fx.orgId, drive), 'edit');
+  assert.equal(await documentRoleFor(changed, fx.orgId, doc), 'comment');
 });
 
 test('a private drive whose only full member was deactivated is listed without a manager', async (t) => {
@@ -646,6 +719,66 @@ test('a returning member’s frozen drive stays frozen when an admin removes the
   // The owner still can.
   await call(owner, 'POST', `/api/drives/${drive}/handover`, { user_id: member2 }, 200);
   assert.equal(await driveRoleFor(member2, fx.orgId, drive), 'full');
+});
+
+test('a sub-page made while someone is invited back does not keep their old share', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, owner } = fx.people;
+  const back = await person('Back Meanwhile');
+  const drive = await fx.insertDrive({ kind: 'private', name: 'Staff files' });
+  const page = await fx.insertDocument({ driveId: drive, title: 'Page' });
+  await fx.share(page, { user: back }, 'edit');
+  await fx.share(page, { user: member }, 'view');
+  await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, back]);
+  const { rows: [{ email }] } = await fx.client.query('SELECT email FROM users WHERE id = $1', [back]);
+  const subPage = randomUUID();
+  const holder = await lockHolder();
+  try {
+    // As lib/documents.ts makes a sub-page: the drive locked, the page's shares copied, not yet committed.
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM drives WHERE id = $1 FOR UPDATE', [drive]);
+    await holder.query(`INSERT INTO documents (id, org_id, drive_id, parent_document_id, title, content_json, content_text, size_bytes)
+      SELECT $1, org_id, drive_id, id, 'Sub-page', content_json, '', size_bytes FROM documents WHERE id = $2`, [subPage, page]);
+    await holder.query(`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role, shared_by)
+      SELECT gen_random_uuid()::text, org_id, $1, principal_type, principal_id, role, shared_by FROM document_shares WHERE document_id = $2`, [subPage, page]);
+    const invited = fx.request(owner, 'POST', '/api/members/invite', { email, role: 'member' });
+    await waitForLockWaiters(1, 'the invitation waits for the drive');
+    await holder.query('COMMIT');
+    assert.equal((await invited).status, 201);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM invites WHERE org_id = $1', [fx.orgId]);
+  }
+  assert.deepEqual([await documentRoleFor(back, fx.orgId, page), await documentRoleFor(back, fx.orgId, subPage)], [null, null]);
+  assert.deepEqual([await documentRoleFor(member, fx.orgId, page), await documentRoleFor(member, fx.orgId, subPage)], ['view', 'view']);
+});
+
+test('a sub-page made while someone leaves does not bring their old share back with them', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, owner } = fx.people;
+  const { client, orgId } = fx;
+  const leaver = await person('Leaves Meanwhile');
+  const drive = await fx.insertDrive({ kind: 'private', name: 'Staff files' });
+  await fx.addDriveMember(drive, { user: member }, 'edit');
+  const page = await fx.insertDocument({ driveId: drive, title: 'Page' });
+  await fx.share(page, { user: leaver }, 'edit');
+  let removed!: Promise<Response>;
+  const { document: subPage } = await db.transaction(async (tx) => {
+    const made = await createDocumentInTx(tx, { orgId, userId: member, parentDocumentId: page, title: 'Sub-page' });
+    removed = Promise.resolve(fx!.request(owner, 'DELETE', `/api/members/${leaver}`, {}));
+    await waitForLockWaiters(1, 'the removal waits for the sub-page');
+    return made;
+  });
+  assert.equal((await removed).status, 200);
+  const { rows: [{ email }] } = await client.query('SELECT email FROM users WHERE id = $1', [leaver]);
+  try {
+    await call(owner, 'POST', '/api/members/invite', { email, role: 'guest' }, 201);
+    assert.deepEqual([await documentRoleFor(leaver, orgId, page), await documentRoleFor(leaver, orgId, subPage.id)], [null, null]);
+    assert.equal(await documentRoleFor(member, orgId, subPage.id), 'edit');
+  } finally {
+    await client.query('DELETE FROM invites WHERE org_id = $1', [orgId]);
+  }
 });
 
 test('two removals naming each other as replacement never answer 500: one commits, the other is retried and refused', async (t) => {

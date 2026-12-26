@@ -35,3 +35,25 @@ test('E09: no pending approvals means no rewrite', () => {
   assert.equal(inlineApprovalDisplayContent(agentReply, AGENT_TEXT, {}), AGENT_TEXT);
   assert.equal(inlineApprovalDisplayContent(agentReply, AGENT_TEXT, undefined), AGENT_TEXT);
 });
+
+test('the steps without a card stay in the answer above the card', () => {
+  const agentReply = { id: 'agent-msg', metadata: { is_agent_reply: true } };
+  const note = 'These steps are not on a card yet:\n- move the task to To do\n- post a summary in #random\n\nAsk me for them again, one at a time.';
+  const update = 'Use the approval card below this message to approve or dismiss it.';
+  assert.equal(inlineApprovalDisplayContent(agentReply, `${update}\n\n${note}`, pending), `I drafted the update. Review the approval card below.\n\n${note}`);
+  assert.equal(inlineApprovalDisplayContent(agentReply, update, pending), 'I drafted the update. Review the approval card below.');
+});
+
+test('only the sentence about the card is replaced: the reason of a refusal and what was left out stay', () => {
+  const agentReply = { id: 'agent-msg', metadata: { is_agent_reply: true } };
+  const show = (text: string) => inlineApprovalDisplayContent(agentReply, text, pending);
+  const card = 'Use the approval card below this message to approve or dismiss it. It is also mirrored in Notifications under Needs you.';
+  const refused = 'Channel "nowhere" was not found. Which channel should I use?';
+  const leftOut = 'Some items were left out because not everyone here can see them.';
+  const note = 'This step is not on a card yet:\n- post message (#nowhere)\n\nAsk me for it again on its own.';
+  assert.equal(show(`I set that up. ${card}\n\n${refused}\n\n${leftOut}\n\n${note}`),
+    `I set that up.\n\nReview the approval card below.\n\n${refused}\n\n${leftOut}\n\n${note}`);
+  assert.equal(show(`I drafted 2 updates:\n- BCN-1 → done\n- BCN-2 → done\n\n${card}`), 'I drafted 2 updates:\n- BCN-1 → done\n- BCN-2 → done\n\nReview the approval card below.');
+  assert.equal(show(`I set that up. ${card}\n\n${note}`), `I drafted the update. Review the approval card below.\n\n${note}`);
+  assert.equal(show(card), 'I drafted the update. Review the approval card below.');
+});

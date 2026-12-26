@@ -406,7 +406,8 @@ test('another editor copies, updates and turns it off; an admin turns it off; it
 test('its maker coming back, as a member or a guest, or leaving again changes nothing about it', opts, async () => {
   const x = await keptLink();
   await comeBack(x.maker);
-  await works(x.token, 'a member again');
+  await works(x.token, 'a member again, without the drive');
+  await fx.addDriveMember(x.driveId, { user: x.maker }, 'edit');
   await signIn(x.maker);
   const newer = await makeLink(x.maker, x.documentId);
   await q('DELETE FROM drive_members WHERE drive_id = $1 AND principal_id = $2', [x.driveId, x.maker]);

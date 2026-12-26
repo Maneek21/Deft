@@ -145,6 +145,23 @@ test('a room page made private leaves the room: its author reads it, the room\'s
   assert.deepEqual(await readers(target.id), ['author']);
 });
 
+test('a room page made from a message of its own room keeps that message when it is opened', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { memoryUpdate } = await import('../src/lib/mcp-tools/memory-update.js');
+  const made = { scope: 'space', spaceId: room, originSpaceId: room, originMessageId: roomMessageId } as const;
+  const byUpdate = await page({ ...made, author: people.author });
+  const updated = await update(byUpdate.slug, { scope: 'org' });
+  assert.ok(!updated.isError, text(updated));
+  const byPromotion = await page({ ...made, author: scout.user, employee: scout.employee });
+  const promoted = await memoryUpdate({ caller_employee_slug: ctx().employee_slug, slug: byPromotion.slug, patch: { scope: 'org' } }, ctx());
+  assert.ok(!promoted.isError, text(promoted));
+  for (const target of [byUpdate, byPromotion]) {
+    assert.deepEqual(await row(target.id), { scope: 'org', space_id: null, origin_space_id: room, version: 2 });
+    assert.equal(await originMessageId(target.id), roomMessageId);
+    assert.equal(await canUserRead(target.id, roomGuest), true, 'its room\'s guest still reads it');
+  }
+});
+
 test('a room page opened to the workspace has no room any more, and keeps where it came from', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { memoryUpdate } = await import('../src/lib/mcp-tools/memory-update.js');
@@ -157,6 +174,52 @@ test('a room page opened to the workspace has no room any more, and keeps where 
   for (const target of [byUpdate, byPromotion]) {
     assert.deepEqual(await row(target.id), { scope: 'org', space_id: null, origin_space_id: room, version: 2 });
     assert.deepEqual(await readers(target.id), ['author', 'member', 'outsider']);
+  }
+});
+
+test('a page made in a room from a message of another room is that room\'s when it is opened', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { memoryUpdate } = await import('../src/lib/mcp-tools/memory-update.js');
+  const made = { scope: 'space', spaceId: otherRoom, originSpaceId: room, originMessageId: roomMessageId } as const;
+  const byUpdate = await page({ ...made, author: people.author });
+  assert.equal(await canUserRead(byUpdate.id, roomGuest), false, 'control: in the other room, the first room\'s guest does not read it');
+  const updated = await update(byUpdate.slug, { scope: 'org' });
+  assert.ok(!updated.isError, text(updated));
+  const byPromotion = await page({ ...made, author: scout.user, employee: scout.employee });
+  const promoted = await memoryUpdate({ caller_employee_slug: ctx().employee_slug, slug: byPromotion.slug, patch: { scope: 'org' } }, ctx());
+  assert.ok(!promoted.isError, text(promoted));
+  const throughPrivate = await page({ ...made, author: scout.user, employee: scout.employee });
+  // As version 170 logged a page made in the other room and saved there again, each time from a message of the first.
+  const earlier = randomUUID();
+  await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [earlier, orgId, room, people.author, 'Room A earlier note']);
+  const saves = async (id: string) => {
+    for (const [operation, message] of [['human_mcp_upsert_create', earlier], ['human_mcp_upsert_update', roomMessageId]]) {
+      await q('INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details) VALUES($1,$2,$3,$4,$5)', [randomUUID(), orgId, operation, id, { scope: 'space', source_message_id: message }]);
+    }
+  };
+  const logged = { byUpdate: await page({ ...made, author: people.author }), byPromotion: await page({ ...made, author: scout.user, employee: scout.employee }) };
+  for (const target of Object.values(logged)) await saves(target.id);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), otherRoom, roomGuest]);
+  const inBothRooms = async () => [await canUserRead(logged.byUpdate.id, roomGuest), await canUserRead(logged.byPromotion.id, roomGuest)];
+  assert.deepEqual(await inBothRooms(), [true, true], 'a guest of both rooms reads them in the other room');
+  const loggedUpdate = await update(logged.byUpdate.slug, { scope: 'org' });
+  assert.ok(!loggedUpdate.isError, text(loggedUpdate));
+  const loggedPromotion = await memoryUpdate({ caller_employee_slug: ctx().employee_slug, slug: logged.byPromotion.slug, patch: { scope: 'org' } }, ctx());
+  assert.ok(!loggedPromotion.isError, text(loggedPromotion));
+  assert.deepEqual(await inBothRooms(), [true, true], 'and still does when they are opened');
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, roomGuest]);
+  assert.deepEqual(await inBothRooms(), [false, false], 'a guest of the other room alone: the messages are of the first');
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [otherRoom, roomGuest]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, roomGuest]);
+  for (const scope of ['user', 'org']) {
+    const step = await update(throughPrivate.slug, { scope });
+    assert.ok(!step.isError, text(step));
+  }
+  for (const [target, version] of [[byUpdate, 2], [byPromotion, 2], [throughPrivate, 3], [logged.byUpdate, 2], [logged.byPromotion, 2]] as const) {
+    assert.deepEqual(await row(target.id), { scope: 'org', space_id: null, origin_space_id: otherRoom, version });
+    assert.equal(await originMessageId(target.id), null, 'a message of another room is not its origin');
+    assert.deepEqual(await readers(target.id), ['author', 'member', 'outsider']);
+    assert.equal(await canUserRead(target.id, roomGuest), false);
   }
 });
 

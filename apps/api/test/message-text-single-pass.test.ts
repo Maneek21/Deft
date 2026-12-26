@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from '../../../packages/shared/test/helpers/chat-text-fixtures.js';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
-import { plainHandles } from '../src/lib/conversation-text.js';
+import { conversationText, plainHandles } from '../src/lib/conversation-text.js';
 import { keywordSearchText } from '../src/lib/keyword-text.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from '../src/lib/legacy-mention-tokens.js';
 import { parseMentions } from '../src/lib/mentions.js';
@@ -10,6 +10,7 @@ import { toPlainText } from '../src/lib/plain-text.js';
 import { mentionSafeEnd } from '../src/lib/preview-cut.js';
 import { frozenNormalizePlainAgentMentions } from './helpers/frozen-agent-mention-normalization.js';
 import {
+  frozenConversationText,
   frozenHasCanonicalDeftyMention,
   frozenKeywordSearchText,
   frozenMentionSafeEnd,
@@ -192,5 +193,44 @@ test('mentionSafeEnd and keywordSearchText stay fast on 15,000 unfinished native
     fn(unfinishedTokens);
     const elapsed = performance.now() - start;
     assert.ok(elapsed < 1_000, `${label} took ${elapsed.toFixed(2)} ms on 15,000 unfinished native tokens`);
+  }
+});
+
+/** 10,000 short texts of the pieces that open and close a quote, a tag, code or a forwarded message. */
+function* generatedQuotedText(): Generator<string> {
+  const pieces = ['“', '“', '”', '"', '=', '="', '<q', '<q>', '</q>', '</q >', '<code class="a', '<Code>', '</code>', '<pre ', '</pre>', '<blockquote>', '</blockquote>', '>',
+    '`', '```', '~~~', '\n', '\n', '\r\n', '&gt;', ' ', 'word', '@casey', '<@rory|Rory>', '\nforwarded message:', '-- original message -', 'é🙂', '<question>'];
+  let state = 172;
+  const random = (max: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 8) % max;
+  };
+  for (let i = 0; i < 10_000; i += 1) yield Array.from({ length: 1 + random(24) }, () => pieces[random(pieces.length)]).join('');
+}
+
+test('conversationText matches the frozen reference on 20,000 generated texts', () => {
+  let left = 0;
+  for (const input of [...chatTextExamples, ...generatedChatText(), ...generatedQuotedText(), longChatText(5_000)]) {
+    const text = conversationText(input);
+    assert.equal(text, frozenConversationText(input), JSON.stringify(input));
+    if (text !== input) left += 1;
+  }
+  assert.ok(left > 5_000, `only ${left} texts had anything to leave out`);
+});
+
+test('conversationText takes as long for one long text as for the same characters in forty', () => {
+  for (const piece of ['“', '“a ', '<q ', '<code class="a ', '"', '`', '<q>', '<', '\n>']) {
+    const short = piece.repeat(1_250);
+    const long = piece.repeat(50_000);
+    let growth = Infinity;
+    // Read in full each time, a long text costs forty times as much. The best of a few tries leaves out what else the computer does.
+    for (let tries = 0; tries < 6 && growth > 8; tries += 1) {
+      const start = performance.now();
+      for (let i = 0; i < 40; i += 1) conversationText(short);
+      const between = performance.now();
+      conversationText(long);
+      growth = Math.min(growth, (performance.now() - between) / Math.max(between - start, 0.05));
+    }
+    assert.ok(growth <= 8, `${JSON.stringify(piece)}: forty times the text took ${growth.toFixed(1)} times as long as forty texts`);
   }
 });

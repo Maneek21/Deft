@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { keepReturnAddress } from '@/lib/return-address';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 import { readTwoStepPending, storeEnrolToken } from '@/lib/two-step';
 import { useAuth } from '@/lib/auth-context';
@@ -66,7 +67,7 @@ function InvitationLogo({ token, name }: { token: string; name: string }) {
  */
 export function InviteAccept({ token }: { token: string | null | undefined }) {
   const router = useRouter();
-  const { refreshUser } = useAuth();
+  const { refreshUser, logout } = useAuth();
 
   const [previewState, setPreviewState] = useState<PreviewState>({ status: 'loading' });
   const [previewAttempt, setPreviewAttempt] = useState(0);
@@ -136,11 +137,12 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
       const pending = readTwoStepPending(data);
       if (pending) {
         // Like sign-in: whoever was signed in in this browser is signed out,
-        // so setup ends with the invitee signed in as themselves.
-        api.clearTokens();
+        // so setup ends with the invitee signed in as themselves. This opens
+        // setup and drops any older setup token, so the new one is stored after it.
+        const signedOut = logout({ revokeServer: false, destination: '/two-step-setup' });
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/welcome');
-        router.push('/two-step-setup');
+        keepReturnAddress('/welcome');
+        await signedOut;
         return;
       }
       // A new person's session: whoever used this tab before leaves no kept drafts or colour, even if /me then fails.

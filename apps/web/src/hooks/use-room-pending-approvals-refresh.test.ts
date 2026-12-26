@@ -172,8 +172,8 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
     'the item itself is the payload, projected for its reader');
   // Owner review (c): then a request's requester only for a reader who can see them.
   // Lane SECFIX (ASTRA-02): last, a mention stored in a body is named for that reader.
-  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return withMentionNames\(\(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items\)\)\)\.map\(projectAttentionItem\)\);\s*\}/,
-    'the projection is projectAttentionItem of each item, after the draft-body rule and then withoutHiddenRequesters, with mentions named last');
+  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return withMentionNames\(\(await withoutUnreadablePreps\(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items\)\)\)\)\.map\(projectAttentionItem\)\);\s*\}/,
+    'the projection is projectAttentionItem of each item, after the draft-body rule, withoutHiddenRequesters and withoutUnreadablePreps, with mentions named last');
   const mentionNames = readFileSync(new URL('../../../api/src/lib/mention-preview-text.ts', import.meta.url), 'utf8')
     .match(/export async function withMentionNames[\s\S]*?\n\}\n/)?.[0];
   assert.ok(mentionNames, 'lib/mention-preview-text.ts withMentionNames');

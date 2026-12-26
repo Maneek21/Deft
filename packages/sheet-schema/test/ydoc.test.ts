@@ -18,6 +18,7 @@ import {
   parseA1Range,
   parseA1Ref,
   parseCellKey,
+  removeNullCharacters,
   SHEET_CELLS_KEY,
   SHEET_DELETED_ROWS_KEY,
   SHEET_LIMITS,
@@ -270,4 +271,34 @@ test('column settings, their format and their options are plain objects', () => 
   assert.deepEqual(kept(derived(settings('number', { name: 'Mine' }))), { name: 'A', type: 'auto', width: SHEET_LIMITS.defaultColWidth });
   assert.deepEqual(kept(settings('number', { format: derived({ decimals: 2 }) })), settings('number'));
   assert.deepEqual(kept(settings('select', { options: [derived(option)] })), settings('select', { options: [] }));
+});
+
+test('a sheet refuses U+0000, and a document stored with it is cleaned itself', () => {
+  const snapshot = createEmptySheetSnapshot(3, 2);
+  const key = cellKey(snapshot.rows[0]!, snapshot.cols[0]!);
+  assert.throws(() => validateSheetSnapshot({ ...snapshot, cells: { [key]: 'a\0b' } }), SheetValidationError);
+  assert.throws(() => validateSheetSnapshot({ ...snapshot, colMeta: { ...snapshot.colMeta, [snapshot.cols[0]!]: { name: 'a\0b', type: 'auto', width: 120 } } }), SheetValidationError);
+
+  const doc = sheetToYDoc(snapshot);
+  const cells = doc.getMap(SHEET_CELLS_KEY);
+  cells.set(key, 'a\0b');
+  assert.throws(() => validateSheetYDoc(doc), SheetValidationError);
+  removeNullCharacters(doc);
+  assert.equal(cells.get(key), 'ab');
+  assert.equal(yDocToSheet(doc).cells[key], 'ab');
+  // Text that only spells the character is left alone, and a clean sheet is not touched.
+  cells.set(key, 'a\\u0000b');
+  let updates = 0;
+  doc.on('update', () => { updates += 1; });
+  removeNullCharacters(doc);
+  assert.equal(updates, 0);
+});
+
+test('a column whose name was only U+0000 gets the letter of its own place', () => {
+  const snapshot = createEmptySheetSnapshot(1, 4);
+  const doc = sheetToYDoc(snapshot);
+  const columns = doc.getMap<{ name: string }>('sheet_col_meta');
+  for (const place of [1, 3]) columns.set(snapshot.cols[place]!, { ...snapshot.colMeta[snapshot.cols[place]!]!, name: '\0' });
+  removeNullCharacters(doc);
+  assert.deepEqual(snapshot.cols.map((id) => columns.get(id)!.name), ['A', 'B', 'C', 'D']);
 });

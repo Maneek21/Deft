@@ -242,7 +242,8 @@ export function DocumentEditor({
     immediatelyRender: false,
     editable,
     extensions,
-    editorProps: { attributes: { class: DOCUMENT_BODY_CLASS, 'aria-label': 'Document body' } },
+    // The room below the last block takes a click that starts a new line there (lib/editor/document-extensions.ts).
+    editorProps: { attributes: { class: `${DOCUMENT_BODY_CLASS} pb-11 print:pb-0`, 'aria-label': 'Document body' } },
   }, [extensions]);
   useEffect(() => {
     editorRef.current = editor;

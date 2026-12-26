@@ -9,7 +9,8 @@
     "prepack": "pnpm build",
     "pretest": "pnpm build",
     "test": "tsx --test --test-concurrency=1 test/*.test.ts",
-    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
+    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit",
+    "typecheck:fast": "pnpm dlx tsc-rs@0.9.0 --noEmit"
   },
   "exports": {
     ".": {

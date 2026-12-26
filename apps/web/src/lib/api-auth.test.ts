@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { api, refreshAccessToken } from './api';
+import { api, hasStoredSessionChanged, refreshAccessToken, sendFile } from './api';
 import {
   adoptSessionIfCurrent,
   AuthRequestGeneration,
@@ -377,14 +377,14 @@ test('a tab waiting for the refresh lock reuses the completed rotation from anot
   let calls = 0;
   globalThis.fetch = (async () => { calls += 1; throw new Error('Unexpected duplicate rotation'); }) as typeof fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
-  api.setTokens('old', 'old-refresh');
+  api.setTokens(webToken('session', 'access-old'), webToken('session', 'refresh-old'));
   Object.defineProperty(window, 'navigator', { value: { locks: { request: async (_name: string, callback: () => Promise<string | null>) => {
-    browser.local.setItem('deft-access-token', 'other-tab-access');
-    browser.local.setItem('deft-refresh-token', 'other-tab-refresh');
+    browser.local.setItem('deft-access-token', webToken('session', 'access-other'));
+    browser.local.setItem('deft-refresh-token', webToken('session', 'refresh-other'));
     return callback();
   } } } });
-  assert.equal(await refreshAccessToken(), 'other-tab-access');
-  assert.equal(api.getAccessToken(), 'other-tab-access');
+  assert.equal(await refreshAccessToken(), webToken('session', 'access-other'));
+  assert.equal(api.getAccessToken(), webToken('session', 'access-other'));
   assert.equal(calls, 0);
 });
 
@@ -453,6 +453,13 @@ test('queued storage events cannot overwrite a newer refresh token', () => {
   assert.equal(isCurrentRefreshStorageEvent(null, 'new-login'), false);
   assert.equal(isCurrentRefreshStorageEvent('new-login', 'new-login'), true);
   assert.equal(isCurrentRefreshStorageEvent(null, null), true);
+});
+
+test('storage that cannot be read tells of no other session', (t) => {
+  const { local } = installBrowserGlobals(t, '/chat');
+  local.getItem = () => { throw new Error('The operation is insecure.'); };
+  assert.equal(hasStoredSessionChanged('a-token'), false);
+  assert.equal(hasStoredSessionChanged(null), false);
 });
 
 test('a late 401 from an old session cannot refresh, replay, or clear a newer login', async (t) => {
@@ -598,4 +605,288 @@ test('a late successful upload from an old session does not refresh, retry, or c
   assert.equal(refreshCalls, 0);
   assert.equal(browser.local.getItem('deft-access-token'), newAccess);
   assert.equal(browser.local.getItem('deft-refresh-token'), newRefresh);
+});
+
+/** Two windows without a shared lock: the other one stores its answer while this one waits for its own. */
+test('a window that renewed at the same time as another stays signed in when its own answer comes late', async (t) => {
+  const browser = installBrowserGlobals(t, '/chat');
+  const token = (jti: string) => `header.${btoa(JSON.stringify({ id: 'user', org_id: 'org', sid: 'session', jti }))}.signature`;
+  const originalFetch = globalThis.fetch;
+  let finish!: (response: Response) => void;
+  let sent = 0;
+  globalThis.fetch = ((input) => {
+    if (String(input).endsWith('/api/auth/refresh')) return new Promise<Response>((resolve) => { finish = resolve; });
+    sent += 1;
+    return Promise.resolve(new Response(null, { status: sent === 1 ? 401 : 200 }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-old'), token('refresh-old'));
+  const pending = api.get('/api/tasks');
+  await new Promise((resolve) => setImmediate(resolve));
+  browser.local.setItem('deft-access-token', token('access-other'));
+  browser.local.setItem('deft-refresh-token', token('refresh-new'));
+  finish(new Response(JSON.stringify({ accessToken: token('access-late'), refreshToken: token('refresh-new') })));
+  assert.equal((await pending).status, 200);
+  assert.equal(browser.location.href, '/chat', 'nobody is sent to the sign-in page');
+  assert.equal(browser.local.getItem('deft-refresh-token'), token('refresh-new'));
+});
+
+const webToken = (sid: string, jti: string, id = 'user') => `header.${btoa(JSON.stringify({ id, org_id: 'org', sid, jti }))}.signature`;
+
+/** A renewal whose answer arrives after storage has changed to what `then` says; every write to storage from then on is listed. */
+async function renewWhile(t: test.TestContext, then: (local: Storage) => void) {
+  const browser = installBrowserGlobals(t, '/chat');
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const writes: string[] = [];
+  globalThis.fetch = (async () => {
+    then(browser.local);
+    for (const method of ['setItem', 'removeItem'] as const) {
+      const real = browser.local[method].bind(browser.local) as (...args: string[]) => void;
+      browser.local[method] = (...args: string[]) => { if (args[0]!.endsWith('-token')) writes.push(args.join('=')); real(...args); };
+    }
+    return new Response(JSON.stringify({ accessToken: webToken('session', 'access-late'), refreshToken: webToken('session', 'refresh-late') }));
+  }) as typeof fetch;
+  api.setTokens(webToken('session', 'access-old'), webToken('session', 'refresh-old'));
+  return { browser, writes, answer: await refreshAccessToken() };
+}
+
+test('what another window renewed is used from storage, and storage is not written', async (t) => {
+  const { answer, writes } = await renewWhile(t, (local) => {
+    local.setItem('deft-access-token', webToken('session', 'access-other'));
+    local.setItem('deft-refresh-token', webToken('session', 'refresh-other'));
+  });
+  assert.equal(answer, webToken('session', 'access-other'));
+  assert.equal(api.getAccessToken(), answer);
+  assert.deepEqual(writes, []);
+});
+
+test('an access token of someone else beside a refresh token of this session is not taken over', async (t) => {
+  const { answer, writes } = await renewWhile(t, (local) => {
+    local.setItem('deft-access-token', webToken('session-2', 'access-theirs', 'someone-else'));
+    local.setItem('deft-refresh-token', webToken('session', 'refresh-other'));
+  });
+  assert.equal(answer, null);
+  assert.equal(api.getAccessToken(), webToken('session', 'access-old'));
+  assert.deepEqual(writes, []);
+});
+
+test('a sign-out and a new sign-in between the two reads: nothing is taken over and the new sign-in stays', async (t) => {
+  const theirs = { access: webToken('session-2', 'access-theirs', 'someone-else'), refresh: webToken('session-2', 'refresh-theirs', 'someone-else') };
+  const { browser, answer, writes } = await renewWhile(t, (local) => {
+    local.setItem('deft-access-token', webToken('session', 'access-other'));
+    local.setItem('deft-refresh-token', webToken('session', 'refresh-other'));
+    const read = local.getItem.bind(local);
+    local.getItem = (key: string) => {
+      const value = read(key);
+      if (key !== 'deft-refresh-token') return value;
+      local.getItem = read;
+      const [write, remove] = [MemoryStorage.prototype.setItem.bind(local), MemoryStorage.prototype.removeItem.bind(local)];
+      remove('deft-access-token');
+      remove('deft-refresh-token');
+      write('deft-access-token', theirs.access);
+      write('deft-refresh-token', theirs.refresh);
+      return value;
+    };
+  });
+  assert.equal(answer, null);
+  assert.equal(api.getAccessToken(), webToken('session', 'access-old'));
+  assert.deepEqual(writes, []);
+  assert.equal(browser.local.getItem('deft-access-token'), theirs.access);
+  assert.equal(browser.local.getItem('deft-refresh-token'), theirs.refresh);
+});
+
+const ofTheirs = (n = 1) => ({ access: webToken('session-2', `access-theirs-${n}`, 'someone-else'), refresh: webToken('session-2', `refresh-theirs-${n}`, 'someone-else') });
+type Pair = { access: string; refresh: string };
+const store = (local: Storage, { access, refresh }: Pair) => {
+  local.setItem('deft-access-token', access);
+  local.setItem('deft-refresh-token', refresh);
+};
+
+/** This window's turn to renew comes after `then` has changed storage. The server refuses everything but a renewal. */
+function waitWhile(t: test.TestContext, then: (local: Storage) => void) {
+  const browser = installBrowserGlobals(t, '/chat');
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const renewals: string[] = [];
+  const sent: Array<string | null> = [];
+  globalThis.fetch = (async (input, init) => {
+    if (String(input).endsWith('/api/auth/refresh')) {
+      renewals.push(JSON.parse(String(init!.body)).refreshToken);
+      return new Response(null, { status: 500 });
+    }
+    sent.push(new Headers(init?.headers).get('Authorization'));
+    return new Response(null, { status: 401 });
+  }) as typeof fetch;
+  let waited = false;
+  Object.defineProperty(window, 'navigator', { configurable: true, value: { locks: { request: async (_name: string, callback: () => Promise<string | null>) => {
+    if (!waited) then(browser.local);
+    waited = true;
+    return callback();
+  } } } });
+  const mine = { access: webToken('session', 'access-old'), refresh: webToken('session', 'refresh-old') };
+  const stored = () => ({ access: browser.local.getItem('deft-access-token'), refresh: browser.local.getItem('deft-refresh-token') });
+  return { browser, renewals, sent, mine, stored };
+}
+
+test('a window that waited while its session was renewed twice uses the newest tokens and sends nothing', async (t) => {
+  const f = waitWhile(t, (local) => {
+    for (const n of [1, 2]) store(local, { access: webToken('session', `access-${n}`), refresh: webToken('session', `refresh-${n}`) });
+  });
+  api.setTokens(f.mine.access, f.mine.refresh);
+  assert.equal(await refreshAccessToken(), webToken('session', 'access-2'));
+  assert.equal(api.getAccessToken(), webToken('session', 'access-2'));
+  assert.deepEqual(f.renewals, []);
+});
+
+test('a window that waited while someone else signed in takes nothing over, and their sign-in stays', async (t) => {
+  const f = waitWhile(t, (local) => store(local, ofTheirs()));
+  api.setTokens(f.mine.access, f.mine.refresh);
+  assert.equal(await refreshAccessToken(), null);
+  assert.equal(api.getAccessToken(), f.mine.access);
+  assert.deepEqual(f.stored(), ofTheirs());
+  assert.deepEqual(f.renewals, []);
+});
+
+test('a window that waited: someone else signs in between its two reads, and nothing is taken over', async (t) => {
+  const f = waitWhile(t, (local) => {
+    store(local, { access: webToken('session', 'access-1'), refresh: webToken('session', 'refresh-1') });
+    const read = local.getItem.bind(local);
+    local.getItem = (key: string) => {
+      const value = read(key);
+      if (key === 'deft-refresh-token') {
+        local.getItem = read;
+        store(local, ofTheirs());
+      }
+      return value;
+    };
+  });
+  api.setTokens(f.mine.access, f.mine.refresh);
+  assert.equal(await refreshAccessToken(), null);
+  assert.equal(api.getAccessToken(), f.mine.access);
+  assert.deepEqual(f.stored(), ofTheirs());
+});
+
+test('a window where nobody was signed in does not take over the sign-in that comes while it waits', async (t) => {
+  const f = waitWhile(t, (local) => store(local, ofTheirs()));
+  api.clearTokens();
+  assert.equal(await refreshAccessToken(), null);
+  assert.equal(api.getAccessToken(), null);
+  assert.deepEqual(f.stored(), ofTheirs());
+});
+
+for (const [how, begin] of [
+  ['with its access token run out', (mine: Pair) => api.setTokens(mine.access, mine.refresh)],
+  ['with only a refresh token', (mine: Pair) => { api.clearTokens(); localStorage.setItem('deft-refresh-token', mine.refresh); }],
+  ['with nobody signed in', () => api.clearTokens()],
+] as const) {
+  for (const [what, ask] of [
+    ['a request', () => api.post('/api/tasks', { title: 'mine' })],
+    ['an upload', () => api.upload('/api/upload', new File(['mine'], 'mine.txt'))],
+  ] as const) {
+    test(`${what} ${how} that waits while someone else signs in: not sent as them, and they stay signed in`, async (t) => {
+      const f = waitWhile(t, (local) => store(local, ofTheirs()));
+      begin(f.mine);
+      assert.equal((await ask()).status, 401);
+      assert.ok(!f.sent.includes(`Bearer ${ofTheirs().access}`));
+      assert.deepEqual(f.stored(), ofTheirs());
+      assert.equal(f.browser.location.href, '/chat', 'nobody is sent to the sign-in page');
+      assert.deepEqual(f.renewals, []);
+    });
+  }
+}
+
+test('a file that waits while someone else signs in is not sent as them', async (t) => {
+  const f = waitWhile(t, (local) => store(local, ofTheirs()));
+  const sentAs: Array<string | undefined> = [];
+  class Request {
+    status = 401; responseText = ''; upload = {}; onload = () => {}; private as?: string;
+    open() {}
+    setRequestHeader(name: string, value: string) { if (name === 'Authorization') this.as = value; }
+    send() { sentAs.push(this.as); setImmediate(() => this.onload()); }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest');
+  Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: Request });
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'XMLHttpRequest', original); else delete (globalThis as Record<string, unknown>).XMLHttpRequest; });
+  api.clearTokens();
+  f.browser.local.setItem('deft-refresh-token', f.mine.refresh);
+  assert.equal((await sendFile('/api/drives/file', new Blob(['mine']))).status, 401);
+  assert.ok(!sentAs.includes(`Bearer ${ofTheirs().access}`));
+  assert.deepEqual(f.stored(), ofTheirs());
+});
+
+test('someone who signs in while the session before still waits to renew gets a renewal of their own', async (t) => {
+  const browser = installBrowserGlobals(t, '/chat');
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  t.mock.method(console, 'warn', () => {});
+  const asked: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    if (String(input).endsWith('/api/auth/refresh')) {
+      asked.push(JSON.parse(String(init!.body)).refreshToken);
+      return new Response(JSON.stringify({ accessToken: ofTheirs(2).access, refreshToken: ofTheirs(2).refresh }));
+    }
+    return new Response(null, { status: new Headers(init?.headers).get('Authorization') === `Bearer ${ofTheirs(2).access}` ? 200 : 401 });
+  }) as typeof fetch;
+  let first!: () => void;
+  let turn: Promise<unknown> = new Promise<void>((resolve) => { first = resolve; });
+  Object.defineProperty(window, 'navigator', { value: { locks: { request: (_name: string, callback: () => Promise<string | null>) => {
+    const mine = turn.then(callback);
+    turn = mine.catch(() => {});
+    return mine;
+  } } } });
+  api.setTokens(webToken('session', 'access-old'), webToken('session', 'refresh-old'));
+  const before = refreshAccessToken();
+  api.setTokens(ofTheirs().access, ofTheirs().refresh);
+  const theirs = api.get('/api/tasks');
+  await new Promise((resolve) => setImmediate(resolve));
+  first();
+  assert.equal(await before, null);
+  assert.equal((await theirs).status, 200);
+  assert.deepEqual(asked, [ofTheirs().refresh]);
+  assert.equal(browser.local.getItem('deft-refresh-token'), ofTheirs(2).refresh);
+  assert.equal(browser.location.href, '/chat');
+});
+
+// Another window stores a new sign-in one token after the other, and this one is refused in between.
+const MIXED: Record<string, (local: Storage) => void> = {
+  'the access token of a new sign-in': (local) => local.setItem('deft-access-token', ofTheirs().access),
+  'the refresh token of a new sign-in': (local) => local.setItem('deft-refresh-token', ofTheirs().refresh),
+  'the access token, after a sign-out': (local) => { local.removeItem('deft-refresh-token'); local.setItem('deft-access-token', ofTheirs().access); },
+  'the refresh token, after a sign-out': (local) => { local.removeItem('deft-access-token'); local.setItem('deft-refresh-token', ofTheirs().refresh); },
+};
+for (const [what, half] of Object.entries(MIXED)) {
+  for (const when of ['before', 'during'] as const) {
+    for (const [how, ask] of [
+      ['a request', () => api.post('/api/tasks', { title: 'mine' })],
+      ['an upload', () => api.upload('/api/upload', new File(['mine'], 'mine.txt'))],
+    ] as const) {
+      test(`${how} is refused, and ${when} the renewal another window has stored only ${what}: nothing is cleared`, async (t) => {
+        const browser = installBrowserGlobals(t, '/chat');
+        const originalFetch = globalThis.fetch;
+        t.after(() => { globalThis.fetch = originalFetch; });
+        t.mock.method(console, 'warn', () => {});
+        let renewals = 0;
+        globalThis.fetch = (async (input) => {
+          const renewal = String(input).endsWith('/api/auth/refresh');
+          if (renewal) renewals += 1;
+          if (renewal === (when === 'during')) half(browser.local);
+          return new Response(null, { status: 401 });
+        }) as typeof fetch;
+        api.setTokens(webToken('session', 'access-old'), webToken('session', 'refresh-old'));
+        const stored = () => ['deft-access-token', 'deft-refresh-token'].map((key) => browser.local.getItem(key));
+        assert.equal((await ask()).status, 401);
+        const left = stored();
+        assert.ok(left.includes(ofTheirs().access) || left.includes(ofTheirs().refresh), 'the new sign-in stays');
+        assert.equal(browser.location.href, '/chat', 'nobody is sent to the sign-in page');
+        assert.equal(renewals, when === 'during' ? 1 : 0);
+      });
+    }
+  }
+}
+
+test('a renewal that ends while another window stores a new sign-in writes nothing', async (t) => {
+  const { answer, writes } = await renewWhile(t, MIXED['the access token of a new sign-in']!);
+  assert.equal(answer, null);
+  assert.deepEqual(writes, []);
 });

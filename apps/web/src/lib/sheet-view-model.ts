@@ -7,6 +7,8 @@ import {
   columnIndexToLetter,
   formatA1RangeLabel,
   formatA1Ref,
+  parseUserInputToRaw,
+  pinnedRowCount,
   SHEET_LIMITS,
   type ComputedCellValue,
   type SheetCommentAnchorInput,
@@ -19,7 +21,7 @@ export type SortDirection = 'asc' | 'desc';
 export type SheetSortSpec = {
   colId: string;
   direction: SortDirection;
-  /** When true, row 0 is treated as a header and stays pinned at the top. */
+  /** Whether the fixed rows, and at least row 0, stay at the top. Left out, the fixed rows do. */
   preserveHeaderRow?: boolean;
 };
 
@@ -116,14 +118,21 @@ export function isCellInSelection(row: number, col: number, sel: NormalizedSelec
     && (sel.cols.length === sel.maxCol - sel.minCol + 1 || sel.cols.includes(col));
 }
 
-export function formatSelectionLabel(sel: SheetSelection): string {
+/** The addresses of the chosen cells, by the numbers their rows have in the sheet: a sorted or filtered view shows them in other places. */
+export function formatSelectionLabel(sel: SheetSelection, visibleRowIndices: readonly number[]): string {
   const n = normalizeSelection(sel);
-  if (n.rows.length !== n.maxRow - n.minRow + 1 || n.cols.length !== n.maxCol - n.minCol + 1) {
+  let [first, last] = [Infinity, -Infinity];
+  for (const place of n.rows) {
+    const row = visibleRowIndices[place] ?? place;
+    first = Math.min(first, row);
+    last = Math.max(last, row);
+  }
+  if (n.rows.length !== last - first + 1 || n.cols.length !== n.maxCol - n.minCol + 1) {
     return `${n.rows.length * n.cols.length} cells`;
   }
-  const start = formatA1Ref(n.minRow, n.minCol);
-  if (n.minRow === n.maxRow && n.minCol === n.maxCol) return start;
-  return `${start}:${formatA1Ref(n.maxRow, n.maxCol)}`;
+  const start = formatA1Ref(first, n.minCol);
+  if (first === last && n.minCol === n.maxCol) return start;
+  return `${start}:${formatA1Ref(last, n.maxCol)}`;
 }
 
 export function columnHeaderLabel(colIndex: number, name?: string): string {
@@ -138,13 +147,15 @@ function matchesFilter(val: ComputedCellValue | undefined, filter: ColumnFilter)
   if (filter.op === 'is_not_empty') return !isEmpty;
 
   const display = val ? val.d : '';
-  const needle = (filter.value ?? '').toLowerCase();
+  const typed = filter.value ?? '';
+  const needle = typed.toLowerCase();
 
   if (filter.op === 'contains') {
     return display.toLowerCase().includes(needle);
   }
   if (filter.op === 'equals') {
-    return display.toLowerCase() === needle;
+    // A number is found by its value however it is written, and by what the cell shows.
+    return display.toLowerCase() === needle || (val?.t === 'number' && val.v === parseUserInputToRaw(typed));
   }
   if (filter.op === 'in') {
     const allowed = new Set((filter.values ?? []).map((v) => v.toLowerCase()));
@@ -152,7 +163,11 @@ function matchesFilter(val: ComputedCellValue | undefined, filter: ColumnFilter)
     return allowed.has(display.toLowerCase()) || allowed.has(rawVal);
   }
   if (filter.op === 'gt' || filter.op === 'lt') {
-    const target = Number(filter.value);
+    // Without a value yet it filters nothing, as "contains" does.
+    if (typed.trim() === '') return true;
+    if (isEmpty) return false;
+    const read = parseUserInputToRaw(typed);
+    const target = typeof read === 'number' ? read : Number(typed);
     if (!Number.isFinite(target)) return false;
     const cellNum = val?.t === 'number' ? val.v : Number(display.replace(/,/g, ''));
     if (!Number.isFinite(cellNum)) return false;
@@ -192,12 +207,12 @@ export function computeVisibleRowIndices(
   sort: SheetSortSpec | null,
 ): number[] {
   const rowCount = snapshot.rows.length;
-  const preserveHeader = sort?.preserveHeaderRow ?? (filters.length > 0);
+  const pinnedCount = pinnedRowCount(snapshot, sort?.preserveHeaderRow);
   const indices: number[] = [];
 
   for (let r = 0; r < rowCount; r += 1) {
-    if (r === 0 && preserveHeader) {
-      indices.push(0);
+    if (r < pinnedCount) {
+      indices.push(r);
       continue;
     }
     const rowId = snapshot.rows[r]!;
@@ -213,15 +228,14 @@ export function computeVisibleRowIndices(
   }
 
   if (sort) {
-    const startAt = preserveHeader && indices[0] === 0 ? 1 : 0;
-    const sortable = indices.slice(startAt);
+    const sortable = indices.slice(pinnedCount);
     sortable.sort((riA, riB) => {
       const valA = computed.values[cellKey(snapshot.rows[riA]!, sort.colId)];
       const valB = computed.values[cellKey(snapshot.rows[riB]!, sort.colId)];
       const cmp = compareComputedForSort(valA, valB, sort.direction);
       return cmp !== 0 ? cmp : riA - riB; // stable tie-break
     });
-    return startAt === 1 ? [0, ...sortable] : sortable;
+    return [...indices.slice(0, pinnedCount), ...sortable];
   }
 
   return indices;

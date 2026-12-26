@@ -316,9 +316,9 @@ test('a page that came out of a room, saved from a person\'s own app without nam
   await waitUntil(() => heard(fx.people.member, 'knowledge:updated', mine).length === 1, 'the author heard the private update');
   assert.deepEqual(heard(fx.people.member, 'knowledge:updated', mine), [{ id: mine, space_id: team, source_message_id: null }]);
 
-  // Made with a message, updated without one.
+  // Made with a message, updated without one by its address: a title alone does not name the page of a room.
   const shared = await save({ title: 'Depot parking', content: 'Behind the depot.', source_message_id: source }, 'created');
-  assert.equal(await save({ title: 'Depot parking', content: 'Behind the depot, left side.' }, 'updated'), shared);
+  assert.equal(await save({ title: 'Depot parking', slug: 'depot-parking', content: 'Behind the depot, left side.' }, 'updated'), shared);
   // Made for the room without a message.
   const made = await save({ title: 'Depot hours', content: 'Seven to five.', space_id: team }, 'created');
   for (const person of everyone) {
@@ -331,4 +331,31 @@ test('a page that came out of a room, saved from a person\'s own app without nam
     assert.ok(!rooms!.heard(person).some((h) => h.data.id === mine), `${person} heard nothing of the private page`);
   }
   onlyNotices(rooms!.heard(fx.people.guest), ['parking', 'Depot', 'depot']);
+});
+
+test('a workspace page that also holds text of another room: the members in its room hear of each change, the guest of none', { skip }, async () => {
+  const ctx = { org_id: fx.orgId, user_id: fx.people.member, role: 'member' as const, scopes: ['write:wiki', 'read:wiki', 'read:chat'] };
+  const save = async (args: Parameters<typeof humanWikiUpsert>[0]) => {
+    const result = await humanWikiUpsert(args, ctx);
+    assert.ok(!result.isError, JSON.stringify(result));
+    return JSON.parse((result.content[0] as { text: string }).text) as { id: string; slug: string };
+  };
+  const team = fx.spaces.team;
+  const heard = (person: string, id: string) => rooms!.heard(person).filter((h) => h.data.id === id).map((h) => h.event);
+  const page = await save({ title: 'Loading bay', content: 'Bay 2.', space_id: team });
+  await waitUntil(() => heard(fx.people.guest, page.id).length === 1, 'the guest heard of the new page');
+
+  // The owner's chat with member2 is not the guest's.
+  await fx.client.query("INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details) VALUES ($1, $2, 'update', $3, $4)",
+    [randomUUID(), fx.orgId, page.id, { changed_fields: ['content'], source_space_id: dm2 }]);
+  await save({ title: 'Loading bay', slug: page.slug, content: 'Bay 2, and what it costs.' });
+  assert.equal((await fx.request(fx.people.member, 'DELETE', `/api/wiki/${page.slug}`)).status, 200);
+  for (const person of [fx.people.member, fx.people.member2]) {
+    await waitUntil(() => heard(person, page.id).length === 3, `${person} heard of each change`);
+    assert.deepEqual(heard(person, page.id), ['knowledge:created', 'knowledge:updated', 'knowledge:deleted']);
+  }
+  // One the guest may hear of, sent after: so by then the others would have arrived too.
+  const later = await save({ title: 'Loading ramp', content: 'Ramp 1.', space_id: team });
+  await waitUntil(() => heard(fx.people.guest, later.id).length === 1, 'the guest heard of the later page');
+  assert.deepEqual(heard(fx.people.guest, page.id), ['knowledge:created']);
 });

@@ -31,6 +31,25 @@ export function dateToExcelSerial(date: Date, withTime = false): number {
   return withTime ? diff : Math.floor(diff);
 }
 
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+/** A Date whose UTC fields read what a clock in `timeZone` shows at `at`. `at` itself for a zone nobody knows. */
+export function clockIn(at: Date, timeZone: string): Date {
+  let clock = clocks.get(timeZone);
+  if (!clock) {
+    try {
+      clock = new Intl.DateTimeFormat('en-US', {
+        timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+      });
+    } catch {
+      return at;
+    }
+    clocks.set(timeZone, clock);
+  }
+  const part = Object.fromEntries(clock.formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+  return new Date(Date.UTC(part.year!, part.month! - 1, part.day!, part.hour!, part.minute!, part.second!, at.getUTCMilliseconds()));
+}
+
 /** Converts an Excel serial number back to a UTC Date (clamping fractional ms inside the UTC day). */
 export function excelSerialToUtcDate(serial: number): Date {
   const wholeDays = Math.floor(serial);
@@ -168,8 +187,8 @@ export function parseUserInputToRaw(input: string, col?: ColumnMeta): CellRawVal
     const lower = trimmed.toLowerCase();
     if (type === 'auto' && lower === 'true') return true;
     if (type === 'auto' && lower === 'false') return false;
-    // Strip optional leading currency symbol & thousands commas for numeric input
-    const cleaned = trimmed.replace(/^([$€£₹¥]|CA\$|A\$)/, '').replace(/,/g, '');
+    // Strip optional leading currency symbol, also behind a sign, & thousands commas for numeric input
+    const cleaned = trimmed.replace(/^([+-]?)(?:[$€£₹¥]|CA\$|A\$)/, '$1').replace(/,/g, '');
     if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned)) {
       const n = Number(cleaned);
       if (Number.isFinite(n)) return n;

@@ -21,9 +21,11 @@ import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
-import { taskKeyMatch } from '../lib/task-key.js';
+import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
+import { labelNamedSql, labelToAddSql } from '../lib/guest-names.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
+import { nameOrderSql } from '../lib/name-order.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
@@ -31,7 +33,7 @@ import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
-import { detectBlocksCycle } from '../lib/task-dependency.js';
+import { addTaskLink, detectBlocksCycle } from '../lib/task-dependency.js';
 import {
   dispatchAgentEmployeeTask,
   extractMentionedAgentUserIds,
@@ -180,7 +182,7 @@ async function getLabelsForTasks(taskIds: string[]) {
     .from(taskLabels)
     .innerJoin(labels, eq(taskLabels.label_id, labels.id))
     .where(inArray(taskLabels.task_id, taskIds))
-    .orderBy(taskLabels.task_id, sql`lower(${labels.name})`, labels.id);
+    .orderBy(taskLabels.task_id, sql`lower(${nameOrderSql(labels.name)})`, labels.id);
 
   const result = new Map<string, { id: string; name: string; color: string }[]>();
   for (const row of rows) {
@@ -483,11 +485,41 @@ taskRoutes.get('/search', async (c) => {
   }
 });
 
+// The titles of tasks named by key (BCN-17), for an approval card: only the ones this person may see.
+const taskKeysQuery = z.object({
+  keys: z.string().transform((value) => value.split(',').map((key) => key.trim())).pipe(z.array(z.string().max(32).regex(/^[A-Z0-9]+-\d+$/i)).min(1).max(50)),
+});
+taskRoutes.get('/by-key', async (c) => {
+  try {
+    const user = c.get('user');
+    const query = taskKeysQuery.safeParse(c.req.query());
+    if (!query.success) return c.json({ error: 'Give 1 to 50 task keys', code: 'VALIDATION_ERROR' }, 400);
+    const keys = query.data.keys.flatMap((key) => taskKeyParts(key) ?? []);
+    if (!keys.length) return c.json([]);
+    return c.json(await db.select({ id: tasks.id, number: tasks.number, project_prefix: projects.prefix, title: tasks.title })
+      .from(tasks)
+      .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
+      .where(and(
+        eq(tasks.org_id, user.org_id),
+        eq(tasks.is_deleted, false),
+        // Prefix and number apart, so the indexes on both are used.
+        inArray(projects.prefix, [...new Set(keys.map((key) => key.prefix))]),
+        inArray(tasks.number, [...new Set(keys.map((key) => key.number))]),
+        or(...keys.map((key) => and(eq(projects.prefix, key.prefix), eq(tasks.number, key.number)))),
+        visibleTaskCondition(user.id),
+      )));
+  } catch (err) {
+    console.error('Failed to read task titles:');
+    return c.json({ error: 'Failed to read task titles', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // ═══ LABEL ROUTES (must be before /:id) ═══
 taskRoutes.get('/labels', async (c) => {
   try {
     const user = c.get('user');
-    const result = await db.select().from(labels).where(eq(labels.org_id, user.org_id)).orderBy(labels.name);
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const result = await db.select().from(labels).where(and(eq(labels.org_id, user.org_id), labelNamedSql(viewer))).orderBy(nameOrderSql(labels.name), labels.id);
     return c.json(result);
   } catch (err) {
     console.error('Failed to fetch labels:');
@@ -578,31 +610,32 @@ type TaskTableCursorRow = {
   title: string;
   status: string;
   priority: 'p0' | 'p1' | 'p2' | 'p3';
-  assignee_name: string | null;
   start_date: Date | string | null;
   due_date: Date | string | null;
   estimation: string | number | null;
-  labels: Array<{ name: string }>;
   updated_at: Date | string;
-  project_name: string;
   group_cursor_value: string | number | null;
+  name_cursor_values: Array<string | null> | null;
 };
 
-function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey): string | number | null {
+/** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
+function nameKeys(keys: TableOrderKey[]): TableOrderKey[] {
+  return keys.filter((key) => !key.group && ['title', 'assignee', 'labels', 'project'].includes(key.field));
+}
+
+function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: TableOrderKey[]): string | number | null {
   if (key.group) return task.group_cursor_value;
   switch (key.field) {
     case 'id': return task.id;
     case 'number': return task.number;
-    case 'title': return task.title.toLowerCase();
     case 'status': return task.status;
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
-    case 'assignee': return task.assignee_name?.toLowerCase() ?? null;
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
     case 'estimation': return task.estimation == null ? null : Number(task.estimation);
-    case 'labels': return task.labels[0]?.name.toLowerCase() ?? null;
     case 'updated_at': return new Date(task.updated_at).toISOString();
-    case 'project': return task.project_name.toLowerCase();
+    case 'title': case 'assignee': case 'labels': case 'project':
+      return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
 }
 
@@ -662,6 +695,7 @@ taskRoutes.get('/table', async (c) => {
     // The table lists top-level tasks; the export adds their subtasks (lib/task-csv-export.ts).
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
+    const names = nameKeys(keys);
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
@@ -725,6 +759,9 @@ taskRoutes.get('/table', async (c) => {
       group_cursor_value: query.group
         ? sql<string | number | null>`${tableOrderExpression({ ...query.group, group: true }, days)}`
         : sql<string | number | null>`null`,
+      name_cursor_values: names.length
+        ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
+        : sql<null>`null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -753,12 +790,12 @@ taskRoutes.get('/table', async (c) => {
       subtask_done_count: subtaskMap.get(task.id)?.done ?? 0,
     }));
     const last = enriched.at(-1);
-    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _groupCursorValue, ...task }) => task), user.org_id, user.id);
+    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, ...task }) => task), user.org_id, user.id);
     return c.json({
       data,
       total: countRow?.total ?? 0,
       next_cursor: rows.length > query.pageSize && last
-        ? encodeTaskTableCursor(cursorSignature, keys.map((key) => tableCursorValue(last, key)))
+        ? encodeTaskTableCursor(cursorSignature, keys.map((key) => tableCursorValue(last, key, keys)))
         : null,
     });
   } catch (err) {
@@ -810,7 +847,7 @@ taskRoutes.get('/templates', async (c) => {
       estimation: tasks.estimation,
     }).from(tasks)
       .where(and(eq(tasks.org_id, user.org_id), eq(tasks.is_template, true), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
-      .orderBy(tasks.title);
+      .orderBy(nameOrderSql(tasks.title), tasks.id);
     return c.json({ templates: rows });
   } catch (err) {
     console.error('Failed to fetch templates:');
@@ -1699,13 +1736,14 @@ taskRoutes.post('/:id/labels', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Verify label belongs to same org
+    // Verify label belongs to same org, and to a guest's own tasks (lib/guest-names.ts)
     const [label] = await db.select()
       .from(labels)
       .where(
         and(
           eq(labels.id, parsed.data.label_id),
           eq(labels.org_id, user.org_id),
+          labelToAddSql(await peopleViewer(user.org_id, user.id)),
         )
       )
       .limit(1);
@@ -1714,16 +1752,14 @@ taskRoutes.post('/:id/labels', async (c) => {
       return c.json({ error: 'Label not found', code: 'NOT_FOUND' }, 404);
     }
 
-    await db.insert(taskLabels).values({
+    const [added] = await db.insert(taskLabels).values({
       task_id: taskId,
       label_id: parsed.data.label_id,
-    });
+    }).onConflictDoNothing().returning();
+    if (!added) return c.json({ error: 'Label already attached', code: 'CONFLICT' }, 409);
 
     return c.json({ success: true }, 201);
-  } catch (err: any) {
-    if (err?.code === '23505') {
-      return c.json({ error: 'Label already attached', code: 'CONFLICT' }, 409);
-    }
+  } catch (err) {
     console.error('Failed to add label to task:');
     return c.json({ error: 'Failed to add label', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -1758,48 +1794,6 @@ taskRoutes.delete('/:id/labels/:labelId', async (c) => {
   } catch (err) {
     console.error('Failed to remove label from task:');
     return c.json({ error: 'Failed to remove label', code: 'INTERNAL_ERROR' }, 500);
-  }
-});
-
-// GET /api/tasks/labels — list all labels for current org
-// Note: mounted under /api/tasks, so this is /api/tasks/labels
-taskRoutes.get('/labels', async (c) => {
-  try {
-    const user = c.get('user');
-
-    const result = await db.select()
-      .from(labels)
-      .where(eq(labels.org_id, user.org_id))
-      .orderBy(labels.name);
-
-    return c.json(result);
-  } catch (err) {
-    console.error('Failed to fetch labels:');
-    return c.json({ error: 'Failed to fetch labels', code: 'INTERNAL_ERROR' }, 500);
-  }
-});
-
-// POST /api/tasks/labels — create a new label
-taskRoutes.post('/labels', async (c) => {
-  try {
-    const user = c.get('user');
-    const body = await c.req.json();
-    const parsed = createLabelSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-    }
-
-    const [label] = await db.insert(labels).values({
-      org_id: user.org_id,
-      name: parsed.data.name,
-      color: parsed.data.color,
-    }).returning();
-
-    return c.json(label, 201);
-  } catch (err) {
-    console.error('Failed to create label:');
-    return c.json({ error: 'Failed to create label', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -2307,7 +2301,8 @@ taskRoutes.patch('/:id', async (c) => {
     if (parsed.data.label_ids !== undefined) {
       nextLabelIds = [...new Set(parsed.data.label_ids)];
       const validLabels = nextLabelIds.length
-        ? await db.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, user.org_id), inArray(labels.id, nextLabelIds)))
+        ? await db.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, user.org_id), inArray(labels.id, nextLabelIds),
+          labelToAddSql(await peopleViewer(user.org_id, user.id))))
         : [];
       if (validLabels.length !== nextLabelIds.length) {
         return c.json({ error: 'One or more labels are invalid', code: 'INVALID_LABEL' }, 400);
@@ -3007,17 +3002,15 @@ taskRoutes.post('/:id/dependencies', async (c) => {
       }
     }
 
-    const [rel] = await db.insert(taskRelationships).values({
+    const rel = await addTaskLink({
       source_task_id,
       target_task_id,
       type: type as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicates',
-    }).returning();
+    });
+    if (!rel) return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
 
     return c.json(rel, 201);
-  } catch (err: any) {
-    if (err?.code === '23505') {
-      return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
-    }
+  } catch (err) {
     console.error('Failed to create dependency:');
     return c.json({ error: 'Failed to create dependency', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -3254,7 +3247,7 @@ taskRoutes.get('/:id/subtree', async (c) => {
       SELECT subtree.* FROM subtree
       JOIN tasks subtree_task ON subtree_task.id = subtree.id
       WHERE ${visibleTaskSql(user.id, taskAliasColumns('subtree_task'))}
-      ORDER BY subtree.depth, subtree.title
+      ORDER BY subtree.depth, ${nameOrderSql(sql`subtree.title`)}, subtree.id
     `);
     const rows: Array<{ id: string; title: string; parent_task_id: string | null; depth: number }> =
       Array.isArray((result as any).rows ?? result) ? ((result as any).rows ?? result) : [];

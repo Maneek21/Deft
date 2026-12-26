@@ -13,7 +13,7 @@ import { queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
 import { llm } from '../../lib/llm.js';
 import { parseModelJsonObject } from '../../lib/model-json.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
-import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
+import { cutText, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { hasNoKnowledgeDirective } from '../../lib/chat-observation.js';
 import { isSelfContainedDecision } from '../../lib/classifier.js';
 import { buildUntrustedWorkspaceContext } from '../../lib/agent-untrusted-context.js';
@@ -392,7 +392,7 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeC
     truncatePlainText(source, 600),
     '',
     'Discussion evidence:',
-    evidenceContext(episode.rows.filter(isKnowledgeEvidenceRow)).slice(0, 1800),
+    cutText(evidenceContext(episode.rows.filter(isKnowledgeEvidenceRow)), 1800),
   ].join('\n').trim();
 
   return {

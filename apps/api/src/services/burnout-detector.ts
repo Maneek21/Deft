@@ -22,8 +22,8 @@ import {
   taskAssignees,
 } from '@deft/db/schema';
 import { eq, and, gte, lt, sql, isNotNull, or } from 'drizzle-orm';
-import { emitToUser } from '../socket.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
+import { emitVisibleNotifications } from '../lib/notification-delivery.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { calendarDayInZone, dueDaySql, resolveViewerTimezone } from '../lib/task-dates.js';
@@ -516,14 +516,8 @@ RULES:
         }).returning();
         if (notice) await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[burnout-detect] notice attention copy failed'));
 
-        // Emit via socket
-        if (notice) emitToUser(orgId, managerId, 'notification:new', {
-          id: notice.id,
-          user_id: managerId,
-          type: 'system',
-          title: `Signs of strain detected for ${member.name}`,
-          body: alertMessage,
-        });
+        // Live, if they still lead the workspace: writing it takes a while.
+        if (notice) await emitVisibleNotifications([notice]).catch(() => console.warn('[burnout-detect] live notice failed'));
       }
 
       console.log(`[burnout-detect] Alert created for <redacted> (score: <redacted>) — notified manager ${logId(managerId)}`

@@ -12,7 +12,7 @@ import { visibleDocumentCondition, visibleDocumentIdSql } from '../lib/document-
 import { legacyNoteVisibleSql } from '../lib/legacy-note-rule.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
-import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { sinceWikiReadersChangedSql, visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export const auditRoutes = new Hono();
 
@@ -111,7 +111,7 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     ...events.flatMap(embeddedTaskIds),
   ];
 
-  const [messages, noteIds, documentIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds, templateIds] = await Promise.all([
+  const [messages, noteIds, documentIds, pageIds, pageEventIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds, templateIds] = await Promise.all([
     loadMessagesForReader(idsOf('message'), user.id, user.org_id),
     // Notes are documents on this branch. An entry about a note is read by the rule notes had
     // (lib/legacy-note-rule.ts) AND, where the note moved to a document, by that document's own access check:
@@ -128,6 +128,11 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
       .where(and(inArray(documents.id, ids), visibleDocumentCondition(user.id, user.org_id)))),
     readableIds(idsOf(WIKI_ENTITY_TYPES), (ids) => db.select({ id: wikiPages.id }).from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), inArray(wikiPages.id, ids), visibleWikiPageCondition(user.id, user.org_id)))),
+    // An entry about a page repeats its title and text, so it starts where the page's history does.
+    readableIds(events.filter((event) => WIKI_ENTITY_TYPES.has(event.entity_type)).map((event) => event.id), (ids) => db
+      .select({ id: auditLog.id }).from(auditLog)
+      .where(and(eq(auditLog.org_id, user.org_id), inArray(auditLog.id, ids),
+        sinceWikiReadersChangedSql(user.org_id, auditLog.created_at, [auditLog.entity_id], [])))),
     // A knowledge entry also names the room the knowledge was saved in, so
     // the viewer must be able to read that room too, even when the page has
     // since become workspace-wide.
@@ -155,8 +160,8 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
       case 'note': return noteIds.has(event.entity_id);
       case 'document': return documentIds.has(event.entity_id);
       case 'wiki_page':
-      case 'decision': return pageIds.has(event.entity_id);
-      case 'knowledge': return pageIds.has(event.entity_id) && knowledgeIds.has(event.entity_id);
+      case 'decision': return pageIds.has(event.entity_id) && pageEventIds.has(event.id);
+      case 'knowledge': return pageIds.has(event.entity_id) && pageEventIds.has(event.id) && knowledgeIds.has(event.entity_id);
       case 'canvas': return canvasIds.has(event.entity_id);
       // A task entry also needs every subtask it embeds to be readable.
       case 'task': return visibleTaskIds.has(event.entity_id)

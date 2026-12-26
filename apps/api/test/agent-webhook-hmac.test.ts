@@ -167,6 +167,21 @@ test('dispatch with HMAC accepts a bare hex signature (no sha256= prefix)', asyn
   assert.equal(res.status, 200);
 });
 
+test('a signed body that is not JSON reaches the agent as text', async () => {
+  const { body } = await createHook();
+  const slug = body.webhook.slug;
+  for (const [sent, given] of [['status=paid&order=41', 'status=paid&order=41'], ['{"a":\u0000', '{"a":'], ['', {}], ['[1,2]', [1, 2]]] as const) {
+    await db.execute(sql`DELETE FROM job_queue WHERE name = 'employee-trigger' AND data->'context'->>'webhook_slug' = ${slug}`);
+    const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
+      method: 'POST', headers: { 'x-deft-webhook-signature': sign(sent, body.hmac_key) }, body: sent,
+    });
+    assert.equal(res.status, 200);
+    const { rows } = await db.execute<{ payload: unknown }>(sql`SELECT data->'context'->'payload' AS payload FROM job_queue
+      WHERE name = 'employee-trigger' AND data->'context'->>'webhook_slug' = ${slug}`);
+    assert.deepEqual(rows.map((row) => row.payload), [given]);
+  }
+});
+
 test('dispatch with invalid HMAC signature → 401', async () => {
   const { body } = await createHook();
   const slug = body.webhook.slug;

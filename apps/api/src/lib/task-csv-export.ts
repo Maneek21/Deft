@@ -14,6 +14,7 @@ import { taskDescriptionText } from '@deft/shared/rich-text';
 import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import { nameOrderSql } from './name-order.js';
 import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { ENGINEERING_STATUSES } from './task-status-machine.js';
@@ -295,7 +296,7 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
     .from(taskLabels)
     .innerJoin(labels, eq(taskLabels.label_id, labels.id))
     .where(and(eq(labels.org_id, user.org_id), inArray(taskLabels.task_id, ids)))
-    .orderBy(sql`lower(${labels.name})`, labels.id);
+    .orderBy(sql`lower(${nameOrderSql(labels.name)})`, labels.id);
 
   const otherRows = await tx.select({ task_id: taskAssignees.task_id, name: users.name })
     .from(taskAssignees)

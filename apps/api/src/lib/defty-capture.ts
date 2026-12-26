@@ -12,7 +12,7 @@ import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canAddTasksToProjectSql } from './project-visibility.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
 import { raiseApprovalAttention } from './speed-inbox-refresh.js';
@@ -288,7 +288,7 @@ async function findWikiPageForExplicitUpdate(params: {
       eq(wikiPages.is_deleted, false),
       eq(wikiPages.type, params.wikiType),
       eq(wikiPages.scope, params.scope),
-      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : sql`TRUE`,
+      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : orgWikiPageTakesRoomTextSql(params.spaceId),
       visibleWikiPageCondition(params.sourceUserId, params.orgId),
     ))
     .limit(250);
@@ -608,7 +608,7 @@ async function findSimilarWikiPage(params: {
       eq(wikiPages.is_deleted, false),
       eq(wikiPages.type, params.wikiType),
       eq(wikiPages.scope, params.scope),
-      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : sql`TRUE`,
+      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : orgWikiPageTakesRoomTextSql(params.spaceId),
       visibleWikiPageCondition(params.sourceUserId, params.orgId),
     ))
     .limit(250);
@@ -651,7 +651,7 @@ async function findRelatedWikiPage(params: {
       eq(wikiPages.is_deleted, false),
       eq(wikiPages.type, params.wikiType),
       eq(wikiPages.scope, params.scope),
-      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : sql`TRUE`,
+      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : orgWikiPageTakesRoomTextSql(params.spaceId),
       visibleWikiPageCondition(params.sourceUserId, params.orgId),
     ))
     .limit(250);

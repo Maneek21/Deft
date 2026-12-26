@@ -30,7 +30,7 @@ import { ensureDeftyEmployeeRow, ensureDeftyDm } from '../lib/ensure-defty-membe
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { OrgMembershipError, requireActiveOrgMembership } from '../lib/org-membership.js';
-import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError } from '../lib/web-sessions.js';
+import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError, WebSessionRefusedError } from '../lib/web-sessions.js';
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { SecondStepRequiredError } from '../lib/two-step-policy.js';
 import { pausedNotice } from '../lib/paused-start.js';
@@ -91,7 +91,9 @@ authRoutes.get('/has-workspace', async (c) => {
   // install_ping (present only when true): the setup screen says that this
   // install sends the anonymous install ping (lib/telemetry/install-ping.ts).
   // password_email (present only when true): the Forgot password page can send an email.
-  return c.json({ hasWorkspace: (await countOrgs()) > 0, ...(isInstallPingOn() ? { install_ping: true } : {}), ...(mailTarget() ? { password_email: true } : {}) });
+  // open_signup (present only when true): anyone can create the first workspace here, without a setup link.
+  const hasWorkspace = (await countOrgs()) > 0;
+  return c.json({ hasWorkspace, ...(!hasWorkspace && !isHostedMode() ? { open_signup: true } : {}), ...(isInstallPingOn() ? { install_ping: true } : {}), ...(mailTarget() ? { password_email: true } : {}) });
 });
 
 // POST /api/auth/signup
@@ -359,7 +361,6 @@ authRoutes.post('/refresh', async (c) => {
     const issued = await issueSession({ via: 'refresh', refreshToken: parsed.data.refreshToken });
     return c.json(issuedSessionBody(issued));
   } catch (err) {
-    if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {
       return c.json({ error: err.message, code: err.code }, err.status as 403);
     }
@@ -367,7 +368,12 @@ authRoutes.post('/refresh', async (c) => {
     if (err instanceof SecondStepRequiredError) {
       return c.json({ error: err.message, code: err.code }, 401);
     }
-    return c.json({ error: 'Invalid refresh token', code: 'INVALID_TOKEN' }, 401);
+    if (err instanceof WebSessionRefusedError) {
+      return c.json({ error: 'Invalid refresh token', code: 'INVALID_TOKEN' }, 401);
+    }
+    // Anything else says nothing about the session: a browser takes a 401 as its end, and a 503 as "try again".
+    if (!isDatabaseFailure(err)) console.error('[auth] a session renewal failed:', logRouteFailure('POST', '/api/auth/refresh', err));
+    return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
   }
 });
 
@@ -777,11 +783,14 @@ authRoutes.patch('/me', async (c) => {
     const updated = await db.transaction(async (tx) => {
       const updates: Record<string, string | string[] | boolean | null | UserNotificationPreferences> = {};
       const [existingProfile] = await tx
-        .select({ notification_preferences: users.notification_preferences })
+        .select({ notification_preferences: users.notification_preferences, timezone: users.timezone })
         .from(users)
         .where(eq(users.id, payload.id))
         .limit(1)
         .for('no key update');
+      // The same zones as the workspace's. The one a person already has may be sent back with other fields.
+      if (parsed.data.timezone !== undefined && parsed.data.timezone !== existingProfile?.timezone
+        && !workspaceTimezoneSchema.safeParse(parsed.data.timezone).success) return 'unknown_zone' as const;
       if (parsed.data.name !== undefined) updates.name = parsed.data.name;
       if (parsed.data.title !== undefined) updates.title = parsed.data.title || null;
       if (parsed.data.profile_summary !== undefined) updates.profile_summary = parsed.data.profile_summary || null;
@@ -830,6 +839,7 @@ authRoutes.patch('/me', async (c) => {
       if (updates.timezone !== undefined) await reschedulePersonZone(payload.id, tx);
       return row!;
     });
+    if (updated === 'unknown_zone') return c.json({ error: 'Choose a time zone from the list.', code: 'VALIDATION_ERROR' }, 400);
     if (!updated) return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
 
     if (parsed.data.name !== undefined) await renamePersonalAgents(payload.id);

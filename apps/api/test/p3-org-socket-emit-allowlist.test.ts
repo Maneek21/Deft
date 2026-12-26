@@ -10,7 +10,7 @@ import ts from 'typescript';
  *
  * Adding a new raw `org:` emit without review fails this test. Prefer
  * audience-routed helpers (`emitToVisiblePeople`, `emitTaskAgentProgress`,
- * `emitOrgTaskEvent`, `emitToUser`) instead of raw `io.to('org:...')`.
+ * `emitOrgTaskEvent`, `emitToRoomReaders`, `emitToUser`) instead of raw `io.to('org:...')`.
  */
 const REVIEWED_ORG_EMITS: Readonly<Record<string, ReadonlySet<string>>> = {
   // Org task events intercepted and narrowed to id-only + guest-filtered by routeOrgAudiencePacket in socket.ts
@@ -18,13 +18,9 @@ const REVIEWED_ORG_EMITS: Readonly<Record<string, ReadonlySet<string>>> = {
   'socket.ts': new Set([
     // emitOrgTaskEvent emits id-only task events routed by routeOrgAudiencePacket
     '__dynamic_org_task_event__',
-    // O-N3: ids only (`huddle_id`, `space_id`)
-    'huddle:ended',
   ]),
   // The workspace's own name and logo address, which GET /api/auth/me gives every person in it, guests included
   'lib/workspace-identity.ts': new Set(['workspace:updated']),
-  // O-N3: ids only (`id`)
-  'routes/spaces.ts': new Set(['space:created', 'space:deleted']),
 };
 
 const FORBIDDEN_RAW_ORG_EVENTS = new Set([

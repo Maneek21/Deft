@@ -1,5 +1,6 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { isComposingKey } from '@/lib/composing-key';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
@@ -935,10 +936,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const VALID_TABS: readonly TabKey[] = [
     'description',
     'subtasks',
-    'dependencies',
-    'comments',
-    'activity',
     'attachments',
+    'comments',
+    'dependencies',
+    'activity',
     'docs',
     'references',
   ] as const;
@@ -1800,13 +1801,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   ];
   const namedIds = [...members, ...agentEmployees.map((employee) => ({ id: employee.user_id, name: employee.name }))];
   const dependencyCount = dependencies.blocks.length + dependencies.blocked_by.length + dependencies.relates_to.length;
+  // The files and the talk come first: in the panel and on a phone only the first tabs show without scrolling.
   const tabs = ([
     { id: 'description', label: 'Description' },
     { id: 'subtasks', label: task.parent_task_id ? 'Parent' : 'Subtasks', count: task.parent_task_id ? undefined : subtasks.length },
-    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
-    { id: 'comments', label: 'Comments', count: comments.length },
-    { id: 'activity', label: 'Activity' },
     { id: 'attachments', label: 'Attachments', count: sections.attachments === 'error' ? undefined : attachments.length },
+    { id: 'comments', label: 'Comments', count: comments.length },
+    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
+    { id: 'activity', label: 'Activity' },
     ...(linkedDocsEnabled ? [{ id: 'docs' as const, label: 'Linked docs', count: linkedDocs.hasMore ? undefined : linkedDocs.docs.length }] : []),
     { id: 'references', label: 'References', count: referenceCount ?? undefined },
   ] satisfies SegmentedTab<TabKey>[]);
@@ -2504,7 +2506,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                       type="button"
                       onClick={() => handleToggleSubtaskStatus(subtask)}
                       aria-label={subtask.status === 'done' ? `Reopen ${subtask.title}` : `Complete ${subtask.title}`}
-                      title="Use the status menu to follow the task workflow"
+                      title={subtask.status === 'cancelled' ? 'A cancelled subtask goes back to Backlog first' : undefined}
                       disabled={!!subtaskSaving || !(resolvedConfig?.allowed_transitions?.[subtask.status] ?? []).includes(subtask.status === 'done' ? 'in_progress' : 'done')}
                       className="deft-control -mx-1 flex h-7 w-7 flex-shrink-0 items-center justify-center"
                     >
@@ -2561,6 +2563,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                     value={newSubtaskTitle}
                     onChange={(e) => setNewSubtaskTitle(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isComposingKey(e)) return;
                       if (e.key === 'Enter') handleAddSubtask();
                       if (e.key === 'Escape') {
                         e.stopPropagation();

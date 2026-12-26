@@ -184,14 +184,15 @@ async function readFor(
     if (result.withheld || ['DOCUMENT_NOT_FOUND', 'DRIVE_NOT_FOUND'].includes(String(result.code))) {
       return missing();
     }
-    // Defty's conversation notices use withheld references. An MCP client
-    // gets only the visible entries, including in the returned count.
+    // Defty is told when a list left something out (`some_left_out`). An MCP
+    // client gets only the visible entries, including in the returned count.
+    const { some_left_out: _leftOut, ...own } = result;
     for (const field of ['documents', 'drives']) {
-      const rows = result[field];
+      const rows = own[field];
       if (!Array.isArray(rows)) continue;
       const visible = rows.filter(row => isRecord(row) && !row.withheld)
         .map(row => tool === 'document_search' && row.drive_name == null ? { ...row, drive_id: null } : row);
-      return textResult({ ...result, [field]: visible, ...(field === 'documents' && tool === 'document_search' ? { count: visible.length } : {}) });
+      return textResult({ ...own, [field]: visible, ...(field === 'documents' && tool === 'document_search' ? { count: visible.length } : {}) });
     }
   }
   return isRecord(result) && typeof result.error === 'string' ? failure(result) : textResult(result);

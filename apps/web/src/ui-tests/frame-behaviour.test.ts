@@ -558,6 +558,21 @@ for (const [event, payload] of [['space:access_lost', { space_id: 'space-b' }], 
   assert.equal(window.__deftKept('space-a'), 1, 'only that one');
 });
 
+for (const [what, answer, notice] of [
+  ['who was just made a guest gets the no-access notice', 403, 'space-a'],
+  ['who only left it may go on reading it', 0, null],
+  ['with a server that cannot say, the page stays as it is', 500, null],
+] as const) test(`the public room on screen is lost: ${what}`, async (t) => {
+  const { window, until } = await open(t, { user: { role: 'member' }, fail: answer ? { '/api/spaces/space-a': answer } : {} });
+  await settle();
+  window.__deftTestData.spaces = SPACES.filter((space) => space.id !== 'space-a');
+  window.__deftDeliver('space:access_lost', { space_id: 'space-a' });
+  if (notice) await until('the notice', () => window.__deftNoAccessNotice === notice);
+  await settle();
+  assert.equal(window.__deftNoAccessNotice ?? null, notice);
+  assert.equal(new URLSearchParams(window.location.search).get('space'), notice ? null : 'space-a', 'and the address');
+});
+
 test('a list of rooms without a room forgets its kept messages, when nothing else said it was lost', async (t) => {
   const { window, until } = await open(t);
   await settle();

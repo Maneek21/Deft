@@ -876,7 +876,7 @@ export function Sidebar({
     {
       label: 'Settings',
       icon: <Settings size={14} strokeWidth={1.5} />,
-      onSelect: () => router.push('/settings'),
+      onSelect: () => { handleNav(); router.push('/settings'); },
     },
     {
       label: 'Log out',
@@ -945,7 +945,7 @@ export function Sidebar({
     if (pathname.startsWith('/tasks')) {
       return <TasksSidebarContent onNav={handleNav} />;
     }
-    if (pathname.startsWith('/drive') || pathname.startsWith('/d/')) {
+    if (pathname.startsWith('/drive') || isDriveNavActive(pathname, '/drive')) {
       return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} />;
     }
     if (pathname.startsWith('/modules') || pathname.startsWith('/dashboard')) {

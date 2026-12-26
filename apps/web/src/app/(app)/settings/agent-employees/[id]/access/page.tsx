@@ -302,7 +302,7 @@ export default function EmployeeAccessPage() {
   if (employee?.is_deleted) return <AgentRemoved />;
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+    <div className="relative h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-4">
           <button type="button" onClick={() => router.push('/settings/agent-employees')} className="deft-btn deft-btn-ghost deft-btn-sm">

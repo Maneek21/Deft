@@ -285,7 +285,8 @@ function LabelNames({ names, typed, known, listId, what, onChange, onType, onAdd
   const input = useRef<HTMLInputElement>(null);
   const add = () => { if (typed) onAdd(); };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    // Safari ends the word first: the Enter that accepts it then has only this key code.
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
     add();
   };
@@ -293,7 +294,7 @@ function LabelNames({ names, typed, known, listId, what, onChange, onType, onAdd
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {names.map((name) => (
         <TaskLabelChip key={name} name={name} color={known.find((label) => label.name.toLowerCase() === name.toLowerCase())?.color ?? 'var(--outline)'}>
-          <button type="button" onClick={() => { onChange(names.filter((one) => one !== name)); input.current?.focus(); }} aria-label={`Remove label ${name} from ${what}`} className="deft-slim -mr-1 inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full"><X size={11} aria-hidden="true" /></button>
+          <button type="button" onClick={() => { onChange(names.filter((one) => one !== name)); input.current?.focus(); }} aria-label={`Remove label ${name} from ${what}`} className="-mr-1 inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full"><X size={11} aria-hidden="true" /></button>
         </TaskLabelChip>
       ))}
       <input ref={input} type="text" list={listId} value={typed} maxLength={200} onChange={(event) => onType(event.target.value)} onKeyDown={onKeyDown} onBlur={add} aria-label={`Add a label to ${what}`} placeholder="Add label" className="deft-input min-h-7 w-28 px-2 text-[13px]" />

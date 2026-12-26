@@ -48,6 +48,7 @@ import {
   moduleQueryFilterToFieldFilter,
   moduleSavedViewSortToRecordSort,
   moduleSavedViewToView,
+  usableModuleSort,
   type ModuleSavedView,
 } from '@/lib/module-saved-views';
 import {
@@ -118,7 +119,7 @@ export function ModuleWorkspace() {
     window.history.replaceState(null, '', moduleSearchHref(window.location.href, bounded));
   };
   const filters = useSavedViewDefaults ? activeSavedView!.config.filters : parsedListContext.filters;
-  const sort = useSavedViewDefaults ? activeSavedView!.config.sort : parsedListContext.sort;
+  const sort = usableModuleSort(collection, useSavedViewDefaults ? activeSavedView!.config.sort : parsedListContext.sort);
   const [today, setToday] = useState(moduleTaskCalendarDay);
   useEffect(() => {
     const update = () => setToday(moduleTaskCalendarDay());
@@ -335,7 +336,7 @@ export function ModuleWorkspace() {
         onSelect={chooseCollection}
       />}
 
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4 md:px-6 md:pt-5">
+      <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4 md:px-6 md:pt-5">
           {(actionError || notice) && (
             <div
               role={actionError ? 'alert' : 'status'}

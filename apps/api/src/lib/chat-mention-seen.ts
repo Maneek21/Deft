@@ -21,8 +21,10 @@ export async function markChatMentionsSeen(params: {
 }): Promise<number> {
   const { orgId, userId, spaceId, parentId } = params;
   if (!spaceId && !parentId) return 0;
-  return markSeen(orgId, userId, parentId ? sql`m.parent_id = ${parentId}` : sql`m.space_id = ${spaceId!} AND m.parent_id IS NULL`);
+  return markSeen(orgId, userId, parentId ? sql`m.parent_id = ${parentId}` : roomSql(spaceId!));
 }
+
+const roomSql = (spaceId: string): SQL => sql`m.space_id = ${spaceId} AND m.parent_id IS NULL`;
 
 /**
  * The same, for one item just delivered (native-mentions.ts): a mention whose
@@ -48,20 +50,29 @@ async function markSeen(orgId: string, userId: string, which: SQL): Promise<numb
   return seen;
 }
 
+/** The unseen Inbox items `which` selects, for mentions in messages the person has read: the FROM and WHERE of a query. */
+function readMentionsSql(orgId: string, userId: string, which: SQL): SQL {
+  return sql`FROM attention_items ai
+    JOIN native_mention_deliveries nd ON nd.id = ai.source_id AND nd.org_id = ai.org_id AND nd.recipient_user_id = ai.user_id
+    JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id AND nr.source_kind = 'message'
+    JOIN messages m ON m.id = nr.source_id AND m.org_id = nr.org_id AND m.is_deleted = false
+    WHERE ai.org_id = ${orgId} AND ai.user_id = ${userId}
+      AND ai.source_type = 'native_mention' AND ai.state = 'open_unseen'
+      AND ${which}
+      AND CASE WHEN m.parent_id IS NULL
+        THEN EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = m.space_id
+          AND sm.user_id = ${userId} AND sm.last_read_at >= m.created_at)
+        ELSE EXISTS (SELECT 1 FROM thread_reads tr WHERE tr.parent_message_id = m.parent_id
+          AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END`;
+}
+
+/** The same for a room, as a condition: whether marking it read has any to mark seen (room-notices.ts asks it with its own). */
+export const roomMentionsReadSql = (orgId: string, userId: string, spaceId: string): SQL =>
+  sql`EXISTS (SELECT 1 ${readMentionsSql(orgId, userId, roomSql(spaceId))})`;
+
 async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<{ picked: number; changed: number }> {
   try {
-    const readMentions = sql`FROM attention_items ai
-      JOIN native_mention_deliveries nd ON nd.id = ai.source_id AND nd.org_id = ai.org_id AND nd.recipient_user_id = ai.user_id
-      JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id AND nr.source_kind = 'message'
-      JOIN messages m ON m.id = nr.source_id AND m.org_id = nr.org_id AND m.is_deleted = false
-      WHERE ai.org_id = ${orgId} AND ai.user_id = ${userId}
-        AND ai.source_type = 'native_mention' AND ai.state = 'open_unseen'
-        AND ${which}
-        AND CASE WHEN m.parent_id IS NULL
-          THEN EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = m.space_id
-            AND sm.user_id = ${userId} AND sm.last_read_at >= m.created_at)
-          ELSE EXISTS (SELECT 1 FROM thread_reads tr WHERE tr.parent_message_id = m.parent_id
-            AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END`;
+    const readMentions = readMentionsSql(orgId, userId, which);
     // Most reads find no such item, and the access rule below takes long to plan: it is asked only when there is one.
     const waiting = await db.execute(sql`SELECT 1 ${readMentions} LIMIT 1`);
     if (waiting.rows.length === 0) return { picked: 0, changed: 0 };

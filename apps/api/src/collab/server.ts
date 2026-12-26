@@ -196,7 +196,7 @@ import {
   MAX_FRAME_BYTES, MIN_RESERVED_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
@@ -344,6 +344,8 @@ type DocSlot = DeriveSchedule & {
   name: string;
   orgId: string | null;
   kind: DocumentKind;
+  /** For a spreadsheet: the workspace's, read with the sheet and again before its values are stored. */
+  timeZone?: string;
   loaded: boolean;
   loading: Promise<void> | null;
   unloading: boolean;
@@ -1264,11 +1266,18 @@ function createCollabServer(): CollabServer {
       testState.underivedFinals += 1;
       return 'underived';
     }
+    if (due && slot.kind === 'spreadsheet') {
+      try {
+        slot.timeZone = (await readTimeZone(slot.orgId!)) ?? slot.timeZone;
+      } catch {
+        console.error('[collab] the time zone of a workspace could not be read; its sheet is stored in the one read before');
+      }
+    }
     const counter = slot.changeCounter;
     let derived: DerivedContent | null = null;
     if (due) {
       try {
-        derived = deriveContentForKind(document, slot.kind);
+        derived = deriveContentForKind(document, slot.kind, slot.timeZone);
       } catch {
         slot.deriveFailedAt = counter;
         console.error('[collab] a live document holds content outside the schema; its stored text was not updated');
@@ -1340,8 +1349,11 @@ function createCollabServer(): CollabServer {
     if (derived && !derivedStored) {
       // Durable, but its derived copies are still behind: retried with the backoff.
       putEditorsBack(slot, editors!);
-      mergeBlockCreditsBack(slot.blockCredits, blockCredits!);
-      releaseBlockCredits(slot, blockCredits!);
+      // A sheet has no block credits.
+      if (blockCredits) {
+        mergeBlockCreditsBack(slot.blockCredits, blockCredits);
+        releaseBlockCredits(slot, blockCredits);
+      }
       scheduleRetry(slot);
     } else {
       if (slot.retryTimer) clearTimeout(slot.retryTimer);
@@ -1605,7 +1617,7 @@ function createCollabServer(): CollabServer {
         // Stored by a store of ydoc_state alone: derived straight away.
         const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
-          kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
+          kind: row.kind, timeZone: row.timeZone, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
           // DEFT_KEEP_REPLACED_TEXT=false turns this off without a new version.
@@ -1877,7 +1889,7 @@ function createCollabServer(): CollabServer {
     }
     let derived: DerivedContent;
     try {
-      derived = deriveContentForKind(doc, row.kind);
+      derived = deriveContentForKind(doc, row.kind, row.timeZone);
     } catch (error) {
       if (
         error instanceof SheetValidationError

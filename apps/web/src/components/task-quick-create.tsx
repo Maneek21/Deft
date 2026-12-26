@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { plainTextToHtml } from '@deft/shared/rich-text';
 import { api } from '@/lib/api';
 import { askForAccess, personFieldOption } from '@/lib/agent-access';
@@ -217,7 +218,7 @@ export function TaskQuickCreate({ projectId: firstProjectId, projects, defaultSt
                 aria-label="Task title"
                 className="deft-input min-h-10 text-[14px] font-medium"
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) {
                     e.preventDefault();
                     handleSubmit();
                   }

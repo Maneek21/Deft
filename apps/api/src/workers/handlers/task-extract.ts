@@ -17,7 +17,7 @@ import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
-import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
+import { cutText, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { queueDeftyCreateTaskCapture } from '../../lib/defty-capture.js';
 import { hasNoTaskDirective } from '../../lib/chat-observation.js';
 
@@ -242,7 +242,7 @@ export async function handleTaskExtract(job: JobData): Promise<void> {
         space_id: spaceId,
         author_user_id: userId,
         classification,
-        message_preview: toPlainText(content).slice(0, 500),
+        message_preview: cutText(toPlainText(content), 500),
       },
       goal:
         'A new message looks actionable. Inspect it, decide whether to create a task, ' +

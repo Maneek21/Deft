@@ -33,7 +33,7 @@ test('refresh completes with all other ordinary connections waiting on its sessi
   });
   await admin.query(`CREATE SCHEMA ${namespace};
     CREATE TABLE ${namespace}.web_sessions (id text PRIMARY KEY, user_id text, org_id text,
-      refresh_token_hash text, expires_at timestamptz, revoked_at timestamptz, created_at timestamptz DEFAULT now());
+      refresh_token_hash text, expires_at timestamptz, revoked_at timestamptz, created_at timestamptz DEFAULT now(), refresh_rotated_at timestamptz);
     CREATE TABLE ${namespace}.org_members (id text, org_id text, user_id text, role text, is_active boolean);
     CREATE TABLE ${namespace}.user_two_step (user_id text PRIMARY KEY, confirmed_at timestamptz);
     CREATE TABLE ${namespace}.users (id text PRIMARY KEY, kind text NOT NULL DEFAULT 'human');`);

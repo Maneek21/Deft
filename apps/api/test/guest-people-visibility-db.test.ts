@@ -111,11 +111,11 @@ before(async () => {
   }
   await c.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, 'gpv hello')`, [org, sharedRoom, sharer]);
   await c.query(`INSERT INTO user_groups (id, org_id, name, handle, created_by) VALUES ($1, $2, 'gpv group', $3, $4)`, [group, org, `gpv-${run}`, owner]);
-  for (const user of [sharer, stranger, owner]) {
+  for (const user of [guest, sharer, stranger, owner]) {
     await c.query(`INSERT INTO user_group_members (id, group_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [group, user]);
   }
-  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id, created_by) VALUES ($1, $2, 'gpv team', $3, 'org', $4, $4)`,
-    [team, org, `gpv-team-${run}`, stranger]);
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id, created_by, default_space_id) VALUES ($1, $2, 'gpv team', $3, 'org', $4, $4, $5)`,
+    [team, org, `gpv-team-${run}`, stranger, sharedRoom]);
   for (const [user, role] of [[stranger, 'lead'], [sharer, 'member']]) {
     await c.query(`INSERT INTO team_members (id, org_id, team_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)`, [org, team, user, role]);
   }
@@ -250,6 +250,14 @@ test('GET /api/members/directory: a guest sees only people sharing a space, with
   const adminView = await get(admin, '/api/members/directory');
   assert.deepEqual(ids(adminView.body.members), sorted(...MEMBER_SEES, removed), 'admins still see removed members');
   assert.equal(adminView.body.members.find((m: any) => m.id === stranger).email, emailOf(stranger));
+
+  // How many AI apps and keys someone has rises when they connect one, for whichever customer: a guest is told only their own.
+  const keyCounts = (stats: object) => ['active_mcp_tokens', 'active_api_keys', 'active_oauth_grants'].filter((name) => name in stats).length;
+  for (const member of guestView.body.members) assert.equal(keyCounts(member.stats), member.id === guest ? 3 : 0, member.name);
+  for (const member of memberView.body.members) assert.equal(keyCounts(member.stats), 3, member.name);
+  for (const [viewer, id, count] of [[guest, sharer, 0], [guest, guest, 3], [sharer, guest, 3]] as const) {
+    assert.equal(keyCounts((await get(viewer, `/api/members/${id}/detail`)).body.member.stats), count);
+  }
 });
 
 test('GET /api/members/:id and /:id/detail: a guest reaches only people sharing a space', async () => {
@@ -343,9 +351,9 @@ test('space members, group members and team members follow the same rule', async
 
   const groupForGuest = await get(guest, `/api/groups/${group}`);
   assert.equal(groupForGuest.status, 200);
-  assert.deepEqual(ids(groupForGuest.body.members), [sharer]);
+  assert.deepEqual(ids(groupForGuest.body.members), sorted(guest, sharer));
   assertGuestEmails(groupForGuest.body.members);
-  assert.deepEqual(ids((await get(sharer, `/api/groups/${group}`)).body.members), sorted(sharer, stranger, owner));
+  assert.deepEqual(ids((await get(sharer, `/api/groups/${group}`)).body.members), sorted(guest, sharer, stranger, owner));
 
   const teamForGuest = await get(guest, `/api/teams/${team}`);
   assert.equal(teamForGuest.status, 200);
@@ -562,6 +570,43 @@ test('a guest cannot assign a hidden person, or start a conversation with a hidd
   assert.equal((await get(guest, `/api/agent-employees/${hiddenAgentEmployee}`)).status, 404);
   const agentsForMember = (await get(sharer, '/api/agent-employees')).body.map((row: any) => row.id);
   assert.ok(agentsForMember.includes(hiddenAgentEmployee));
+});
+
+test('a guest gets an agent without where else it works and for whom, and no template saved from one', async () => {
+  const elsewhere = [privateRoom, strangerRoom, project, stranger, team, 'gpv secret'];
+  await c.query(`UPDATE agent_employees SET space_ids = $2, project_ids = $3, mcp_connection_ids = $4, trigger_subscriptions = $4, connection_notes = 'gpv secret',
+    heartbeat_config = '{"note":"gpv secret"}', heartbeat_overrides = $5 WHERE id = $1`,
+  [agentEmployee, [sharedRoom, privateRoom], [project], ['gpv secret'], JSON.stringify({
+    note: 'gpv secret', access_profile: { owner_user_id: owner, visibility: 'custom', allowed_user_ids: [stranger], allowed_team_ids: [team] },
+  })]);
+  const saved = `gpv saved template ${run}`, builtIn = `gpv built in ${run}`;
+  for (const [name, of] of [[saved, org], [builtIn, null]]) {
+    await c.query(`INSERT INTO agent_employee_templates (id, org_id, slug, name, version, role, description, soul_md, agents_md, user_md_template, tools_md, default_tools, model_recommendation)
+      VALUES ($1, $2, $3, $4, '1.0.0', 'custom', 'gpv', '', '', '', '', '{}', 'x')`, [randomUUID(), of, `gpv-${randomUUID()}`, name]);
+  }
+  try {
+    for (const path of ['/api/agent-employees', '/api/agent-employees?expand=stats', '/api/agent-employees?expand=sidebar', `/api/agent-employees/${agentEmployee}`]) {
+      const seen = async (viewer: string) => {
+        const { status, body } = await get(viewer, path);
+        assert.equal(status, 200, path);
+        return Array.isArray(body) ? body.find((row: any) => row.id === agentEmployee) : body;
+      };
+      const forGuest = await seen(guest);
+      assert.equal(forGuest.name, 'Agatha Agent', path);
+      for (const what of elsewhere) assert.ok(!JSON.stringify(forGuest).includes(what), `${path}: ${what}`);
+      for (const count of ['invoke_summary', 'resource_summary']) assert.equal(count in (forGuest.access_profile ?? {}), false, `${path}: ${count}`);
+      const forMember = await seen(sharer);
+      assert.deepEqual(forMember.space_ids, [sharedRoom, privateRoom], path);
+      assert.ok(forMember.access_profile, path);
+    }
+    const templates = async (viewer: string) => (await get(viewer, '/api/agent-employees/templates')).body as Array<{ name: string }>;
+    const [forGuest, forMember] = [await templates(guest), await templates(sharer)].map((list) => [saved, builtIn].filter((name) => list.some((row) => row.name === name)));
+    assert.deepEqual([forGuest, forMember], [[builtIn], [saved, builtIn]]);
+  } finally {
+    await c.query('DELETE FROM agent_employee_templates WHERE name = ANY($1::text[])', [[saved, builtIn]]);
+    await c.query(`UPDATE agent_employees SET space_ids = NULL, project_ids = NULL, mcp_connection_ids = NULL, trigger_subscriptions = NULL, connection_notes = NULL,
+      heartbeat_config = NULL, heartbeat_overrides = NULL WHERE id = $1`, [agentEmployee]);
+  }
 });
 
 test('an agent comes with the name of the person who owns it, for whoever may see that person', async () => {

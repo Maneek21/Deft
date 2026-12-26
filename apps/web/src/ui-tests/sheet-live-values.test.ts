@@ -238,3 +238,18 @@ test('a sheet that comes to its limit of calculation steps shows the same #LIMIT
   assert.ok(limited > 0);
   assert.ok(seen.short > 20);
 });
+
+test('TODAY() is read in the time zone of the workspace, at first and after every change', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 6, 20, 30) }); // 2:00 on 7 December in Kolkata
+  const start = createEmptySnapshot(3, 2);
+  const [today, other] = [cellKey(start.rows[0]!, start.cols[0]!), cellKey(start.rows[1]!, start.cols[0]!)];
+  start.colMeta[start.cols[0]!]!.type = 'date';
+  start.cells[today] = '=TODAY()';
+  const ydoc = snapshotToYDoc(start);
+  const live = new LiveSheetValues(ydoc, 'Asia/Kolkata');
+  assert.equal(live.read().computed.values[today]!.d, '2026-12-07');
+  let shown: SheetValues | undefined;
+  ydoc.on('update', (_update: Uint8Array, _origin: unknown, _doc: Y.Doc, change: Y.Transaction) => { shown = live.read(change); });
+  ydoc.getMap(SHEET_YDOC_KEYS.cells).set(other, 5);
+  assert.equal(shown!.computed.values[today]!.d, '2026-12-07');
+});

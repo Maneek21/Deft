@@ -1,13 +1,13 @@
 # Getting started
 
-Choose the journey that matches what you want to evaluate. These examples target `v0.3.0-preview.170`. For the current connected-App developer preview, obtain an Apps-enabled Host (the latest, `v0.3.0-preview.170`, is) and the public Kit/Email artifacts from the `compatibility.json` attached to the Email release you install, then follow the [Email setup](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md) and [current author guide](connected-app-author-guide.md). Email builds independently; the CLI recipe below (Protocol v0) is not its Protocol7 installation path.
+Choose the journey that matches what you want to evaluate. These examples target `v0.3.0-preview.171.5`. For the current connected-App developer preview, obtain an Apps-enabled Host (the latest, `v0.3.0-preview.171.5`, is) and the public Kit/Email artifacts from the `compatibility.json` attached to the Email release you install, then follow the [Email setup](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md) and [current author guide](connected-app-author-guide.md). Email builds independently; the CLI recipe below (Protocol v0) is not its Protocol7 installation path.
 
 ## Start a team workspace
 
-You need Docker Compose and `openssl`. Download the [preview.170 release assets](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.170) into an empty directory, copy `default.env.example` to `.env`, and use a separate `openssl rand -hex 32` value for each required secret: `POSTGRES_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, and `ENCRYPTION_KEY`.
+You need Docker Compose and `openssl`. Download the [preview.171.5 release assets](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.171.5) into an empty directory, copy `default.env.example` to `.env`, and use a separate `openssl rand -hex 32` value for each required secret: `POSTGRES_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, and `ENCRYPTION_KEY`.
 
 ```bash
-export DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.170
+export DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171.5
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml pull
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml up -d postgres
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml run --rm init
@@ -50,11 +50,11 @@ A section's options rename it, move it up or down, or delete it. Deleting one pu
 
 The line under a project's name shows its latest update: **On track**, **At risk** or **Off track**, a note, who wrote it and when. The project lists show the same word beside each name. After 14 days the word turns grey and says how old the update is.
 
-The project's lead, owners and admins choose **Add an update**. Guests and agents cannot, and an archived project takes no new ones. A note has up to 2,000 characters and the formatting of a task comment. Everyone who can open the project can read it, guests too. A guest sees the name of the writer only when they share a chat.
+The project's lead, owners and admins choose **Add an update**. Guests and agents cannot, and an archived project takes no new ones. A note has up to 2,000 characters and the formatting of a task comment. Members, admins and owners can read it; a guest only in projects linked to one of their rooms or that they lead. A guest sees the name of the writer only when they share a chat.
 
 **Earlier updates** lists all of them, newest first. Those who can post can also edit and delete their own, and an edited one says "edited". An owner or an admin can delete any; the project then shows the update before it. Someone who stops being the lead can no longer post, edit or delete, and what they wrote stays. In an archived project nobody edits an update, and only an owner or an admin can delete one.
 
-Nobody is notified of an update, except people mentioned in its note who can open the project. Mentioning an agent there does not start it. Agents and personal AI apps can read the latest update when they look up the project.
+Nobody is notified of an update, except people mentioned in its note who can read it. Mentioning an agent there does not start it. Agents and personal AI apps can read the latest update when they look up the project; an answer in a chat leaves it out when a guest there cannot read it.
 
 ## Let Deft take a step when a task changes
 
@@ -147,7 +147,7 @@ An App package has a `deft.app.json` manifest and referenced Module files. Choos
 This source/tarball path avoids assuming that `@deft/app-kit` is available from a public registry. Use a checkout matching the host release and Node.js 22.13+ with pnpm 11.10.0.
 
 ```bash
-git clone --branch v0.3.0-preview.170 --depth 1 https://github.com/Maneek21/Deft.git deft-app-source
+git clone --branch v0.3.0-preview.171.5 --depth 1 https://github.com/Maneek21/Deft.git deft-app-source
 cd deft-app-source
 pnpm install
 mkdir -p "$HOME/deft-artifacts"
@@ -163,8 +163,8 @@ pnpm exec deft app doctor --url http://localhost:3001
 pnpm exec deft app install-local --url http://localhost:3001
 ```
 
-These commands use the published preview.170 and its App Kit `0.1.0-alpha.43`. Use the guide from the same release as your host.
+These commands use the published preview.171.5 and its App Kit `0.1.0-alpha.43`. Use the guide from the same release as your host.
 
 The host API must have `DEFT_APPS_ENABLED=true` and `DEFT_APP_DEVELOPER_PAIRING_ENABLED=true`; the web build needs `NEXT_PUBLIC_FEATURE_APPS=true`. In **Settings → Apps**, an owner or admin creates the one-time developer pairing code; enter it when `install-local` prompts. For Protocol v0, a successful install stages and activates a Deft-rendered internal App. Open **Apps** and confirm its native navigation and Module view.
 
-Connected Apps and bounded daily actions are an experimental path in preview.170. They require separate review, grants, bindings, activation, and additional operator flags. Follow the [connected App author guide](connected-app-author-guide.md) and [App Run operator guide](app-run-operations.md). Current protocols do not provide arbitrary custom UI or public portals.
+Connected Apps and bounded daily actions are an experimental path in preview.171.5. They require separate review, grants, bindings, activation, and additional operator flags. Follow the [connected App author guide](connected-app-author-guide.md) and [App Run operator guide](app-run-operations.md). Current protocols do not provide arbitrary custom UI or public portals.

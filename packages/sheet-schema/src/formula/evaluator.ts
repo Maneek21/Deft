@@ -1,7 +1,7 @@
 // Deterministic spreadsheet formula evaluator with incremental DAG recalculation,
 // iterative Tarjan SCC cycle detection (#CYCLE!), volatile tracking, and strict
 // DoS bounds (#LIMIT!) across preparation and evaluation.
-import { formatComputedValue } from '../format.js';
+import { clockIn, formatComputedValue } from '../format.js';
 import { cellKey, parseCellKey } from '../ids.js';
 import { SHEET_LIMITS } from '../limits.js';
 import {
@@ -58,6 +58,8 @@ type ParsedFormulaEntry =
 export type EvaluateOptions = {
   /** Deterministic reference clock for TODAY()/NOW(). Defaults to `new Date()`. */
   now?: Date;
+  /** The IANA time zone TODAY() and NOW() are read in: the workspace's. UTC when left out. */
+  timeZone?: string;
   /** Maximum evaluation steps per pass. Defaults to `SHEET_LIMITS.maxEvalSteps`. */
   maxSteps?: number;
   /** Optional wall-clock limit in ms (e.g. `SHEET_LIMITS.maxServerEvalMs` on server). */
@@ -614,7 +616,8 @@ export class SheetEvaluator {
 
   /** Returns the steps it took, or Infinity when a limit was reached. */
   private evaluateDirtySet(dirty: ReadonlySet<string>, opts: EvaluateOptions): number {
-    const now = opts.now ?? new Date();
+    const at = opts.now ?? new Date();
+    const now = opts.timeZone ? clockIn(at, opts.timeZone) : at;
     const maxSteps = opts.maxSteps ?? SHEET_LIMITS.maxEvalSteps;
     const deadlineMs = resolveDeadlineMs(opts);
     let steps = 0;

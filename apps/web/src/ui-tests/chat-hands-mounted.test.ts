@@ -212,6 +212,22 @@ test('Escape dismisses legacy mention help before closing a thread', async () =>
   } finally { await close(); }
 });
 
+test('the schedule popup on a phone sideways has room for the day and the time; elsewhere it is as wide as before', async () => {
+  for (const [width, height, phone, wide, text] of [[844, 390, true, 320, 16], [1440, 844, false, 256, 12]] as const) {
+    const { page, close } = await open({ width, height, phone });
+    try {
+      await page.locator('.deft-editor').first().click();
+      await page.keyboard.type('See you Friday');
+      await page.getByTitle('Schedule send').click();
+      const popup = page.getByRole('dialog', { name: 'Schedule send' });
+      const box = (await popup.boundingBox())!, field = popup.getByLabel('Custom time');
+      assert.deepEqual([box.width, await field.evaluate((el: Element) => Number.parseFloat(getComputedStyle(el).fontSize))], [wide, text]);
+      assert.ok(box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+      if (phone) assert.ok((await field.boundingBox())!.width >= 210);
+    } finally { await close(); }
+  }
+});
+
 test('the schedule popup takes the focus; Escape closes it and "+" and gives the focus back, and a thread stays open', async () => {
   const { page, errors, close } = await open({ thread: true });
   try {

@@ -9,11 +9,11 @@
 // A date keeps its day and clock time in the time zone of whoever made the
 // event. A monthly event on a day a month does not have falls on that month's
 // last day. An all-day event is a day, stored at midnight UTC, in every zone.
-import { and, lt, sql, type SQL } from 'drizzle-orm';
+import { and, lt, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { events } from '@deft/db/schema';
 import { instantOf, REPEAT_DAYS_AHEAD, REPEAT_DAYS_BACK, wallClock } from './ics-series.js';
-import { eventOnDaysSql, isValidTimezone } from './task-dates.js';
+import { eventEndSql, eventOnDaysSql, isValidTimezone } from './task-dates.js';
 import type { db } from './db.js';
 
 const DAY = 86_400_000;
@@ -253,19 +253,26 @@ export const DAYS_ROW_LIMIT = 500;
  */
 export async function eventsOnDays<T extends EventTimes>(days: Days, read: (single: SQL, repeating: SQL) => PromiseLike<T[]>): Promise<Array<T | EventDate<T>>> {
   const began = lt(events.timestamp, new Date(days.end.getTime() + DAY));
-  return datesOnDays(await read(and(notRepeatingSql, eventOnDaysSql(days))!, and(repeatingSql, began, notEndedSql(days.from))!), days);
+  // The last date can last into these days: up to a day by itself, and longer ones are all read.
+  const notOver = or(notEndedSql(dayText(Date.parse(days.from) - 2 * DAY)), sql`${eventEndSql} > ${events.timestamp} + interval '1 day'`);
+  return datesOnDays(await read(and(notRepeatingSql, eventOnDaysSql(days))!, and(repeatingSql, began, notOver)!), days);
 }
 
-/** `rows` with each repeating event as its dates on those days, earliest first. An all-day date is on its day in every time zone. */
+/** The dates that start from `from` up to, but not at, `to`, and those that began earlier and last past `from`, at most `limit`. */
+export function seriesDatesDuring(event: EventTimes, from: Date, to: Date, limit = MAX_DATES): SeriesDay[] {
+  const length = Math.max(0, lengthOf(event) ?? 0);
+  return seriesDates(event, new Date(from.getTime() - length), to).filter((day) => day.start >= from || (day.end !== null && day.end > from)).slice(0, limit);
+}
+
+/** `rows` with each repeating event as its dates on those days, earliest first. An all-day date is on its days in every time zone. */
 export function datesOnDays<T extends EventTimes>(rows: T[], days: Days): Array<T | EventDate<T>> {
-  const from = new Date(Math.min(days.start.getTime(), Date.parse(days.from)));
-  const to = new Date(Math.max(days.end.getTime(), Date.parse(days.to) + DAY));
   return rows.flatMap((row): Array<T | EventDate<T>> => {
     // As repeatingSql has it: `repeat: null` is an event that does not repeat.
     if (!isRecord(record(row.metadata).repeat)) return [row];
-    return seriesDates(row, from, to).map((day) => eventOn(row, day)).filter((event) => isDateOnly(event)
-      ? event.event_date >= days.from && event.event_date <= days.to
-      : event.timestamp >= days.start && event.timestamp < days.end);
+    const dates = isDateOnly(row)
+      ? seriesDatesDuring(row, new Date(days.from), new Date(Date.parse(days.to) + DAY))
+      : seriesDatesDuring(row, days.start, days.end);
+    return dates.map((day) => eventOn(row, day));
   }).sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
 }
 

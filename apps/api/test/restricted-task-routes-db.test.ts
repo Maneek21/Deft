@@ -514,3 +514,54 @@ test('a copy keeps named viewers stored as an array or as object keys (both read
   assert.deepEqual(taskRestrictionMetadata({ visibility: 'restricted', visible_user_ids: { a: true } }, ['a']), { visibility: 'restricted', visible_user_ids: ['a'] });
   assert.equal(taskRestrictionMetadata({ visible_user_ids: ['a'] }), undefined);
 });
+
+test('GET /api/tasks/by-key: titles by exact key, only of tasks this viewer may see in their own workspace', async () => {
+  const key = (name: Key) => `${name === 'other' ? otherPrefix : prefix}-${numberOf[name]}`;
+  const path = (keys: string[]) => `/api/tasks/by-key?keys=${encodeURIComponent(keys.join(','))}`;
+  // Another workspace has a task under the same key.
+  const elsewhere = randomUUID(), theirProject = randomUUID(), theirs = randomUUID();
+  await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Elsewhere', $2)`, [elsewhere, `elsewhere-${run}`]);
+  await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter) VALUES ($1, $2, 'Elsewhere', $3, 1)`, [theirProject, elsewhere, prefix]);
+  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Title of another workspace', $4)`, [theirs, elsewhere, theirProject, owner]);
+  try {
+    for (const viewer of VIEWERS) {
+      const res = await get(viewer, path([key('open'), key('hidden'), key('other'), `${prefix}-99`]));
+      assert.equal(res.status, 200, who(viewer));
+      assert.deepEqual(sorted(res.body.map((task: { id: string }) => task.id)),
+        sorted([ids.open, ids.other, ...(seesRestricted(viewer) ? [ids.hidden] : [])]), who(viewer));
+      assert.equal(mentions(res.text, 'hidden'), seesRestricted(viewer), who(viewer));
+      assert.doesNotMatch(res.text, /another workspace/);
+    }
+    // Small letters name the same task. A padded number, or one no task can have, names none.
+    assert.deepEqual((await get(owner, path([key('open').toLowerCase()]))).body.map((task: { id: string }) => task.id), [ids.open]);
+    for (const none of [`${prefix}-01`, `${prefix}-0`, `${prefix}-2147483648`, `${prefix}-99999999999999999999`]) {
+      const res = await get(owner, path([none]));
+      assert.deepEqual([res.status, res.body], [200, []], none);
+      assert.equal((await get(owner, path([none, key('open')]))).body.length, 1, `${none} beside another`);
+    }
+    // Each key is its own pair: the number of one project is not looked for in the other.
+    assert.deepEqual((await get(owner, path([key('openSub'), key('other')]))).body.map((task: { id: string }) => task.id).sort(), [ids.openSub, ids.other].sort());
+    // A deleted task has no title here, and a guest gets none from a project they are not in.
+    await c.query('UPDATE tasks SET is_deleted = true WHERE id = $1', [ids.other]);
+    await c.query('DELETE FROM project_spaces WHERE project_id = $1', [project]);
+    try {
+      assert.deepEqual((await get(owner, path([key('other')]))).body, []);
+      assert.deepEqual((await get(guest, path([key('open'), key('hidden')]))).body, []);
+      assert.equal((await get(member, path([key('open')]))).body.length, 1);
+    } finally {
+      await c.query('UPDATE tasks SET is_deleted = false WHERE id = $1', [ids.other]);
+      await c.query('INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)', [project, room]);
+    }
+    const [row] = (await get(owner, path([key('open')]))).body;
+    assert.deepEqual(row, { id: ids.open, number: 1, project_prefix: prefix, title: titleOf('open') });
+    for (const bad of ['/api/tasks/by-key', '/api/tasks/by-key?keys=', path(['%', key('open')]), path(Array.from({ length: 51 }, (_, i) => `${prefix}-${i + 1}`))]) {
+      const res = await get(owner, bad);
+      assert.equal(res.status, 400, bad);
+      assert.equal(res.body.code, 'VALIDATION_ERROR');
+    }
+  } finally {
+    await c.query('DELETE FROM tasks WHERE org_id = $1', [elsewhere]);
+    await c.query('DELETE FROM projects WHERE org_id = $1', [elsewhere]);
+    await c.query('DELETE FROM orgs WHERE id = $1', [elsewhere]);
+  }
+});

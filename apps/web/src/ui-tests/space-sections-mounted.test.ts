@@ -324,6 +324,31 @@ for (const phone of [false, true]) test(`an open menu closes with its channel or
   assert.equal(await menus.count(), 1);
 });
 
+test('the menu of another row never stands where the last one was, not even before it is painted', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work', ['launch']), section('s2', 'Later')] });
+  // Each place a menu has on the page, after every change to the page: too short for a person, not for a press.
+  const seen = await app.page.evaluate(async () => {
+    const button = (name: string) => document.querySelector<HTMLElement>(`aside [aria-label="Options for ${name}"]`)!;
+    const until = async (there: boolean) => { for (let n = 0; n < 300 && !!document.querySelector('[role="menu"]') !== there; n++) await new Promise(requestAnimationFrame); };
+    const places: Array<{ menu: string; below: boolean }> = [];
+    let from = button('section Later');
+    new MutationObserver(() => {
+      const menu = document.querySelector('[role="menu"]');
+      if (menu) places.push({ menu: menu.getAttribute('aria-label')!, below: Math.abs(menu.getBoundingClientRect().top - from.getBoundingClientRect().bottom) < 20 });
+    }).observe(document.body, { childList: true, subtree: true, attributes: true });
+    for (const name of ['section Later', 'random', 'section Work']) {
+      from = button(name);
+      for (const there of [true, false]) {
+        from.click();
+        await until(there);
+      }
+    }
+    return places;
+  });
+  assert.deepEqual([...new Set(seen.map((one: { menu: string }) => one.menu))], ['Options for Later', 'Options for random', 'Options for Work']);
+  assert.deepEqual(seen.filter((one: { below: boolean }) => !one.below), [], 'always under its own button');
+});
+
 test('the name field takes 40 characters as the server counts them, and says so past that', async (t) => {
   const app = await open(t);
   await app.menu.getByRole('button', { name: 'New section' }).click();

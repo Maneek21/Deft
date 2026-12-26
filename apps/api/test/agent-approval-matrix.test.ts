@@ -374,15 +374,15 @@ test('W2a1-d: remove_dependency and manage_triggers with action=delete are destr
 // Defty's chat writes wait for approval at every trust level, except an edit
 // to an existing document, which goes straight in only when the workspace
 // trust is Standard or Autonomous, the asker can edit, the landing is direct
-// (their setting, or their own words), the drive takes edits, and the call is
-// not destructive (lib/agent-document-write-tools.ts chatEditLanding).
+// (their setting, or their own words), the drive takes edits, no guest can
+// open the document, and the call is not destructive (lib/agent-document-write-tools.ts chatEditLanding).
 
 const ROLES = [null, 'view', 'comment', 'edit', 'full'] as const;
 const canEdit = (role: typeof ROLES[number]) => role === 'edit' || role === 'full';
 const editInput = (overrides: Partial<EditLandingInput>): EditLandingInput => ({
   trustLevel: 'standard', askerId: 'asker', askerRole: 'edit',
   drive: { kind: 'open', ownerUserId: null, agentSuggestOnly: false },
-  mode: 'suggest', requestOverride: null, askerMessageText: null, otherHumansOpen: false,
+  mode: 'suggest', requestOverride: null, askerMessageText: null, otherHumansOpen: false, guestCanOpen: false,
   ...overrides,
 });
 /** The asker's setting and request, each with whether it lands direct on its own. */
@@ -395,6 +395,7 @@ const LANDINGS: Array<{ name: string; input: Partial<EditLandingInput>; direct: 
   { name: 'the model asked to suggest', input: { mode: 'direct', requestOverride: 'suggest' }, direct: false },
   { name: 'the model asked direct without the phrase', input: { mode: 'direct', requestOverride: 'direct' }, direct: false },
   { name: 'a drive that takes suggestions only', input: { mode: 'direct', drive: { kind: 'open', ownerUserId: null, agentSuggestOnly: true } }, direct: false },
+  { name: 'a document a guest can open', input: { mode: 'direct', askerMessageText: 'just do it', guestCanOpen: true }, direct: false },
   { name: 'the asker\'s own My drive, setting direct', input: { mode: 'direct', drive: { kind: 'personal', ownerUserId: 'asker', agentSuggestOnly: false } }, direct: true },
 ];
 /** The call's own arguments: destructive ones never land direct (controller ruling 2). */

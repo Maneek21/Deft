@@ -44,6 +44,12 @@ export function compareComputedForSort(a: ComputedCellValue | undefined, b: Comp
   return 0;
 }
 
+/** How many rows stay at the top of a sort or a filter: the fixed ones. With `preserveHeaderRow` at least row 1, and none when it is false. */
+export function pinnedRowCount(snapshot: SheetSnapshotV1, preserveHeaderRow?: boolean): number {
+  if (preserveHeaderRow === false) return 0;
+  return Math.min(snapshot.rows.length, Math.max(preserveHeaderRow ? 1 : 0, snapshot.meta.frozenRows));
+}
+
 export type RowSortPlan = {
   /** Every row of the sheet, in its order after the sort. */
   rows: string[];

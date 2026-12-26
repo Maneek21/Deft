@@ -91,6 +91,28 @@ test('while a message is being scheduled the focus stays on the choice, after a 
   assert.deepEqual(errors, []);
 });
 
+test('after a refusal a choice takes a click from the moment it can be chosen again', async (t) => {
+  const { window, errors, until, schedule, popup } = await open(t);
+  const choice = () => [...popup().querySelectorAll('button')].find((button: any) => button.textContent === 'In 1 hour') as any;
+  schedule().click();
+  await until(popup, 'the popup is open');
+  choice().click();
+  await until(() => choice().getAttribute('aria-disabled') === 'true', 'it is being saved');
+  const refused = window.refuse;
+  const button = choice();
+  const removeAttribute = button.removeAttribute.bind(button);
+  // Right after React has made the button usable, before anything else on the page runs.
+  button.removeAttribute = (name: string) => {
+    removeAttribute(name);
+    if (name === 'aria-disabled') queueMicrotask(() => button.click());
+  };
+  refused();
+  await until(() => window.refuse !== refused, 'the click is taken');
+  window.accept();
+  await until(() => !popup(), 'the popup goes once it is saved');
+  assert.deepEqual(errors, []);
+});
+
 test('Escape in the emoji picker closes only the picker, and the focus goes back to its button', async (t) => {
   const { window, errors, until, escape } = await open(t);
   const button = window.document.querySelector('button[title="Emoji"]');

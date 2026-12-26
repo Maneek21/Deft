@@ -41,6 +41,10 @@ window.__deleteRow = (r) => ydoc.transact(() => {
   rows.delete(rows.toArray().indexOf(snap.rows[r]), 1);
   ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(snap.rows[r], true);
 }, 'remote');
+window.__listDeleted = () => ydoc.transact(() => {
+  ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(snap.rows[0], true);
+  ydoc.getMap(SHEET_YDOC_KEYS.deletedCols).set(snap.cols[0], true);
+}, 'remote');
 window.__setColumn = (c, meta) => ydoc.transact(() => {
   const metas = ydoc.getMap(SHEET_YDOC_KEYS.colMeta);
   metas.set(snap.cols[c], { ...metas.get(snap.cols[c]), ...meta });
@@ -355,7 +359,8 @@ test('while composing, a change by someone else elsewhere leaves the text alone'
   await cell('B2').click();
   await compose('か');
   await page.evaluate(() => { (window as any).__write(5, 5, 'Theirs'); (window as any).__addRow(0); });
-  assert.equal(await selected(), 'B3', 'the cell moved down');
+  // The cell moved down, once the change is drawn.
+  await page.waitForFunction(() => document.querySelector('[data-sheet-selection-label]')?.textContent === 'B3');
   await compose('かん');
   await accept('漢');
   await keyboard.press('Enter');
@@ -946,5 +951,207 @@ test('text pasted from a menu arrives also where the browser does not insert it 
   await keyboard.type('!');
   await keyboard.press('Enter');
   assert.equal(await at(0, 0), '字Milk!');
+  assert.deepEqual(errors, []);
+});
+
+test('a change by someone else that is drawn just as typing begins never gets into the typed text', async (t) => {
+  const { cell, at, bar, editor, page, errors, keyboard } = await open(t);
+  await cell('A1').click();
+  // The first key comes right after the other value is drawn, before the grid has finished with it.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    const target = document.querySelector<HTMLElement>('[data-cell="0:0"]')!;
+    const drawn = new MutationObserver(() => {
+      if (!target.textContent!.includes('C-0001')) return;
+      drawn.disconnect();
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'A', bubbles: true, cancelable: true }));
+      resolve();
+    });
+    drawn.observe(target, { childList: true, characterData: true, subtree: true });
+    (window as any).__write(0, 0, 'C-0001');
+  }));
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), 'A');
+  await keyboard.type('-0001');
+  assert.equal(await bar(), 'A-0001');
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), 'A-0001');
+  assert.deepEqual(errors, []);
+});
+
+test('typed and pasted text is saved without U+0000', async (t) => {
+  const { cell, at, page, errors, keyboard } = await open(t);
+  await cell('A1').click();
+  await keyboard.press('Enter');
+  await page.locator('[data-cell="0:0"] input').evaluate((input: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'North\0wind');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), 'Northwind');
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'South\0wind');
+    document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await at(1, 0), 'Southwind');
+  assert.deepEqual(errors, []);
+});
+
+test('Ctrl+Z takes back a row that was added or deleted, without a press on a cell first', async (t) => {
+  const { cell, at, page, errors, keyboard } = await open(t);
+  const rows = async () => Number(await page.locator('[role="grid"]').getAttribute('aria-rowcount')) - 1;
+  const undone = async (what: string) => {
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    await keyboard.press('Control+z');
+    assert.equal(await rows(), 20, what);
+  };
+  await cell('B2').click();
+  for (const [item, count] of [['Insert row above', 21], ['Insert row below', 21], ['Delete row 2', 19]] as const) {
+    await page.getByRole('button', { name: 'Row 2 actions' }).click();
+    await page.getByRole('menuitem', { name: item }).click();
+    assert.equal(await rows(), count);
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
+    await undone(item);
+  }
+  await page.getByRole('button', { name: 'Row', exact: true }).click();
+  assert.equal(await rows(), 21);
+  await undone('the Row button');
+  await keyboard.press('Control+Shift+z');
+  assert.equal(await rows(), 21, 'and again');
+  assert.equal(await at(1, 1), 'Tea');
+  assert.deepEqual(errors, []);
+});
+
+test('the column menu opens at its arrow, and Escape closes it and gives the keyboard back to the sheet', async (t) => {
+  const { cell, at, selected, page, errors, keyboard } = await open(t);
+  const menu = page.getByRole('dialog', { name: /^Column .* options$/ });
+  await cell('B2').click();
+  for (const letter of ['A', 'D']) {
+    const arrow = page.getByRole('button', { name: `Column ${letter} menu` });
+    await arrow.click();
+    const [from, box] = [await arrow.boundingBox(), await menu.boundingBox()];
+    assert.ok(Math.abs(box!.x - from!.x) < 2, `${letter}: ${box!.x} and ${from!.x}`);
+    assert.ok(box!.y >= from!.y && box!.y - from!.y < 60);
+    await keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
+  }
+  // Its own arrow closes it too.
+  const arrow = page.getByRole('button', { name: 'Column D menu' });
+  await arrow.click();
+  await menu.waitFor();
+  await arrow.click();
+  await menu.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
+  assert.equal(await selected(), 'B2');
+  await keyboard.press('Delete');
+  assert.equal(await at(1, 1), null);
+  // At the right edge it stays on the screen.
+  await page.getByRole('button', { name: 'Column H menu' }).click();
+  const last = (await menu.boundingBox())!;
+  assert.ok(last.x + last.width <= 1000);
+  assert.deepEqual(errors, []);
+});
+
+test('a column name typed in the menu is saved by a press outside it, and not by Escape', async (t) => {
+  const { cell, page, errors, keyboard } = await open(t);
+  const rename = async (name: string) => {
+    await page.getByRole('button', { name: /^Column A.* menu$/ }).click();
+    await page.getByLabel('Column name').fill(name);
+  };
+  await rename('Item');
+  await keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Column A menu' }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await rename('Item');
+  await cell('F5').click();
+  await page.getByRole('button', { name: 'Column A · Item menu' }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a column that becomes dates while a cell of it is open keeps what is typed', async (t) => {
+  const { cell, at, editor, page, errors, keyboard } = await open(t);
+  await cell('B2').click();
+  await keyboard.press('F2');
+  await keyboard.type(' for two');
+  await page.evaluate(() => (window as any).__setColumn(1, { type: 'date' }));
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Column type"]') as HTMLSelectElement).value === 'date');
+  assert.equal(await editor.inputValue(), 'Tea for two');
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), 'Tea for two');
+  // Opened now, a cell of the column is a date field.
+  await cell('B5').click();
+  await keyboard.press('F2');
+  assert.equal(await editor.getAttribute('type'), 'date');
+  assert.deepEqual(errors, []);
+});
+
+test('an open cell goes on in the formula bar as one edit, which Escape still takes back', async (t) => {
+  const { cell, at, bar, page, errors, keyboard } = await open(t);
+  const goOn = async () => {
+    await cell('B2').click();
+    await keyboard.press('F2');
+    await keyboard.type(' pot');
+    await page.getByLabel('Formula bar').click();
+    assert.equal(await at(1, 1), 'Tea', 'nothing is saved yet');
+    assert.equal(await bar(), 'Tea pot');
+    await keyboard.press('End');
+    await keyboard.type('s');
+  };
+  await goOn();
+  await keyboard.press('Escape');
+  assert.equal(await at(1, 1), 'Tea');
+  assert.equal(await bar(), 'Tea');
+  await goOn();
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), 'Tea pots');
+  assert.deepEqual(errors, []);
+});
+
+test('Escape closes an open pick-list and leaves its cell chosen', async (t) => {
+  const { cell, at, page, errors, keyboard } = await open(t);
+  await cell('D1').click();
+  await keyboard.press('Enter');
+  await page.getByLabel('Pick-list value').waitFor();
+  await keyboard.press('Escape');
+  await page.getByLabel('Pick-list value').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '0:3');
+  assert.equal(await at(0, 3), null);
+  assert.deepEqual(errors, []);
+});
+
+test('a new row or column lands where it was asked for, also when a deleted one is still listed', async (t) => {
+  const { cell, page, errors } = await open(t);
+  // Two people at once can leave a deleted row or column in the shared list.
+  await page.evaluate(() => (window as any).__listDeleted());
+  const names = () => page.locator('[role="columnheader"]').evaluateAll((heads: HTMLElement[]) => heads.map((head) => head.innerText.trim()));
+  assert.equal((await names())[0], 'A · B');
+  await page.getByRole('button', { name: 'Column B · C menu' }).click();
+  await page.getByRole('button', { name: 'Insert right' }).click();
+  assert.deepEqual((await names()).slice(0, 4), ['A · B', 'B · C', 'C', 'D']);
+  assert.equal(await cell('A1').innerText(), 'Tea', 'row 1 is the deleted one');
+  await page.getByRole('button', { name: 'Row 1 actions' }).click();
+  await page.getByRole('menuitem', { name: 'Insert row above' }).click();
+  assert.equal(await cell('A2').innerText(), 'Tea');
+  await page.getByRole('button', { name: 'Row 2 actions' }).click();
+  await page.getByRole('menuitem', { name: 'Insert row below' }).click();
+  assert.deepEqual([await cell('A2').innerText(), await cell('A3').innerText(), await cell('A4').innerText()], ['Tea', '', '42']);
+  assert.deepEqual(errors, []);
+});
+
+test('the focus ring of a cell lies inside it, where the cells around it do not cut it off', async (t) => {
+  const { cell, page, editor, errors, keyboard } = await open(t);
+  await cell('B2').click();
+  await keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:2');
+  const ring = () => cell('C2').evaluate((el: HTMLElement) => {
+    const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(el);
+    return [el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineOffset];
+  });
+  assert.deepEqual(await ring(), [true, 'solid', '2px', '-2px']);
+  await cell('F2').click();
+  await keyboard.press('F2');
+  assert.equal(await editor.evaluate((el: HTMLElement) => getComputedStyle(el).outlineStyle), 'none', 'the open cell has its own ring');
   assert.deepEqual(errors, []);
 });

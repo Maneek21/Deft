@@ -62,13 +62,16 @@ const inventory: Record<string, Read[]> = {
   'lib/agent-schedules.ts': [[projection, 'The run and the settings pass it to canActorInvokeEmployee with its overrides.']],
   'lib/agent-work-records.ts': [[projection, dispatch], ['createdBy: row.created_by,', dispatch], ['created_by: employee.createdBy,', dispatch, 2]],
   'lib/agent-channel.ts': [['created_by: params.createdBy,', 'The person issuing the channel key.']],
+  'lib/agent-keys-start.ts': [['table.created_by', 'Maker of a key, not the owner of an agent.']],
   'routes/tasks.ts': [[projection, 'Access hints pass the creator and overrides to the invocation check.'], ['t.created_by', 'Task author display.', 2]],
   'lib/native-mentions.ts': [
     ["'created_by', asked_agent.created_by,", 'Access hints also receive the overrides.'],
     ['t.created_by', 'Task mention author.'], ['d.created_by', 'Document mention author.'],
   ],
   // Ambiguous aliases in unrelated queries. Keep these exceptions local.
-  'routes/spaces.ts': [['eq(agentEmployees.created_by, userId)', 'A personal agent leaves a room with the person who made it.'], ['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
+  'lib/space-seats.ts': [['eq(agentEmployees.created_by, userId)', 'A personal agent leaves a room with the person who made it.']],
+  'routes/spaces.ts': [['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
+  'routes/teams.ts': [['row.created_by', 'Who linked something to a team.']],
   'lib/drive-files.ts': [['row.created_by', 'File and version authors.', 2]],
   'lib/drive-file-links.ts': [['link.created_by', 'File link maker.']],
   'lib/task-templates.ts': [['template.created_by', 'Task template author.']],

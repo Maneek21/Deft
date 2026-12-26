@@ -8,6 +8,7 @@ import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
+import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
@@ -26,7 +27,7 @@ import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
-import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
+import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
@@ -116,7 +117,7 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
     /\b(?:task|todo|ticket)\b.{0,40}\b(?:needs? to|should|for)\b/i.test(plain);
   if (!positive) return false;
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(straightApostrophes(plain));
 }
 
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
@@ -128,11 +129,11 @@ export function hasExplicitRegisteredWriteIntent(content: string): boolean {
     /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain);
   if (!asksForChange || !namesWorkspaceObject) return false;
 
-  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(plain)) {
+  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(straightApostrophes(plain))) {
     return false;
   }
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(straightApostrophes(plain));
 }
 
 export function shouldCompileRuntimeWikiSuggestion(
@@ -791,6 +792,8 @@ function buildTargetClarificationMessage(warnings: string[]) {
 }
 
 const MAX_INLINE_APPROVAL_ACTIONS = 3;
+/** Which prepared write an action comes from. A spread keeps it, and JSON leaves it out. */
+const PREPARED = Symbol('prepared');
 const INLINE_STATUS_UPDATE_APPROVAL_TIER = 'quick' as const;
 
 function normalizePendingApprovalTier(action: any) {
@@ -876,7 +879,7 @@ function hasExplicitStatusUpdateIntent(content: string): boolean {
     /\b(?:[A-Z]{2,12}-\d+|[0-9a-f]{8}-[0-9a-f-]{27})\b.{0,80}\b(?:done|complete|completed|in progress|in review|todo|to do|backlog|cancelled|canceled)\b/i.test(plain);
   if (!positive) return false;
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(straightApostrophes(plain));
 }
 
 export function extractStatusUpdateAction(content: string, sourceMessageId: string) {
@@ -923,7 +926,7 @@ function parseSmallCount(value: string | undefined | null): number | undefined {
 
 function hasNegatedStatusUpdateIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
-  return /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
+  return /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(straightApostrophes(plain));
 }
 
 const SMALL_COUNT = String.raw`(one|two|three|four|five|\d+)`;
@@ -1207,7 +1210,7 @@ function hasExplicitPostMessageIntent(content: string): boolean {
     /\b(?:post|send|put|share)\b.{0,50}\b(?:message|update|note|announcement)\b/i.test(plain) ||
     /\b(?:post|send|put|share)\b.{0,50}\b(?:in|to)\s+#?[A-Za-z0-9][A-Za-z0-9 &+_-]{1,80}\b/i.test(plain);
   if (!positive) return false;
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:post|send|put|share)\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:post|send|put|share)\b/i.test(straightApostrophes(plain));
 }
 
 function hasLiteralPostMessagePayload(content: string): boolean {
@@ -1486,7 +1489,7 @@ export function isDiscussionTaskCommand(content: string): boolean {
   // words "create tasks" and queued a fallback action anyway. Only suppress
   // the command when the negation owns the first task-creation phrase; still
   // allow prompts like "create one task, but don't create duplicates".
-  const negatedCreationMatch = /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|turn|turning|convert|converting|draft|drafting)\s+(?:\S+\s+){0,6}?(?:tasks?|todos?|tickets?)\b/i.exec(plain);
+  const negatedCreationMatch = /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|turn|turning|convert|converting|draft|drafting)\s+(?:\S+\s+){0,6}?(?:tasks?|todos?|tickets?)\b/i.exec(straightApostrophes(plain));
   if (negatedCreationMatch && negatedCreationMatch.index <= positiveMatch.index) return false;
 
   return /\b(?:discussion|thread|chat|conversation|above|this)\b/i.test(plain);
@@ -2368,7 +2371,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // "could not create a valid approval card" clarification. Derive the same
     // stable key the action compiler would, so every module write survives to
     // the approval queue. No permission, consent, or tenant check is touched.
-    const pendingActionsWithStableKeys = ensureModuleWriteIdempotencyKeys(rawPendingActions, requestMessageId);
+    const pendingActionsWithStableKeys = ensureModuleWriteIdempotencyKeys(rawPendingActions.map((action, index) => ({ ...action, [PREPARED]: index })), requestMessageId);
     const enrichedPendingActions = wantsDiscussionTask
       ? enrichDiscussionTaskActions(pendingActionsWithStableKeys, discussionSourceMessages)
       : pendingActionsWithStableKeys;
@@ -2491,9 +2494,20 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
-    const agentReplyContent = withLeftOutLine(webSearch?.asked ? webSearch.knownAddressesOnly(replyWithEdits) : replyWithEdits,
+    const answeredContent = withLeftOutLine(webSearch?.asked ? webSearch.knownAddressesOnly(replyWithEdits) : replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
+    // A proposed write that was dropped here is named, unless one that is on a card or done has the same target. A card counts as the
+    // model wrote it and with its target resolved. Without any card the reply already asks for what is missing.
+    const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
+    const planned = doneAtOnce.flatMap((action: any) => action.action === 'create_plan' && Array.isArray(action.params?.steps)
+      ? action.params.steps.filter((step: any) => typeof step?.tool === 'string' && step.tool !== '').map((step: any) => ({ action: step.tool, params: step.params })) : []);
+    const prepared = new Set(pendingActions.map((action: any) => action[PREPARED]));
+    const surviving = [...pendingActions, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
+    const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
+    // Over the limit, its own warning says how to go on.
+    const agentReplyContent = readOnlyRequest || inlineLimitExceeded || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
+      : withStepsNote(answeredContent, refusedWritesNote(dropped, pendingDraft?.request_text ?? content, askerApprovalTasks));
 
     const replyDocumentEdits = directDocumentEditRefs(result.executedActions);
     // Insert the agent's reply as a message in the space.

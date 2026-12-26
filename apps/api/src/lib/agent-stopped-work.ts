@@ -326,9 +326,10 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
  * Lock affected agents in canonical order (account -> membership -> employee
  * row) before locking any open requests or proposals, matching `manageAgent`
  * and `endAgentsOfDepartedInTx` so member removal, access settings and `/ack`
- * never wait on each other in opposite orders.
+ * never wait on each other in opposite orders. `alsoEmployeeIds` adds agents
+ * to the ones the rest of the scope finds.
  */
-export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string; employeeIds?: string[] }): Promise<void> {
+export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string; employeeIds?: string[]; alsoEmployeeIds?: string[] }, beforeWait: () => Promise<void> = async () => {}): Promise<void> {
   const agents = scope.employeeIds
     ? scope.employeeIds.length === 0 ? [] : await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
         .from(agentEmployees)
@@ -342,6 +343,7 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
         .where(and(
           eq(agentEmployees.org_id, scope.orgId),
           or(
+            scope.alsoEmployeeIds?.length ? inArray(agentEmployees.id, scope.alsoEmployeeIds) : undefined,
             scope.askerId ? eq(agentEmployees.user_id, scope.askerId) : undefined,
             scope.askerId ? and(eq(agentEmployees.created_by, scope.askerId), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND)) : undefined,
             sql`EXISTS (SELECT 1 FROM agent_channel_events open_ev
@@ -364,12 +366,15 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
     agents.map((agent) => agent.user_id).filter((uid): uid is string => Boolean(uid) && uid !== scope.askerId),
   )].sort();
   if (accountIds.length > 0) {
+    await beforeWait();
     await tx.select({ id: users.id }).from(users).where(inArray(users.id, accountIds)).orderBy(users.id).for('no key update');
+    await beforeWait();
     await tx.select({ id: orgMembers.id }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, scope.orgId), inArray(orgMembers.user_id, accountIds)))
       .orderBy(orgMembers.user_id).for('no key update');
   }
   const employeeIds = [...new Set(agents.map((agent) => agent.id))].sort();
+  await beforeWait();
   await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, scope.orgId), inArray(agentEmployees.id, employeeIds)))
     .orderBy(agentEmployees.id).for('no key update');
@@ -440,9 +445,9 @@ export async function lockPersonalAgentWork(tx: Tx, orgId: string, hold: 'batch'
   await tx.execute(hold === 'switch' ? sql`SELECT pg_advisory_xact_lock(${key})` : sql`SELECT pg_advisory_xact_lock_shared(${key})`);
 }
 
-/** In this transaction, a wait for a lock fails once `until` has come. */
+/** From here in this transaction, a wait for a lock fails once `until` has come. Each wait counts anew, so this is said again before the next one. */
 export async function waitForLocksUntil(tx: Tx, until: number): Promise<void> {
-  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(Math.max(1_000, until - Date.now()))}, true)`);
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(Math.max(1, Math.ceil(until - Date.now())))}, true)`);
 }
 
 /** Whether personal agents of this workspace, which has them off, still have something waiting. */
@@ -452,7 +457,7 @@ export async function personalAgentWorkWaits(reader: Reader, orgId: string): Pro
 }
 
 type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false; personalOff?: false })
-  | { orgId: string; personalOff: true; takeover?: false; employeeId?: never; askerId?: never; commentId?: never; oneBatch?: never }
+  | { orgId: string; personalOff: true; until?: number; takeover?: false; employeeId?: never; askerId?: never; commentId?: never; oneBatch?: never }
   | {
     orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never; personalOff?: false;
     approvalResolver: Pick<PostgresAppRunApprovalResolver, 'expireOnTakeoverInTx'>;
@@ -466,11 +471,14 @@ type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false;
  * `finishStoppedAgentWork`.
  */
 export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promise<StoppedAgentWork> {
+  const waitNoLonger = async () => { if (scope.personalOff && scope.until !== undefined) await waitForLocksUntil(tx, scope.until); };
+  await waitNoLonger();
   if (scope.personalOff) await lockPersonalAgentWork(tx, scope.orgId, 'batch');
   const switchedOff = scope.personalOff ? (await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, scope.orgId), switchedOffWithWorkSql())).orderBy(agentEmployees.id).limit(AGENT_BATCH)).map((row) => row.id) : null;
   if (switchedOff?.length === 0) return { orgId: scope.orgId, requests: 0, messageEventIds: [], tasks: [], actionIds: [], notices: [], hasMore: false };
-  await lockAffectedAgentsInTx(tx, switchedOff ? { orgId: scope.orgId, employeeIds: switchedOff } : scope);
+  await lockAffectedAgentsInTx(tx, switchedOff ? { orgId: scope.orgId, employeeIds: switchedOff } : scope, waitNoLonger);
+  await waitNoLonger();
 
   // A takeover ends the old account's entire queue, even for sources the
   // new account can also see. This includes deliveries without an asker.
@@ -491,6 +499,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
   const actionFilter = ended ? and(openWorkOf(scope.orgId, ended).actions, switchedOff ? notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS) : undefined)
     : checkReviewers ? or(stoppedActionSql(scope), withoutReviewerSql(scope.orgId)) : stoppedActionSql(scope);
 
+  await waitNoLonger();
   const waitingEventsRes = scope.employeeId && !scope.takeover
     ? await tx.execute(sql`
         with agent_ctx as materialized (${agentPolicyCteSql(sql`${scope.orgId}`, sql`${scope.employeeId}`)})
@@ -572,6 +581,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     )`,
   }).from(agentActions)
     .where(actionFilter).orderBy(agentActions.id).for('update');
+  await waitNoLonger();
   const waitingActions = await (scope.takeover ? selectActions : selectActions.limit(BATCH + 1));
   const moreActions = !scope.takeover && waitingActions.length > BATCH;
   const actionBatch = moreActions ? waitingActions.slice(0, BATCH) : waitingActions;
@@ -593,11 +603,11 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     if (isUnknown) unknownActionRows.push(row.action);
     else knownActionRows.push(row.action);
   }
-  const closed = new Set<string>([
-    ...expiredRuns,
-    ...await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON),
-    ...await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON),
-  ]);
+  await waitNoLonger();
+  const closedKnown = await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON);
+  await waitNoLonger();
+  const closedUnknown = await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON);
+  const closed = new Set<string>([...expiredRuns, ...closedKnown, ...closedUnknown]);
   const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: !ended || Boolean(row.delivery_id || row.action.message_id) }] : []));
 
   const hasMore = moreEvents || moreActions || (switchedOff !== null && (switchedOff.length === AGENT_BATCH || jobs.length === BATCH));
@@ -697,10 +707,7 @@ export async function closeDeletedMessageProposalsInTx(tx: Tx, orgId: string, me
 export async function cancelPersonalAgentWork(orgId: string, until?: number): Promise<number> {
   let count = 0;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const work = await db.transaction(async (tx) => {
-      if (until !== undefined) await waitForLocksUntil(tx, until);
-      return closeStoppedAgentWorkInTx(tx, { orgId, personalOff: true });
-    });
+    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, personalOff: true, until }));
     await finishStoppedAgentWork(work);
     count += work.requests;
     if (!work.hasMore || (until !== undefined && Date.now() >= until)) break;

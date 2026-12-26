@@ -1,3 +1,5 @@
+import { sha256Hex } from './sha256';
+
 export type ApprovalContinuationMessage = {
   id: string;
   metadata?: Record<string, unknown> | null;
@@ -99,8 +101,5 @@ export async function approvalContinuationIdempotencyKey(
   spaceId: string,
   confirmationId: string,
 ): Promise<string> {
-  const material = new TextEncoder().encode(JSON.stringify([spaceId, confirmationId]));
-  const hash = await globalThis.crypto.subtle.digest('SHA-256', material);
-  const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${CONTINUATION_KEY_PREFIX}${hex}`;
+  return `${CONTINUATION_KEY_PREFIX}${await sha256Hex(JSON.stringify([spaceId, confirmationId]))}`;
 }

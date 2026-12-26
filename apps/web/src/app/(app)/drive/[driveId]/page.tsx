@@ -17,6 +17,7 @@ import useSWR, { useSWRConfig } from 'swr';
 import { FolderPlus, HardDrive, Lock, Search, Settings, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { usePageTitle } from '@/lib/use-page-title';
 import {
   driveKey, driveMembersKey, driveTrashKey, driveTreeKey, driveWrite, fetchJson, isNoAccess, pageAccess, useRefreshDrive, type MemberRole,
 } from '@/lib/drive-actions';
@@ -30,7 +31,7 @@ import { Callout } from '@/components/controls/callout';
 import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DeleteDocumentDialog, DriveEmptyState, DriveTable, DriveTableSkeleton } from '@/components/drive/drive-table';
-import { DriveTrashList, type TrashItem } from '@/components/drive/drive-trash-list';
+import { DriveTrashList, type FolderTrashItem, type TrashItem } from '@/components/drive/drive-trash-list';
 import { DriveSettingsDialog, type DriveSettingsTarget } from '@/components/drive/drive-settings-dialog';
 import { trashTabCount } from '@/components/drive/trash-count';
 import { createDocumentFromTemplate, NewDocumentMenu } from '@/components/documents/new-document-menu';
@@ -42,6 +43,7 @@ import {
 import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { useDriveFavorites } from '@/components/drive/drive-favorites';
 import { DriveFileDeleteDialog, DriveFileMoveDialog } from '@/components/drive/drive-file-dialogs';
+import { FolderDeleteDialog, FolderMoveDialog, FolderRenameDialog } from '@/components/drive/drive-folder-dialogs';
 import { ShareOutsideDialog } from '@/components/drive/file-links';
 import {
   downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, LINKS_WORK_AGAIN, type DriveFileDto, type DriveFileTrashItem,
@@ -107,6 +109,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   // A refusal can also mean the drive belongs to another workspace.
   const adminCanManage = listed?.admin_listed === true && (user?.role === 'owner' || user?.role === 'admin');
   const adminPath = noAccess && adminCanManage;
+  // A personal drive is stored as "My drive": say whose it is once the list has said so.
+  const title = listed ? driveLabel(listed) : drive.data && drive.data.drive.kind !== 'personal' ? drive.data.drive.name : 'Drive';
+  usePageTitle((drive.data && !drive.error) || adminPath ? title : null);
   const { canEdit, canManage } = drive.error ? { canEdit: false, canManage: false } : pageAccess(role);
   const requested = searchParams.get('tab');
   const tab = allowedDriveTab(requested, { canEdit, canManage, adminPath });
@@ -115,7 +120,7 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
 
   const tree = useDriveTree(drive.data && !drive.error ? driveId : null);
   // A refused Trash read (403 or 404) isn't retried: it means access changed, so the drive re-reads instead (below).
-  const trash = useSWR<{ items: TrashItem[] }>(canEdit ? driveTrashKey(driveId) : null, fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
+  const trash = useSWR<{ items: TrashItem[]; folders?: FolderTrashItem[] }>(canEdit ? driveTrashKey(driveId) : null, fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
   const trashRefused = trash.error !== undefined && isNoAccess(trash.error);
   // The members tab's count is what its panel last loaded, reported up: the members request
   // fires only from the panel, which mounts only while the tab is shown. The page holds no
@@ -142,6 +147,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   /** The document whose Move or Delete dialog is open, from its row menu. */
   const [moving, setMoving] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  /** The folder whose Rename, Move or Delete dialog is open, from its row menu. */
+  const [folderDialog, setFolderDialog] = useState<{ kind: 'rename' | 'move' | 'delete'; id: string } | null>(null);
+  const chosenFolder = folderDialog ? tree.data?.folders.find((folder) => folder.id === folderDialog.id) ?? null : null;
   /** The "New document" gallery: the header's "More ways to start" and the empty state's "Start from a template" (U12b). */
   const [galleryOpen, setGalleryOpen] = useState(false);
   // Files in drives: only while switched on (DEFT_DRIVE_FILES_ENABLED); off, no file request ever fires.
@@ -237,6 +245,16 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
     return outcome;
   });
 
+  // What is in a folder goes and comes back with it, its files too.
+  const changeFolder = (request: () => Promise<Response>, fallback: string) => run(async () => {
+    const outcome = await driveWrite<{ links_work_again?: boolean }>(request, fallback);
+    if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
+    setFolderDialog(null);
+    await Promise.all([refreshDrive(), refreshFiles()]);
+    return outcome;
+  });
+  const folderPath = (id: string) => `/api/doc-folders/${encodeURIComponent(id)}`;
+
   const fileById = (id: string) => driveFiles.data?.files.find((f) => f.id === id) ?? null;
   const uploadTo = (folderId: string | null, files: File[]) => uploads.add(files, { driveId, folderId });
   const dropInto = (folderId: string, transfer: DataTransfer) => {
@@ -298,8 +316,6 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
     );
   }
 
-  // A personal drive is stored as "My drive": say whose it is once the list has said so.
-  const title = listed ? driveLabel(listed) : drive.data && drive.data.drive.kind !== 'personal' ? drive.data.drive.name : 'Drive';
   const icon = listed?.icon ?? drive.data?.drive.icon ?? null;
   const accessLine = driveAccessLine(listed, org?.name ?? '');
   const membersCount = membersAllowed && loadedMembers?.driveId === driveId ? loadedMembers.count : undefined;
@@ -309,7 +325,7 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
       { id: 'documents' },
       ...(canEdit ? [{
         id: 'trash' as const,
-        count: trashTabCount(trash.error ? undefined : trash.data?.items.length, {
+        count: trashTabCount(trash.error || !trash.data ? undefined : trash.data.items.length + (trash.data.folders?.length ?? 0), {
           count: filesOn ? fileTrash.data?.files.length : undefined,
           pending: fileCaps.loading || (filesOn && !fileTrash.data && !fileTrash.error),
           failed: fileCaps.failed || (filesOn && fileTrash.error !== undefined),
@@ -456,6 +472,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
                       onFileDelete={canEdit ? setDeletingFile : undefined}
                       onUploadInto={canUpload ? (folderId) => { setPickFolder(folderId); folderPicker.current?.click(); } : undefined}
                       onDropInto={canUpload ? dropInto : undefined}
+                      onFolderRename={(id) => setFolderDialog({ kind: 'rename', id })}
+                      onFolderMove={(id) => setFolderDialog({ kind: 'move', id })}
+                      onFolderDelete={(id) => setFolderDialog({ kind: 'delete', id })}
                       isStarred={favorites.isStarred}
                       onToggleStar={(kind, id) => { void favorites.toggle(kind, id).then((outcome) => { if (!outcome.ok) setMessage(outcome.message); }); }}
                     />
@@ -469,11 +488,13 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
           {tab === 'trash' && (
             <DriveTrashList
               items={trash.data?.items}
+              folders={trash.data?.folders}
               files={trashFiles}
               error={trash.error !== undefined}
               busy={busy}
               onRetry={() => { void trash.mutate(); }}
               onRestore={(id) => { void restore(id); }}
+              onRestoreFolder={(id) => { void changeFolder(() => api.post(`${folderPath(id)}/restore`), 'Could not restore that folder'); }}
             />
           )}
           {tab === 'trash' && filesOn && (
@@ -505,6 +526,24 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
       )}
       {deleting !== null && canEdit && (
         <DeleteDocumentDialog busy={busy} onConfirm={() => { void remove(deleting); }} onClose={() => setDeleting(null)} />
+      )}
+      {folderDialog?.kind === 'rename' && chosenFolder && canEdit && (
+        <FolderRenameDialog
+          folder={chosenFolder} busy={busy} onClose={() => setFolderDialog(null)}
+          onRename={(name) => { void changeFolder(() => api.patch(folderPath(chosenFolder.id), { name }), 'Could not rename the folder'); }}
+        />
+      )}
+      {folderDialog?.kind === 'move' && chosenFolder && canEdit && (
+        <FolderMoveDialog
+          folder={chosenFolder} folders={tree.data?.folders ?? []} busy={busy} onClose={() => setFolderDialog(null)}
+          onMove={(parent) => { void changeFolder(() => api.patch(folderPath(chosenFolder.id), { parent_folder_id: parent }), 'Could not move the folder'); }}
+        />
+      )}
+      {folderDialog?.kind === 'delete' && chosenFolder && canEdit && (
+        <FolderDeleteDialog
+          folder={chosenFolder} busy={busy} onClose={() => setFolderDialog(null)}
+          onConfirm={() => { void changeFolder(() => api.post(`${folderPath(chosenFolder.id)}/trash`), 'Could not delete the folder'); }}
+        />
       )}
       {movingFile !== null && canEdit && (
         <DriveFileMoveDialog

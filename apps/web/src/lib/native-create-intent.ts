@@ -1,3 +1,5 @@
+import { sha256Hex } from './sha256';
+
 type StoredIntent = { key: string; fingerprint: string };
 
 function stableValue(value: unknown): unknown {
@@ -11,11 +13,7 @@ function stableValue(value: unknown): unknown {
   return value;
 }
 
-async function fingerprint(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(stableValue(value)));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
+const fingerprint = (value: unknown): Promise<string> => sha256Hex(JSON.stringify(stableValue(value)));
 
 function webSessionScope(): string | null {
   if (typeof window === 'undefined') return null;

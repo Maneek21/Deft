@@ -22,7 +22,9 @@
 //   not everyone there can open, and a drive not everyone there can see,
 //   comes back as `{ id, withheld: true }` and nothing else (no title,
 //   snippet, Markdown or drive name), and a shown document's drive is named
-//   only when everyone there can see that drive. The tools held are the three
+//   only when everyone there can see that drive. A list (a search, a drive's
+//   documents, the drives) leaves such rows out and says only that it did,
+//   `some_left_out: true`: not which, nor how many. The tools held are the three
 //   document tools and the old note and canvas tools, which read documents
 //   since F15. Every edit reply and created document's result (M7,
 //   edit_document and create_document) is held the same way: when not
@@ -315,7 +317,8 @@ export async function documentsNoLongerShown(
  * A document tool's response (`{ result, citations }`, as executeToolCall
  * returns it) held to the audience of `conversationId` (the header): in a
  * shared conversation, what not everyone there can open is replaced by
- * `{ id, withheld: true }`, its citation dropped, and listed in `withheld`.
+ * `{ id, withheld: true }`, or left out of a list (`some_left_out`), its
+ * citation dropped, and listed in `withheld`.
  * A private conversation, an error result, or a tool that isn't held gets
  * the response back as it is, with nothing withheld. `shown` lists what the
  * result given back shows (shownRefs), for the reply's check at write time.
@@ -350,11 +353,26 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
     if (!withheld.some((ref) => ref.type === 'drive' && ref.id === id)) withheld.push({ type: 'drive', id });
     return withheldItem(id);
   };
-  const documentRows = (rows: unknown[], shape?: (row: Record<string, any>) => Record<string, any>) => rows.map((row) => {
-    if (!isRecord(row) || typeof row.id !== 'string') return row;
-    if (!openable.has(row.id)) return holdDocument(row.id);
-    return shape ? shape(row) : row;
-  });
+  // The list `key` of the result without its held rows. What is left tells
+  // that some went, never how many: the count is of the rows that stay, and
+  // `truncated` ("there are more") is not said of a page that lost rows.
+  const listWithoutHeld = (key: 'documents' | 'notes' | 'drives', shape?: (row: Record<string, any>) => Record<string, any>) => {
+    const [visible, hold] = key === 'drives' ? [visibleDrives, holdDrive] as const : [openable, holdDocument] as const;
+    const all = rowsOf(result[key]);
+    const rows = all.flatMap((row) => {
+      if (!isRecord(row) || typeof row.id !== 'string') return [row];
+      if (visible.has(row.id)) return [shape ? shape(row) : row];
+      hold(row.id);
+      return [];
+    });
+    if (rows.length === all.length) return { ...result, [key]: rows };
+    return {
+      ...result, [key]: rows,
+      ...('count' in result ? { count: rows.length } : {}),
+      ...('truncated' in result ? { truncated: false } : {}),
+      some_left_out: true,
+    };
+  };
 
   // A drive's name taken out of a document that is shown: nothing is withheld
   // by reference, but something was still left out (review C1).
@@ -383,26 +401,17 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
       held = openable.has(result.canvas.id) ? result : holdDocument(result.canvas.id);
       break;
     case 'search_documents':
-      held = {
-        ...result,
-        documents: documentRows(result.documents, (row) => (typeof row.drive_id === 'string' && !visibleDrives.has(row.drive_id)
-          ? withoutDriveName(row, 'drive_name') : row)),
-      };
+      held = listWithoutHeld('documents', (row) => (typeof row.drive_id === 'string' && !visibleDrives.has(row.drive_id)
+        ? withoutDriveName(row, 'drive_name') : row));
       break;
     case 'search_notes':
-      held = { ...result, notes: documentRows(result.notes) };
+      held = listWithoutHeld('notes');
       break;
     case 'list_drive':
       if (isRecord(result.drive) && typeof result.drive.id === 'string') {
-        held = visibleDrives.has(result.drive.id)
-          ? { ...result, documents: documentRows(Array.isArray(result.documents) ? result.documents : []) }
-          : holdDrive(result.drive.id);
+        held = visibleDrives.has(result.drive.id) ? listWithoutHeld('documents') : holdDrive(result.drive.id);
       } else if (Array.isArray(result.drives)) {
-        held = {
-          ...result,
-          drives: result.drives.map((drive: unknown) => (isRecord(drive) && typeof drive.id === 'string' && !visibleDrives.has(drive.id)
-            ? holdDrive(drive.id) : drive)),
-        };
+        held = listWithoutHeld('drives');
       }
       break;
     case 'edit_document':
@@ -551,8 +560,9 @@ function inputForStorage(toolName: string, input: unknown): unknown {
  * keeps its ids and leaves out a search's words; the result keeps
  * `{ document_id, block_ids, withheld }` for a read, a list of
  * `{ document_id, withheld }` for a search or a drive listing, and
- * `{ drive_id, withheld }` for each listed drive. Any other tool is returned
- * as it is.
+ * `{ drive_id, withheld }` for each listed drive; what a shared
+ * conversation's list left out is not in it. Any other tool is returned as
+ * it is.
  */
 export function documentToolCallForStorage(toolName: string, input: unknown, result: unknown): { input: unknown; result: unknown } {
   if (toolName === 'edit_document' || toolName === 'write_sheet_cells') {

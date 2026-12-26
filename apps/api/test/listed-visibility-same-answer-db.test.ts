@@ -189,6 +189,9 @@ before(async () => {
     config: { ...(chance(0.3) ? { projectId: someProject() } : {}), ...(chance(0.3) ? { filters: { projectId: chance(0.9) ? someProject() : 'gone' } } : {}) }, ...stamps,
   })));
   await client.query("INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'Team', $1, 'org', $3)", [TEAM, org, id('owner')]);
+  // A guest is told of a team they are in.
+  await insert('team_members', ['guest-rooms', 'guest-left', 'guest-tasks', 'guest-leads', 'guest-watcher', 'agent-guest']
+    .map((name) => ({ id: randomUUID(), org_id: org, team_id: TEAM, user_id: id(name) })));
   await insert('team_resources', Array.from({ length: PROJECTS }, (_, n) => n).filter((n) => n % 2 === 0).map((n) => ({
     id: randomUUID(), org_id: org, team_id: TEAM, resource_type: 'project', resource_id: id(`project-${n}`), created_at: now,
   })));
@@ -198,7 +201,7 @@ after(async () => {
   if (client) {
     const orgs = [org, otherOrg];
     for (const [table, where] of [
-      ['team_resources', 'org_id = ANY($1::text[])'], ['teams', 'org_id = ANY($1::text[])'], ['saved_views', 'org_id = ANY($1::text[])'],
+      ['team_resources', 'org_id = ANY($1::text[])'], ['team_members', 'org_id = ANY($1::text[])'], ['teams', 'org_id = ANY($1::text[])'], ['saved_views', 'org_id = ANY($1::text[])'],
       ['task_assignees', 'task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))'], ['task_watchers', 'task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))'],
       ['tasks', 'org_id = ANY($1::text[])'], ['project_spaces', 'project_id IN (SELECT id FROM projects WHERE org_id = ANY($1::text[]))'],
       ['projects', 'org_id = ANY($1::text[])'], ['space_members', 'space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))'],

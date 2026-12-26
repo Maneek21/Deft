@@ -204,7 +204,8 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
       messages: p.tools.length > 0 ? withCachedEnd(p.messages) : p.messages,
       tools: cachedTools,
     },
-    p.abortSignal ? { signal: p.abortSignal } : undefined,
+    // The SDK's own timeout covers neither the wait before its retry nor the answer's body.
+    { signal: providerDeadlineSignal(p, 120_000) },
   );
 
   return {

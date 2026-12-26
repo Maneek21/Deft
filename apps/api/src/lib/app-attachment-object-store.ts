@@ -2,6 +2,7 @@ import { mkdir, open, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RESOURCE_ATTACHMENT_LIMITS } from '@deft/app-kit/core';
 import { LocalFileStore } from './file-store.js';
+import { makeDirectory, syncDirectory } from './sync-directory.js';
 import { uploadsRoot } from './uploads-root.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
@@ -33,12 +34,14 @@ export class LocalAppAttachmentObjectStore implements AppAttachmentObjectStore {
     if (ciphertext.byteLength > RESOURCE_ATTACHMENT_LIMITS.attachment_bytes) throw new TypeError('Attachment exceeds host limit');
     signal.throwIfAborted();
     try {
-      await mkdir(this.#files.rootDir, { recursive: true }); signal.throwIfAborted();
+      await makeDirectory(this.#files.rootDir); signal.throwIfAborted();
       const handle = await open(join(this.#files.rootDir, key), 'wx');
       try {
         await handle.writeFile(ciphertext, { signal });
         signal.throwIfAborted();
+        await handle.sync();
       } finally { await handle.close(); }
+      await syncDirectory(this.#files.rootDir);
     } catch (error) {
       // A partial object stays fenced as an uncertain write (its stage stays `uploading`); the reason is the storage limit.
       if (isDiskFullError(error) && storageLimitApplies()) throw storageFullError(null);

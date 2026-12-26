@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Check, Eye, Loader2, Pencil, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { keepReturnAddress } from '@/lib/return-address';
 import { AuthAlert, AuthCard, AuthScreen, AuthWorkspace } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
@@ -88,7 +89,7 @@ function OAuthAuthorizeContent() {
   useEffect(() => {
     if (loading) return;
     if (!user) {
-      sessionStorage.setItem('deft-redirect-after-login', `${window.location.pathname}${window.location.search}`);
+      keepReturnAddress(`${window.location.pathname}${window.location.search}`);
       // `from=oauth` keeps a reload of the sign-in page inside an outside
       // client's pop-up without COOP (next.config.ts), so its opener survives.
       router.replace('/login?from=oauth');

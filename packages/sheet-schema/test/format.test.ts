@@ -53,6 +53,11 @@ describe('format helpers', () => {
   it('parses numeric, percentage, and text user input according to column type', () => {
     assert.equal(parseUserInputToRaw('$1,250.50'), 1250.5);
     assert.equal(parseUserInputToRaw('25%'), 0.25);
+    for (const [text, value] of [
+      ['-$100', -100], ['+€5', 5], ['$-100', -100], ['-CA$1,250.50', -1250.5], ['A$3', 3], ['-₹50%', -0.5],
+      ['--$1', '--$1'], ['-$-1', '-$-1'], ['-$', '-$'], ['$', '$'],
+    ] as const) assert.equal(parseUserInputToRaw(text), value, text);
+    assert.equal(parseUserInputToRaw('-$100', { name: 'T', type: 'text', width: 100 }), '-$100');
     assert.equal(parseUserInputToRaw('=SUM(A1:A5)'), '=SUM(A1:A5)');
     assert.equal(parseUserInputToRaw(''), null);
     const textCol: ColumnMeta = { name: 'Zip', type: 'text', width: 100 };

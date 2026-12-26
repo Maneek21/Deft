@@ -182,7 +182,9 @@ async function turnPersonalAgentsOn(orgId: string, actorId: string): Promise<Swi
     const result = await db.transaction(async (tx) => {
       await waitForLocksUntil(tx, until);
       await lockPersonalAgentWork(tx, orgId, 'switch');
+      await waitForLocksUntil(tx, until);
       if (!(await mayChangeSwitch(tx, orgId, actorId))) return 'not_allowed' as const;
+      await waitForLocksUntil(tx, until);
       const [org] = await tx.select({ config: orgs.ai_config }).from(orgs).where(eq(orgs.id, orgId)).for('no key update');
       if (org && personalAgentsOn(org.config)) return 'done' as const;
       if (await timesTurnedOff(tx, orgId) !== offBefore) return 'switched_off' as const;
@@ -200,7 +202,7 @@ async function turnPersonalAgentsOn(orgId: string, actorId: string): Promise<Swi
       console.error('[personal-agents] could not cancel all waiting work; personal agents stay off');
       return 'unfinished';
     }
-    if (await personalAgentWorkWaits(db, orgId)) await new Promise((again) => { setTimeout(again, FINISH_AGAIN_MS); });
+    if (await personalAgentWorkWaits(db, orgId)) await new Promise((again) => { setTimeout(again, Math.min(FINISH_AGAIN_MS, Math.max(0, until - Date.now()))); });
   }
 }
 

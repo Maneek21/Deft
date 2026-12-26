@@ -91,9 +91,11 @@ async function make(agent: Agent, room: string, whose: string, changes: object =
 }
 
 const row = async (id: string) => (await db.select().from(agentSchedules).where(eq(agentSchedules.id, id)))[0]!;
+/** Due by the database's clock and by the server's, which may be a little behind it. */
+const JUST_NOW = sql`now() - interval '1 second'`;
 /** Runs the schedule as if its time had come `minutesAgo`. */
 async function due(id: string, minutesAgo = 0) {
-  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() - ${minutesAgo} * interval '1 minute' WHERE id = ${id}`);
+  await ws.run(sql`UPDATE agent_schedules SET next_run_at = ${JUST_NOW} - ${minutesAgo} * interval '1 minute' WHERE id = ${id}`);
   await runDueSchedules();
   return row(id);
 }
@@ -246,7 +248,7 @@ for (const runtime of ['codex', 'claude_code', 'hermes', 'custom_mcp']) {
 forBoth('two scans at once post one message', async (agent, whose) => {
   const room = await ws.room('private', [whose, agent.userId]);
   const id = await make(agent, room, whose);
-  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+  await ws.run(sql`UPDATE agent_schedules SET next_run_at = ${JUST_NOW} WHERE id = ${id}`);
   await Promise.all([runDueSchedules(), runDueSchedules(), runDueSchedules()]);
   assert.equal((await posted(room)).length, 1);
 });
@@ -396,7 +398,7 @@ forBoth('it ends after 90 days, with one notice a week before, unless its owner 
   assert.equal((await notices(whose)).length, before + 1);
   assert.equal((await request(whose, 'POST', `/schedules/${id}/keep-going`)).status, 200);
   assert.deepEqual([days((await row(id)).ends_at), (await row(id)).end_notice_at], [90, null]);
-  await ws.run(sql`UPDATE agent_schedules SET ends_at = now(), next_run_at = now() WHERE id = ${id}`);
+  await ws.run(sql`UPDATE agent_schedules SET ends_at = now(), next_run_at = ${JUST_NOW} WHERE id = ${id}`);
   await runDueSchedules();
   assert.deepEqual([(await row(id)).status, (await posted(room)).length], ['ended', 0]);
   assert.equal((await request(whose, 'POST', `/schedules/${id}/run`)).status, 409);
@@ -430,7 +432,7 @@ forBoth('a paused or deleted schedule does not run by itself', async (agent, who
   assert.equal((await request(whose, 'POST', `/schedules/${id}/run`)).status, 200);
   assert.deepEqual([(await posted(room)).length, (await row(id)).status], [1, 'paused']);
   assert.equal((await request(whose, 'POST', `/schedules/${id}/resume`)).status, 200);
-  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+  await ws.run(sql`UPDATE agent_schedules SET next_run_at = ${JUST_NOW} WHERE id = ${id}`);
   assert.equal((await request(whose, 'DELETE', `/schedules/${id}`)).status, 200);
   await runDueSchedules();
   assert.equal((await posted(room)).length, 1);
@@ -502,7 +504,7 @@ forBoth('the upkeep tick asks for a scan only while something is due', async (ag
   assert.equal((await checkUpkeep(none)).agentSchedules, false);
   const id = await make(agent, room, whose);
   assert.equal((await checkUpkeep(none)).agentSchedules, false);
-  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+  await ws.run(sql`UPDATE agent_schedules SET next_run_at = ${JUST_NOW} WHERE id = ${id}`);
   assert.equal((await checkUpkeep(none)).agentSchedules, true);
 });
 

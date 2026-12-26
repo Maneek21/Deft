@@ -45,6 +45,8 @@ test -f Caddyfile && test -f compose.demo.yml
 docker compose -f docker-compose.yml -f compose.demo.yml config --quiet
 pnpm selfhost:bootstrap --prod --check-only
 docker compose -f docker-compose.yml -f compose.demo.yml up -d --build
+# Only for a new, empty database:
+docker compose -f docker-compose.yml -f compose.demo.yml run --rm init
 docker compose -f docker-compose.yml -f compose.demo.yml run --rm doctor
 docker compose -f docker-compose.yml -f compose.demo.yml run --rm smoke
 ```

@@ -7,7 +7,8 @@
  * - In a shared conversation (a chat with an active member other than the
  *   asker and Defty: a person, or an agent user whose employee is active),
  *   every result is held to that audience: what not everyone there can open
- *   comes back as { id, withheld: true }, and the asker is told privately, in
+ *   comes back as { id, withheld: true } (a list leaves its row out and says
+ *   some_left_out: true), and the asker is told privately, in
  *   their own DM with Defty, once per reply.
  * - What a run stores keeps references only, and run details name a
  *   document only to a viewer who can open it now, owners and admins
@@ -386,13 +387,17 @@ test('list_drive in a shared room hides drives some members can\'t see', { skip 
   const drives = (inRoom.result as any).drives as any[];
   const byId = new Map(drives.map((drive) => [drive.id, drive]));
   assert.equal(byId.get(roomDrive)?.name, `Room drive ${run}`, 'a drive everyone in the room can see is shown');
-  assert.deepEqual(byId.get(memberOnly), { id: memberOnly, withheld: true });
-  // The guest gets nothing through the open Workspace drive.
-  assert.deepEqual(byId.get(fx.workspaceDriveId), { id: fx.workspaceDriveId, withheld: true });
-  assert.ok(!text(inRoom).includes(privateName), 'a withheld drive carries no name');
+  // Neither is the member's own drive, nor the open Workspace drive, through which the guest gets nothing.
+  assert.deepEqual([...byId.keys()], [roomDrive], 'the others are not in the list, not even as a row');
+  assert.equal((inRoom.result as any).some_left_out, true, 'the list says that something was left out');
+  for (const hidden of [memberOnly, fx.workspaceDriveId, privateName]) {
+    assert.ok(!text(inRoom.result).includes(hidden), 'a withheld drive has no name and no id in the list');
+  }
   // #629 merge: `withheld` is the left-out flag; the list is `withheldDocuments`.
   assert.equal(inRoom.withheld, true);
-  assert.deepEqual(inRoom.withheldDocuments?.filter((ref: any) => ref.id === memberOnly), [{ type: 'drive', id: memberOnly }]);
+  for (const id of [memberOnly, fx.workspaceDriveId]) {
+    assert.deepEqual(inRoom.withheldDocuments?.filter((ref: any) => ref.id === id), [{ type: 'drive', id }]);
+  }
 
   const listing = await executeToolCall('list_drive', { drive_id: memberOnly }, fx.orgId, member, room);
   assert.deepEqual(listing.result, { id: memberOnly, withheld: true });

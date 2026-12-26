@@ -17,7 +17,7 @@ export function OwnAgentAccess({ runtimeKind, profile, viewerId, children }: {
   const kind = ownAgentKind(runtimeKind);
   if (!kind || !profile) return <>{children}</>;
   const owner = profile.owner_user_id !== null && profile.owner_user_id === viewerId ? null : profile.owner_name ?? 'its owner';
-  if (profile.preset !== 'private' || profile.allowed_user_ids.length > 0) {
+  if (profile.preset !== 'private' || (profile.allowed_user_ids?.length ?? 0) > 0) {
     return (
       <>
         <p role="note" className="deft-soft-card p-4 text-sm text-[var(--on-surface)]">{ownAgentSharedNote(kind, owner)}</p>

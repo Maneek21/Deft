@@ -4,7 +4,7 @@ import {
   wikiCitations, wikiLinks, wikiPages,
 } from '@deft/db/schema';
 import { db } from './db.js';
-import { currentSpaceMemberCondition, visibleWikiPageCondition } from './wiki-visibility.js';
+import { currentSpaceMemberCondition, visibleWikiPageCondition, wikiCitationSinceReadersSql } from './wiki-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { employeeProjectAccessAllows, loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
@@ -134,7 +134,7 @@ export async function readNativeWiki(reader: NativeWikiReader, slug: string) {
     .limit(1);
   if (!page) return null;
   const candidates = await db.select().from(wikiCitations)
-    .where(eq(wikiCitations.page_id, page.id))
+    .where(and(eq(wikiCitations.page_id, page.id), wikiCitationSinceReadersSql(reader.orgId, page.id)))
     .orderBy(desc(wikiCitations.created_at)).limit(10);
   // Every linked target and citation source is authorized independently.
   const [currentLinks, currentBacklinks] = await Promise.all([

@@ -28,7 +28,8 @@ const BIG = 6 * 1024 * 1024;
 
 let server: Server;
 let serverPort = 0;
-let closedPort = 0;
+/** Nothing answers here, and the system never gives a port this low to another server of the test. */
+const closedPort = 1;
 let dns: Record<string, Array<Array<{ address: string; family: number }> | 'hang'>> = {};
 let lookups: string[] = [];
 let requests: Array<{ protocol: string } & RequestOptions> = [];
@@ -122,11 +123,6 @@ before(async () => {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   serverPort = (server.address() as AddressInfo).port;
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  closedPort = (probe.address() as AddressInfo).port;
-  await new Promise((resolve) => probe.close(resolve));
 });
 
 after(async () => {
@@ -377,13 +373,14 @@ test('saving a feed refuses an inward or unusable address before storing it', as
   assert.equal(inserted.length, 0, 'nothing is stored');
   assert.equal(requests.length, 0, 'nothing is fetched');
 
-  // A public address passes the check and reaches the insert; still nothing fetched.
-  for (const url of ['https://pub.test/feed', 'webcal://pub.test/feed', ' http://down.test/feed ']) {
-    const before = inserted.length;
+  // A public address passes the check, is read once and reaches the insert.
+  for (const [n, url] of ['https://pub.test/feed', 'webcal://pub.test/feed'].entries()) {
     await save(url);
-    assert.equal(inserted.length, before + 1, url);
+    assert.deepEqual([inserted.length, requests.length], [n + 1, n + 1], url);
   }
-  assert.equal(requests.length, 0);
+  // One that cannot be read is not stored.
+  assert.deepEqual(await save(' http://down.test/feed '), { status: 400, body: { error: 'Could not reach the feed URL.', code: 'ICS_FEED_UNREADABLE' } });
+  assert.equal(inserted.length, 2);
 
   // The fetch rule itself is unchanged: a public feed still fetches, an inward one is refused.
   assert.equal(await fetchCalendarFeedText('webcal://pub.test/feed'), ICS);

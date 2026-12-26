@@ -1,5 +1,8 @@
 # Agent Capabilities Research — What Makes the Best Agents Tick
 
+> **Old document, kept for history.** It describes ideas and gaps from April 2026, not what
+> Deft does or costs today. See [What you can use today](product-status.md).
+
 > Research compiled April 11, 2026. Covers: Claude Managed Agents, OpenAI Codex, Devin, Cursor, Manus, CrewAI, LangGraph, and patterns from production agent systems.
 
 ---

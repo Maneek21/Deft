@@ -30,7 +30,8 @@ export class LiveSheetValues {
   private known: Known | null = null;
   private tooSlow = false;
 
-  constructor(private readonly ydoc: Y.Doc) {}
+  /** `timeZone` is the workspace's, for TODAY() and NOW(). */
+  constructor(private readonly ydoc: Y.Doc, private readonly timeZone?: string) {}
 
   /** The sheet after `change`, or as it is now. Objects given out before are never changed. Throws on a sheet that is not valid. */
   read(change?: Y.Transaction): SheetValues {
@@ -43,7 +44,7 @@ export class LiveSheetValues {
   private whole(): Known {
     const snapshot = yDocToSnapshot(this.ydoc);
     this.evaluator.loadSnapshot(snapshot);
-    const computed = this.evaluator.evaluateAll();
+    const computed = this.evaluator.evaluateAll({ timeZone: this.timeZone });
     return { snapshot, computed, rows: new Set(snapshot.rows), cols: new Set(snapshot.cols), populated: Object.keys(snapshot.cells).length };
   }
 
@@ -69,7 +70,7 @@ export class LiveSheetValues {
     if (populated > SHEET_LIMITS.maxPopulatedCells) return null;
 
     const now = new Date();
-    const calculated = this.evaluator.applyCellChanges(changes, { now, recalcVolatile: true, maxDurationMs: LONGEST_SHORT_MS });
+    const calculated = this.evaluator.applyCellChanges(changes, { now, timeZone: this.timeZone, recalcVolatile: true, maxDurationMs: LONGEST_SHORT_MS });
     if (!this.evaluator.matchesFullEvaluation()) {
       this.tooSlow = Date.now() - now.getTime() >= LONGEST_SHORT_MS;
       return null;

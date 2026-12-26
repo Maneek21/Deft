@@ -199,7 +199,7 @@ export function templateSavedMessage(driveKind: string | null): string {
 
 /**
  * The ⋯ menu (design 3.2): "Copy link" for everyone; for editors "Move…", then "Save as template" (only
- * where the gallery lists it, `templateListed`, VID-Q4) or "Remove from templates" (`PATCH { is_template }`),
+ * where the gallery lists it, `templateListed`, VID-Q4, and never for a spreadsheet) or "Remove from templates" (`PATCH { is_template }`),
  * then, after a separator, "Delete".
  */
 export function documentMenuItems(i: {
@@ -224,7 +224,7 @@ export function documentMenuItems(i: {
     ...exportItems,
     ...(i.canEdit ? [
       { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove, ...(exportItems.length > 0 ? { separatorBefore: true } : {}) },
-      ...(i.isTemplate || i.templateListed ? [
+      ...(i.isTemplate || (i.templateListed && !i.isSpreadsheet) ? [
         { label: i.isTemplate ? 'Remove from templates' : 'Save as template', icon: <LayoutTemplate size={14} />, onSelect: i.onToggleTemplate },
       ] : []),
       { label: 'Delete', icon: <Trash2 size={14} />, onSelect: i.onDelete, danger: true, separatorBefore: true },

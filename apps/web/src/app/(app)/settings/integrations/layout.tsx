@@ -1,4 +1,4 @@
-export const metadata = { title: 'Integrations' };
+export const metadata = { title: 'Tool connections' };
 
 export default function IntegrationsLayout({ children }: { children: React.ReactNode }) {
   return children;

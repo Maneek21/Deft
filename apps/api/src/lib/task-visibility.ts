@@ -78,6 +78,11 @@ function taskNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColum
       WHERE named_assignee.task_id = ${task.id} AND named_assignee.user_id = ${userId} LIMIT 1), false))`;
 }
 
+/** What keeps a task open to a guest who left its rooms: it names them. Never NULL. (Leading its project does too.) */
+export function taskNamesPersonSql(userId: string): SQL {
+  return taskNamesUserSql(userId, TABLE_COLUMNS, false);
+}
+
 /** The part of `taskNamesUserSql` the task's own row answers: assignee, creator or named viewer. Never NULL. */
 function taskRowNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
   return sql`COALESCE(${task.assigneeId} = ${userId}, false)

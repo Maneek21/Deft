@@ -8,6 +8,7 @@ import {
   parseUserInputToRaw,
   SHEET_LIMITS,
   shiftFormulaRefs,
+  withoutNullCharacters,
   type CellRawValue,
   type SheetComputedV1,
   type SheetSnapshotV1,
@@ -254,7 +255,8 @@ export function buildPastePlan(args: {
       const colId = snapshot.cols[c]!;
       const colMeta = snapshot.colMeta[colId];
       const key = cellKey(rowId, colId);
-      const val = srcMatrixRow[dc];
+      const copied = srcMatrixRow[dc];
+      const val = typeof copied === 'string' ? withoutNullCharacters(copied) : copied;
 
       let nextRaw: CellRawValue | null;
       if (val === null || val === undefined || val === '') {

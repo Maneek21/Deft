@@ -5,10 +5,11 @@ import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
-import { actionRowVersion, contentAnswersOf, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
-import { actionContentVisibleSql, moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { listWithContent } from '../lib/action-content.js';
+import { moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { messagePreviewTexts } from '../lib/message-preview-text.js';
@@ -362,7 +363,7 @@ dashboardRoutes.get('/', async (c) => {
       // 8b. Recent/pending agent activity for the cockpit surface. This keeps
       // the dashboard useful even when the frontend only renders a subset.
       recentAgentActivity: async () => {
-        const listed = await db.select({
+        const { rows, answers } = await listWithContent(user, async (tx) => tx.select({
           id: agentActions.id,
           action: agentActions.action,
           source: agentActions.source,
@@ -375,8 +376,6 @@ dashboardRoutes.get('/', async (c) => {
           source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
           employee_name: agentEmployees.name,
           employee_slug: agentEmployees.slug,
-          content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
-          row_version: actionRowVersion(),
         })
           .from(agentActions)
           .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -388,8 +387,7 @@ dashboardRoutes.get('/', async (c) => {
             visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
           ))
           .orderBy(desc(agentActions.created_at), desc(agentActions.id))
-          .limit(12);
-        const { rows, answers } = contentAnswersOf(listed);
+          .limit(12));
         const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
         return shown;
       },
@@ -740,7 +738,7 @@ dashboardRoutes.get('/my-insights', async (c) => {
 dashboardRoutes.get('/agent-activity', async (c) => {
   const user = c.get('user');
 
-  const listed = await db
+  const { rows: activityRows, answers } = await listWithContent(user, async (tx) => tx
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
@@ -754,8 +752,6 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       created_at: agentActions.created_at,
       error: agentActions.error,
       agent_employee_id: agentActions.agent_employee_id,
-      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
-      row_version: actionRowVersion(),
     })
     .from(agentActions)
     .where(
@@ -769,8 +765,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       ),
     )
     .orderBy(desc(agentActions.created_at))
-    .limit(20);
-  const { rows: activityRows, answers } = contentAnswersOf(listed);
+    .limit(20));
   // M7 fix round 3: a document draft's text only for the person who asked.
   const recentActions = activityRows.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
