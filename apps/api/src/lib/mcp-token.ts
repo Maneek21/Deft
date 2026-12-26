@@ -13,7 +13,7 @@
 import type { prepareEmployeeApiKey } from './agent-token-material.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { keyHashing } from './password-hashing.js';
-import { eq, and, inArray, isNotNull, isNull, not, notExists, sql } from 'drizzle-orm';
+import { eq, and, exists, inArray, isNotNull, isNull, not, notExists, or, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { agentEmployees, apiKeys, mcpTokens, orgMembers } from '@deft/db/schema';
@@ -349,11 +349,13 @@ const keyToken = sql`select 1 from ${mcpTokens} where ${mcpTokens.org_id} = ${ap
 const liveKeyToken = sql`${keyToken} and ${mcpTokens.revoked_at} is null`;
 const onAgentRow = sql`exists (select 1 from ${agentEmployees} where ${agentEmployees.org_id} = ${apiKeys.org_id}
   and ${agentEmployees.id} = ${apiKeys.agent_employee_id} and ${agentEmployees.mcp_token_hash} = ${apiKeys.key_hash})`;
+const offInList = sql`exists (select 1 from ${apiKeys} off_row where off_row.org_id = ${apiKeys.org_id}
+  and off_row.agent_employee_id = ${apiKeys.agent_employee_id} and off_row.key_hash = ${apiKeys.key_hash} and not off_row.is_active)`;
 /** Whether this `api_keys` row is a key that signs an agent in (it may have ended). */
 export const isAgentKeySql = sql<boolean>`(exists (${keyToken}) or ${onAgentRow})`;
 /** Whether the key is on. An agent's key is on until it ends; as at sign-in, its token decides before the agent's row. */
 export const keyIsOnSql = sql<boolean>`case when ${isAgentKeySql}
-  then exists (${liveKeyToken}) or (not exists (${keyToken}) and ${onAgentRow}) else ${apiKeys.is_active} end`;
+  then exists (${liveKeyToken}) or (not exists (${keyToken}) and ${onAgentRow} and not ${offInList}) else ${apiKeys.is_active} end`;
 
 /**
  * Generate a raw token, bcrypt-hash it, and write the hash into the
@@ -462,24 +464,51 @@ function checkGatewayCapacity(source?: string) {
   }
 }
 
+/** For a query on `agent_employees`: its own row holds an older key that has not ended. */
+const olderKeyIsOn = () => and(
+  isNotNull(agentEmployees.mcp_token_hash),
+  // A personal agent only ever has first-class keys, checked with its owner below.
+  not(personalAgentRowSql),
+  // Any prefix can become a scoped key during a scan. Exclude mirrored
+  // hashes, including revoked keys, on initial, warm and confirmation reads.
+  notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+    eq(mcpTokens.org_id, agentEmployees.org_id),
+    eq(mcpTokens.agent_employee_id, agentEmployees.id),
+    eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
+  ))),
+  // An older key that was switched off in the list of keys has ended.
+  notExists(db.select({ id: apiKeys.id }).from(apiKeys).where(and(
+    eq(apiKeys.org_id, agentEmployees.org_id),
+    eq(apiKeys.agent_employee_id, agentEmployees.id),
+    eq(apiKeys.key_hash, agentEmployees.mcp_token_hash),
+    eq(apiKeys.is_active, false),
+  ))),
+);
+
+/** Whether the agent has a key that is on, by the rules of the sign-in. */
+export async function employeeHasKey(orgId: string, employeeId: string): Promise<boolean> {
+  const [row] = await db.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId),
+    eq(agentEmployees.id, employeeId),
+    or(olderKeyIsOn(), exists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
+      eq(mcpTokens.org_id, agentEmployees.org_id),
+      eq(mcpTokens.agent_employee_id, agentEmployees.id),
+      eq(mcpTokens.principal_kind, 'agent'),
+      isNull(mcpTokens.revoked_at),
+    )))),
+  )).limit(1);
+  return row !== undefined;
+}
+
 async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): Promise<ResolvedGateway> {
   if (!bearer || bearer.length < 16) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed bearer token');
   }
 
   const liveEmployeeWithHash = and(
-    isNotNull(agentEmployees.mcp_token_hash),
     eq(agentEmployees.is_active, true),
     eq(agentEmployees.is_deleted, false),
-    // A personal agent only ever has first-class keys, checked with its owner below.
-    not(personalAgentRowSql),
-    // Any prefix can become a scoped key during a scan. Exclude mirrored
-    // hashes, including revoked keys, on initial, warm and confirmation reads.
-    notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
-      eq(mcpTokens.org_id, agentEmployees.org_id),
-      eq(mcpTokens.agent_employee_id, agentEmployees.id),
-      eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
-    ))),
+    olderKeyIsOn(),
   );
   const cacheKey = verifiedBearerKey(bearer);
 

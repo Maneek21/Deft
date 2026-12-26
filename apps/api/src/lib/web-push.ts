@@ -704,10 +704,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       // Built for each device right before it leaves; the text setting is read with the message itself.
       const payload = await attentionPushPayload(row.item);
       if (await shownInApp(row.item)) { suppressedReason = 'shown_in_app'; break; }
-      await webpush.sendNotification({
-        endpoint: revealed.endpoint,
-        keys: { p256dh: revealed.p256dh, auth: revealed.auth },
-      }, payload, { TTL: row.item.priority === 'critical' ? 300 : 3600, agent });
+      await sendToDevice(revealed, payload, row.item.priority === 'critical' ? 300 : 3600, agent);
       sent += 1;
       await db.update(webPushSubscriptions).set({ failure_count: 0, last_used_at: new Date(), updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
     } catch (error) {
@@ -739,6 +736,30 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   return { sent, failed: failures.length };
 }
 
+/** How long one device's push service may take to answer in full. */
+export const pushSendLimit = { ms: 15_000 };
+
+/** One push to one device. web-push waits for the whole answer with no limit of its own, so the limit is here. */
+async function sendToDevice(
+  { endpoint, p256dh, auth }: { endpoint: string; p256dh: string; auth: string }, payload: string, ttl: number,
+  agent: Awaited<ReturnType<typeof pushAgentFor>>,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      webpush.sendNotification({ endpoint, keys: { p256dh, auth } }, payload, { TTL: ttl, agent }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('The push service did not answer in time'));
+          agent.destroy();
+        }, pushSendLimit.ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function sendPushTest(params: { orgId: string; userId: string }) {
   assertNotPaused('web push');
   if (!webPushConfigured()) return { sent: 0, configured: false };
@@ -752,12 +773,12 @@ export async function sendPushTest(params: { orgId: string; userId: string }) {
     try {
       const revealed = revealPushSubscription(subscription);
       const agent = await pushAgentFor(revealed.endpoint);
-      await webpush.sendNotification({ endpoint: revealed.endpoint, keys: { p256dh: revealed.p256dh, auth: revealed.auth } }, JSON.stringify({
+      await sendToDevice(revealed, JSON.stringify({
         title: 'Deft notifications are ready',
         body: 'This device can receive time-sensitive work alerts.',
         url: '/settings/profile',
         tag: 'deft-push-test',
-      }), { TTL: 60, agent });
+      }), 60, agent);
       sent += 1;
     } catch {
       // The normal delivery worker records and retries operational failures.

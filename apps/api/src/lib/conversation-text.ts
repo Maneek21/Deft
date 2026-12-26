@@ -6,14 +6,19 @@ const blank = (text: string) => ' '.repeat(text.length);
 
 export function conversationText(content: string): string {
   return content
-    .replace(/<(blockquote|pre|code|q)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, blank)
+    // A tag with no > after it takes the rest of the text, once, and leaves it as it is.
+    .replace(/<(blockquote|pre|code|q)\b[^>]*(>[\s\S]*?(?:<\/\1\s*>|$))?/giu, (part, _tag, ended?: string) => (ended ? blank(part) : part))
     .replace(/~~~[\s\S]*?(?:~~~|$)|```[\s\S]*?(?:```|$)|`[^`\n]*`/gu, blank)
     .replace(/^[ \t]*(?:-+[ \t]*)?(?:begin forwarded message:|forwarded message[ \t]*[-:]|original message[ \t]*-)[\s\S]*/gimu, blank)
     .replace(/^[ \t]*(?:>|&gt;)[^\n]*/gmu, blank)
-    .replace(/“[^”\n]*”|"[^"\n]*"/gu, (quote, index: number, text: string) =>
-      // Attribute values belong to rich-text mention chips.
-      text[index - 1] === '=' ? quote : blank(quote));
+    // A “ with no ” after it takes the rest of its line, once, and only straight quotes are looked for there.
+    .replace(/“[^”\n]*”?|"[^"\n]*"/gu, (quote, index: number, text: string) =>
+      quote[0] === '“' && !quote.endsWith('”') ? quote.replace(STRAIGHT_QUOTE, withoutQuote) : withoutQuote(quote, index, text));
 }
+
+const STRAIGHT_QUOTE = /"[^"\n]*"/gu;
+// Attribute values belong to rich-text mention chips.
+const withoutQuote = (quote: string, index: number, text: string) => (text[index - 1] === '=' ? quote : blank(quote));
 
 // A whole handle, including combining marks. A package scope, time, email
 // address or part of a longer handle is never an addressee.

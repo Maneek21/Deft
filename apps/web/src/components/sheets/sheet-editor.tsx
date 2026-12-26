@@ -56,6 +56,7 @@ export function SheetEditor({
   onOpenComment,
   onComment,
   onCsvImported,
+  timeZone,
 }: {
   documentId: string;
   ydoc: Y.Doc;
@@ -70,8 +71,9 @@ export function SheetEditor({
   onOpenComment?: (commentId: string) => void;
   onComment?: (draft: CommentDraft) => void;
   onCsvImported?: () => void;
+  timeZone?: string;
 }) {
-  const model = useSheetModel({ documentId, ydoc, provider, canEdit, userId, userColor });
+  const model = useSheetModel({ documentId, ydoc, provider, canEdit, userId, userColor, timeZone });
   const [csvBusy, setCsvBusy] = useState(false);
   const excel = useSheetExcel({ documentId, canImport: canEdit, onImported: onCsvImported });
   const [pendingCsv, setPendingCsv] = useState<{ documentId: string; file: File; hasHeader: boolean } | null>(null);
@@ -190,6 +192,7 @@ export function SheetReadOnly({
   activeCommentId,
   onOpenComment,
   onComment,
+  timeZone,
 }: {
   documentId?: string;
   snapshot: SheetSnapshotV1;
@@ -200,8 +203,9 @@ export function SheetReadOnly({
   activeCommentId?: string | null;
   onOpenComment?: (commentId: string) => void;
   onComment?: (draft: CommentDraft) => void;
+  timeZone?: string;
 }) {
-  const model = useSheetModel({ initialSnapshot: snapshot, initialComputed: computed ?? null, canEdit: false });
+  const model = useSheetModel({ initialSnapshot: snapshot, initialComputed: computed ?? null, canEdit: false, timeZone });
   const [csvBusy, setCsvBusy] = useState(false);
   const excel = useSheetExcel({ documentId, canImport: false });
 

@@ -23,6 +23,7 @@
 // session (keys.ts).
 
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
@@ -427,7 +428,7 @@ function LinkCard({ editable, manageable, spaceId, spaceName, isDm, isPublic, my
             <label htmlFor={`${ids}-name`} className={label} style={{ color: 'var(--on-surface)' }}>Folder name</label>
             <input id={`${ids}-name`} className="deft-input" value={folderName} maxLength={200} disabled={busy}
               onChange={(event) => { setFolderName(event.target.value); setError(null); }}
-              onKeyDown={(event) => { if (event.key === 'Enter' && !busy && !blocked) { event.preventDefault(); void link(); } }} />
+              onKeyDown={(event) => { if (event.key === 'Enter' && !busy && !blocked && !isComposingKey(event)) { event.preventDefault(); void link(); } }} />
           </div>
         </>
       )}

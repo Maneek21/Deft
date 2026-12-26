@@ -294,15 +294,16 @@ test('of two files the last one is kept, and names keep their safe letters', opt
 
 test('a connection that breaks or stops sending leaves nothing', options, async (t) => {
   const { member } = fx.people;
-  await leavesNothing(member, async () => {
-    for (const length of [null, 5 * MIB]) {
+  // One at a time: with the first one's part still there, the second is cut before the server has written anything.
+  for (const length of [null, 5 * MIB]) {
+    await leavesNothing(member, async () => {
       const { request, answer } = begin(member, `?task_id=${task}`, length);
       request.write(Buffer.concat([opening('cut.bin'), randomBytes(MIB)]));
       await eventually(async () => (await onDisk()).some((name) => name.startsWith('part ')), 'the file is being written');
       request.destroy();
       await assert.rejects(answer);
-    }
-  });
+    });
+  }
   await leavesNothing(member, async () => {
     hurry(t, STALL_MS);
     const { request, answer, closed } = begin(member);

@@ -71,6 +71,7 @@ import {
   NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
   promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
 } from './legacy-notes.js';
+import { guestCanOpenDocument } from './document-edit-landing.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
 import type { DirectDocumentEdit } from './document-suggestions.js';
 import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams, DocumentWriteStopped } from './agent-document-write-tools.js';
@@ -3936,6 +3937,9 @@ async function executeActionDirectLocked(
   // card for its requester and nothing is published (always-ask,
   // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
   if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
+  // An agent's comment that a guest would read waits for a person, as its edit
+  // there does (document-edit-landing.ts, rule 4a). publishAgentComment asks again.
+  if (pendingComment && await guestCanOpenDocument(orgId, pendingComment.documentId)) requiresFreshApproval = true;
   if (requiresFreshApproval) effectiveApprovalTier = mandatoryApprovalTier(action, effectiveApprovalTier, params, liveAnnotations);
 
   const actionValues = {
@@ -4011,7 +4015,7 @@ async function executeActionDirectLocked(
       return inserted;
     });
   } else {
-    const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId) }).returning();
+    const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId, db, options?.source === 'mcp_api' ? options.agentEmployeeId : null) }).returning();
     if (!inserted) throw new Error('Failed to create action log');
     actionRecord = inserted;
   }

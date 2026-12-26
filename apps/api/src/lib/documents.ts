@@ -94,6 +94,7 @@ import {
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
 import { newSheetContent, SheetJobRefusal, type NewSheet, type SheetSize } from './sheet-jobs.js';
 import { finishStoredValuesSoon } from './sheet-values.js';
+import { getOrgTimezone } from './task-dates.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import { db } from './db.js';
 import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
@@ -362,9 +363,9 @@ export type CreateDocumentInput = {
 
 type StoredNewSheet = SheetSize & { snapshot: SheetSnapshotV1 | SQL; computed: SheetComputedV1 | SQL; text: string; sizeBytes: number };
 
-function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined): StoredNewSheet {
+function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined, timeZone?: string): StoredNewSheet {
   try {
-    return newSheetContent(sheet ?? createEmptySheetSnapshot(), { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+    return newSheetContent(sheet ?? createEmptySheetSnapshot(), { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   } catch (error) {
     if (error instanceof SheetValidationError) throw invalid(error.message);
     if (error instanceof SheetJobRefusal) throw new DocumentRefusal(error.status, error.code, error.message);
@@ -433,7 +434,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   const { sheetContent } = input;
   const sheetInit: StoredNewSheet | null = kind !== 'spreadsheet' ? null : sheetContent
     ? { ...sheetContent, snapshot: sql`${sheetContent.snapshotJson}::jsonb`, computed: sql`${sheetContent.computedJson}::jsonb` }
-    : initialSpreadsheetContent(input.sheet);
+    : initialSpreadsheetContent(input.sheet, input.sheet && await getOrgTimezone(input.orgId, tx));
   const content = kind === 'spreadsheet'
     ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.text, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
     : initialContent(input.json);

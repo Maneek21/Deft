@@ -326,9 +326,10 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
  * Lock affected agents in canonical order (account -> membership -> employee
  * row) before locking any open requests or proposals, matching `manageAgent`
  * and `endAgentsOfDepartedInTx` so member removal, access settings and `/ack`
- * never wait on each other in opposite orders.
+ * never wait on each other in opposite orders. `alsoEmployeeIds` adds agents
+ * to the ones the rest of the scope finds.
  */
-export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string; employeeIds?: string[] }, beforeWait: () => Promise<void> = async () => {}): Promise<void> {
+export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string; employeeIds?: string[]; alsoEmployeeIds?: string[] }, beforeWait: () => Promise<void> = async () => {}): Promise<void> {
   const agents = scope.employeeIds
     ? scope.employeeIds.length === 0 ? [] : await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
         .from(agentEmployees)
@@ -342,6 +343,7 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
         .where(and(
           eq(agentEmployees.org_id, scope.orgId),
           or(
+            scope.alsoEmployeeIds?.length ? inArray(agentEmployees.id, scope.alsoEmployeeIds) : undefined,
             scope.askerId ? eq(agentEmployees.user_id, scope.askerId) : undefined,
             scope.askerId ? and(eq(agentEmployees.created_by, scope.askerId), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND)) : undefined,
             sql`EXISTS (SELECT 1 FROM agent_channel_events open_ev
