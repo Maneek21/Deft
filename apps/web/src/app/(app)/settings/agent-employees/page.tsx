@@ -140,7 +140,9 @@ function AgentDetails({ href, children }: { href: string | null; children: React
 }
 
 function listAdvice(emp: AgentEmployee, canOpen: boolean, { label, detail }: AgentEmployeeLifecycle) {
-  if (label === NEEDS_KEY && !canOpen) return 'none of its keys works any more, so ask a workspace owner or admin to make a new one';
+  if (label === NEEDS_KEY && (!canOpen || emp.management?.can_manage === false)) {
+    return `none of its keys works any more, so ask ${emp.management?.owner_only ? 'a workspace owner' : 'a workspace owner or admin'} to make a new one`;
+  }
   const state = emp.program_status?.state;
   if (!state) return detail;
   // On, and still paused: the workspace has members' own agents off.
