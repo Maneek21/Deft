@@ -487,17 +487,23 @@ class JourneyTest {
         device.pressHome()
     }
 
-    @Test fun a14b_deftForgetsAPhoneThatIsGone() {
+    @Test fun a14b_deftSendsNothingMoreToAnEndedPhoneUntilItIsOpened() {
         assertEquals(1, devices())
         helper("/__test/gone", "{}")
         say("To a phone that is gone", wait = false)
-        waitFor("Deft to forget this phone", 60) { (devices() == 0).takeIf { it } }
+        waitFor("Deft to give up this phone", 60) { (devices() == 0).takeIf { it } }
+        // The person never turned notifications off, so the next start brings them back without a question.
         start()
         openPage("/dashboard")
+        waitFor("Deft to know this phone again", 30) { (devices() == 1).takeIf { it } }
         openCard()
-        find(By.text("Enable"))
-        assertFalse(device.hasObject(By.text("Android app")))
-        picture("15c-card-after-the-phone-was-gone")
+        content("Android app")
+        assertFalse(device.hasObject(By.text("Enable")))
+        picture("15c-card-after-the-phone-is-back")
+        say("To a phone that is back")
+        device.openNotification()
+        find(By.text("To a phone that is back"))
+        device.pressHome()
     }
 
     @Test fun a14c_aNewAddressClearsAll() {

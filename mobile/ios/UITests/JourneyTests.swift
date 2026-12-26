@@ -345,17 +345,22 @@ final class JourneyTests: XCTestCase {
         picture("23b-notification-after-signing-in-again")
     }
 
-    func test18bDeftForgetsAPhoneThatIsGone() {
+    func test18bDeftSendsNothingMoreToAnEndedPhoneUntilItIsOpened() {
         XCTAssertEqual(devices(), 1)
         helper("/__test/gone", [:])
         sendAsColleague("To a phone that is gone")
-        wait("Deft to forget this phone", 60) { self.devices() == 0 ? true : nil }
+        wait("Deft to give up this phone", 60) { self.devices() == 0 ? true : nil }
+        // The person never turned notifications off, so the next start brings them back without a question.
         app.activate()
         openPage("/dashboard")
+        wait("Deft to know this phone again", 30) { self.devices() == 1 ? true : nil }
         openCard()
-        find(app.webViews.buttons["Enable"])
-        XCTAssertFalse(text(app.webViews.firstMatch, "iPhone app").exists)
-        picture("23c-card-after-the-phone-was-gone")
+        findOnPage("iPhone app")
+        XCTAssertFalse(app.webViews.buttons["Enable"].exists)
+        picture("23c-card-after-the-phone-is-back")
+        say("To a phone that is back")
+        XCUIDevice.shared.press(.home)
+        find(notification("To a phone that is back"), 40)
     }
 
     func test19ANewAddressClearsAll() {
