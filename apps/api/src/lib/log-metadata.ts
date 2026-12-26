@@ -25,7 +25,7 @@ const JOB_NAMES = new Set([
   'manager-pulse', 'burnout-detect', 'weekly-digest', 'wiki-lint', 'agent-daily-reset',
   'reminder-fire', 'event-reminder-fire', 'event-reminder-zone', 'scheduled-message-send', 'agent-schedule-scan', 'agent-schedule-run', 'agent-heartbeat', 'heartbeat-native',
   'trigger-dispatch', 'ics-sync', 'github-sync-scan', 'github-sync-connection',
-  'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention',
+  'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention', 'old-records-retention',
   'app-integration-notification',
   'attention-delivery', 'notification-attention-sync', 'message-alerts', 'missed-mail',
 ]);

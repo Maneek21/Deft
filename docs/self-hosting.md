@@ -1177,6 +1177,21 @@ apps, so the uploads volume can hold more than the page shows.
 To make room, delete files from a drive and then from its **Trash** with **Delete forever**. A
 file's older versions are deleted with it. Deft empties the trash by itself after 30 days.
 
+### Old notices and logs
+
+Deft deletes a notice when at least 12 months have passed since it was read, and its technical
+logs after 12 months. It does this by itself once a day, a limited number at a time, so a large
+backlog takes a few days. The logs are the check-ins of agents and the runs of task rules.
+
+An unread notice stays, unless its Inbox entry was closed more than a year ago: then it goes as
+well. A few old records that still have a use stay as well, such as the notice of a mention in a
+document comment: it keeps an edit of that comment from telling the person again.
+Messages, tasks and their history, documents, files, Knowledge pages, approvals, the audit log and
+the record of what each agent did are never deleted by this.
+
+The 12 months are fixed: no setting changes them. A backup made earlier still holds the older rows,
+so make one before you upgrade if you want to keep them.
+
 ## Backups
 
 Deft takes no backups by itself on your own server. Schedule one of the commands below,

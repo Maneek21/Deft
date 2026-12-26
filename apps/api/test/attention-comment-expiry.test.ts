@@ -60,7 +60,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   }
   stub('db', { db: {
     transaction: (run: (executor: typeof tx) => Promise<unknown>) => run(tx),
-    select, selectDistinct: select, delete: retention,
+    select, selectDistinct: select, execute: async () => ({ rows: [] }),
     update: (table: unknown) => {
       if (table !== agentActions) return retention(table);
       // External decisions have a separate expiry pass outside the comment transaction.

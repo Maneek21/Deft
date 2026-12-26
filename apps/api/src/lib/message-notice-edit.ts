@@ -20,7 +20,9 @@ export function plainMentionMarkers(content: string): string {
  * (attention.ts), so they are found from the room's people and the few keys
  * such an item can have, not by reading everyone's notifications. A notice
  * whose item is still to be made (its job is queued) is found from that job,
- * which reads the notice's words when it runs.
+ * which reads the notice's words when it runs. A read notice older than 12
+ * months may be deleted (old-records-retention.ts): the item that shows it
+ * still gets the new words.
  */
 export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, message: {
   id: string; orgId: string; spaceId: string; parentId: string | null; content: string; mentionedUserIds: readonly string[];
@@ -33,16 +35,16 @@ export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, mess
   const keys = [`mention:${message.id}`, `message:${message.id}`,
     ...(message.parentId ? [`mention:${message.parentId}`, `thread:${message.parentId}`] : [])];
   const told = await tx.execute(sql`
-    SELECT n.id, n.user_id, n.metadata->>'message_id' AS message_id
+    SELECT substring(ae.source_event_id from 14) AS id, ai.user_id, CASE WHEN n.id IS NULL THEN ai.metadata ELSE n.metadata END->>'message_id' AS message_id
     FROM space_members sm
     JOIN attention_items ai ON ai.org_id = ${message.orgId} AND ai.user_id = sm.user_id
       AND ai.dedupe_key IN (${sql.join(keys.map(key => sql`${key}`), sql`, `)})
     JOIN attention_events ae ON ae.attention_item_id = ai.id AND ae.event_type = 'source_event'
       AND ae.payload->>'source_type' = 'message' AND ae.payload->>'source_id' = ${message.id}
       AND ae.source_event_id LIKE 'notification:%'
-    JOIN notifications n ON n.id = substring(ae.source_event_id from 14) AND n.org_id = ai.org_id AND n.user_id = ai.user_id
-      AND n.type IN ('mention', 'message')
+    LEFT JOIN notifications n ON n.id = substring(ae.source_event_id from 14)
     WHERE sm.space_id = ${message.spaceId}
+      AND (n.id IS NULL OR (n.org_id = ai.org_id AND n.user_id = ai.user_id AND n.type IN ('mention', 'message')))
     UNION
     SELECT n.id, n.user_id, n.metadata->>'message_id' AS message_id
     FROM job_queue jq
@@ -62,18 +64,20 @@ export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, mess
   await tx.select({ id: users.id }).from(users).where(inArray(users.id, people)).orderBy(users.id).for('no key update');
 
   const ids = notices.map(row => row.id);
-  const old = ids.length === 0 ? [] : await tx.select({ id: notifications.id, userId: notifications.user_id }).from(notifications)
-    .where(and(inArray(notifications.id, ids), eq(notifications.org_id, message.orgId), sql`${notifications.body} IS DISTINCT FROM ${body}`));
   const roomNotices = inRoom.length === 0 ? [] : await refreshRoomEntryText(tx, message, body);
-  // An item shows its latest notice: one that has moved on to a later reply keeps that reply's words.
-  if (old.length > 0) await tx.update(attentionItems).set({ body, updated_at: new Date() }).where(and(
-    eq(attentionItems.org_id, message.orgId),
-    inArray(attentionItems.user_id, [...new Set(old.map(row => row.userId))]),
-    inArray(attentionItems.dedupe_key, keys),
-    inArray(attentionItems.source_event_id, ids.map(id => `notification:${id}`)),
-  ));
-  if (old.length > 0) await tx.update(notifications).set({ body })
-    .where(and(inArray(notifications.id, old.map(row => row.id)), eq(notifications.org_id, message.orgId)));
+  if (ids.length > 0) {
+    // An item shows its latest notice: one that has moved on to a later reply keeps that reply's words. One closed long
+    // ago has none any more (attention-maintenance.ts).
+    await tx.update(attentionItems).set({ body, updated_at: new Date() }).where(and(
+      eq(attentionItems.org_id, message.orgId),
+      inArray(attentionItems.user_id, [...new Set(notices.map(row => row.user_id))]),
+      inArray(attentionItems.dedupe_key, keys),
+      inArray(attentionItems.source_event_id, ids.map(id => `notification:${id}`)),
+      sql`NOT (${attentionItems.metadata} ? 'retention_redacted_at')`, sql`${attentionItems.body} IS DISTINCT FROM ${body}`,
+    ));
+    await tx.update(notifications).set({ body })
+      .where(and(inArray(notifications.id, ids), eq(notifications.org_id, message.orgId), sql`${notifications.body} IS DISTINCT FROM ${body}`));
+  }
   if (roomNotices.length > 0) await tx.update(notifications).set({ body }).where(and(
     eq(notifications.org_id, message.orgId), inArray(notifications.id, roomNotices), sql`${notifications.metadata}->>'message_id' = ${message.id}`,
   ));
@@ -81,8 +85,10 @@ export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, mess
 
 /** The room entries that show the message (room-notices.ts) get its new words; answers the ids of their notices. */
 async function refreshRoomEntryText(tx: CoreDatabaseTransaction, message: { id: string; orgId: string; spaceId: string }, body: string | null): Promise<string[]> {
-  // Only of someone in the room: whoever left it never gets the new words.
-  const refreshed = await tx.update(attentionItems).set({ body, updated_at: new Date() }).where(and(
+  // Only of someone in the room: whoever left it never gets the new words. One closed long ago has none any more
+  // (attention-maintenance.ts); its notice gets them.
+  const words = sql`CASE WHEN ${attentionItems.metadata} ? 'retention_redacted_at' THEN NULL ELSE ${body}::text END`;
+  const refreshed = await tx.update(attentionItems).set({ body: words, updated_at: new Date() }).where(and(
     eq(attentionItems.org_id, message.orgId), eq(attentionItems.source_type, 'message'),
     eq(attentionItems.source_id, message.id), eq(attentionItems.dedupe_key, roomEntryKey(message.spaceId)),
     sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${message.spaceId} AND sm.user_id = ${attentionItems.user_id})`,
