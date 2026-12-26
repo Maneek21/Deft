@@ -2,7 +2,7 @@
 import { useCallback, useMemo, useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
-import { onConnectionReturn } from '@/lib/connection-return';
+import { onSavedReadAgain, readSavedMessages } from '@/lib/saved-messages';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefresh } from '@/lib/task-agent-progress';
 import { formatShortDate } from '@/lib/time';
@@ -38,8 +38,7 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
   // In the background the shown list stays as it is until the answer is there, also when it fails.
   const load = useCallback(async (background = false) => {
     if (!background) setLoading(true);
-    const res = await api.get('/api/bookmarks').catch(() => null);
-    const saved = res?.ok ? await res.json().catch(() => null) : null;
+    const saved = await readSavedMessages<SavedMessage>();
     if (saved || !background) setLoadFailed(!saved);
     if (saved) setItems(saved);
     if (!background) setLoading(false);
@@ -57,7 +56,7 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
       void refresh();
     };
     socket.on('bookmark:changed', onChanged);
-    const stop = onConnectionReturn(socket, () => { void refresh(); });
+    const stop = onSavedReadAgain<SavedMessage>(socket, (saved) => { setLoadFailed(false); setItems(saved); });
     return () => { socket.off('bookmark:changed', onChanged); stop(); };
   }, [refresh]);
 

@@ -3,10 +3,10 @@ import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { copyOrShow } from '@/lib/copy-text';
-import { onConnectionReturn } from '@/lib/connection-return';
 import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { messageTaskText } from '@/lib/message-task-text';
 import { resolveNativeReference } from '@/lib/native-mentions';
+import { onSavedReadAgain, readSavedMessages } from '@/lib/saved-messages';
 import { getSocket } from '@/lib/socket';
 
 /** The title and description a task made from this message starts with. */
@@ -23,14 +23,8 @@ export async function messageTaskDraft(content: string, { isDm, spaceName }: { i
 export function useMessageActions(spaceId: string, threadId?: string) {
   const toast = useToast();
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
-  const readSaved = useCallback(() => {
-    api.get('/api/bookmarks').then(async (res) => {
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data)) setSavedMessageIds(new Set(data.map((b: { message_id: string }) => b.message_id)));
-    }).catch(() => undefined);
-  }, []);
-  useEffect(readSaved, [readSaved]);
+  const showSaved = useCallback((saved: Array<{ message_id: string }>) => setSavedMessageIds(new Set(saved.map((one) => one.message_id))), []);
+  useEffect(() => { void readSavedMessages().then((saved) => { if (saved) showSaved(saved); }); }, [showSaved]);
   // Saved, or taken out of Saved, anywhere else: the list of saved messages, the thread beside it, another window. After a lost
   // connection they are read again.
   useEffect(() => {
@@ -44,9 +38,9 @@ export function useMessageActions(spaceId: string, threadId?: string) {
       return next;
     });
     socket.on('bookmark:changed', onChanged);
-    const stop = onConnectionReturn(socket, readSaved);
+    const stop = onSavedReadAgain(socket, showSaved);
     return () => { socket.off('bookmark:changed', onChanged); stop(); };
-  }, [readSaved]);
+  }, [showSaved]);
 
   const toggleBookmark = async (messageId: string) => {
     const isSaved = savedMessageIds.has(messageId);
