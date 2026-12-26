@@ -1833,6 +1833,10 @@ for (const beside of [true, false]) test(`Escape in a page that is edited ${besi
 
   await edit.click();
   await text.fill('Two queues now.');
+  // The Escape that gives up a word of an input method.
+  await text.evaluate((box: Element) => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true })));
+  await page.waitForTimeout(150);
+  assert.equal(await asked.count(), 0);
   await text.press('Escape');
   await asked.waitFor();
   await page.waitForTimeout(150);

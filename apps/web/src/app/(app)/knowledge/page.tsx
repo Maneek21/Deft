@@ -864,7 +864,7 @@ export default function KnowledgePage() {
   useEffect(() => {
     if (!editing || sheetTakesEscape) return;
     const cancel = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey({ nativeEvent: event }) || event.repeat) return;
       if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       leaveDraft(() => cancelNow.current());
