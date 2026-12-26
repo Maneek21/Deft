@@ -3,7 +3,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -798,16 +798,27 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
 /** Whether somebody is in already, from the rows a change has locked: they can sign in here, so their invitation is not renewed or withdrawn. */
 const isIn = (locked: LockedMembership | null) => Boolean(locked?.membership?.is_active && locked.account?.password_hash && locked.account.email_verified);
 
-/** The accounts for which isIn holds, by address in small letters, of those the open invitations are sent to. */
-async function whoIsIn(orgId: string, open: Array<{ email: string | null }>): Promise<Map<string, string[]>> {
+/**
+ * Whether isIn holds for whoever an open invitation is for: the account its link names; without one, as when an address
+ * is looked up (lib/account-sign-in.ts), the account with exactly this address, or the only one with it in other capital letters.
+ */
+async function invitedIsIn(orgId: string, open: Array<{ email: string | null }>): Promise<(email: string | null, userId: string | undefined) => boolean> {
   const addresses = [...new Set(open.flatMap((row) => row.email?.toLowerCase() ?? []))];
-  const found = new Map<string, string[]>();
-  if (addresses.length === 0) return found;
+  if (addresses.length === 0) return () => false;
   const address = sql<string>`lower(${users.email})`;
-  const people = await db.select({ id: users.id, address }).from(orgMembers).innerJoin(users, eq(orgMembers.user_id, users.id))
-    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), isNotNull(users.password_hash), eq(users.email_verified, true), inArray(address, addresses)));
-  for (const person of people) found.set(person.address, [...found.get(person.address) ?? [], person.id]);
-  return found;
+  const people = await db.select({
+    id: users.id, email: users.email, address,
+    is_in: sql<boolean>`(${orgMembers.is_active} AND ${users.password_hash} IS NOT NULL AND ${users.email_verified})`,
+  }).from(orgMembers).innerJoin(users, eq(orgMembers.user_id, users.id))
+    .where(and(eq(orgMembers.org_id, orgId), inArray(address, addresses)));
+  const byAddress = new Map<string, typeof people>();
+  for (const person of people) byAddress.set(person.address, [...byAddress.get(person.address) ?? [], person]);
+  return (email, userId) => {
+    const accounts = byAddress.get(email?.toLowerCase() ?? '') ?? [];
+    const invited = userId ? accounts.find((person) => person.id === userId)
+      : accounts.find((person) => person.email === email) ?? (accounts.length === 1 ? accounts[0] : undefined);
+    return Boolean(invited?.is_in);
+  };
 }
 
 async function listOrgInvites(orgId: string) {
@@ -830,16 +841,13 @@ async function listOrgInvites(orgId: string) {
 
   const claimsOf = new Map(rows.map((row) => [row.id, decodeInviteClaims(row.token)]));
   const invited = rows.flatMap((row) => (row.accepted_at ? [] : claimsOf.get(row.id)?.user_id ?? []));
-  const [ownersAlone, inByAddress] = await Promise.all([
+  const [ownersAlone, isInNow] = await Promise.all([
     protectedMemberIds(db, orgId, [...new Set(invited)]),
-    whoIsIn(orgId, rows.filter((row) => !row.accepted_at)),
+    invitedIsIn(orgId, rows.filter((row) => !row.accepted_at)),
   ]);
 
   return rows.map((row) => {
     const claims = claimsOf.get(row.id);
-    // Of two accounts with this address in other capital letters, the one the invitation names.
-    const accounts = inByAddress.get(row.email?.toLowerCase() ?? '') ?? [];
-    const is_in = claims?.user_id ? accounts.includes(claims.user_id) : accounts.length > 0;
     return {
       id: row.id,
       email: row.email ?? claims?.email ?? '',
@@ -852,7 +860,7 @@ async function listOrgInvites(orgId: string) {
       expires_at: compactDate(row.expires_at),
       created_at: compactDate(row.created_at),
       updated_at: compactDate(row.updated_at),
-      status: inviteStatus({ ...row, is_in }),
+      status: inviteStatus({ ...row, is_in: !row.accepted_at && isInNow(row.email, claims?.user_id) }),
       // Only the owner can send it again or revoke it.
       ...(!row.accepted_at && claims?.user_id ? { owner_only: ownersAlone.has(claims.user_id) } : {}),
     };
@@ -1170,7 +1178,9 @@ memberRoutes.get('/directory', async (c) => {
 
     const now = new Date();
     const members = rows.map((row) => {
-      const invite = row.email ? activePendingInvites.get(row.email.toLowerCase()) : undefined;
+      const sent = row.email ? activePendingInvites.get(row.email.toLowerCase()) : undefined;
+      // Another account may have this address in other capital letters.
+      const invite = sent?.user_id && sent.user_id !== row.member_id ? undefined : sent;
       const statusExpired = row.status_expires_at && new Date(row.status_expires_at) < now;
       const taskStats = stats.tasks.get(row.member_id) ?? { open: 0, total: 0 };
       const lifecycle_status = row.is_active
@@ -1484,7 +1494,7 @@ memberRoutes.get('/:id/detail', async (c) => {
     const pendingInvites = inviteRows.filter((invite) => {
       return invite.status === 'pending' && (
         invite.user_id === memberId ||
-        (member.email && invite.email.toLowerCase() === member.email.toLowerCase())
+        (!invite.user_id && member.email && invite.email.toLowerCase() === member.email.toLowerCase())
       );
     });
 

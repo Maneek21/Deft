@@ -195,7 +195,11 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     await db.insert(orgMembers).values({ org_id: here.orgId, user_id: other, role: 'member' });
     assert.ok((await login('Twin')).accessToken);
     assert.equal(await open('twin'), 1);
-    assert.equal((await inPeople('twin')).open, 1, 'the one of them who is in does not stand for the other');
+    const both = async () => [await inPeople('twin'), await inPeople('Twin')].map(({ status, open }) => [status, open]);
+    assert.deepEqual(await both(), [['pending', 1], ['active', 0]], 'the one of them who is in does not stand for the other');
+    // An older invitation, whose link names no account, is for the exact address.
+    await db.insert(invites).values({ org_id: here.orgId, email: address('twin'), token: `unnamed-${run}`, invited_by: other });
+    assert.deepEqual(await both(), [['pending', 2], ['active', 0]]);
     assert.equal((await accept(tokenOf(one))).status, 200);
   });
 });

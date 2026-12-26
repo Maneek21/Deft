@@ -82,8 +82,8 @@ const CHAT = `(() => {
   };
 })()`;
 
-type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number; spaces?: typeof SPACES };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50, spaces = SPACES }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string; pageSize?: number; spaces?: typeof SPACES; agents?: Array<Record<string, unknown>> };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC', pageSize = 50, spaces = SPACES, agents }: Options = {}) {
   const session = await browser.newContext({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -106,7 +106,7 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
     const w = window as any;
     Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __pageSize: data.pageSize, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { data: { spaces, people: PEOPLE }, pictures, mine, pageSize });
+  }, { data: { spaces, people: PEOPLE, agents }, pictures, mine, pageSize });
   await page.evaluate(CHAT);
   await page.addScriptTag({ content: js });
   // A link of the app goes through its router (the frame's stand-in for next/link only calls onClick).
@@ -729,6 +729,16 @@ test('the last person in a room is told that nobody can add them again, also whe
   await page.getByTitle('View members').click();
   await page.getByText('Could not load the members.').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Leave space' }).count(), 0);
+});
+
+test('a paused agent has one row in the sidebar, and it opens the chat with it', async (t) => {
+  const spaces = [SPACES[0], { ...SPACES[1], id: 'space-b', type: 'dm', name: 'Priya Shah, Forge Bot', member_ids: ['u-priya'], past_members: [{ id: 'u-forge', name: 'Forge Bot' }] }] as unknown as typeof SPACES;
+  const page = await open(t, { spaces, agents: [{ id: 'e-forge', user_id: 'u-forge', name: 'Forge Bot', role: 'custom', avatar_url: null, is_active: false }] });
+  const chat = page.locator('a[href="/chat?space=space-b"]');
+  await chat.waitFor();
+  assert.deepEqual([await chat.count(), await page.locator('.deft-nav-row', { hasText: 'Forge Bot' }).count()], [1, 1]);
+  await chat.click();
+  await page.locator('[data-message-id="b0"]').waitFor({ state: 'attached' });
 });
 
 test('the sidebar keeps the name of whoever was removed from a direct chat, and names a group after who is in it', async (t) => {
