@@ -465,19 +465,21 @@ test('a second try of a failed answer is not posted while or after another answe
 
 test('a question that was dealt with in its six hours is not said to have failed after them', async () => {
   const late = (eventId: string) => db.execute(sql`UPDATE agent_channel_events SET payload = payload - 'accepted_until', acked_at = now() - interval '7 hours' WHERE id = ${eventId}`);
-  const answered = await acceptQuestion();
-  await late(answered);
-  await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, created_at)
-    SELECT ${randomUUID()}, org_id, space_id, ${agent}, 'Here it is', thread_id, now() - interval '5 hours' FROM agent_channel_events WHERE id = ${answered}`);
-  // Asked something else there before it wrote: its words can be the answer to that.
-  const next = await acceptQuestion();
-  await db.execute(sql`UPDATE agent_channel_events SET created_at = now() - interval '7 hours' WHERE id = ${answered}`);
-  await db.execute(sql`UPDATE agent_channel_events SET created_at = now() - interval '6 hours', thread_id = (SELECT thread_id FROM agent_channel_events WHERE id = ${answered}) WHERE id = ${next}`);
-  await refresh(answered);
-  assert.equal((await lines()).includes(FAILED), true);
-  await db.execute(sql`UPDATE agent_channel_events SET thread_id = source_id WHERE id = ${next}`);
-  await refresh(answered);
-  assert.equal((await lines()).includes(FAILED), false, 'the agent wrote where the answer goes');
+  for (const other of [sql`thread_id = source_id`, sql`kind = 'approval.resolved'`]) {
+    const answered = await acceptQuestion();
+    await late(answered);
+    await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, created_at)
+      SELECT ${randomUUID()}, org_id, space_id, ${agent}, 'Here it is', thread_id, now() - interval '5 hours' FROM agent_channel_events WHERE id = ${answered}`);
+    // Asked something else there before it wrote: its words can be the answer to that.
+    const next = await acceptQuestion();
+    await db.execute(sql`UPDATE agent_channel_events SET created_at = now() - interval '7 hours' WHERE id = ${answered}`);
+    await db.execute(sql`UPDATE agent_channel_events SET created_at = now() - interval '6 hours', thread_id = (SELECT thread_id FROM agent_channel_events WHERE id = ${answered}) WHERE id = ${next}`);
+    await refresh(answered);
+    assert.equal((await lines()).includes(FAILED), true);
+    await db.execute(sql`UPDATE agent_channel_events SET ${other} WHERE id = ${next}`);
+    await refresh(answered);
+    assert.equal((await lines()).includes(FAILED), false, 'the agent wrote where the answer goes');
+  }
 
   const closed = await acceptQuestion();
   await late(closed);
