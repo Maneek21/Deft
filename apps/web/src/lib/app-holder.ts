@@ -6,6 +6,8 @@
 import { isFrameOrigin } from '@deft/shared/address-apps';
 
 export const HOLDER_PATH = '/app-holder';
+/** The title of the page without an app. Another page in its place comes from a proxy, and says nothing about the browser. */
+export const NO_APP = 'No app';
 export const holderAddress = (origin: string) => `${HOLDER_PATH}?at=${encodeURIComponent(origin)}`;
 
 /** Its own origin, its forms, new windows, downloads, and its dialogs (printing, and the question before it is closed). No top navigation. */
@@ -38,7 +40,7 @@ export function appHolder(request: Request, hosted: boolean): Response {
   const policy = ["default-src 'none'", ...(at ? [`style-src ${STYLE_SOURCE}`, `frame-src ${at}`] : []), "frame-ancestors 'self'", "base-uri 'none'", "form-action 'none'"].join('; ');
   const body = at
     ? `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>App</title><style>${STYLE}</style></head><body><iframe src="${escaped(at)}/" title="App" sandbox="${SANDBOX}" allow="clipboard-write"></iframe></body></html>`
-    : '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Not found</title></head><body></body></html>';
+    : `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${NO_APP}</title></head><body></body></html>`;
   return new Response(body, {
     status: at ? 200 : 404,
     headers: {

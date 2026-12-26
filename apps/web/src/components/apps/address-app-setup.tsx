@@ -177,10 +177,10 @@ export function AddressAppSetup({ app, deft, workspace, current, onSaved, onClos
           </p>
         </div>
         {error && <Callout tone="error" urgent>{error}</Callout>}
-        {!deft.local && origin && (
+        {!deft.local && origin && origin !== current && (
           <div>
             <h3 className="mb-1.5 text-[13px] font-semibold text-[var(--on-surface)]">On your server, type this:</h3>
-            <Lines lines={app.start.lines({ deft: deft.url, api: deft.api, origin, workspace })} label="What to type on your server" />
+            <Lines lines={current ? app.start.move({ origin }) : app.start.lines({ deft: deft.url, api: deft.api, origin, workspace })} label="What to type on your server" />
           </div>
         )}
         <div role="status" className={answer ? 'text-[13px] leading-5 text-[var(--on-surface)]' : 'sr-only'}>

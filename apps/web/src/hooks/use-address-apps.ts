@@ -46,7 +46,10 @@ export const addedApps = (data: AddressApps | null | undefined): Array<{ app: Ad
   return row ? [{ app, origin: row.origin }] : [];
 });
 
-/** Reads the list again when it changed, and after a lost connection. Once on a page: in the shell. */
+/**
+ * Reads the list again when it changed, after a lost connection, and when the server cuts it: somebody who was removed, or
+ * became a guest, is not let in again, so for them there is no return. Once on a page: in the shell.
+ */
 export function useAddressAppRealtime(again: () => Promise<unknown>) {
   const { user } = useAuth();
   const refresh = useCallback(() => { void again().catch(() => undefined); }, [again]);
@@ -54,10 +57,13 @@ export function useAddressAppRealtime(again: () => Promise<unknown>) {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
     const socket = getSocket(token);
+    const onCut = (why: unknown) => { if (why === 'io server disconnect') refresh(); };
     socket.on('address-app:changed', refresh);
+    socket.on('disconnect', onCut);
     const stop = onConnectionReturn(socket, refresh);
     return () => {
       socket.off('address-app:changed', refresh);
+      socket.off('disconnect', onCut);
       stop();
     };
   }, [user?.id, refresh]);

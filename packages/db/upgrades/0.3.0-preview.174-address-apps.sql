@@ -9,7 +9,7 @@ CREATE TABLE address_apps (
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   app text NOT NULL,
   origin text NOT NULL,
-  created_by text NOT NULL REFERENCES users(id),
+  created_by text REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamp NOT NULL DEFAULT now(),
   updated_at timestamp NOT NULL DEFAULT now(),
   CONSTRAINT address_apps_org_app_key UNIQUE (org_id, app)

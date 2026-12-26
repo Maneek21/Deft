@@ -18,23 +18,28 @@ import { Description, StatusPill, TileHeading, TileShell } from './app-tiles';
 
 const quiet = 'deft-btn deft-btn-secondary';
 
+/** Those that a search of the page finds. */
+export const findAddressApps = (query: string) => ADDRESS_APPS.filter((app) => `${app.name} ${app.about}`.toLowerCase().includes(query.trim().toLowerCase()));
+
 /** Settings, Apps, Runs on your own server. Nothing where there are no such apps: for a guest, and on a hosted install. */
-export function AddressAppsSection({ canManage }: { canManage: boolean }) {
+export function AddressAppsSection({ canManage, query }: { canManage: boolean; query: string }) {
   const { user, org } = useAuth();
   const { data, mutate } = useAddressApps();
   const [settingUp, setSettingUp] = useState<AddressApp | null>(null);
   const [removing, setRemoving] = useState<AddressApp | null>(null);
   const [said, setSaid] = useState('');
-  if (!data || !user || !org) return null;
+  const found = findAddressApps(query);
+  if (!data || !user || !org || !found.length) return null;
 
   const originOf = (app: AddressApp) => data.apps.find((one) => one.app === app.id)?.origin ?? null;
-  const keep = (next: AddressApps, words: string) => { setSaid(words); void mutate(next, { revalidate: false }); };
+  // Read again after it: somebody else may have changed the list while this answer was on its way.
+  const keep = (next: AddressApps, words: string) => { setSaid(words); void mutate(next).catch(() => undefined); };
 
   return (
     <section aria-labelledby="address-apps-title">
       <SectionHeading id="address-apps-title" title="Runs on your own server" />
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {ADDRESS_APPS.map((app) => {
+        {found.map((app) => {
           const Icon = ADDRESS_APP_ICONS[app.icon];
           const origin = originOf(app);
           return (
