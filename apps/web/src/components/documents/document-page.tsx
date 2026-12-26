@@ -87,7 +87,7 @@ import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
-import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
+import { markerIndexOf, suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
   documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentKnowledgeKey, documentMentionedInKey, documentSheetKey,
   documentSuggestionsKey, driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
@@ -569,7 +569,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }), []);
   const pulseTimer = useRef<number | null>(null);
   const activeRef = useRef<number | null>(null);
-  useEffect(() => { activeRef.current = activeIndex; });
+  const shownBlocksRef = useRef<SuggestionReview['blocks']>([]);
+  useEffect(() => { activeRef.current = activeIndex; shownBlocksRef.current = shownReview?.blocks ?? []; });
   useEffect(() => () => { if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current); }, []);
   /** A row was activated (its change's number, 1..m): its block scrolls into view and its marker pulses for 1.2 s. */
   const activate = useCallback((index: number) => {
@@ -586,7 +587,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       pulse();
     }
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.document.querySelector(`[data-suggestion-index="${index}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+    window.document.querySelector(`[data-suggestion-index="${markerIndexOf(shownBlocksRef.current, index)}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
   }, []);
   const selectedIds = useMemo(() => new Set((shownReview?.blocks ?? []).map((block) => block.block_id).filter((id) => !unticked.has(id))),
     [shownReview, unticked]);
@@ -979,7 +980,12 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               </div>
               <div ref={setTitleElement}>
                 <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }}
-                  onEnter={() => { if (liveEditor && !liveEditor.isDestroyed) liveEditor.commands.focus('start'); }} />
+                  onEnter={() => {
+                    if (!liveEditor || liveEditor.isDestroyed) return;
+                    liveEditor.commands.focus('start');
+                    // Not only at the next frame, as the command does: the next key is for the text.
+                    liveEditor.view.focus();
+                  }} />
               </div>
               <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
                 <DocumentKnowledgeDot pages={knowledgePages} />

@@ -1180,3 +1180,37 @@ test('fix round 3 (I1): a request that loses its lease inside preparation never 
   assert.equal((await action(s.actionId)).approval_status, 'pending');
   assert.deepEqual(await blocks(d.id), before);
 });
+
+test('a list the edit changes in several points is applied point by point, and undone', { skip: !url && SKIP }, async () => {
+  const id = randomUUID();
+  const point = (text: string): JSONContent => ({ type: 'listItem', content: [{ type: 'paragraph', attrs: { id: randomUUID() }, content: [{ type: 'text', text }] }] });
+  const before = ['Order the paper', 'Call the printer', 'Fold the maps', 'Pack the boxes'];
+  const make = async () => {
+    const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Packing list',
+      json: docOf({ type: 'bulletList', attrs: { id }, content: before.map(point) }) });
+    const d: Doc = { id: documentId, a: id, b: '', c: '' };
+    return { d, s: await suggest(d, { ops: [{ op: 'replace', block_id: id, markdown: '- Order the paper\n- Call the printer today\n- Fold the maps twice\n- Pack the boxes\n- Lock the door' }] }) };
+  };
+  const items = async (documentId: string) => ((await liveJson(documentId)).content![0]!.content ?? []).map((item) => jsonToText({ type: 'doc', content: item.content }).trim());
+
+  const { d, s } = await make();
+  const apply = (blockIds: string[], to = { d, s }) => call(fx!.people.member, 'POST', applyPath(to.d, to.s), { block_ids: blockIds });
+  // A point the list hasn't got, and one of a block the suggestion doesn't change.
+  for (const wrong of [[`${id}.p9`], ['other.p0'], [`${id}.p0`, 'other']]) assert.equal((await apply(wrong)).status, 400, wrong.join());
+  const applied = await apply([`${id}.p2`, `${id}.p0`]);
+  assert.equal(applied.status, 200, JSON.stringify(applied.body));
+  assert.equal(applied.body.status, 'partially_accepted');
+  assert.deepEqual([...applied.body.applied_block_ids].sort(), [`${id}.p0`, `${id}.p2`]);
+  assert.deepEqual(await items(d.id), ['Order the paper', 'Call the printer today', 'Fold the maps', 'Pack the boxes', 'Lock the door']);
+  assert.equal((await suggestion(s.suggestionId)).status, 'partially_accepted');
+  const undone = await call(fx!.people.member, 'POST', `/api/documents/agent-edits/${s.actionId}/undo`);
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.deepEqual(await items(d.id), before);
+
+  // Every point is the whole list.
+  const whole = await make();
+  const all = await apply([`${id}.p0`, `${id}.p1`, `${id}.p2`], whole);
+  assert.equal(all.body.status, 'accepted', JSON.stringify(all.body));
+  assert.deepEqual(all.body.applied_block_ids, [id]);
+  assert.deepEqual(await items(whole.d.id), ['Order the paper', 'Call the printer today', 'Fold the maps twice', 'Pack the boxes', 'Lock the door']);
+});

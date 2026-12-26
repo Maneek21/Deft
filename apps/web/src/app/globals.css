@@ -1541,8 +1541,9 @@ textarea.deft-input { padding-block: 7px; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 19px;
+  min-width: 19px;
   height: 19px;
+  padding: 0 4px;
   border-radius: 6px;
   background: var(--accent-fill);
   color: var(--on-primary-container);
