@@ -24,7 +24,7 @@ import { copyOrShow } from '@/lib/copy-text';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
-import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
@@ -50,7 +50,7 @@ import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
-import { hasSaved, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
+import { hasSaved, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, valueOf, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { useToast, withdrawToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
@@ -497,6 +497,9 @@ function fieldChoiceText(field: string, value: string): string {
   return field === 'priority' ? formatPriorityLabel(value) : statusLabel(value);
 }
 
+/** Why a change was not saved, and what each field may hold when it is tried again. */
+type Refusal = Extract<TaskChangeAnswer, { ok: false }> & { expected?: ExpectedValues };
+
 type Named = { id: string; name: string };
 /** A value of the history as people read it. An id that has no name here is never shown. */
 function formatActivityValue(field: string, value: string | null, people: Named[], labels: Named[]): string {
@@ -529,7 +532,8 @@ function CustomFieldRow({
 }: {
   field: { id: string; label: string; type: string; options?: string[] };
   value: any;
-  onChange: (v: any) => void | Promise<void>;
+  /** `from`: the value it takes the place of, when that is not the one shown now. */
+  onChange: (v: any, from?: { value: unknown }) => void | Promise<void>;
   members: { id: string; name: string; avatar_url: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[];
 }) {
   const labelCell = <FieldLabel>{field.label}</FieldLabel>;
@@ -539,13 +543,17 @@ function CustomFieldRow({
   const [draft, setDraft] = useState<string | null>(null);
   /** What is typed and not sent yet. A number field with something else in it has nothing to send. */
   const waiting = useRef<string | null>(null);
+  /** The value that was there when the typing began. */
+  const from = useRef<{ value: unknown } | undefined>(undefined);
   const isNumber = field.type === 'number' || field.type === 'currency';
   const send = async () => {
     const text = waiting.current;
+    const before = from.current;
     waiting.current = null;
+    from.current = undefined;
     if (text === null) return;
     const next = text === '' ? null : isNumber ? Number(text) : text;
-    if (next !== (value ?? null)) await onChange(next);
+    if (next !== (value ?? null)) await onChange(next, before);
   };
   // When the task closes or another one opens, nothing leaves the field: what waits is sent then, for this task.
   const sendRef = useRef(send);
@@ -557,6 +565,7 @@ function CustomFieldRow({
     value: draft ?? String(value ?? ''),
     onChange: ({ target }: Box) => {
       setDraft(target.value);
+      from.current ??= { value };
       waiting.current = noNumber(target) ? null : target.value;
     },
     onBlur: async ({ target }: Box) => {
@@ -1652,8 +1661,15 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (subtaskSaving) return;
     setSubtaskSaving(subtask.id);
     try {
-      const own = startTaskChange(subtask.id, ['status']);
-      const status = await own.send(() => saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }, { keepalive: true }), newStatus)).catch((error) => { own.failed(); throw error; });
+      const own = startTaskChange(subtask.id, ['status'], { change: { status: newStatus }, shown: { status: subtask.status } });
+      let answer: Response | undefined;
+      const status = await own.send(() => saveSubtaskStatus(async () => (answer = await api.patch(`/api/tasks/${subtask.id}`, { status: newStatus, expected: own.expected() }, { keepalive: true })), newStatus))
+        .catch((error) => {
+          own.failed(!answer || answer.status >= 500);
+          // Somebody else changed it: the box shows how it is now.
+          if (answer?.status === 409) void loadTaskRef.current(true).catch(() => {});
+          throw error;
+        });
       own.saved();
       if (status === undefined || activeTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
@@ -1740,13 +1756,21 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   /**
    * One change of a task's fields. What the server answers is shown; a refusal is the caller's to say, unless something
    * later was made of the same field: that is the one to speak of. `took`: a message about the field went away. `now`:
-   * the page goes away, so it does not wait for its turn.
+   * the page goes away, so it does not wait for its turn. It is saved only in place of what the page knows: `shown`, the
+   * values as the person saw them, or `replaces`, settled before. A refusal brings those for another try (`expected`).
    */
-  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain, now }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean; now?: boolean } = {}) => {
-    const own = startTaskChange(id, thingsOf(change));
-    const answer = await own.send(() => sendTaskChange(() => api.patch(`/api/tasks/${id}`, change, { keepalive: JSON.stringify(change).length < 10_000 })), now);
+  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain, now, shown, replaces }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean; now?: boolean; shown?: Record<string, unknown>; replaces?: ExpectedValues }): Promise<{ refusal: Refusal | null; took: boolean }> => {
+    const own = startTaskChange(id, thingsOf(change), { change, shown, replaces });
+    const answer = await own.send(() => {
+      const body = { ...change, expected: own.expected() };
+      return sendTaskChange(() => api.patch(`/api/tasks/${id}`, body, { keepalive: JSON.stringify(body).length < 10_000 }));
+    }, now);
     if (!answer) return { refusal: null, took: false };
-    if (!answer.ok && !answer.unchanged) return { refusal: own.failed() ? answer : null, took: false };
+    if (!answer.ok && !answer.unchanged) {
+      const told = own.failed(answer.status === 0 || answer.status >= 500);
+      if (told && answer.current && isOpen(id)) void loadTaskRef.current(true).catch(() => {});
+      return { refusal: told ? { ...answer, expected: own.expected(true) } : null, took: false };
+    }
     const row = answer.ok ? answer.data : null;
     const as = (sent: Record<string, unknown>, saved: Record<string, unknown> | null | undefined) =>
       Object.fromEntries(Object.entries(sent).map(([key, value]) => [key, saved && key in saved ? saved[key] : value]));
@@ -1760,55 +1784,79 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     }, tryAgain) };
   };
 
+  /**
+   * Says that a change was not saved, with one button. "Try again" sends it in place of what the page knew when the
+   * message came. When somebody else changed the field meanwhile, the message says what it holds now (`changed`), and
+   * "Use mine" sends the change in place of that value and no other.
+   */
+  const sayUnsaved = (id: string, change: Record<string, unknown>, message: string, changed: (value: unknown) => string, { current, expected }: Pick<Refusal, 'current' | 'expected'>, names?: (answer: any) => Partial<Task>) => {
+    const thing = thingsOf(change)[0]!;
+    const now = current && valueOf(current, thing);
+    const replaces = !current ? expected : thing in change ? { [thing]: [now] } : { metadata: { [Object.keys(change.metadata as object)[0]!]: [now] } };
+    toastRef.current({
+      message: current ? changed(now) : message,
+      tone: 'error',
+      once: unsavedNotice(id, thing),
+      action: {
+        label: current ? 'Use mine' : 'Try again',
+        run: tryChangeAgain(id, thing, async () => {
+          const { refusal } = await changeTask(id, change, { names, tryAgain: true, replaces });
+          if (!refusal?.current) return refusal;
+          // Another message in the place of this one, once this one has let the keyboard go.
+          setTimeout(() => sayUnsaved(id, change, message, changed, refusal, names));
+          return null;
+        }),
+      },
+    });
+  };
+
   const title = useTaskTitle({
     taskId,
     saved: task?.id === taskId ? task.title : '',
-    save: async (id, words, leaving) => {
+    save: async (id, words, from, leaving) => {
       // The message about an older title would write that one again.
       withdrawToast(unsavedNotice(id, 'title'));
-      const { refusal } = await changeTask(id, { title: words }, { now: leaving });
-      return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500 };
+      const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from } });
+      return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
     },
-    onLeftUnsaved: (id, words, reason) => toastRef.current({
-      message: `The title “${words}” was not saved. ${reason}`,
-      tone: 'error',
-      once: unsavedNotice(id, 'title'),
-      action: { label: 'Try again', run: tryChangeAgain(id, 'title', async () => (await changeTask(id, { title: words }, { tryAgain: true })).refusal) },
-    }),
+    onLeftUnsaved: (id, words, { reason, newer, expected }) => sayUnsaved(id, { title: words }, `The title “${words}” was not saved. ${reason}`,
+      (title) => `The title was changed to “${title}” meanwhile, so “${words}” was not saved.`, { expected, ...(newer !== undefined && { current: { title: newer } }) }),
   });
 
   /**
    * Saves one choice. The field shows what is saved; a choice that is not is named in a message, which keeps it and
-   * sends it again. `name` and `chosen` are the words for it, `chosen` null when the field was cleared.
+   * sends it again. `name` is the word for the field and `words` those for a value of it; null clears it. `shown`: the
+   * values as the person saw them.
    */
-  const saveField = async (name: string, chosen: string | null, change: Record<string, unknown>, names?: (answer: any) => Partial<Task>) => {
+  const saveField = async (name: string, change: Record<string, unknown>, words: (value: any) => string, { names, shown = task }: { names?: (answer: any) => Partial<Task>; shown?: object | null } = {}) => {
     if (!task) return;
     const { id } = task;
     const thing = thingsOf(change)[0]!;
-    const { refusal, took } = await changeTask(id, change, { names });
+    const value = valueOf(change, thing);
+    const { refusal, took } = await changeTask(id, change, { names, shown: shown as Record<string, unknown> });
     const say = (message: string, rest: Partial<Parameters<typeof toast>[0]> = {}) => toastRef.current({ message, once: unsavedNotice(id, thing), ...rest });
     if (took) say(`${name} saved.`, { once: savedNotice(id, thing) });
     if (!refusal) return;
     withdrawToast(savedNotice(id, thing));
     if (refusal.code === 'PROJECT_DELETED') return say(refusal.reason, { tone: 'error' });
-    say(`${name} ${chosen === null ? 'was not cleared' : `“${chosen}” was not saved`}. ${refusal.reason}`, {
-      tone: 'error',
-      action: { label: 'Try again', run: tryChangeAgain(id, thing, async () => (await changeTask(id, change, { names, tryAgain: true })).refusal) },
-    });
+    const unsaved = value === null ? 'was not cleared' : `“${words(value)}” was not saved`;
+    sayUnsaved(id, change, `${name} ${unsaved}. ${refusal.reason}`,
+      (now) => `${name} was ${now === null ? 'cleared' : `changed to “${words(now)}”`} meanwhile, so ${value === null ? 'it ' : ''}${unsaved}.`, refusal, names);
   };
 
   const handleFieldUpdate = (field: string, value: string | null) => {
-    if (field !== 'assignee_id') return saveField(FIELD_NAMES[field] ?? field, value === null ? null : fieldChoiceText(field, value), { [field]: value });
+    if (field !== 'assignee_id') return saveField(FIELD_NAMES[field] ?? field, { [field]: value }, (chosen) => fieldChoiceText(field, chosen));
     const member = members.find(m => m.id === value);
     const agent = agentEmployees.find(e => e.user_id === value);
-    return saveField('Assignee', member?.name || agent?.name || null, { assignee_id: value }, (answer) => {
+    const nameOf = (id: string) => members.find((m) => m.id === id)?.name || agentEmployees.find((e) => e.user_id === id)?.name || 'someone else';
+    return saveField('Assignee', { assignee_id: value }, nameOf, { names: (answer) => {
       if (task && isOpen(task.id)) setAgentHandoffMessage(typeof answer?.agent_dispatch_notice?.message === 'string' ? answer.agent_dispatch_notice.message : null);
       return {
         assignee_name: member?.name || agent?.name || null,
         assignee_avatar: member?.avatar_url || agent?.avatar_url || null,
         assignee_kind: agent ? 'agent' : member?.kind ?? null,
       };
-    });
+    } });
   };
 
   const handleAgentHandoff = async () => {
@@ -2058,7 +2106,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 />
                 {title.problem !== null && (
                   <div id="task-title-problem" className="mt-2">
-                    <SectionProblem text={`This title is not saved. ${title.problem}`} action="Try again" onRetry={title.retry} />
+                    {title.newer === undefined
+                      ? <SectionProblem text={`This title is not saved. ${title.problem}`} action="Try again" onRetry={title.retry} />
+                      : <SectionProblem text={`The title was changed to “${title.newer}” meanwhile, so yours is not saved.`} action="Use mine" onRetry={title.retry} />}
                   </div>
                 )}
               </>
@@ -2282,7 +2332,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 {/* Task 4.11 — Custom fields from resolved skill config */}
                 {(resolvedConfig?.custom_fields ?? []).map((field) => {
                   const value = task.metadata?.[field.id];
-                  const handleChange = (newVal: any) => saveField(field.label, newVal === null ? null : customChoiceText(field.type, newVal, namedIds), { metadata: { [field.id]: newVal } });
+                  const handleChange = (newVal: any, from?: { value: unknown }) => saveField(field.label, { metadata: { [field.id]: newVal } }, (chosen) => customChoiceText(field.type, chosen, namedIds), { shown: from ? { metadata: { [field.id]: from.value } } : task });
                   return (
                     <CustomFieldRow
                       key={`${task.id}:${field.id}`}

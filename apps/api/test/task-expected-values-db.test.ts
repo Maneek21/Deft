@@ -58,6 +58,16 @@ test('a change that arrives after a newer one of the same field is refused and c
   assert.deepEqual((await history()).map((row) => row.new_value), ['Second']);
 });
 
+test('the same after a reload, and from a second tab that shows an older value', async () => {
+  // The new page knows nothing of the change that is still on its way.
+  assert.equal((await patch(mara, { status: 'done', expected: { status: ['todo'] } })).status, 200);
+  for (const status of ['in_progress', 'cancelled']) {
+    const late = await patch(mara, { status, expected: { status: ['todo'] } });
+    assert.deepEqual([late.status, late.body.current], [409, { status: 'done' }], status);
+  }
+  assert.equal((await held()).status, 'done');
+});
+
 test('a change of another field does not refuse this one, and one of the same field does', async () => {
   assert.equal((await patch(jonas, { priority: 'p0' })).status, 200);
   assert.equal((await patch(mara, { title: 'Mine', expected: { title: ['Trim'] } })).status, 200);

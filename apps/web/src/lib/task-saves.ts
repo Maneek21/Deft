@@ -83,13 +83,41 @@ type Changes = {
 };
 let changes = new Map<string, Changes>();
 let scope: string | null = null;
-onSessionEnd(() => { changes = new Map(); });
+
+/** What the server may hold of one field of a task, as far as this page knows. */
+type Known = {
+  /** What it answered last, until a read that began later is on the screen. */
+  held?: { at: number; value: unknown };
+  /** The values sent from here that are not answered, by when they were made. They can still arrive. */
+  sent: Map<number, unknown>;
+  /** The changes made here that are not over, each with the values it may replace. */
+  open: Set<{ made: number; replaces: unknown[] }>;
+};
+let fields = new Map<string, Map<string, Known>>();
+/** The fields with one value. The description has a version check of its own; labels and places are no values. */
+const ONE_VALUE = new Set(['title', 'status', 'priority', 'assignee_id', 'due_date', 'start_date', 'estimation', 'recurrence']);
+const CUSTOM = 'metadata.';
+/** What `values` have for a thing of a task; null for nothing. */
+export const valueOf = (values: Values | null | undefined, thing: string): unknown =>
+  (thing.startsWith(CUSTOM) ? (values?.metadata as Values | null | undefined)?.[thing.slice(CUSTOM.length)] : values?.[thing]) ?? null;
+function knownOf(id: string, thing: string): Known {
+  const task = fields.get(id) ?? new Map<string, Known>();
+  fields.set(id, task);
+  const one = task.get(thing) ?? { sent: new Map(), open: new Set() };
+  task.set(thing, one);
+  return one;
+}
+
+onSessionEnd(() => { changes = new Map(); fields = new Map(); });
 /** Those of the person and workspace on the screen; nothing of another session counts. */
 function current(): Map<string, Changes> {
   const now = getActiveSessionCacheScope();
-  if (now !== scope) { scope = now; changes = new Map(); }
+  if (now !== scope) { scope = now; changes = new Map(); fields = new Map(); }
   return changes;
 }
+
+/** For each field the values it may hold, as the server takes them. */
+export type ExpectedValues = { [field: string]: unknown[] | { [field: string]: unknown[] } | undefined; metadata?: { [field: string]: unknown[] } };
 
 export const thingsOf = ({ metadata, ...fields }: Values): string[] => [...Object.keys(fields), ...Object.keys((metadata ?? {}) as Values).map((id) => `metadata.${id}`)];
 /** The name of the message that says one thing of a task was not saved (toast `once`). */
@@ -99,9 +127,10 @@ export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${th
 
 /**
  * Says that this person changes `things` of a task now, and sends it in its turn (`send`). It ends with `saved` or
- * `failed`; what is called after the first of them does nothing.
+ * `failed`; what is called after the first of them does nothing. `change` is what is sent, `shown` the task as the
+ * person saw it, and `replaces` the values that it may replace when that was settled before (`expected`).
  */
-export function startTaskChange(id: string, things: string[]) {
+export function startTaskChange(id: string, things: string[], { change, shown, replaces }: { change?: Values; shown?: Values; replaces?: ExpectedValues } = {}) {
   const task: Changes = current().get(id) ?? { running: 0, answered: 0, read: 0, crossed: false, things: new Map() };
   current().set(id, task);
   const made = taskChangeSent();
@@ -114,6 +143,20 @@ export function startTaskChange(id: string, things: string[]) {
     task.things.set(thing, one);
     return { thing, one };
   });
+  const values = !change ? [] : things.filter((thing) => ONE_VALUE.has(thing) || thing.startsWith(CUSTOM)).map((thing) => {
+    const known = knownOf(id, thing);
+    const before = replaces ? valueOf(replaces, thing) as unknown[] | null : known.held ? [known.held.value] : shown ? [valueOf(shown, thing)] : null;
+    const mine = { made, replaces: before ?? [] };
+    known.open.add(mine);
+    return { thing, known, mine, value: valueOf(change, thing), says: before !== null };
+  });
+  /** `unsure`: it may have arrived, or arrive later. */
+  const letGo = (unsure: boolean) => {
+    for (const { known, mine } of values) {
+      known.open.delete(mine);
+      if (!unsure) known.sent.delete(made);
+    }
+  };
   const counts = () => current().get(id) === task;
   let state: 'waiting' | 'sent' | 'ended' = 'waiting';
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -123,6 +166,7 @@ export function startTaskChange(id: string, things: string[]) {
     if (state !== 'waiting') return;
     state = 'sent';
     sent = taskChangeSent();
+    for (const { known, value } of values) known.sent.set(made, value);
     timer = setTimeout(release, HOLDS_NEXT_MS);
   };
   const before = task.running > 1 ? task.free : undefined;
@@ -148,7 +192,8 @@ export function startTaskChange(id: string, things: string[]) {
     if (task.running === 0) current().delete(id);
     return task.running === 0 && task.crossed;
   };
-  const failed = (): boolean => {
+  const failed = (unsure = false): boolean => {
+    letGo(unsure);
     if (!close()) return false;
     task.crossed ||= task.answered > sent;
     if (end()) tell({ id, sent, again: true });
@@ -175,6 +220,7 @@ export function startTaskChange(id: string, things: string[]) {
      * one of them did it, which closes its own. True when there was such a message.
      */
     saved(answer?: Omit<TaskSave, 'id' | 'sent' | 'again'>, tryAgain = false): boolean {
+      letGo(false);
       if (!close()) return false;
       const alone = task.answered < sent;
       const newest = own.every(({ one }) => one.saved < made);
@@ -183,12 +229,38 @@ export function startTaskChange(id: string, things: string[]) {
       const { row, ...rest } = newest && answer ? answer : {};
       const whole = alone && task.read < sent;
       task.answered = taskChangeSent();
+      // The whole row is on the screen now, and counts like a read.
+      if (whole && row) for (const known of fields.get(id)?.values() ?? []) known.held = undefined;
+      for (const { thing, known, value } of values) {
+        const now = thing.startsWith(CUSTOM) ? answer?.custom : answer?.fields;
+        const name = thing.startsWith(CUSTOM) ? thing.slice(CUSTOM.length) : thing;
+        const held = now && name in now ? now[name] ?? null : value;
+        for (const earlier of [...known.sent.keys()]) if (earlier < made) known.sent.delete(earlier);
+        if (newest) known.held = { at: task.answered, value: held };
+        for (const later of known.open) if (later.made > made) later.replaces = [held];
+      }
       const again = end();
       const version = typeof answer?.row?.updated_at === 'string' ? answer.row.updated_at : undefined;
       if (answer || again) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(version && { version }), ...(again && { again }) });
       return !tryAgain && own.filter(({ thing, one }) => one.made === made && withdrawToast(unsavedNotice(id, thing))).length > 0;
     },
-    /** It is not saved. True when that is worth saying: nothing later was made of it. */
+    /**
+     * The values each field may hold when this change arrives, as the server takes them (`expected`): what was read or
+     * answered last, and what was sent from here before it without an answer. After it failed (`now`), also its own.
+     */
+    expected(now = false): ExpectedValues | undefined {
+      const all: ExpectedValues = {};
+      for (const { thing, known, mine, says } of values) {
+        // After "Use mine" only what the message named.
+        const sent = replaces ? [] : [...known.sent].filter(([at]) => at < made || (now && at === made)).map(([, one]) => one);
+        const list = [...mine.replaces, ...sent].slice(-20).filter((one, at, every) => every.indexOf(one) === at);
+        if (!says || list.some((one) => typeof one === 'object' && one !== null)) continue;
+        if (thing.startsWith(CUSTOM)) all.metadata = { ...all.metadata, [thing.slice(CUSTOM.length)]: list };
+        else all[thing] = list;
+      }
+      return Object.keys(all).length > 0 ? all : undefined;
+    },
+    /** It is not saved. True when that is worth saying: nothing later was made of it. `unsure`: no answer came. */
     failed,
   };
 }
@@ -196,7 +268,11 @@ export function startTaskChange(id: string, things: string[]) {
 /** Tasks that were read are on the screen: an answer to a change sent before that read began is older. */
 export function tasksRead(ids: Iterable<string>, began: number) {
   const now = current();
-  if (now.size > 0) for (const id of ids) { const task = now.get(id); if (task) task.read = Math.max(task.read, began); }
+  if (now.size > 0 || fields.size > 0) for (const id of ids) {
+    const task = now.get(id);
+    if (task) task.read = Math.max(task.read, began);
+    for (const known of fields.get(id)?.values() ?? []) if (known.held && known.held.at < began) known.held = undefined;
+  }
 }
 
 /** "Try again" in the message about one thing of a task. It gives way to a later change that is on its way. */

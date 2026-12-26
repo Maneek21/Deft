@@ -1152,7 +1152,7 @@ export default function TasksPage() {
     const arrived = marks.changing(taskId);
     const { label_ids: labelIds, ...values } = fields;
     const before = previousTask.labels.map((label) => label.id);
-    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])]);
+    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])], { change: values });
     const show = () => {
       const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
       setTasks((prev) => prev.map((task) => (task.id === taskId ? { ...row, sort_order: put ?? task.sort_order } : task)));
@@ -1197,7 +1197,7 @@ export default function TasksPage() {
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
     if (updated) made.saved();
-    else made.failed();
+    else made.failed(!res || res.status >= 500);
     if (move && (moves.current.open -= 1) === 0) {
       givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
       moves.current = { ...moves.current, overlapped: false, places: new Map() };

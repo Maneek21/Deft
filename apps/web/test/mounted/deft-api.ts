@@ -84,7 +84,13 @@ export const api = {
       setTimeout(() => refuse(new DOMException('signal timed out', 'TimeoutError')), limit);
     })]) : answer;
   },
-  patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
+  patch: async (path: string, body?: unknown) => {
+    // What a task may hold before the change is no part of it.
+    const { expected, ...change } = (body ?? {}) as { expected?: Record<string, unknown> };
+    window.__deftLastPatch = expected ? change : body;
+    window.__deftLastExpected = expected;
+    return call('PATCH', path);
+  },
   put: async (path: string, body?: unknown) => { window.__deftLastPut = body; return call('PUT', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
   upload: async (path: string, file?: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }) => {
@@ -102,6 +108,8 @@ declare global {
     __deftApiCalls?: Array<{ method: string; path: string }>;
     /** What the last PATCH sent. */
     __deftLastPatch?: unknown;
+    /** The values that the last PATCH of a task named for its fields. */
+    __deftLastExpected?: Record<string, unknown>;
     /** What the last PUT sent. */
     __deftLastPut?: unknown;
     /** What was sent with each file. */
