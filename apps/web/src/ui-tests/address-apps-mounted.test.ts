@@ -316,6 +316,16 @@ test('nobody else is there: a guest, a hosted install, an unknown app, no row', 
   }
 });
 
+test('an answer that is no list, or holds no address, leaves the rest of the menu as it is', async (t) => {
+  for (const rows of [undefined, {}, [{ app: 'email' }], [{ app: 'email', origin: 'javascript:alert(1)' }], [{ app: 'email', origin: 'https://email.team.example/inbox' }]]) {
+    const { page, state, errors } = await open(t, { state: { rows: rows as never } });
+    await page.locator('aside').getByRole('link', { name: 'Tasks', exact: true }).waitFor();
+    await until(() => state.calls.includes('GET /api/address-apps'), true, 'read');
+    await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+    assert.deepEqual([await row(page).count(), errors], [0, []]);
+  }
+});
+
 test('signing out: the frame is hidden at once, forgets its session, and only then goes', async (t) => {
   const { page, state } = await open(t, { at: '/apps/at/email' });
   await inside(page).getByText('ada in org').waitFor();

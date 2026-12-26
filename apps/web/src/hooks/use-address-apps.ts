@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect } from 'react';
 import useSWR from 'swr';
-import { ADDRESS_APPS, type AddressApp } from '@deft/shared/address-apps';
+import { ADDRESS_APPS, isFrameOrigin, isThisComputer, type AddressApp } from '@deft/shared/address-apps';
 import { api, SIGN_IN_CHECK_TIMEOUT_MS } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { onConnectionReturn } from '@/lib/connection-return';
@@ -13,12 +13,22 @@ export type DeftAddress = { url: string; api: string | null; local: boolean };
 /** `deft`: only for an owner or admin. */
 export type AddressApps = { apps: Array<{ app: string; origin: string }>; deft?: DeftAddress };
 
+/** An address as the API saves one. */
+const isAppOrigin = (origin: unknown) => typeof origin === 'string' && (isFrameOrigin(origin) || (isThisComputer(origin) && new URL(origin).origin === origin));
+
 /** Null: there are none for this person (a guest, somebody removed) or on this install (hosted). */
 async function readApps(key: string): Promise<AddressApps | null> {
   const response = await api.fetch(sessionSWRPath(key), { requestTimeoutMs: SIGN_IN_CHECK_TIMEOUT_MS });
   if (response.status === 403 || response.status === 404) return null;
-  if (!response.ok) throw new Error('Apps did not load.');
-  return response.json();
+  const body: unknown = response.ok ? await response.json() : null;
+  if (!isAddressApps(body)) throw new Error('Apps did not load.');
+  return body;
+}
+
+/** The side menu is made of this, so an answer that is something else is none. */
+function isAddressApps(body: unknown): body is AddressApps {
+  const apps = (body as { apps?: unknown } | null)?.apps;
+  return Array.isArray(apps) && apps.every((one) => typeof one?.app === 'string' && isAppOrigin(one.origin));
 }
 
 /**
