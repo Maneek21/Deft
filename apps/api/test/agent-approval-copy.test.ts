@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
+import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {
   const context = 'I have prepared a task titled "QA — approval status reconciliation" in the Northstar Launch project, assigned to you.';
@@ -112,4 +112,13 @@ test('who has to approve is said once, also when Defty wrote it', () => {
   // A sentence that says more stays.
   const more = 'An owner or admin has to approve new members, says the handbook.';
   assert.equal(normalizeApprovalSurfaceCopy(more, true), `${more}\n\n${APPROVAL_BY_OTHERS_COPY}`);
+});
+
+test('where nobody can approve, the reply names no draft, card or approval, and keeps the rest', () => {
+  const facts = 'The harbour room was created in May. Lina drafted its rules.';
+  for (const said of [
+    'I drafted a message for #harbour.', "I've queued it for an owner or admin.", 'The message has been drafted. An owner or admin has to approve it first.',
+    'Use the approval card below this message to approve or dismiss it.', APPROVAL_BY_NOBODY_COPY,
+  ]) assert.equal(nobodyApprovesCopy(`${facts} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, said);
+  assert.equal(nobodyApprovesCopy(''), APPROVAL_BY_NOBODY_COPY);
 });

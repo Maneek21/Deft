@@ -49,6 +49,8 @@ import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
 import { isGuestMember } from './guest-org-memory.js';
+import { ownerOrAdminReviewsFrom } from './pending-approval-audience.js';
+import { APPROVAL_BY_NOBODY_COPY } from './agent-approval-copy.js';
 import { meansThisRoom } from './resolve-space-target.js';
 import { READS_AFTER_WEB_SEARCH, SEARCH_AFTER_READING_REFUSAL, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
@@ -555,6 +557,8 @@ export async function runAgentQuery(params: {
 
   /** A guest's proposals are decided by an owner or admin (agent-action-requester.ts). */
   const decidedByOthers = mode === 'chat_mention' && !noTools && await isGuestMember(orgId, userId);
+  /** None of them reads this conversation, as a guest's own with Defty: nobody could decide (agent-reply.ts keeps no proposal). */
+  const decidedByNobody = decidedByOthers && Boolean(params.conversationId) && !await ownerOrAdminReviewsFrom(orgId, params.conversationId!);
 
   /** The instructions name a tool only when it is offered. */
   const offersAll = (...names: string[]) => names.every((name) => tools.some((tool) => tool.name === name));
@@ -599,7 +603,8 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
-  if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
+  if (decidedByNobody) systemPrompt += `\nThe person asking is a guest, and no owner or admin of the workspace reads this conversation, so nobody can approve a change you propose here, except a change to a document. Do not ask for the details of any other change, and never say that it is drafted, waits or has a card. Say exactly this about it: "${APPROVAL_BY_NOBODY_COPY}" A change to a document waits as a suggestion for the guest to review: say so.`;
+  else if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
   if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
 
@@ -1235,6 +1240,8 @@ export async function runAgentQuery(params: {
               status: 'skipped',
               message: mode === 'background'
                 ? 'Action requires approval. Trust level does not permit auto-execution.'
+                : decidedByNobody && tool.name !== DOCUMENT_EDIT_ACTION
+                ? `Not done and not queued: nobody can approve this in this conversation. Say exactly this about it: "${APPROVAL_BY_NOBODY_COPY}"`
                 : decidedByOthers && tool.name !== DOCUMENT_EDIT_ACTION
                 ? 'Write actions from chat mentions require approval. The action has been queued for an owner or admin of this workspace. The person who asked is a guest: they get no card and cannot approve it, so say who has to.'
                 : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Notifications, under Needs you.',

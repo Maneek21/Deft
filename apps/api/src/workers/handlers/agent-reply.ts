@@ -7,7 +7,8 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
-import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
+import { nobodyApprovesCopy, normalizeApprovalSurfaceCopy, REST_BY_NOBODY_COPY } from '../../lib/agent-approval-copy.js';
+import { ownerOrAdminReviewsFrom } from '../../lib/pending-approval-audience.js';
 import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
@@ -2470,15 +2471,28 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
       && rawPendingActions.every((action: any) => action.action === 'create_task');
     // A guest's proposals are decided by an owner or admin; a change to a document waits for the guest's own review.
-    const decidedByOthers = pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION) && await isGuestMember(orgId, userId);
+    const proposesForGuest = (pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION)
+      || Boolean(targetClarificationMessage || writeIntentClarificationMessage)) && await isGuestMember(orgId, userId);
+    // Where none of them reads the conversation nobody could ever decide: no proposal is kept, and no question asked for one.
+    const nobodyDecidesHere = proposesForGuest && !await ownerOrAdminReviewsFrom(orgId, spaceId);
+    const undecidable = new Set<any>();
+    if (proposesForGuest) {
+      for (const action of pendingActions) {
+        if (action.action !== DOCUMENT_EDIT_ACTION
+          && (nobodyDecidesHere || !await ownerOrAdminReviewsFrom(orgId, spaceId, action.params?.source_message_id))) undecidable.add(action);
+      }
+      pendingActions = pendingActions.filter((action: any) => !undecidable.has(action));
+    }
+    const cannotDoHere = nobodyDecidesHere || undecidable.size > 0;
+    const decidedByOthers = proposesForGuest && pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION);
     const approvalCopy = (text: string) => normalizeApprovalSurfaceCopy(text, decidedByOthers);
-    const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
+    const referentialApprovalReplyText = !cannotDoHere && fallbackReferentialStatusUpdates?.length
       ? approvalCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
         ...fallbackReferentialStatusUpdates.map((action: any) => `- ${action.params.task_identifier} → ${action.params.new_status}`),
       ].join('\n'))
       : null;
-    const literalPostApprovalReplyText = literalPostMessageOverride
+    const literalPostApprovalReplyText = !cannotDoHere && literalPostMessageOverride
       ? approvalCopy(`I drafted a message for #${pendingActions.find((action: any) => action.action === 'post_message')?.params.space_name ?? literalPostMessageOverride.params.space_name}.`)
       : null;
     const taskTargets = pendingActions.flatMap((action: any) =>
@@ -2493,10 +2507,12 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalTasks = askerApprovalTasks.filter((task) => approvalTasksEveryoneSees.has(task.id));
     const concrete = formatDeftyApprovalReply(pendingActions, approvalTasks);
     const concreteApprovalReplyText = concrete && decidedByOthers ? approvalCopy(concrete) : concrete;
-    const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
+    const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (!cannotDoHere && compiledActions && compiledActionDraft?.summary
       ? approvalCopy(compiledActionDraft.summary)
       : approvalCopy(result.text));
-    const primaryReply = targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
+    const primaryReply = cannotDoHere
+      ? pendingActions.length > 0 ? `${approvalReplyText}\n\n${REST_BY_NOBODY_COPY}` : nobodyApprovesCopy(result.text)
+      : targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
         ? [approvalReplyText, targetClarificationMessage].filter(Boolean).join('\n\n')
@@ -2519,8 +2535,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
     const planned = doneAtOnce.flatMap((action: any) => action.action === 'create_plan' && Array.isArray(action.params?.steps)
       ? action.params.steps.filter((step: any) => typeof step?.tool === 'string' && step.tool !== '').map((step: any) => ({ action: step.tool, params: step.params })) : []);
-    const prepared = new Set(pendingActions.map((action: any) => action[PREPARED]));
-    const surviving = [...pendingActions, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
+    const prepared = new Set([...pendingActions, ...undecidable].map((action: any) => action[PREPARED]));
+    const surviving = [...pendingActions, ...undecidable, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
     const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
     // Over the limit, its own warning says how to go on.
     const agentReplyContent = readOnlyRequest || inlineLimitExceeded || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
@@ -2535,7 +2551,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       is_agent_reply: true,
       reply_to_message_id: messageId,
       // The no-project answer asks nothing, so the next message is not an answer to it.
-      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
+      defty_pending: !cannotDoHere && !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
           kind: 'action_draft' as const, request_message_id: requestMessageId,
           request_text: pendingDraft?.request_text ?? cleanContent,
@@ -2544,7 +2560,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: (noProjectAnswer
+      agent_blocks: (noProjectAnswer || cannotDoHere
         ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
         : result.assistantBlocks) ?? undefined,
       model: result.model,

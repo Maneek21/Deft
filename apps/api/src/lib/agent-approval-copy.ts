@@ -8,6 +8,11 @@ export const APPROVAL_CARD_COPY = `Use the approval card below this message to a
 /** What it writes instead to a guest, who gets no card. */
 export const APPROVAL_BY_OTHERS_COPY = 'An owner or admin of this workspace has to approve it first.';
 
+/** What it writes to a guest where no owner or admin reads the conversation: nobody could approve, so there is no request. */
+export const APPROVAL_BY_NOBODY_COPY = "I can't do this here. You can ask somebody in the workspace to do it for you.";
+/** The same beside something that does wait for the guest's own review. */
+export const REST_BY_NOBODY_COPY = "I can't do the rest here. You can ask somebody in the workspace to do it for you.";
+
 /**
  * Every wording Defty has written about its approval card, matched exactly and removed once the approval is settled.
  * Replies already stored keep their old words, so a wording that changes stays in this list. The longer ones come first.
@@ -38,6 +43,16 @@ const HAS_TO = String.raw`(?:has|have|needs?|will\s+(?:have|need))\s+to|must`;
 const OTHERS_APPROVE = String.raw`(?:${OWNER_OR_ADMIN}\s+(?:${HAS_TO})\s+approve\s+${PROPOSED}|${PROPOSED}\s+(?:${HAS_TO})\s+be\s+approved\s+by\s+${OWNER_OR_ADMIN}|${PROPOSED}\s+(?:needs?|requires?)\s+(?:the\s+)?approval\s+(?:from|by|of)\s+${OWNER_OR_ADMIN})(?:\s+first)?(?:\s+before\s+[^.!?\n]*)?`;
 const OTHERS_APPROVE_SENTENCE = new RegExp(String.raw`^\s*${OTHERS_APPROVE}\s*[.!]?\s*$`, 'i');
 const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`\s*[,;]?\s+(?:and|but|so)\s+${OTHERS_APPROVE}(?=\s*(?:[.!]|$))`, 'gi');
+
+/** A sentence that says something was drafted or handed in. */
+const CLAIMS_PROPOSAL = /\b(?:I(?:['’]ve|\s+have)?|(?:it|this|that|task|message|action|change|request|proposal)\s+(?:is|was|has\s+been))\s+(?:now\s+|just\s+|also\s+)?(?:drafted|queued|prepared|proposed|submitted|created|set\s+up)\b/i;
+
+/** Defty's own words where nobody can approve, without any of an approval or a draft, and what the person can do. */
+export function nobodyApprovesCopy(text: string): string {
+  const said = normalizeApprovalSurfaceCopy(text.replaceAll(APPROVAL_BY_NOBODY_COPY, ''), true).replace(APPROVAL_BY_OTHERS_COPY, '')
+    .split(/(?<=[.!?])(?=\s)|(?=\n)/u).filter((sentence) => !CLAIMS_PROPOSAL.test(sentence)).join('').trim();
+  return [said, APPROVAL_BY_NOBODY_COPY].filter(Boolean).join('\n\n');
+}
 
 /**
  * Defty's own words about where an approval waits give way to one wording: its card is under the message. With
