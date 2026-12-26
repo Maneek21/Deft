@@ -1,7 +1,6 @@
 /**
  * Organisation skills are written by the workspace's people, never its
- * guests: a guest cannot create, edit or delete one, and reads only those of
- * the agents in their rooms (guest-skills-emoji-db.test.ts). Owners, admins and
+ * guests: a guest cannot create, edit, delete or read one. Owners, admins and
  * members keep the access they had (the docs set no narrower rule).
  */
 import { after, before, test } from 'node:test';
@@ -91,7 +90,7 @@ test('a guest cannot edit or delete an organisation skill', async () => {
   assert.equal(memberEdit.status, 200);
 });
 
-test('a guest reads the bundled skills, never the text of an organisation skill that no agent in their rooms has', async () => {
+test('a guest reads the bundled skills only, never the text of an organisation skill', async () => {
   const bundledId = randomUUID();
   const bundledSlug = `bundled-${bundledId.slice(0, 8)}`;
   await db.execute(sql`INSERT INTO skills (id, org_id, slug, name, source) VALUES (${bundledId}, NULL, ${bundledSlug}, 'Bundled skill', 'bundled')`);

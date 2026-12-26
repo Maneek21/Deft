@@ -156,8 +156,14 @@ test('who will read it: a comment those who can open the task, Knowledge by its 
 test('a change to a page of the whole workspace says which guests read it afterwards, and which no longer do', () => {
   const said = (extra: Partial<AgentAction>) => read(markup(post({ action: 'wiki_update', target: { kind: 'place', id: 'knowledge', name: 'Knowledge' }, params: { slug: 'gate-times', patch: { content: 'Eleven.' } }, ...extra }), 'review'));
   assert.match(said({ guest_readers: { room_name: 'harbour', reads: true } }), /everyone in the workspace and guests in #harbour will see it/);
-  assert.match(said({ guest_readers: { room_name: 'harbour', reads: false } }), /everyone in the workspace will see it, but guests in #harbour no longer will/);
+  for (const variant of VARIANTS) {
+    const closes = read(markup(post({ action: 'wiki_write', target: { kind: 'place', id: 'knowledge', name: 'Knowledge' }, params: { slug: 'gate-times', content: 'Eleven.' }, guest_readers: { room_name: 'harbour', reads: false } }), variant));
+    assert.match(closes, /everyone in the workspace will see it/, variant);
+    assert.match(closes, /Guests in #harbour will no longer see this page\. To keep it open for them, ask in #harbour instead\./, variant);
+  }
+  assert.doesNotMatch(said({ guest_readers: { room_name: 'harbour', reads: true } }), /no longer/);
   // The room is one this reader may not open.
+  assert.match(said({ guest_readers: { room_name: null, reads: false } }), /Guests in the channel it came from will no longer see this page\.(?! To keep)/);
   assert.match(said({ guest_readers: { room_name: null, reads: true } }), /everyone in the workspace and guests in the channel it came from will see it/);
   assert.match(said({ action: 'wiki_create', params: { title: 'Gate times', content: 'Ten.' }, guest_readers: { room_name: 'harbour', reads: true } }), /everyone in the workspace and guests in #harbour will see it/);
   assert.doesNotMatch(said({}), /guests/);

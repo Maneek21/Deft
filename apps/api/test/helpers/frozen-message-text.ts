@@ -91,3 +91,14 @@ export function frozenKeywordSearchText(content: string): string {
     .replace(FROZEN_LEGACY_MENTION, ' ').replace(FROZEN_MENTION_SPAN, ' ');
   return frozenToPlainText(prose).replace(FROZEN_NATIVE_TOKEN, ' ').replace(FROZEN_EMPHASIS, '$2').replace(FROZEN_AT_TAG, '$1 ').normalize('NFC');
 }
+
+/** conversationText as it was before it read each unfinished quote and tag once. */
+export function frozenConversationText(content: string): string {
+  const blank = (text: string) => ' '.repeat(text.length);
+  return content
+    .replace(/<(blockquote|pre|code|q)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, blank)
+    .replace(/~~~[\s\S]*?(?:~~~|$)|```[\s\S]*?(?:```|$)|`[^`\n]*`/gu, blank)
+    .replace(/^[ \t]*(?:-+[ \t]*)?(?:begin forwarded message:|forwarded message[ \t]*[-:]|original message[ \t]*-)[\s\S]*/gimu, blank)
+    .replace(/^[ \t]*(?:>|&gt;)[^\n]*/gmu, blank)
+    .replace(/“[^”\n]*”|"[^"\n]*"/gu, (quote, index: number, text: string) => (text[index - 1] === '=' ? quote : blank(quote)));
+}

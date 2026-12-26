@@ -33,10 +33,9 @@ import {
 export const skillsRoutes = new Hono();
 
 /**
- * Organisation skills are written by the workspace's own people. A guest reads
- * those of the agents in their rooms (lib/guest-names.ts) and cannot create,
- * edit or delete one. `user.role` is the
- * caller's live org role (lib/web-sessions.ts verifyWebAccess).
+ * Organisation skills are written by the workspace's own people. A guest
+ * cannot create, edit or delete one, nor read one (lib/guest-names.ts).
+ * `user.role` is the caller's live org role (lib/web-sessions.ts verifyWebAccess).
  */
 function refuseGuestSkillWrite(c: Context): Response | null {
   const user = c.get('user') as { role?: string } | undefined;

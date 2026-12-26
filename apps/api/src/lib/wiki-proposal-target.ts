@@ -20,6 +20,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   agentActions,
+  messages,
   wikiLinks,
   wikiOpsLog,
   wikiPages,
@@ -29,7 +30,7 @@ import { db } from './db.js';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
-import { requestSpaceId } from './mcp-tools/request-space.js';
+import { askedInValues, requestPlaces, textRoom } from './mcp-tools/request-space.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
@@ -149,6 +150,8 @@ async function writtenFieldsRevision(
 /**
  * Values to merge into a new `wiki_write` agent_actions row: the target the
  * requester may write, frozen at proposal time. Empty for other actions.
+ * `callerEmployeeId`: an agent that called with its own key, which names no
+ * request, so the text may be from any it has in hand.
  */
 export async function wikiProposalTargetValues(
   action: string,
@@ -156,7 +159,8 @@ export async function wikiProposalTargetValues(
   orgId: string,
   userId: string,
   executor: Executor = db,
-): Promise<{ before_state?: { [TARGET_KEY]: FrozenWikiTarget } }> {
+  callerEmployeeId?: string | null,
+): Promise<{ before_state?: Record<string, unknown> }> {
   if (action !== 'wiki_write' || !params || typeof params !== 'object' || Array.isArray(params) || (params.slug != null && typeof params.slug !== 'string')) return {};
   const slug = existingSlugOf(params);
   if (!slug) {
@@ -178,13 +182,12 @@ export async function wikiProposalTargetValues(
       writableWikiPageCondition(userId, orgId),
     ))
     .limit(1);
-  return {
-    before_state: {
-      [TARGET_KEY]: page
-        ? { v: 1, mode: 'update', slug, page_id: page.id, revision: await writtenFieldsRevision(executor, page, params) }
-        : { v: 1, mode: 'update', slug, page_id: null, revision: null },
-    },
-  };
+  const target: FrozenWikiTarget = page
+    ? { v: 1, mode: 'update', slug, page_id: page.id, revision: await writtenFieldsRevision(executor, page, params) }
+    : { v: 1, mode: 'update', slug, page_id: null, revision: null };
+  const room = callerEmployeeId
+    ? await (await import('./mcp-tools/room-reads.js')).loadRoomReads({ org_id: orgId, employee_id: callerEmployeeId }) : undefined;
+  return askedInValues({ room }, { [TARGET_KEY]: target });
 }
 
 export function readFrozenTarget(beforeState: unknown): FrozenWikiTarget | null {
@@ -330,15 +333,19 @@ export async function executeWikiWriteAction(input: {
           }
         }
 
-        // The step of a plan names the room its text came from (request-space.ts), so the page's guests are held to it.
-        const asked = await requestSpaceId(tx, { org_id: orgId }, actionId);
+        // The text is from the chat Defty was asked in: where the plan of a step was made, or the room of the message
+        // that asked for it. The page's guests are held to it (request-space.ts), and the card says so (wiki-guest-readers.ts).
+        const [message] = typeof params.source_message_id === 'string' && params.source_message_id.trim() ? await tx.select({ space_id: messages.space_id })
+          .from(messages).where(and(eq(messages.id, params.source_message_id.trim()), eq(messages.org_id, orgId))).limit(1) : [];
+        const asked = await textRoom(tx, orgId, [...(message ? [message] : []), ...await requestPlaces(tx, { org_id: orgId }, actionId)],
+          locked.space_id ?? locked.origin_space_id);
         await tx.insert(wikiOpsLog).values({
           org_id: orgId,
           operation: 'update',
           page_id: locked.id,
           details: {
             updated_fields: Object.keys(updates), by_agent: true,
-            ...(asked ? { changed_fields: ['title', 'content', 'summary'].filter((field) => field in updates), source_space_id: asked } : {}),
+            ...(asked ? { changed_fields: ['title', 'content', 'summary'].filter((field) => field in updates && updates[field] !== locked[field as 'title' | 'content' | 'summary']), source_space_id: asked } : {}),
           },
           performed_by: userId,
         });
