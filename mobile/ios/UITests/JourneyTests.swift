@@ -364,6 +364,8 @@ final class JourneyTests: XCTestCase {
     }
 
     func test19ANewAddressClearsAll() {
+        // While the menu of an icon is open, XCTest waits a minute for the home screen before and after each touch.
+        executionTimeAllowance = 600
         // The way a person finds it: hold the app's icon.
         let icon = phone.icons["Deft"].firstMatch, item = phone.buttons["Change address"]
         for _ in 1...3 where !item.exists {
@@ -382,6 +384,12 @@ final class JourneyTests: XCTestCase {
             _ = item.waitForExistence(timeout: 5)
         }
         find(item).tap()
+        // The home screen loses a tap now and then: its menu stays open, and iOS never opens Deft.
+        if !app.wait(for: .runningForeground, timeout: 20) {
+            print("Nothing came of the tap on \(item)")
+            find(item).tap()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "iOS did not open Deft: \(app.state.rawValue)")
+        }
         find(app.staticTexts["Change workspace address?"])
         picture("24-change-address")
         app.alerts.buttons["Change"].tap()
