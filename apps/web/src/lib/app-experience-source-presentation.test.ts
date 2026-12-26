@@ -23,20 +23,23 @@ test('an unset image choice stays hidden with an explicit Show images control an
  try{await flush();assert.equal(reads,0);assert.ok(descendants(f.wrap).some(n=>n.textContent==='Images hidden'));assert.ok(descendants(f.wrap).some(n=>n.textContent==='Show images'));assert.ok(!descendants(f.wrap).some(n=>n.textContent==='Loading external images…'));}finally{f.mount();}
 });
 
-test('record presentation uses only renewed matching authority and the earlier session deadline',async()=>{
+// Pretended time: a slow machine must not use up a lease before the test renews it.
+test('record presentation uses only renewed matching authority and the earlier session deadline',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-12T06:00:00Z')});
  const originalCreate=URL.createObjectURL,originalRevoke=URL.revokeObjectURL;const revoked:string[]=[];URL.createObjectURL=()=> 'blob:renewed';URL.revokeObjectURL=value=>{revoked.push(value);};
  const pinned={...scope,review_digest:'review-a'};let lease={exposure:{...pinned,expires_at:new Date(Date.now()+35).toISOString()},session_expires_at:new Date(Date.now()+35).toISOString()};
  let release!:(value:{bytes:Uint8Array;media_type:string})=>void;
  const f=fixture(p([{image_ref:'a'.repeat(64),kind:'cid',index:0,alt:''}]),async()=>({presentation:p([{image_ref:'a'.repeat(64),kind:'cid',index:0,alt:''}]),expires_at:lease.exposure.expires_at}),()=>true,{scope:pinned,authorizedLifetime:()=>lease,readBinary:async()=>new Promise(resolve=>{release=resolve;})});
- try{await flush();lease={exposure:{...pinned,expires_at:new Date(Date.now()+1000).toISOString()},session_expires_at:new Date(Date.now()+160).toISOString()};await new Promise(resolve=>setTimeout(resolve,55));assert.ok(!descendants(f.wrap).some(n=>n.textContent.includes('access expired')),'fresh same-scope lease must survive original expiry');release({bytes:new Uint8Array([1]),media_type:'image/png'});await flush();assert.equal(revoked.length,0);await new Promise(resolve=>setTimeout(resolve,170));assert.ok(descendants(f.wrap).some(n=>n.textContent.includes('access expired')));assert.deepEqual(revoked,['blob:renewed']);}finally{f.mount();URL.createObjectURL=originalCreate;URL.revokeObjectURL=originalRevoke;}
+ try{await flush();lease={exposure:{...pinned,expires_at:new Date(Date.now()+1000).toISOString()},session_expires_at:new Date(Date.now()+160).toISOString()};t.mock.timers.tick(55);assert.ok(!descendants(f.wrap).some(n=>n.textContent.includes('access expired')),'fresh same-scope lease must survive original expiry');release({bytes:new Uint8Array([1]),media_type:'image/png'});await flush();assert.equal(revoked.length,0);t.mock.timers.tick(170);assert.ok(descendants(f.wrap).some(n=>n.textContent.includes('access expired')));assert.deepEqual(revoked,['blob:renewed']);}finally{f.mount();URL.createObjectURL=originalCreate;URL.revokeObjectURL=originalRevoke;}
 });
-test('unrenewed, revoked or changed authority cannot extend source presentation',async()=>{
+test('unrenewed, revoked or changed authority cannot extend source presentation',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-12T06:00:00Z')});
  for(const change of ['none','identity','digest','epoch','current','expired'] as const){
   const pinned={...scope,review_digest:'review-a'};let allowed=true;let lease={exposure:{...pinned,expires_at:new Date(Date.now()+25).toISOString()},session_expires_at:new Date(Date.now()+25).toISOString()};
   const f=fixture(p(),async()=>({presentation:p(),expires_at:lease.exposure.expires_at}),()=>allowed,{scope:pinned,authorizedLifetime:()=>lease});
-  try{await flush();if(change!=='none')lease={exposure:{...pinned,exposure_id:change==='identity'?'foreign':pinned.exposure_id,review_digest:change==='digest'?'review-b':'review-a',exposure_epoch:change==='epoch'?2:1,expires_at:new Date(Date.now()+1000).toISOString()},session_expires_at:new Date(Date.now()+(change==='expired'?-1:1000)).toISOString()};if(change==='current')allowed=false;await new Promise(resolve=>setTimeout(resolve,45));assert.ok(descendants(f.wrap).some(n=>n.textContent.includes('access expired')),change);}finally{f.mount();}
+  try{await flush();if(change!=='none')lease={exposure:{...pinned,exposure_id:change==='identity'?'foreign':pinned.exposure_id,review_digest:change==='digest'?'review-b':'review-a',exposure_epoch:change==='epoch'?2:1,expires_at:new Date(Date.now()+1000).toISOString()},session_expires_at:new Date(Date.now()+(change==='expired'?-1:1000)).toISOString()};if(change==='current')allowed=false;t.mock.timers.tick(45);assert.ok(descendants(f.wrap).some(n=>n.textContent.includes('access expired')),change);}finally{f.mount();}
  }
- const f=fixture(p(),async()=>({presentation:p(),expires_at:new Date(Date.now()+20).toISOString()}));try{await flush();await new Promise(resolve=>setTimeout(resolve,35));assert.ok(descendants(f.wrap).some(n=>n.textContent.includes('access expired')));}finally{f.mount();}
+ const f=fixture(p(),async()=>({presentation:p(),expires_at:new Date(Date.now()+20).toISOString()}));try{await flush();t.mock.timers.tick(35);assert.ok(descendants(f.wrap).some(n=>n.textContent.includes('access expired')));}finally{f.mount();}
 });
 
 test('saved always choice automatically uses guarded image request; ask remains explicit and revoked late presentation cannot fetch',async()=>{
@@ -102,10 +105,11 @@ test('trusted Details renders full native recipient metadata from the single aut
   live=false;f.mount.attach(new E() as unknown as HTMLElement);assert.equal(descendants(next).some(n=>n.textContent===recipients),false);
  }finally{f.mount();}
 });
-test('expired or late revoked presentation cannot leave full recipient Details behind',async()=>{
+test('expired or late revoked presentation cannot leave full recipient Details behind',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-12T06:00:00Z')});
  const presentation={...p(),headers:[{label:'To',value:'compact'}],metadata:{reply_to_list:'Synthetic <synthetic@example.test>'}};
  const f=fixture(presentation,async()=>({presentation,expires_at:new Date(Date.now()+20).toISOString()}));
- try{await flush();assert.ok(descendants(f.wrap).some(n=>n.textContent==='Synthetic <synthetic@example.test>'));await new Promise(resolve=>setTimeout(resolve,35));assert.ok(!descendants(f.wrap).some(n=>n.textContent==='Synthetic <synthetic@example.test>'));}finally{f.mount();}
+ try{await flush();assert.ok(descendants(f.wrap).some(n=>n.textContent==='Synthetic <synthetic@example.test>'));t.mock.timers.tick(35);assert.ok(!descendants(f.wrap).some(n=>n.textContent==='Synthetic <synthetic@example.test>'));}finally{f.mount();}
  let live=true,release!:(value:{presentation:SourcePresentation;expires_at:string})=>void;const late=fixture(presentation,()=>new Promise(resolve=>{release=resolve;}),()=>live);
  try{live=false;release({presentation,expires_at:new Date(Date.now()+60000).toISOString()});await flush();assert.ok(!descendants(late.wrap).some(n=>n.textContent==='Message details'));}finally{late.mount();}
 });
