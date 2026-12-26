@@ -1,7 +1,7 @@
 // Word puts a list on the clipboard as paragraphs that only look like one: each carries its level in its style
 // ("mso-list:l0 level2 lfo1") and starts with its bullet or number as text, inside a span Word marks as its own
 // ("mso-list:Ignore"). Pasted as they are, the points become lines with a dot and blanks in front. Here they become
-// lists again. HTML without Word's marks is left untouched.
+// lists again. HTML without such a list is left untouched.
 
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -55,7 +55,7 @@ export function listsFromWord(html: string): string {
     item.append(paragraph);
     after = open[0]!.element;
   }
-  return page.body.innerHTML;
+  return after ? page.body.innerHTML : html;
 }
 
 export const WordPaste = Extension.create({

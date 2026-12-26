@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { useToast } from './toast';
 import { api } from '@/lib/api';
@@ -100,7 +101,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && canCreate) createAndApply(); }}
+            onKeyDown={e => { if (e.key === 'Enter' && canCreate && !isComposingKey(e)) createAndApply(); }}
             aria-label="Search or create tag"
             placeholder="Search or create tag..."
             className="deft-input min-h-8 px-2 text-[13px]"

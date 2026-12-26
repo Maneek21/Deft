@@ -231,7 +231,8 @@ function tableElement(editor: Editor): HTMLElement | null {
 }
 
 /**
- * Below the table with the cursor, or at the foot of the window while the table goes on under it. It stands before the
+ * Below the table with the cursor, or at the foot of the window while the table goes on under it; hidden while no part
+ * of the table is in view. It stands right after the formatting bar and before the
  * text in the page, so Shift+Tab from the first cell reaches it.
  */
 export function TableBar({ editor }: { editor: Editor }) {
@@ -246,6 +247,13 @@ export function TableBar({ editor }: { editor: Editor }) {
       frame = requestAnimationFrame(() => {
         const table = tableElement(editor)?.getBoundingClientRect();
         if (!table || !bar.current) return;
+        // What the page shows of the text: under the formatting bar before this one, down to the page's own end.
+        const above = bar.current.previousElementSibling?.getBoundingClientRect().bottom ?? 0;
+        const below = Math.min(window.innerHeight, bar.current.closest('main')?.getBoundingClientRect().bottom ?? Infinity);
+        if (table.bottom <= above || table.top >= below) {
+          setPlace(null);
+          return;
+        }
         const { offsetWidth: width, offsetHeight: height } = bar.current;
         setPlace({
           top: Math.max(8, Math.min(table.bottom + 6, window.innerHeight - height - 8)),

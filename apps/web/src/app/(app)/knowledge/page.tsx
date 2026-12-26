@@ -1,5 +1,6 @@
 'use client';
 import { NativeMentionTextarea } from '@/components/native-mention-textarea';
+import { isComposingKey } from '@/lib/composing-key';
 import { NativeMentionMarkdown } from '@/components/native-mention-markdown';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
@@ -1848,7 +1849,7 @@ export default function KnowledgePage() {
                 value={askQuery}
                 onChange={e => setAskQuery(e.target.value)}
                 onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) {
                     e.preventDefault();
                     void askKnowledge();
                   }

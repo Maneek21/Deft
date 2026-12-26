@@ -36,7 +36,8 @@
 // A list the edit changes in several points can be taken point by point
 // (@deft/doc-schema/list-points, the same rules in the review): the asker then
 // names points in place of the list's block id, while the list hasn't changed
-// since. The proposal applied holds the list with those points only, and
+// since: the write checks that on the document as it is then (REVISION_CHANGED
+// otherwise, and nothing is written). The proposal applied holds the list with those points only, and
 // `applied_block_ids` keeps the points, so the outcome is partial.
 //
 // Applying, from the document (POST /api/documents/:id/suggestions/:sid/apply
@@ -312,21 +313,21 @@ function chosenChanges(s: { changed_block_ids: string[]; base_json: unknown; pro
   const out: string[] = [];
   for (const id of s.changed_block_ids) {
     const mine = points.filter((point) => blockOfChange(point) === id);
-    if (chosen.has(id)) out.push(id);
-    else if (mine.length > 0) {
-      const all = listPointChanges(id, base.get(id), proposed.get(id))?.map((change) => change.id) ?? [];
-      if (mine.some((point) => !all.includes(point))) return null;
-      if (mine.length === all.length) out.push(id);
-      else out.push(...mine);
-    }
+    const all = mine.length > 0 ? listPointChanges(id, base.get(id), proposed.get(id))?.map((change) => change.id) ?? [] : [];
+    if (mine.some((point) => !all.includes(point))) return null;
+    if (chosen.has(id) || (mine.length > 0 && mine.length === all.length)) out.push(id);
+    else out.push(...mine);
   }
   return out;
 }
 
+/** The lists chosen in part. */
+const listsInPart = (selected: readonly string[]) => new Set(selected.filter((id) => blockOfChange(id) !== id).map(blockOfChange));
+
 /** The proposal with each list that was chosen in part holding only its chosen points. */
 function proposalWithPoints(s: { base_json: unknown; proposed_json: unknown }, selected: readonly string[]): JSONContent {
   const proposed = s.proposed_json as JSONContent;
-  const inPart = new Set(selected.filter((id) => blockOfChange(id) !== id).map(blockOfChange));
+  const inPart = listsInPart(selected);
   if (inPart.size === 0) return proposed;
   const base = blocksById(s.base_json);
   const chosen = new Set(selected);
@@ -773,6 +774,8 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
           expectedRevision: s.reviewed_revision,
           // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
           fromProposal: proposalWithPoints(s, s.selected_block_ids),
+          // A list in part is made from the base, so it goes in only while the document's list is still that.
+          unchangedBlocks: new Map([...blocksById(s.base_json)].filter(([id]) => listsInPart(s.selected_block_ids!).has(id))),
           ...(action.agent_employee_id ? {
             beforeWrite: async (tx: Tx) => {
               if (suggestionApplyInWriteHookForTest) await suggestionApplyInWriteHookForTest(i.actionId);

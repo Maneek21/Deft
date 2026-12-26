@@ -239,7 +239,7 @@ async function maybePostApprovalConfirmation(params: {
       ? await tx.select({ id: messages.id }).from(messages).where(and(
           eq(messages.org_id, params.orgId), eq(messages.space_id, approvalMessage.space_id), eq(messages.is_deleted, false),
           isNull(messages.parent_id), isConversationMessageSql(messages.metadata), sql`${messages.metadata}->>'kind' IS DISTINCT FROM 'tool_result'`,
-          sql`${messages.created_at} > (SELECT proposal.created_at FROM messages proposal WHERE proposal.id = ${approvalMessage.id})`,
+          sql`${messages.created_at} > (SELECT proposal.created_at FROM messages proposal WHERE proposal.id = ${approvalMessage.id} AND proposal.org_id = ${params.orgId})`,
         )).limit(1)
       : [];
     const proposingEmployeeId = siblingActions.find((row) => row.agent_employee_id)?.agent_employee_id;

@@ -7,11 +7,14 @@
 // text, so that asks first, whichever page is on screen.
 //
 // Nothing is kept once the document can't be saved to: access was lost, the document is too large, the role is
-// read-only, or the person signed out.
+// read-only, or the workspace is paused. Then the last changes are lost, and the app says so (lib/lost-changes.ts).
+// Nor once the person signed out: that closes every connection still kept, and says nothing to whoever comes next.
 
-import type * as Y from 'yjs';
-import { api, hasStoredSessionChanged } from './api';
+import * as Y from 'yjs';
+import { hasStoredSessionChanged } from './api';
 import { createDocumentProvider, type CollabStatus, type DocumentProviderSeams } from './collab-provider';
+import { sayChangesLost } from './lost-changes';
+import { onSessionEnd } from './session-local-data';
 
 export type DocumentSession = {
   provider: ReturnType<typeof createDocumentProvider>['provider'];
@@ -21,13 +24,42 @@ export type DocumentSession = {
   readonly everLive: boolean;
   /** The server takes no changes on this connection. */
   readonly readOnlyScope: boolean;
+  /** The document's title, once the page knows it, for what is said when the page is gone. */
+  title: string | null;
   /** The page closes: the connection goes with it, or stays until the server has every change. */
   release(): void;
 };
 
-type Held = { key: string; session: DocumentSession; adopt(onStatus: (status: CollabStatus) => void): void; close(): void };
+/** Why a connection closes: by itself (saved, or never to be), or because access or the person is gone. */
+type Closing = 'done' | 'no_access' | 'signed_out';
+type Held = { key: string; session: DocumentSession; adopt(onStatus: (status: CollabStatus) => void): void; close(why: Closing): void };
 
 const kept = new Set<Held>();
+onSessionEnd(() => { for (const held of [...kept]) held.close('signed_out'); });
+
+/** With these the document takes no more changes from this tab. */
+const ENDED: ReadonlySet<CollabStatus> = new Set(['no_access', 'too_large', 'read_only']);
+/** How long a connection that can only read waits for the server to say whether it had the last changes already. */
+const READ_ONLY_ANSWER_MS = 2_000;
+
+/** A document's words as plain text, a line for each block. A sheet has none. */
+function textOf(ydoc: Y.Doc): string {
+  const lines: string[] = [''];
+  const read = (node: Y.XmlFragment) => {
+    for (const child of node.toArray()) {
+      if (child instanceof Y.XmlText) {
+        for (const { insert } of child.toDelta() as Array<{ insert: unknown }>) if (typeof insert === 'string') lines[lines.length - 1] += insert;
+      } else if (child instanceof Y.XmlElement) {
+        // As the editor itself copies it.
+        if (child.nodeName === 'nativeMention') lines[lines.length - 1] += `[[deft:${child.getAttribute('kind')}:${child.getAttribute('id')}]]`;
+        else if (lines[lines.length - 1]) lines.push('');
+        read(child);
+      }
+    }
+  };
+  read(ydoc.getXmlFragment('default'));
+  return lines.join('\n').trim();
+}
 
 const keyOf = (scope: string | null, documentId: string) => `${scope ?? ''}\n${documentId}`;
 
@@ -42,7 +74,6 @@ export function openDocumentSession(i: {
     return held.session;
   }
 
-  const openedBy = api.getAccessToken();
   let listener: ((status: CollabStatus) => void) | null = i.onStatus;
   let status: CollabStatus = 'connecting';
   let everLive = false;
@@ -69,18 +100,24 @@ export function openDocumentSession(i: {
     changed = false;
     settle();
   };
-  const unconfirmed = () => changed && !readOnlyScope && status !== 'no_access' && status !== 'too_large' && !hasStoredSessionChanged(openedBy);
+  const theirs = () => changed && !hasStoredSessionChanged(connection.openedBy());
+  const unconfirmed = () => theirs() && !readOnlyScope && !ENDED.has(status);
   const onBeforeUnload = (event: BeforeUnloadEvent) => {
-    if (unconfirmed()) { event.preventDefault(); event.returnValue = ''; }
+    if (unconfirmed() || (status === 'read_only' && theirs())) { event.preventDefault(); event.returnValue = ''; }
   };
   ydoc.on('update', onUpdate);
   provider.on('unsyncedChanges', onCount);
   window.addEventListener('beforeunload', onBeforeUnload);
 
-  const close = () => {
+  const close = (why: Closing) => {
     if (closed) return;
     closed = true;
     kept.delete(held);
+    if (why !== 'signed_out' && theirs()) {
+      // Somebody without access gets nothing of the document, their own words included.
+      const readable = why !== 'no_access' && status !== 'no_access';
+      sayChangesLost({ title: held.session.title, text: readable ? textOf(ydoc) : '' });
+    }
     ydoc.off('update', onUpdate);
     provider.off('unsyncedChanges', onCount);
     window.removeEventListener('beforeunload', onBeforeUnload);
@@ -89,7 +126,7 @@ export function openDocumentSession(i: {
   /** With no page left, the connection closes as soon as nothing waits. Not inside the provider's own event. */
   const settle = () => {
     if (listener || closed || unconfirmed()) return;
-    setTimeout(() => { if (!listener && !unconfirmed()) close(); }, 0);
+    setTimeout(() => { if (!listener && !unconfirmed()) close('done'); }, readOnlyScope && changed ? READ_ONLY_ANSWER_MS : 0);
   };
 
   const held: Held = {
@@ -104,13 +141,14 @@ export function openDocumentSession(i: {
     session: {
       provider,
       ydoc,
+      title: null,
       get status() { return status; },
       get everLive() { return everLive; },
       get readOnlyScope() { return readOnlyScope; },
       release() {
         listener = null;
         if (unconfirmed()) kept.add(held);
-        else close();
+        else close('done');
       },
     },
   };
@@ -120,5 +158,5 @@ export function openDocumentSession(i: {
 /** Access to the document is gone: nothing of it stays in this tab. */
 export function dropDocumentSession(scope: string | null, documentId: string): void {
   const key = keyOf(scope, documentId);
-  for (const held of [...kept]) if (held.key === key) held.close();
+  for (const held of [...kept]) if (held.key === key) held.close('no_access');
 }

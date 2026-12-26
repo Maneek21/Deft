@@ -4015,7 +4015,7 @@ async function executeActionDirectLocked(
       return inserted;
     });
   } else {
-    const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId) }).returning();
+    const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId, db, options?.source === 'mcp_api' ? options.agentEmployeeId : null) }).returning();
     if (!inserted) throw new Error('Failed to create action log');
     actionRecord = inserted;
   }

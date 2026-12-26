@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
-import { yDocToJson } from '@deft/doc-schema';
+import { jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { createEmptySnapshot, sheetToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { PAPER_EDITOR_CLASS, paperPage, paperTaskView, type PaperRow } from '../../test/mounted/paper-169';
@@ -73,10 +73,13 @@ import { createRoot } from 'react-dom/client';
 import DocumentRoute from ${JSON.stringify(page)};
 import { AuthProvider } from ${JSON.stringify(auth)};
 import { usePathname } from 'next/navigation';
+import { Toasts } from ${JSON.stringify(path.join(web, 'src/components/toast.tsx'))};
+import { LostChangesNotice } from ${JSON.stringify(path.join(web, 'src/components/documents/lost-changes-notice.tsx'))};
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen)));`,
+// The app's messages, as its layout shows them around every page.
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360 } }, createElement(Toasts), createElement(LostChangesNotice))));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -176,7 +179,7 @@ type Collab =
   | { mode: 'close'; code: number; reason: string }
   | { mode: 'sync'; doc: Y.Doc; scope?: 'read-write' | 'readonly'; awareness?: () => Array<{ clientId: number; clock: number; state: unknown }>;
       /** While true, or a close code, a connection opens and is closed at its first message. */
-      down?: () => boolean | number };
+      down?: () => boolean | number | { code: number; reason: string } };
 
 /**
  * Plays /collab for one tab: closes with a code, or authenticates, sends the
@@ -194,7 +197,7 @@ async function playCollab(tab: any, collab: Collab) {
     }
     const down = collab.down?.();
     if (down) {
-      ws.onMessage(() => ws.close({ code: down === true ? 1011 : down }));
+      ws.onMessage(() => ws.close(typeof down === 'object' ? down : { code: down === true ? 1011 : down }));
       return;
     }
     const onUpdate = (update: Uint8Array, origin: unknown) => { if (origin !== ws) ws.send(frames.update(name, update)); };
@@ -302,6 +305,8 @@ type Options = {
   height?: number;
   /** A touch screen. */
   touch?: boolean;
+  /** A phone: a finger is its main pointer. */
+  mobile?: boolean;
   /** Browser permissions (the clipboard). */
   permissions?: string[];
   /** Milliseconds a share PATCH or DELETE takes to answer. */
@@ -340,6 +345,7 @@ async function open(browser: any, width: number, options: Options = {}) {
   const tab = await browser.newPage({ reducedMotion: options.motion ?? 'reduce',
     viewport: { width, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true } : {}),
+    ...(options.mobile ? { isMobile: true } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
   });
   tab.setDefaultTimeout(8000);
@@ -2681,6 +2687,43 @@ test('leaving a document with nothing typed keeps no connection, and neither doe
   }
 });
 
+test('words typed offline that can’t be saved after the page has closed are said, with the document’s name, and can be copied where it can be read', async () => {
+  const browser = await launch();
+  try {
+    for (const [end, copies] of [[{ code: 4503, reason: 'paused' }, true], [{ code: 4413, reason: '' }, true], [{ code: 4403, reason: '' }, false]] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      let down: boolean | { code: number; reason: string } = false;
+      const { tab, errors, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down }, permissions: ['clipboard-read', 'clipboard-write'],
+      });
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText(/You’re offline\./).waitFor();
+      await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+      await tab.keyboard.press('End');
+      await tab.keyboard.type(' Typed offline.');
+      await LEAVE.link!(tab);
+      await tab.getByText('Another page').waitFor();
+      const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+      assert.equal(await said.count(), 0, 'nothing is lost yet');
+      down = end;
+      await said.getByText('The last changes to “Launch spec” were not saved, and can’t be saved any more.').waitFor({ timeout: 40_000 });
+      assert.equal(await asksBeforeClosing(tab), false, 'nothing is kept');
+      const copy = said.getByRole('button', { name: 'Copy its text' });
+      assert.equal(await copy.count(), copies ? 1 : 0, String(end.code));
+      if (copies) {
+        await copy.click();
+        await said.waitFor({ state: 'detached' });
+        assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'Ship the checkout redesign. Typed offline.');
+      }
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a blank document takes the first words at once, and Enter in the title goes on to the text', async () => {
   const browser = await launch();
   try {
@@ -2700,6 +2743,170 @@ test('a blank document takes the first words at once, and Enter in the title goe
     await written.tab.waitForTimeout(500);
     assert.equal(await written.tab.evaluate(() => document.activeElement === document.body), true, 'a written document does not take the cursor');
     await written.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('on a touch screen a blank document leaves the keyboard closed; a tap opens it', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('');
+    const { tab, errors } = await open(browser, 390, { document: { live: true, content_json: undefined, title: 'Untitled' }, collab: { mode: 'sync', doc }, ready: null, touch: true, mobile: true });
+    const text = tab.locator('.ProseMirror');
+    await text.waitFor();
+    await tab.waitForTimeout(600);
+    assert.equal(await tab.evaluate(() => matchMedia('(pointer: coarse)').matches), true);
+    assert.equal(await tab.evaluate(() => document.activeElement === document.body), true, 'no field has the cursor');
+    await text.tap();
+    await tab.keyboard.type('First words');
+    await eventually(() => JSON.stringify(yDocToJson(doc)).includes('First words'), 'the words are in the document');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Enter in the title saves it and goes straight on to the text; where the text can’t be edited it only saves', async () => {
+  const browser = await launch();
+  try {
+    for (const scope of ['read-write', 'readonly'] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      const { tab, errors, requests } = await open(browser, 390, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, scope }, touch: true, mobile: true });
+      const title = tab.getByRole('textbox', { name: 'Document title' });
+      await title.tap();
+      await tab.evaluate(() => document.addEventListener('focusout', (event) => {
+        const next = event.relatedTarget as Element | null;
+        ((window as any).wentTo ??= []).push(next ? next.classList.contains('ProseMirror') : null);
+      }));
+      await title.fill('Launch plan');
+      await tab.keyboard.press('Enter');
+      await eventually(() => requests.some(({ method, body }) => method === 'PATCH' && (body as any)?.title === 'Launch plan'), `${scope}: the title is saved`);
+      assert.equal(requests.filter(({ method }) => method === 'PATCH').length, 1);
+      await tab.waitForTimeout(100);
+      assert.equal(await tab.evaluate(() => document.activeElement?.classList.contains('ProseMirror')), scope === 'read-write', scope);
+      assert.deepEqual(await tab.evaluate(() => (window as any).wentTo), [scope === 'read-write' ? true : null], `${scope}: nothing between the title and the text`);
+      if (scope === 'read-write') {
+        await tab.keyboard.type('Zero. ');
+        await eventually(() => JSON.stringify(yDocToJson(doc)).includes('Zero. Ship'), 'at the start of the text');
+      }
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+/** Text above and below a table of `rows` rows, long enough to scroll it out of view either way. */
+function tableDoc(rows = 3): Y.Doc {
+  const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const lines = (what: string) => Array.from({ length: 40 }, (_, i) => paragraph(`${what} ${i + 1}`));
+  const cell = (text: string) => ({ type: 'tableCell', content: [paragraph(text)] });
+  return jsonToYDoc({ type: 'doc', content: [...lines('Above'), {
+    type: 'table', content: Array.from({ length: rows }, (_, row) => ({ type: 'tableRow', content: [cell(`Cell ${row + 1}`), cell('Two')] })),
+  }, ...lines('Below')] } as never);
+}
+
+test('the table bar shows only while its table is in view, under the formatting bar, and never to a reader', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [1280, 390]) {
+      const touch = width === 390;
+      const { tab, errors } = await open(browser, width, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: tableDoc() }, ready: 'Cell 1', touch, mobile: touch });
+      // As in the app: the page has the window's height, and the document scrolls in it.
+      await tab.addStyleTag({ content: '#root { display: flex; height: 100vh }' });
+      const bar = tab.getByRole('toolbar', { name: 'Table' });
+      const table = tab.locator('.ProseMirror table');
+      /** Scrolls so that the table's `edge` stands at `at`, measured from the top of the window. */
+      const put = async (edge: 'top' | 'bottom', at: number) => {
+        await table.evaluate((element: Element, [side, y]: ['top' | 'bottom', number]) => { element.closest('main')!.scrollTop += element.getBoundingClientRect()[side] - y; }, [edge, at]);
+        await tab.waitForTimeout(100);
+      };
+      await tab.getByText('Cell 2').scrollIntoViewIfNeeded();
+      await tab.getByText('Cell 2').click();
+      await bar.waitFor();
+      const formats = await tab.getByTestId('document-toolbar').boundingBox();
+      const under = formats!.y + formats!.height;
+      await put('bottom', under + 60);
+      assert.equal(await bar.isVisible(), true, `${width}: its last rows are in view`);
+      assert.ok((await bar.boundingBox())!.y >= under, `${width}: below the formatting bar`);
+      await put('bottom', under - 4);
+      assert.equal(await bar.isVisible(), false, `${width}: the table is above`);
+      await put('top', 805);
+      assert.equal(await bar.isVisible(), false, `${width}: the table is below the window`);
+      await put('top', 400);
+      assert.equal(await bar.isVisible(), true, `${width}: back in view`);
+      assert.equal(await inside(tab, bar), true);
+      assert.deepEqual(errors, []);
+      await tab.close();
+
+      const reader = await open(browser, width, { document: { live: true, content_json: undefined, role: 'view' }, collab: { mode: 'sync', doc: tableDoc(), scope: 'readonly' }, ready: 'Cell 1', touch, mobile: touch });
+      await reader.tab.getByText('Cell 2').scrollIntoViewIfNeeded();
+      await reader.tab.getByText('Cell 2').click();
+      await reader.tab.waitForTimeout(300);
+      assert.equal(await reader.tab.getByRole('toolbar').count(), 0, `${width}: a reader has no bar`);
+      await reader.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the last row or column takes the table with it, and its bar, and the text stays', async () => {
+  const browser = await launch();
+  try {
+    for (const [name, presses] of [['Delete row', 3], ['Delete column', 2]] as const) {
+      const doc = tableDoc();
+      const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc }, ready: 'Cell 1' });
+      await tab.getByText('Cell 2').scrollIntoViewIfNeeded();
+      await tab.getByText('Cell 2').click();
+      const bar = tab.getByRole('toolbar', { name: 'Table' });
+      for (let press = 1; press <= presses; press += 1) {
+        assert.equal(await tab.locator('.ProseMirror table').count(), 1, `${name}, before press ${press}`);
+        await bar.getByRole('button', { name, exact: true }).click();
+      }
+      await tab.locator('.ProseMirror table').waitFor({ state: 'detached' });
+      await bar.waitFor({ state: 'detached' });
+      await eventually(() => !JSON.stringify(yDocToJson(doc)).includes('Cell'), `${name}: gone for everyone`);
+      assert.equal(JSON.stringify(yDocToJson(doc)).match(/(Above|Below) \d+/g)!.length, 80);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a toggle opens and closes in the read-only copy and for a reader, and changes nothing', async () => {
+  const browser = await launch();
+  try {
+    const content = { type: 'doc', content: [{ type: 'details', attrs: { open: false }, content: [
+      { type: 'detailsSummary', content: [{ type: 'text', text: 'Notes' }] },
+      { type: 'detailsContent', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Kept inside' }] }] },
+    ] }] };
+    const doc = jsonToYDoc(content as never);
+    const before = JSON.stringify(yDocToJson(doc));
+    for (const options of [
+      { document: { live: false, content_json: content } },
+      { document: { live: true, content_json: undefined, role: 'view' }, collab: { mode: 'sync', doc, scope: 'readonly' } as Collab },
+    ]) for (const width of [1280, 390]) {
+      const { tab, errors, requests } = await open(browser, width, { ...options, ready: 'Notes', touch: width === 390, mobile: width === 390 });
+      const inner = tab.getByText('Kept inside');
+      assert.equal(await inner.isVisible(), false);
+      await tab.getByRole('button', { name: 'Open toggle' }).click();
+      await inner.waitFor();
+      const arrow = tab.getByRole('button', { name: 'Close toggle' });
+      assert.equal(await arrow.getAttribute('aria-expanded'), 'true');
+      await arrow.focus();
+      await tab.keyboard.press('Enter');
+      await inner.waitFor({ state: 'hidden' });
+      assert.ok(requests.every(({ method, path: address }) => method === 'GET' || !address.startsWith('/api/documents')), 'nothing is written');
+      assert.equal(JSON.stringify(yDocToJson(doc)), before);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }

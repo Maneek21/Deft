@@ -2606,3 +2606,29 @@ test('a spreadsheet that could never be made is told to the model, and no card i
   const { rows } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND tool_use_id = $2', [fx.orgId, call.id]);
   assert.deepEqual(rows, []);
 });
+
+test('Defty replaces or deletes nothing in a document it has not read in this chat; what only adds goes in', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('deftyunread'), 'Unread plan');
+  readByCall.add(doc.id);
+  const as = await blocks(doc.id);
+  const ask = async (op: Record<string, unknown>) => {
+    const call = { ...edit(doc.id, doc.b, '', { ops: [op] }), id: `toolu_m7_unread_${randomUUID().slice(0, 8)}` };
+    return (await askDefty({ asker: member, spaceId: dm, content: 'Tidy the unread plan', turns: [[call]] })).results.get(call.id)!;
+  };
+  for (const op of [{ op: 'replace', block_id: doc.b, markdown: 'Beta' }, { op: 'delete', block_id: doc.b }]) {
+    const refused = await ask(op);
+    assert.equal(refused.isError, true, op.op);
+    assert.equal(refused.content.code, 'READ_AGAIN', JSON.stringify(refused.content));
+    assert.match(refused.content.error, /Read the document again/);
+    assert.deepEqual(await blocks(doc.id), as, `${op.op}: nothing changed`);
+    assert.deepEqual(await suggestionsOf(doc.id), [], `${op.op}: nothing waits`);
+  }
+  assert.equal((await ask({ op: 'append', markdown: 'A last line' })).content.landing, 'direct');
+  await deftyRead(member, dm, doc.id);
+  assert.equal((await ask({ op: 'replace', block_id: doc.b, markdown: 'Beta' })).content.landing, 'direct');
+  assert.deepEqual((await blocks(doc.id)).map(([, body]) => body), ['Alpha intro', 'Beta', 'A last line']);
+});

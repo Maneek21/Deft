@@ -18,7 +18,7 @@ const say = (message: string) => window.dispatchEvent(new CustomEvent('deft:ai-t
 
 /** Plain text as paragraphs: an empty line starts a new one, a single line break stays one. */
 function paragraphs(text: string): JSONContent[] {
-  return text.trim().split(/\n[^\S\n]*\n\s*/).map((part) => ({
+  return text.replace(/\r\n?/g, '\n').trim().split(/\n[^\S\n]*\n\s*/).map((part) => ({
     type: 'paragraph',
     content: part.split('\n').flatMap((line, index) => [
       ...(index > 0 ? [{ type: 'hardBreak' }] : []),
@@ -99,7 +99,7 @@ const aiCommands: SlashCommand[] = [
     id: 'ai-summarize',
     group: 'ai',
     label: 'Summarize',
-    description: 'Summarize selection or document',
+    description: 'Add a summary of the whole text here',
     keywords: ['tldr', 'summary'],
     surfaces: DOC_SURFACES,
     icon: Sparkles,
@@ -109,7 +109,7 @@ const aiCommands: SlashCommand[] = [
     id: 'ai-translate',
     group: 'ai',
     label: 'Translate to English',
-    description: 'Translate selection or document to English',
+    description: 'Add an English translation of the whole text here',
     keywords: ['translate', 'en'],
     surfaces: DOC_SURFACES,
     icon: Languages,
