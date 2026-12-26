@@ -20,6 +20,17 @@ const calendarIsOpen = (field: HTMLInputElement): boolean => {
   try { return field.matches(':open'); } catch { return false; }
 };
 
+/** What the field holds now: '' for an emptied one, null while it is no whole date. */
+const holds = (field: HTMLInputElement): string | null => {
+  const text = field.value.trim();
+  if (!text) return field.validity.badInput ? null : '';
+  const date = yearFirstDate(text);
+  return date && date >= '1000' ? date : null;
+};
+
+/** The keys that open the calendar: a day chosen in it is not typed. */
+const opensCalendar = (event: { key: string; altKey: boolean }): boolean => event.key === ' ' || event.key === 'F4' || (event.altKey && /^Arrow(Up|Down)$/.test(event.key));
+
 /**
  * A date that is saved where it stands. One chosen in the calendar is given at once; one that is typed is given when the
  * typing ends (Enter, or leaving the field), and Escape brings back what was there.
@@ -30,64 +41,35 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
   const typed = useRef<string | null>(null);
   // Typed year first: the field is a text field until the typing ends.
   const [asText, setAsText] = useState(false);
-  /** What the field holds now: '' for an emptied one, null while it is no whole date. */
-  const holds = (field: HTMLInputElement): string | null => {
-    const text = field.value.trim();
-    if (!text) return field.validity.badInput ? null : '';
-    if (asText) return text.length === 10 ? yearFirstDate(text) : null;
-    return text >= '1000' ? text : null;
-  };
   const read = (field: HTMLInputElement) => asText && field.value.trim() ? yearFirstDate(field.value) : typedDate(field);
   /** A date that is given late goes to the field's owner as it is then. */
-  const commit = useRef(onCommit);
-  useEffect(() => { commit.current = onCommit; });
-  /** With `live`: the whole date that waits for the next key, and what gives it. */
-  const waiting = useRef<{ timer: number; give: () => void } | null>(null);
-  const stopWaiting = () => {
-    if (waiting.current) window.clearTimeout(waiting.current.timer);
-    waiting.current = null;
-  };
-  /** The person goes on in the field: what waits is given only if the field goes, or once it is counted anew. */
-  const pauseWaiting = () => { if (waiting.current) window.clearTimeout(waiting.current.timer); };
-  /** Counts anew from what the field holds. */
+  const latest = useRef({ value, onCommit });
+  useEffect(() => { latest.current = { value, onCommit }; });
+  /** With `live`: ends the one waiting time. Every key, press and change in the field starts it anew. */
+  const stopWaiting = useRef<((give: boolean) => void) | null>(null);
   const giveSoon = (field: HTMLInputElement) => {
-    stopWaiting();
-    const date = holds(field);
-    if (date === null || date === value) return;
-    const give = () => { waiting.current = null; commit.current(date || null); };
-    waiting.current = { timer: window.setTimeout(give, TYPED_MS), give };
+    if (!live) return;
+    stopWaiting.current?.(false);
+    const stop = (give: boolean) => {
+      window.clearTimeout(timer);
+      stopWaiting.current = null;
+      const date = give ? holds(field) : null;
+      if (date !== null && date !== latest.current.value) latest.current.onCommit(date || null);
+    };
+    // The browser does not say that its calendar closed, nor that Clear in it left the field as empty as it was.
+    const timer = window.setTimeout(() => { if (calendarIsOpen(field)) giveSoon(field); else stop(true); }, TYPED_MS);
+    stopWaiting.current = stop;
   };
-  const calendar = useRef<number>(undefined);
   // The menu around the field can close before the field is left.
-  useEffect(() => () => {
-    window.clearInterval(calendar.current);
-    const last = waiting.current;
-    stopWaiting();
-    last?.give();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => stopWaiting.current?.(true), []);
   const end = (field: HTMLInputElement, date: string | null) => {
-    stopWaiting();
-    window.clearInterval(calendar.current);
+    stopWaiting.current?.(false);
     typing.current = false;
     typed.current = null;
     setDraft(null);
     setAsText(false);
     if (date === null) field.value = value;
-    else if (date !== value) commit.current(date || null);
-  };
-  /** The browser says nothing when Clear leaves the field as empty as it was, or takes half of a date away. */
-  const followCalendar = (field: HTMLInputElement) => {
-    typing.current = false;
-    pauseWaiting();
-    window.clearInterval(calendar.current);
-    let open = false;
-    calendar.current = window.setInterval(() => {
-      const closed = open && !calendarIsOpen(field);
-      open = calendarIsOpen(field);
-      if (!closed) return;
-      window.clearInterval(calendar.current);
-      if (holds(field) === '') end(field, '');
-    }, 50);
+    else if (date !== value) onCommit(date || null);
   };
   const finish = (field: HTMLInputElement) => {
     const date = read(field);
@@ -102,11 +84,13 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
       value={draft ?? value}
       onFocus={() => { typed.current = ''; }}
       onPointerDown={(event) => {
-        followCalendar(event.currentTarget);
+        typing.current = false;
         typed.current = '';
+        giveSoon(event.currentTarget);
       }}
       onKeyDown={(event) => {
         const field = event.currentTarget;
+        giveSoon(field);
         if (event.key === 'Enter') finish(field);
         else if (event.key === 'Escape' && (draft !== null || field.validity.badInput)) {
           // The menu around a live field closes with the same key.
@@ -114,28 +98,17 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
           end(field, null);
         } else if (!asText && !event.altKey && !event.ctrlKey && !event.metaKey && beginsWithYear(typed.current, event.key)) {
           event.preventDefault();
-          stopWaiting();
           setAsText(true);
           setDraft(typed.current + event.key);
-        } else if (event.altKey && /^Arrow(Up|Down)$/.test(event.key)) followCalendar(field);
-        else {
-          pauseWaiting();
-          if (/^(\d|Backspace|Delete|ArrowUp|ArrowDown)$/.test(event.key)) typing.current = true;
-        }
+        } else if (opensCalendar(event)) typing.current = false;
+        else if (/^(\d|Backspace|Delete|ArrowUp|ArrowDown)$/.test(event.key)) typing.current = true;
         typed.current = typedWith(typed.current, event.key);
       }}
-      // Also when the last part of a half-emptied date goes: the browser says nothing then.
-      onKeyUp={(event) => { if (live && typing.current) giveSoon(event.currentTarget); }}
       onChange={(event) => {
         const field = event.currentTarget;
-        if (asText) {
-          setDraft(field.value);
-          if (live) giveSoon(field);
-          return;
-        }
-        if (!typing.current) { end(field, typedDate(field)); return; }
+        if (!asText && !typing.current) { end(field, typedDate(field)); return; }
         setDraft(field.value);
-        if (live) giveSoon(field);
+        giveSoon(field);
       }}
       onBlur={(event) => finish(event.currentTarget)}
     />
