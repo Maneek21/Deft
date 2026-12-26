@@ -30,7 +30,8 @@ function channel(type, creator, save) {
     displayName: state.name, name: state.name, api: { patch: save },
     setRenamingSpace(value) { state.editing = value; },
     setRenameValue(value) { context.renameValue = value; },
-    sayFailed(message) { state.notices.push(message); },
+    sayFailed(message, once) { state.notices.push(message); state.noticeName = once; },
+    withdrawToast(once) { if (once === state.noticeName) state.notices = []; },
     refreshSpaces() { state.name = state.saved; },
     isComposingKey: runInNewContext('(' + composing[1] + 'event)' + composing[3] + ')'),
   };
@@ -82,16 +83,21 @@ test('the Enter and the Escape of an input method keep the editor open with what
   assert.deepEqual([chat.editing, chat.typed()], [false, 'Garden']);
 });
 
-for (const [reason, save] of [
+for (const [reason, failing] of [
   ['refused', async () => ({ ok: false })],
   ['offline', async () => { throw new Error('offline'); }],
 ]) {
   test(`a failed rename (${reason}) shows feedback and keeps the editor open`, async () => {
-    const chat = channel('public', 'ivy', save);
+    let save = failing;
+    const chat = channel('public', 'ivy', (...sent) => save(...sent));
     chat.start();
     await chat.submit('Orchard');
     assert.match(chat.notices[0] ?? '', /rename/i);
     assert.equal(chat.name, 'Garden');
     assert.equal(chat.editing, true);
+    // The message goes once the same rename worked.
+    save = async (path, body) => { chat.saved = body.name; return { ok: true }; };
+    await chat.submit('Orchard');
+    assert.deepEqual([chat.name, chat.notices], ['Orchard', []]);
   });
 }
