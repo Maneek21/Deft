@@ -2366,3 +2366,78 @@ test('note_update keeps a block added since note_get, and needs no new read afte
   assert.equal(refused.isError, true, refused.text);
   assert.deepEqual((await blocks(doc.id)).map(([, body]) => body), ['Third', 'Fourth', 'Typed']);
 });
+
+// ---------------------------------------------------------------------------
+// An edit made from no read
+
+test('an edit that replaces or deletes without a read is refused and changes nothing; one that only adds goes in', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(member, 'direct');
+  const ask = await mention(member, 'Please tidy the plan');
+  // Straight to the tools: `person` and `employee` read first.
+  const asPerson = (tool: string, args: Record<string, unknown>) => answer(HUMAN_TOOLS[tool]!({ ...args, idempotency_key: randomUUID() }, personCtx(member)) as any);
+  const asEmployee = (tool: string, args: Record<string, unknown>) => {
+    const ctx = employeeCtx();
+    return answer(ALL_TOOLS[tool]!({ ...args, work_item_id: ask.workItemId, caller_employee_slug: ctx.employee_slug }, ctx as any) as any);
+  };
+  for (const [who, act] of [['person', asPerson], ['employee', asEmployee]] as const) {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`unread${who}`), 'Unread plan');
+    await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+    const as = await blocks(doc.id);
+    for (const op of [{ op: 'replace', block_id: doc.b, markdown: 'Beta' }, { op: 'delete', block_id: doc.b }]) {
+      const refused = await act('document_edit', { document_id: doc.id, summary: 'Tidy', ops: [op] });
+      assert.equal(refused.isError, true, who);
+      assert.equal(refused.content.code, 'READ_AGAIN', refused.text);
+      assert.match(refused.content.error, /Read the document again/);
+    }
+    assert.deepEqual(await blocks(doc.id), as, `${who}: nothing changed`);
+    const added = await act('document_edit', { document_id: doc.id, summary: 'Add', ops: [{ op: 'append', markdown: 'A last line' }] });
+    assert.equal(added.content.landing, 'direct', added.text);
+    const read = await act('document_get', { document_id: doc.id });
+    const edited = await act('document_edit', { document_id: doc.id, summary: 'Tidy', ops: [{ op: 'replace', block_id: doc.b, markdown: 'Beta' }], read_id: read.content.read_id });
+    assert.equal(edited.content.landing, 'direct', edited.text);
+  }
+  const note = await twoBlocks(fx.workspaceDriveId, token('unreadnote'), 'Unread note');
+  const rewritten = await asPerson('note_update', { note_id: note.id, content: 'All new' });
+  assert.equal(rewritten.isError, true, rewritten.text);
+  assert.match(rewritten.text, /^READ_AGAIN: .*note_get/);
+  assert.deepEqual((await blocks(note.id)).map(([, body]) => body), ['Alpha intro', 'Beta body']);
+});
+
+test('a spreadsheet with U+0000 is refused with the reason, before anything is stored', { skip }, async () => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'true';
+  try {
+    const { member } = fx.people;
+    const NUL = String.fromCharCode(0);
+    const count = async () => Number((await fx.client.query("SELECT count(*) FROM agent_actions WHERE org_id = $1 AND action = 'create_document'", [fx.orgId])).rows[0].count);
+    const before = await count();
+    for (const trust of ['conservative', 'standard']) {
+      const refused = await employee('document_create', { title: 'Stock', kind: 'spreadsheet', initial_rows: [[`Bol${NUL}ts`, 4]] }, employeeCtx({ trust }));
+      assert.equal(refused.isError, true, refused.text);
+      assert.match(refused.content.error, /U\+0000/);
+      const document = await employee('document_create', { title: 'Plan', markdown: `One${NUL}two` }, employeeCtx({ trust }));
+      assert.match(document.content.error, /U\+0000/, document.text);
+    }
+    assert.equal(await count(), before, 'no request is stored');
+
+    const sheet = await person('document_create', { title: 'Stock', kind: 'spreadsheet', initial_rows: [['Bolts', 4]], idempotency_key: token('nulsheet') });
+    const id = sheet.content.document_id as string;
+    await fx.client.query("INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'user', $4, 'edit')",
+      [randomUUID(), fx.orgId, id, fx.people.agentUser]);
+    const ask = await mention(member, 'Please fix the stock list');
+    const args = { document_id: id, summary: 'Fix', ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: `Bol${NUL}ts` }] }] };
+    for (const refused of [await person('sheet_write_cells', { ...args, idempotency_key: token('nulcells') }), await employee('sheet_write_cells', { ...args, work_item_id: ask.workItemId })]) {
+      assert.equal(refused.isError, true);
+      assert.deepEqual(refused.content, { error: 'Text in a spreadsheet can\'t hold the character U+0000', code: 'VALIDATION_ERROR' });
+    }
+    // With no reason to pass on, the general sentence.
+    const general = await person('sheet_write_cells', { ...args, ops: [{ op: 'paint' }], idempotency_key: token('nulgeneral') });
+    assert.match(general.content.error, /valid sheet operations/);
+  } finally {
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+  }
+});

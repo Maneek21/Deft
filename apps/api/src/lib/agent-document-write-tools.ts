@@ -86,7 +86,8 @@ import { lockActorInTx } from './drive-locks.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
-import { applySheetOpsToSnapshot, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
+import { applySheetOpsToSnapshot, INVALID_SHEET_OPS_COPY, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
+import { nullCharacterRefusal } from './null-character.js';
 import { readCurrentSheet } from './sheets.js';
 import { sheetsEnabled } from './sheets-flag.js';
 
@@ -216,6 +217,21 @@ export function parseEditDocumentInput(input: unknown): EditDocumentCall | null 
   if (!documentId || !summary || !ops) return null;
   const readId = typeof input.read_id === 'string' && input.read_id.trim() ? input.read_id.trim() : null;
   return { documentId, ops, summary, mode: input.mode, readId };
+}
+
+/** Why the arguments of a write_sheet_cells / sheet_write_cells call are refused: the short reason where there is one. */
+export function sheetCellsRefusal(input: unknown): { error: string; code: string } {
+  try {
+    if (isRecord(input) && Array.isArray(input.ops)) parseSheetEditOps(input.ops);
+  } catch (error) {
+    if (error instanceof SheetEditRefused && error.message !== INVALID_SHEET_OPS_COPY) {
+      return { error: error.message, code: error.code === 'SHEET_LIMIT_EXCEEDED' ? error.code : 'VALIDATION_ERROR' };
+    }
+  }
+  return {
+    error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
+    code: 'VALIDATION_ERROR',
+  };
 }
 
 /** The model's write_sheet_cells / sheet_write_cells arguments, checked: null when malformed. */
@@ -491,15 +507,7 @@ export async function decideSheetEdit(i: {
 }): Promise<SheetEditDecision> {
   if (i.background) return refusal('unprompted') as SheetEditDecision;
   const call = parseWriteSheetCellsInput(i.input);
-  if (!call) {
-    return {
-      kind: 'refuse',
-      reply: {
-        error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
-        code: 'VALIDATION_ERROR',
-      },
-    };
-  }
+  if (!call) return { kind: 'refuse', reply: sheetCellsRefusal(i.input) };
   const notFound: SheetEditDecision = { kind: 'refuse', reply: { error: 'Spreadsheet not found', code: 'DOCUMENT_NOT_FOUND' } };
   if (i.agentUserId) {
     const agentRole = await documentRoleFor(i.agentUserId, i.orgId, call.documentId);
@@ -1455,6 +1463,19 @@ function markdownDocument(markdown: string): JSONContent {
 
 /** The owner of a member's own agent may not create where it did. The transaction that made the document ends with it. */
 class OwnerMayNotCreate extends DocumentRefusal {}
+/**
+ * Why create_document's params can't be used, asked before the request is stored
+ * (it may wait for approval, and U+0000 can't be stored at all). Null when
+ * nothing here speaks against them.
+ */
+export function createDocumentParamsRefusal(params: Record<string, any>): { error: string; code: string } | null {
+  if (params.kind === 'spreadsheet') {
+    const built = buildInitialSpreadsheetFromToolParams(params);
+    if (!built.ok) return { error: built.error, code: built.code };
+  }
+  return nullCharacterRefusal(params);
+}
+
 
 /**
  * When `creatorId` is a member's own agent: `lock` holds its owner's rows,

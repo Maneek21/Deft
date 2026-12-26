@@ -115,6 +115,7 @@ import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { nullCharacterRefusal } from './null-character.js';
 
 export type VersionKind = DocumentVersionKind;
 
@@ -617,6 +618,8 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
 
 /** Saves the current content as a named version, by `userId`. Needs edit; a guest with edit may name one (G2). */
 export async function nameVersion(i: { orgId: string; userId: string; documentId: string; name: string }): Promise<VersionSummary> {
+  const refused = nullCharacterRefusal(i.name);
+  if (refused) throw new DocumentRefusal(400, refused.code, refused.error);
   return db.transaction(async (tx) => {
     await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
     const { id } = await insertVersion(tx, { orgId: i.orgId, documentId: i.documentId, kind: 'named', name: i.name, createdBy: i.userId });

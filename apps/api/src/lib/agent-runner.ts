@@ -39,7 +39,7 @@ import {
 import { executeAction, executeActionDirect, isModuleWriteAction } from './agent-actions.js';
 import { draftToolInputForStorage, isDraftTextAction } from './document-draft-params.js';
 import { citationForStorage, documentToolCallForStorage, holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
-import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
+import { CREATE_DOCUMENT_ACTION, createDocumentParamsRefusal, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
@@ -1047,6 +1047,12 @@ export async function runAgentQuery(params: {
           continue;
         }
         if (tool.name === DOCUMENT_EDIT_ACTION || tool.name === WRITE_SHEET_CELLS_ACTION) {
+        // Before it waits for approval: a sheet that could never be made, or text that can't be stored.
+        const unusable = tool.name === CREATE_DOCUMENT_ACTION ? createDocumentParamsRefusal(tool.input as Record<string, unknown>) : null;
+        if (unusable) {
+          toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(unusable) });
+          continue;
+        }
           // M7, the chat exception (lib/agent-document-write-tools.ts): where an
           // edit lands is decided here, before the rule that chat writes wait
           // for approval. Background work is refused before anything is read.

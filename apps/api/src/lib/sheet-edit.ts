@@ -193,10 +193,13 @@ export function sheetEditOpsJsonSchema(): Record<string, unknown> {
   };
 }
 
+/** What an operation of no known shape answers: it names no reason. */
+export const INVALID_SHEET_OPS_COPY = 'One or more spreadsheet operations are invalid';
+
 export function parseSheetEditOps(value: unknown): SheetEditOp[] {
   const parsed = sheetEditOpsSchema.safeParse(value);
   if (!parsed.success) {
-    throw new SheetEditRefused('INVALID_OPS', 'One or more spreadsheet operations are invalid');
+    throw new SheetEditRefused('INVALID_OPS', INVALID_SHEET_OPS_COPY);
   }
   if (holdsNullCharacter(parsed.data)) {
     throw new SheetEditRefused('INVALID_OPS', 'Text in a spreadsheet can\'t hold the character U+0000');
