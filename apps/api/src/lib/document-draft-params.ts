@@ -127,6 +127,13 @@ const ID_SHAPE = new RegExp(ID_PATTERN);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+function withoutAskedPlaces<T extends object>(row: T): T {
+  const state = (row as { before_state?: unknown }).before_state;
+  if (!isRecord(state) || !Object.hasOwn(state, 'asked_in')) return row;
+  const { asked_in: _places, ...shown } = state;
+  return { ...row, before_state: Object.keys(shown).length > 0 ? shown : null };
+}
+
 /**
  * True when `viewerId` may not see the text this action's params hold for a
  * document (fix round 4): a document draft, or a note or canvas alias, whose
@@ -154,8 +161,12 @@ export function documentTextHiddenFrom(row: { action: string; user_id?: string |
  * it has run (`executed_at`) its params are too (draftToolInputForStorage):
  * it is a document then, named by its id, whose title each viewer reads
  * through their own access to it.
+ *
+ * Every place an agent was asked in is for the server alone: the stored list
+ * (mcp-tools/request-space.ts `askedInValues`) is left out for everybody.
  */
-export function documentTextParamsForViewer<T extends { action: string; params?: unknown; user_id?: string | null }>(row: T, viewerId: string): T {
+export function documentTextParamsForViewer<T extends { action: string; params?: unknown; user_id?: string | null }>(stored: T, viewerId: string): T {
+  const row = withoutAskedPlaces(stored);
   // M7 consult O-F4: an edit's summary is the model's words and may quote the
   // document: its asker reads it; anyone else "Document edit" and its size.
   if (row.action === EDIT_DOCUMENT_ACTION) {

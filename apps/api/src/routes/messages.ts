@@ -724,15 +724,13 @@ messageRoutes.patch('/:id', async (c) => {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
 
-  // Save previous version before editing
-  await db.insert(messageVersions).values({
-    message_id: messageId,
-    content: existing.content,
-    edited_at: existing.edited_at || existing.created_at,
-  });
-
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
-  const updated = await db.transaction(async tx => {
+  const updated = await againAfterDeadlock(() => db.transaction(async tx => {
+    // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
+    const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false))).for('no key update');
+    if (!before) return undefined;
+    await tx.insert(messageVersions).values({ message_id: messageId, content: before.content, edited_at: before.edited_at || before.created_at });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id))).returning();
     await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -741,15 +739,16 @@ messageRoutes.patch('/:id', async (c) => {
       id: messageId, orgId: user.org_id, spaceId: existing.space_id, parentId: existing.parent_id, content, mentionedUserIds,
     });
     return row;
-  });
-  if (updated && !existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
+  }));
+  if (!updated) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  if (!existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
-  if (io && updated) {
+  if (io) {
     await emitMessageToSpaceViewers(io, { orgId: user.org_id, spaceId: existing.space_id, event: 'message:edited', message: updated });
   }
 
-  const [projected] = updated ? await projectMessagesForViewer(user, [updated]) : [updated];
+  const [projected] = await projectMessagesForViewer(user, [updated]);
   return c.json(projected);
 });
 

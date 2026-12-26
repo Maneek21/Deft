@@ -1,5 +1,5 @@
-/** How often a transaction runs before its deadlock is reported. */
-export const DEADLOCK_ATTEMPTS = 3;
+/** How often a transaction runs before its deadlock is reported. A person who writes in several places while they lose their access can end a few in a row. */
+export const DEADLOCK_ATTEMPTS = 6;
 
 /** SQLSTATE 40P01 (deadlock_detected), on the error or a cause drizzle wraps it in. */
 export function isDeadlock(error: unknown): boolean {

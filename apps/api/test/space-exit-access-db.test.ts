@@ -255,10 +255,10 @@ test('leaving a space cancels the leaver\'s own scheduled messages for it', asyn
 
 test('a public space: a member who leaves still reads what any member may; a removed guest sees nothing', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  // While in the space, the guest sees their own turn, notification and scheduled message.
+  // While in the space, the guest sees their own turn, notification and scheduled message. The agent's activity list is not for guests.
   const guestBefore = await seenBy(ids.guest);
   assert.deepEqual(guestBefore.turns, turnCanaries('GUEST'));
-  assert.deepEqual(guestBefore.activity, ['CANARY-GUEST-ERROR']);
+  assert.deepEqual(guestBefore.activity, []);
   assert.deepEqual(guestBefore.notifications, ['CANARY-N-GUEST']);
   assert.deepEqual(guestBefore.scheduled, ['CANARY-S-GUEST']);
 

@@ -1,5 +1,6 @@
 'use client';
 import { NativeMentionMarkdown } from './native-mention-markdown';
+import { isComposingKey } from '@/lib/composing-key';
 import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
@@ -1720,6 +1721,7 @@ export function SpaceChat({
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={async (e) => {
+                  if (isComposingKey(e)) return;
                   if (e.key === 'Enter' && renameValue.trim()) {
                     e.preventDefault();
                     const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
