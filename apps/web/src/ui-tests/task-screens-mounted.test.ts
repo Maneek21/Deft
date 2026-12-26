@@ -4818,3 +4818,48 @@ test('a save that comes while the body of a read is on its way is not taken back
   const statuses: string[] = await page.evaluate(() => (window as any).__statuses);
   assert.ok(statuses.every((one) => one.includes('Done')), statuses.join());
 });
+
+test('a newer title takes away the message of the older one as soon as it is sent, also when it fails', async (t) => {
+  const { page } = await orderedServer(t, { refused: T4_LOST });
+  await writeTitle('First')(page);
+  await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+  await closeTask(page);
+  await messages(page).getByText('The title “First” was not saved.').waitFor();
+  await goTo(page, AT_T4);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await writeTitle('Second')(page);
+  await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+  assert.equal(await titleBox(page).inputValue(), 'Second');
+  assert.equal(await messages(page).getByText('First').count(), 0);
+  assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 0);
+  // Closed again: the message is about the second one.
+  await closeTask(page);
+  await messages(page).getByText('The title “Second” was not saved.').waitFor();
+  await works(page);
+  await again(page);
+  await messages(page).getByText('was not saved').waitFor({ state: 'detached' });
+  assert.equal((await kept(page)).title, 'Second');
+});
+
+test('"Status saved." is said once, for the change that was not saved before', async (t) => {
+  const { page } = await orderedServer(t, { refused: T4_LOST });
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('was not saved').waitFor();
+  await works(page);
+  await pick(page, 'Status', 'In Progress');
+  await messages(page).getByText('Status saved.').waitFor();
+  // The pointer on it keeps it there.
+  await messages(page).getByText('Status saved.').hover();
+  await page.evaluate(() => { (document.querySelector('[data-toast]') as HTMLElement).dataset.first = 'yes'; });
+  await panelOf(page).getByRole('group', { name: 'Status', exact: true }).getByRole('button').focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Review', exact: true }).press('Enter');
+  await until(page, (s) => s.column === 'in_review');
+  assert.equal(await page.locator('[data-toast][data-first]').count(), 1, 'the message is the one from before');
+  assert.equal(await messages(page).getByText('Status saved.').count(), 1);
+  // One that is not saved takes its place.
+  await refuse(page, T4_LOST);
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('Status “Done” was not saved.').waitFor();
+  assert.equal(await messages(page).getByText('Status saved.').count(), 0);
+});

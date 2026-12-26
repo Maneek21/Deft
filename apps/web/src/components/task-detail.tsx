@@ -46,8 +46,8 @@ import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
-import { hasSaved, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
-import { useToast } from './toast';
+import { hasSaved, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
+import { useToast, withdrawToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
 import { workRecordHandoffModelFromApi, type ApiWorkRecord } from '@/lib/external-decision-ui';
@@ -1716,6 +1716,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     taskId,
     saved: task?.id === taskId ? task.title : '',
     save: async (id, words, leaving) => {
+      // The message about an older title would write that one again.
+      withdrawToast(unsavedNotice(id, 'title'));
       const { refusal } = await changeTask(id, { title: words }, { now: leaving });
       return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500 };
     },
@@ -1737,8 +1739,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const thing = thingsOf(change)[0]!;
     const { refusal, took } = await changeTask(id, change, { names });
     const say = (message: string, rest: Partial<Parameters<typeof toast>[0]> = {}) => toastRef.current({ message, once: unsavedNotice(id, thing), ...rest });
-    if (took) say(`${name} saved.`);
+    if (took) say(`${name} saved.`, { once: savedNotice(id, thing) });
     if (!refusal) return;
+    withdrawToast(savedNotice(id, thing));
     if (refusal.code === 'PROJECT_DELETED') return say(refusal.reason, { tone: 'error' });
     say(`${name} ${chosen === null ? 'was not cleared' : `“${chosen}” was not saved`}. ${refusal.reason}`, {
       tone: 'error',

@@ -94,6 +94,8 @@ function current(): Map<string, Changes> {
 export const thingsOf = ({ metadata, ...fields }: Values): string[] => [...Object.keys(fields), ...Object.keys((metadata ?? {}) as Values).map((id) => `metadata.${id}`)];
 /** The name of the message that says one thing of a task was not saved (toast `once`). */
 export const unsavedNotice = (id: string, thing: string) => `task-unsaved:${id}:${thing}`;
+/** The name of the one that says it is saved after all. */
+export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${thing}`;
 
 /**
  * Says that this person changes `things` of a task now, and sends it in its turn (`send`). It ends with `saved` or
