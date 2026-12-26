@@ -180,7 +180,7 @@ test('an older key that has ended is still listed as a key of its agent, and is 
 });
 
 test('an older key that is off in the list signs nobody in, also when it was checked a moment ago', async () => {
-  const agent = await ws.agent('Plover', maya), other = await ws.agent('Dunlin', maya);
+  const agent = await connectedAgent('Plover', maya), other = await ws.agent('Dunlin', maya);
   const key = await olderKey(agent), otherKey = await olderKey(other);
   assert.deepEqual([await use(key.raw), await use(key.raw), await use(otherKey.raw)], [200, 200, 200]);
   await db.execute(sql`UPDATE api_keys SET is_active = false WHERE id = ${key.id}`);
@@ -190,7 +190,21 @@ test('an older key that is off in the list signs nobody in, also when it was che
   assert.deepEqual([(await shown(key.id))!.is_active, (await shown(otherKey.id))!.is_active], [false, true]);
   const again = await as(maya, 'PUT', `/api/api-keys/${key.id}`, { is_active: true });
   assert.deepEqual([again.status, again.body], [409, ENDED]);
+  assert.deepEqual(await pageOf(agent), { on: true, has: false, masked: null });
   assert.equal(await use((await newKey(maya, agent)).raw), 200, 'a new key works');
+  assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
+});
+
+test('an older key that is twice in the list is one key, and off when either is', async () => {
+  const lena = await ws.person('Lena', 'admin');
+  const agent = await ws.agent('Whimbrel', maya);
+  const key = await olderKey(agent, lena);
+  const { hash } = await one<{ hash: string }>(sql`SELECT key_hash AS hash FROM api_keys WHERE id = ${key.id}`);
+  const again = await listed(agent, hash, lena);
+  assert.deepEqual([await use(key.raw), await endingKeys(lena)], [200, 1]);
+  await db.execute(sql`UPDATE api_keys SET is_active = false WHERE id = ${again}`);
+  assert.deepEqual([await use(key.raw), await endingKeys(lena)], [401, 0]);
+  assert.deepEqual([(await shown(key.id))!.is_active, (await shown(again))!.is_active], [false, false]);
 });
 
 test('a removal counts the key that is on, and not an older one it replaced', async () => {
@@ -451,6 +465,17 @@ for (const [how, leave] of Object.entries(departures)) {
     } finally {
       await elsewhere.drop();
     }
+  });
+
+  test(`${how}: an agent keeps the key that somebody else made before theirs`, async () => {
+    const lena = await ws.person('Lena', 'admin');
+    const agent = await connectedAgent(`Turnstone ${how}`, maya);
+    const first = await newKey(maya, agent);
+    const { raw: hers } = await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: agent.id, createdBy: lena, bcryptRounds: 4 });
+    assert.deepEqual([await use(first.raw), await use(hers)], [200, 200]);
+    await ok(leave(lena));
+    assert.deepEqual([await use(first.raw), await use(hers)], [200, 401]);
+    assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
   });
 
   test(`${how}: an older key of their own agent ends`, async () => {

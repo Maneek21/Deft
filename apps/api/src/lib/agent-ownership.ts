@@ -154,7 +154,7 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
       inArray(mcpTokens.agent_employee_id, theirs),
       and(eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id)),
     ))),
-    db.select({ total }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), keyIsOnSql, or(
+    db.select({ total: sql<number>`count(distinct ${apiKeys.key_hash})::int` }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), keyIsOnSql, or(
       eq(apiKeys.created_by, memberId), inArray(apiKeys.agent_employee_id, theirs),
     ), sql`not exists (select 1 from ${mcpTokens} where ${mcpTokens.org_id} = ${apiKeys.org_id}
       and ${mcpTokens.token_hash} = ${apiKeys.key_hash} and ${mcpTokens.revoked_at} is null)`)),
