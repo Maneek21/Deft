@@ -63,10 +63,12 @@ import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
-  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, endNamedDocumentAccessInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  lockNamedDrivesInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
 import { endMemberFileLinksInTx, fileLinksEnabled, stayingLinks, type StayingLink } from '../lib/drive-file-links.js';
+import { cancelPendingScheduledMessages } from '../lib/scheduled-message-cancel.js';
 import { endMemberExportsInTx, kickMemberExports } from '../lib/member-exports.js';
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
@@ -225,6 +227,8 @@ async function endWorkspaceAccess(
         WHERE ${spaces.org_id} = ${orgId}
       )
   `);
+  // Or an invitation back into a room would let them go out.
+  await cancelPendingScheduledMessages(tx, { orgId, userId: memberId });
   await tx.delete(teamMembers)
     .where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, memberId)));
   await tx.execute(sql`
@@ -295,6 +299,16 @@ async function endWorkspaceAccess(
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, linksThatStay));
   return sessions.map(session => session.id);
+}
+
+/**
+ * Someone invited back leads no project or team until they are named again: a
+ * lead sees everything in it. It keeps their name while they are away.
+ */
+async function endLeadsInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  const updated_at = new Date();
+  await tx.update(projects).set({ lead_id: null, updated_at }).where(and(eq(projects.org_id, orgId), eq(projects.lead_id, userId)));
+  await tx.update(teams).set({ lead_user_id: null, updated_at }).where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, userId)));
 }
 
 async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
@@ -1626,7 +1640,7 @@ memberRoutes.post('/invite', async (c) => {
 
     // The seat check and the membership write share one transaction (and, on
     // a hosted cell, one seat lock), so two invites cannot both take the last seat.
-    const added = await withSeatRetry(() => db.transaction(async (tx) => {
+    const added = await withSeatRetry(() => againAfterDeadlock(() => db.transaction(async (tx) => {
       // The one locked path (lib/membership-guard.ts): account, membership,
       // the owner-only rule (a person who is or was an owner or admin is the
       // owner's; an admin may grant admin to someone never privileged), then
@@ -1655,7 +1669,15 @@ memberRoutes.post('/invite', async (c) => {
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
       let notice = null;
-      if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+      if (locked?.account) {
+        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+        // Nothing they scheduled before goes out, and whoever comes back is
+        // named again. This also covers older departures.
+        await cancelPendingScheduledMessages(tx, { orgId: currentUser.org_id, userId: locked.account.id, wait: true });
+        await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
+        await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
+        await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
+      }
       if (locked?.account && locked.membership) {
         ({ generation, notice } = await recordMembershipChange(tx, {
           orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role },
@@ -1716,7 +1738,7 @@ memberRoutes.post('/invite', async (c) => {
         expires_at: expiresAtDate ?? undefined,
       });
       return { userId, inviteToken, expiresAtDate, notice };
-    }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
+    })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
@@ -1849,7 +1871,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
     }
 
     const revokedAt = new Date();
-    const result = await db.transaction(async (tx) => {
+    const result = await againAfterDeadlock(() => db.transaction(async (tx) => {
       // Find the person first, then lock account -> invite -> membership ->
       // sessions: the membership guard's order (account, membership, invites).
       const [found] = await tx.select().from(invites)
@@ -1896,7 +1918,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       }
       await tx.delete(invites).where(eq(invites.id, inviteId));
       return { revokedSessionIds, deactivatedUserId, closedActions, documentLosses, stoppedWork };
-    });
+    }));
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
       if (result.failure === 'GUARD') return c.json({ error: result.error, code: 'FORBIDDEN' }, 403);
