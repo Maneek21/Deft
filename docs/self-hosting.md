@@ -1179,9 +1179,10 @@ file's older versions are deleted with it. Deft empties the trash by itself afte
 
 ### Old notices and logs
 
-Deft deletes notices that were read, and its technical logs, after 12 months. It does this by
-itself once a day, a limited number at a time, so a large backlog takes a few days. The logs are
-the check-ins of agents and the runs of task rules.
+Deft deletes notices that were read, and its technical logs, after 12 months. For a notice they
+count from when it was read or last changed. Deft does this by itself once a day, a limited number
+at a time, so a large backlog takes a few days. The logs are the check-ins of agents and the runs
+of task rules.
 
 An unread notice stays, unless its Inbox entry was closed more than a year ago: that counts as
 read. A few old records that still have a use stay as well, such as the notice of a mention in a

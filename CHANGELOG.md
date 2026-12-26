@@ -10,7 +10,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-- Read notices and technical logs (the check-ins of agents and the runs of task rules) are deleted after 12 months, by themselves. Unread notices (unless their Inbox entry was closed more than a year ago), messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay.
+- Read notices and technical logs (the check-ins of agents and the runs of task rules) are deleted after 12 months, by themselves; for a notice they count from when it was read or last changed. Unread notices (unless their Inbox entry was closed more than a year ago), messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay.
 - Fixed: an Inbox entry closed more than a year ago could come back as new.
 
 ## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
