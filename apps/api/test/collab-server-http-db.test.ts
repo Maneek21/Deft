@@ -361,6 +361,31 @@ test('an editor connects read-write, a viewer read-only, and an outsider and an 
   assert.equal(await refusedCode(t, doc, ungrantedGuest), 4403);
 });
 
+test('someone who says again that they are here hears it back at once, also with a read-only connection', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  const drive = await fx!.insertDrive({ kind: 'private', name: 'Quiet' });
+  await fx!.addDriveMember(drive, { user: people.member }, 'edit');
+  await fx!.addDriveMember(drive, { user: people.member2 }, 'view');
+  const doc = await fx!.insertDocument({ driveId: drive, title: 'Quiet' });
+  for (const person of [people.member, people.member2]) {
+    const client = await open(t, doc, person);
+    // The web client tells by it whether the connection still works (apps/web/src/lib/collab-provider.ts).
+    const { awareness } = client.provider;
+    awareness!.setLocalStateField('user', { id: person });
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    for (let round = 0; round < 3; round += 1) {
+      let hear = () => {};
+      const heard = new Promise<void>((resolve) => { hear = resolve; });
+      client.socket.on('message', hear);
+      awareness!.setLocalState(awareness!.getLocalState());
+      await Promise.race([heard, new Promise((_, reject) => { setTimeout(() => reject(new Error('no answer')), 2_000); })]);
+      client.socket.off('message', hear);
+    }
+    assert.equal(client.closes.length, 0);
+    client.destroy();
+  }
+});
+
 test('CONN-B2: a commenter connects read-only, and an update sent on that connection is never stored', { skip: !url && SKIP }, async (t) => {
   const { people } = fx!;
   const drive = await fx!.insertDrive({ kind: 'private', name: 'Commenter' });
