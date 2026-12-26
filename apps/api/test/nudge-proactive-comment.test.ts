@@ -203,3 +203,28 @@ test('nudge-check: running twice within 7d dedup window creates no duplicate pro
     }
   });
 });
+
+test('nudge-check: a subscribed employee is asked about the same task once in 24 hours', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const asked = async () => Object.fromEntries((await c.query(
+      `SELECT data->>'trigger_kind' AS kind, count(*)::int AS n FROM job_queue
+        WHERE name = 'employee-trigger' AND data->>'employee_id' = $1 GROUP BY 1`, [f.employeeId],
+    )).rows.map((row) => [row.kind, row.n]));
+    try {
+      // Stalled, and its due day has passed as well.
+      await c.query(`UPDATE tasks SET due_date = now() - interval '5 days' WHERE id = $1`, [f.taskId]);
+      await handleNudgeCheck({ data: {} } as any);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual(await asked(), { 'event:task-overdue': 1, 'event:task-stalled': 1 });
+
+      await c.query(`UPDATE agent_nudges SET created_at = now() - interval '25 hours' WHERE org_id = $1`, [f.orgId]);
+      await handleNudgeCheck({ data: {} } as any);
+      assert.deepEqual(await asked(), { 'event:task-overdue': 2, 'event:task-stalled': 2 });
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
