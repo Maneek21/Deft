@@ -77,6 +77,8 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
     setWasHere(here);
     setAsking(here && opened);
     if (here) setOpened(true);
+    // What kept it out may be over by now: a server that was starting, for one.
+    if (here && apart) { setApart(whyApart(app, origin)); setReady(0); }
   }
   const shown = here && !asking && !leaving;
 

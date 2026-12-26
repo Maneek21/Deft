@@ -394,6 +394,12 @@ test('a browser that does not say what it asks for gets the words without a wait
   await session.route('**/app-holder**', async (route: any) => route.fulfill({ status: 404, headers: Object.fromEntries(answer.headers), body: await answer.clone().text() }));
   await go('/apps/at/email');
   await page.getByText('This browser can’t show it inside Deft.').waitFor();
+  // The next time it is opened, it is tried again.
+  await go('/tasks');
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await session.unroute('**/app-holder**');
+  await go('/apps/at/email');
+  await inside(page).getByText('ada in org').waitFor();
 });
 
 test('nothing answers for ten seconds: try again, or its own window; a late answer still counts', async (t) => {
