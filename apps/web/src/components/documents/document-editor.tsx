@@ -130,7 +130,7 @@ async function uploadRefusal(res: Response): Promise<string> {
  * else "A collaborator".
  */
 export function DocumentEditor({
-  documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor,
+  documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, reviewing = false, onAgentEdit, onEditor,
   comments, activeComment = null, onOpenComment, onComment, authors, authorsReadAt, onAuthorsStale,
   onNavigateDocument, onSubpageCreated,
 }: {
@@ -145,6 +145,8 @@ export function DocumentEditor({
   onNotice: (text: string) => void;
   /** A suggested edit under review, drawn in place (DOCS-UI U5): decorations only, never a change to the document. */
   suggestionPreview?: SuggestionPreviewModel | null;
+  /** A review of suggested edits is open: the table bar steps aside. */
+  reviewing?: boolean;
   /** Called after an agent's edit changes the document's highlight list: the page reads its "Edited" line again. */
   onAgentEdit?: () => void;
   /** The editor once it exists (a test seam; harmless in production). */
@@ -275,6 +277,7 @@ export function DocumentEditor({
     if (editor) onEditorRef.current?.(editor);
   }, [editor]);
   // A blank document takes the first words at once: the cursor is on the page, unless the person already writes elsewhere.
+  // Not on a touch screen, where the keyboard would open over the page by itself.
   const opened = useRef(false);
   useEffect(() => {
     if (!editor || !editable || opened.current) return;
@@ -282,7 +285,7 @@ export function DocumentEditor({
     const ready = setTimeout(() => {
       opened.current = true;
       const elsewhere = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]');
-      if (!editor.isDestroyed && editor.isEmpty && !elsewhere) editor.commands.focus('start');
+      if (!editor.isDestroyed && editor.isEmpty && !elsewhere && !window.matchMedia('(pointer: coarse)').matches) editor.commands.focus('start');
     }, 0);
     return () => clearTimeout(ready);
   }, [editor, editable]);
@@ -310,7 +313,7 @@ export function DocumentEditor({
   return (
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
-      {editor && editable && <TableBar editor={editor} />}
+      {editor && editable && !reviewing && <TableBar editor={editor} />}
       <EditorContent editor={editor} />
       {editor && editable && embedOffer && <EmbedOfferBar editor={editor} offer={embedOffer} onClose={closeEmbedOffer} />}
       {editor && editable && embedForm && <EmbedForm editor={editor} onClose={closeEmbedForm} onNotice={reportNotice} />}

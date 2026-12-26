@@ -251,8 +251,8 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  */
 function TitleField({ title, editable, onSave, onEnter }: {
   title: string; editable: boolean; onSave: (next: string) => void;
-  /** Enter has saved the title: on to the text. */
-  onEnter?: () => void;
+  /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
+  onEnter?: () => boolean;
 }) {
   const className = `deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere] ${PAPER_TITLE}`;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -308,8 +308,8 @@ function TitleField({ title, editable, onSave, onEnter }: {
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
-          event.currentTarget.blur();
-          onEnter?.();
+          // Straight from field to field: on a phone the keyboard stays.
+          if (!onEnter?.()) event.currentTarget.blur();
         }}
         // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
         className={`deft-control resize-none overflow-hidden print:hidden ${className}`}
@@ -871,7 +871,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // "Edited" line names the agent without a reload.
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
-        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} reviewing={!!reviewing} onAgentEdit={() => { void revalidate(); }}
         onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
         onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
         authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors}
@@ -983,10 +983,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               <div ref={setTitleElement}>
                 <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }}
                   onEnter={() => {
-                    if (!liveEditor || liveEditor.isDestroyed) return;
+                    if (!liveEditor || liveEditor.isDestroyed || !liveEditor.isEditable) return false;
                     liveEditor.commands.focus('start');
                     // Not only at the next frame, as the command does: the next key is for the text.
                     liveEditor.view.focus();
+                    return true;
                   }} />
               </div>
               <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
