@@ -121,7 +121,7 @@ export type DocumentProviderSeams = {
 };
 
 export function createDocumentProvider(i: { documentId: string; onStatus: (s: CollabStatus) => void; seams?: DocumentProviderSeams }): {
-  provider: HocuspocusProvider; ydoc: Y.Doc; openedBy(): string | null; retry(): void; destroy(): void;
+  provider: HocuspocusProvider; ydoc: Y.Doc; openedBy(): string | null; retry(): void; end(): void; destroy(): void;
 } {
   const seams = i.seams ?? {};
   // The browser's own, as every request reads it: another tab may have signed out.
@@ -133,6 +133,8 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
 
   const ydoc = new Y.Doc();
   let destroyed = false;
+  /** Set by `end`: it never connects again. */
+  let ended = false;
   /** Set by a 4401: the next token is a refreshed one. */
   let mustRefresh = false;
   let tokenRefusals = 0;
@@ -188,6 +190,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   const stop = () => socket.disconnect();
   const retryLater = () => {
     if (retryTimer) clearTimeout(retryTimer);
+    if (ended) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
       if (!destroyed) void socket.connect();
@@ -236,7 +239,15 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     openedBy: () => openedBy,
     /** Connects now, instead of at the next try. */
     retry() {
-      if (!destroyed) void socket.connect();
+      if (!destroyed && !ended) void socket.connect();
+    },
+    /** Sends and receives nothing from here on; the document stays readable here until `destroy`. */
+    end() {
+      ended = true;
+      clearInterval(syncTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = null;
+      stop();
     },
     destroy() {
       if (destroyed) return;

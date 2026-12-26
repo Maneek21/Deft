@@ -292,6 +292,46 @@ test('access lost on a paused page that is still open gives nothing of the docum
   }
 });
 
+test('access lost with the page still open sends nothing more, connects no further, and keeps the mark of what was not saved until the page closes', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const { session } = open(server);
+  await until(() => session.status === 'live', 'it is live');
+  type(session, ' Typed.');
+  dropDocumentSession('ana:org', 'doc-1');
+  const before = server.text();
+  type(session, ' Typed after.');
+  // An answer still on its way counts for nothing now.
+  (session.provider as unknown as { emit(event: string, payload: unknown): void }).emit('unsyncedChanges', { number: 0 });
+  const { length } = server.sockets;
+  const sent = server.tokens.length;
+  await delay(200);
+  assert.equal(server.text(), before, 'nothing more is sent');
+  assert.deepEqual([server.sockets.length, server.tokens.length], [length, sent], 'no further connection');
+  assert.ok(server.sockets.at(-1)!.readyState >= 2, 'the connection is closed');
+  assert.equal(session.status, 'no_access');
+  assert.deepEqual(lost, [], 'nothing is said while the page is open');
+  session.release();
+  assert.deepEqual(lost, [{ title: 'Plan', text: '' }]);
+  assert.equal(asks(), false);
+});
+
+test('access lost while a kept or open document waits to connect again ends the wait', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const { session } = open(server);
+  await until(() => session.status === 'live', 'it is live');
+  server.state.down = { code: 4429 };
+  server.sockets.at(-1)!.end(4429);
+  await until(() => session.status !== 'live', 'it is away');
+  dropDocumentSession('ana:org', 'doc-1');
+  const { length } = server.sockets;
+  server.state.down = null;
+  await delay(200);
+  assert.equal(server.sockets.length, length, 'no further connection');
+  session.release();
+});
+
 /** Live and the page open, with words the server never gets: the role is read only from the next connection on. */
 async function readOnlyMeanwhile(server: ReturnType<typeof collabServer>) {
   const { session } = open(server);

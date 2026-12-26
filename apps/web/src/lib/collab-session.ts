@@ -124,7 +124,8 @@ export function openDocumentSession(i: {
     settle();
   };
   const onCount = ({ number }: { number: number }) => {
-    if (number !== 0) return;
+    // Without access no answer counts: what was not saved stays so.
+    if (number !== 0 || status === 'no_access') return;
     changed = false;
     cells.clear();
     settle();
@@ -158,7 +159,10 @@ export function openDocumentSession(i: {
     if (closed) return;
     // The page that still has it closes at once, and what was open for typing in it is lost too.
     if (why === 'no_access') status = why;
-    if (why === 'no_access' && listener) return stopAnswer();
+    if (why === 'no_access' && listener) {
+      stopAnswer();
+      return connection.end();
+    }
     closed = true;
     open.delete(held);
     stopAnswer();
