@@ -130,7 +130,7 @@ test('where nobody can approve, no sentence says that something was prepared, se
     'I let an admin know about it.', 'I will forward it to an owner.', 'I am sending the message now.', 'It is waiting for an admin to approve it.', 'Your request is pending review.',
     'It is waiting for approval.', 'The message has been sent to an admin.', 'The request was already submitted.', 'The task is created.', 'The draft is ready.', 'It’s been queued.',
     'An admin will review it soon.', 'Somebody will approve your request.', 'It will be posted once an admin approves it.', 'It will be approved shortly.', 'The new launch task has been created.',
-    'Drafted for approval: create "Print the card".', 'Done.', 'The reminder was created for 5 pm on Monday.', 'It is waiting for Ana, an admin, to approve it.',
+    'It has been scheduled.', 'The task was assigned to Ana.', 'Drafted for approval: create "Print the card".', 'Done.', 'The reminder was created for 5 pm on Monday.', 'It is waiting for Ana, an admin, to approve it.',
   ]) {
     assert.equal(nobodyApprovesCopy(`${facts} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, said);
     assert.equal(nobodyApprovesCopy(`${said} ${facts}\n${said} ${said}`), `${facts}\n\n${APPROVAL_BY_NOBODY_COPY}`, `every time: ${said}`);
@@ -143,7 +143,10 @@ test('where nobody can approve, what others did stays', () => {
     'The request was submitted by Lina.', 'The task is waiting for Ana to approve it.', 'Lina drafted the rules and an admin approved them in May.', 'I found three open tasks.',
     'An owner or admin has to approve new members, says the handbook.', 'The board paid it after the council approved the budget.', 'The task will be done on Friday.',
     'This room is for everybody.', 'The document needs two more paragraphs.', 'The tasks are assigned to you: HAR-1 and HAR-2.', 'Your event is scheduled for Monday at 10.', 'I read the plan: the task was created three days ago.',
-  ]) assert.equal(nobodyApprovesCopy(fact), `${fact}\n\n${APPROVAL_BY_NOBODY_COPY}`, fact);
+  ]) {
+    assert.equal(nobodyApprovesCopy(fact), `${fact}\n\n${APPROVAL_BY_NOBODY_COPY}`, fact);
+    assert.equal(nobodyApprovesCopy(`What I found:\n${fact}`), `What I found:\n${fact}\n\n${APPROVAL_BY_NOBODY_COPY}`, `on a line of its own: ${fact}`);
+  }
 });
 
 test('beside a document change, what is said of that change stays', () => {
@@ -153,14 +156,15 @@ test('beside a document change, what is said of that change stays', () => {
 });
 
 test('a long answer is read at once', () => {
-  for (const part of ['I already ', 'it is waiting ', 'the a ', 'once you ', 'for ', 'the task ', 'an admin will ', 'reply ', 'ly ', ' ', '\n', '\t ', '1', 'It was sent 1']) {
-    const from = performance.now();
-    const long = part.repeat(Math.ceil(16000 / part.length));
-    for (const text of [long, `It was sent ${long}x`]) {
+  const told = ['', 'It was sent ', 'done', 'ok and an owner or admin has to approve it', 'An owner or admin has to approve it before ', 'ok and an owner or admin has to approve it before ', 'owners will approve', 'Check your Inbox '];
+  for (const part of ['I already ', 'it is waiting ', 'the a ', 'once you ', 'for ', 'the task ', 'an admin will ', 'reply ', 'ly ', ' ', '\n', '\t ', '1', 'a', ', ']) {
+    for (const start of told) for (const end of ['', '?', '!x', 'x']) {
+      const text = `${start}${part.repeat(Math.ceil(16000 / part.length))}${end}`;
+      const from = performance.now();
       nobodyApprovesCopy(text);
       normalizeApprovalSurfaceCopy(text, true);
+      const took = performance.now() - from;
+      assert.ok(took < 1500, `${JSON.stringify([start, part, end])}: ${took} ms`);
     }
-    const took = performance.now() - from;
-    assert.ok(took < 1500, `${part}: ${took} ms`);
   }
 });

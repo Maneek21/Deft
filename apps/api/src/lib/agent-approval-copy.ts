@@ -43,9 +43,9 @@ const POINTS_AT_CARD = /\b(?:(?:approval|action|proposal|review) cards?\b|approv
 const OWNER_OR_ADMIN = String.raw`(?:an?|the)\s+(?:owner\s+or\s+(?:an?\s+)?admin|admin\s+or\s+(?:an?\s+)?owner)(?:\s+(?:of|in)\s+(?:this|the|your)\s+workspace)?`;
 const PROPOSED = String.raw`(?:it|this|that|them|(?:the|this|these)\s+(?:tasks?|messages?|actions?|changes?|requests?|proposals?|drafts?|documents?|reminders?|events?|comments?))`;
 const HAS_TO = String.raw`(?:has|have|needs?|will\s+(?:have|need))\s+to|must`;
-const OTHERS_APPROVE = String.raw`(?:${OWNER_OR_ADMIN}\s+(?:${HAS_TO})\s+approve\s+${PROPOSED}|${PROPOSED}\s+(?:${HAS_TO})\s+be\s+approved\s+by\s+${OWNER_OR_ADMIN}|${PROPOSED}\s+(?:needs?|requires?)\s+(?:the\s+)?approval\s+(?:from|by|of)\s+${OWNER_OR_ADMIN})(?:\s+first)?(?:\s+before\s+[^.!?\n]*)?`;
+const OTHERS_APPROVE = String.raw`(?:${OWNER_OR_ADMIN}\s+(?:${HAS_TO})\s+approve\s+${PROPOSED}|${PROPOSED}\s+(?:${HAS_TO})\s+be\s+approved\s+by\s+${OWNER_OR_ADMIN}|${PROPOSED}\s+(?:needs?|requires?)\s+(?:the\s+)?approval\s+(?:from|by|of)\s+${OWNER_OR_ADMIN})(?:\s+first)?(?:\s{1,9}before\s[^.!?\n]*)?`;
 const OTHERS_APPROVE_SENTENCE = new RegExp(String.raw`^\s*${OTHERS_APPROVE}\s*[.!]?\s*$`, 'i');
-const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`(?<!\s)(?:\s*[,;])?\s+(?:and|but|so)\s+${OTHERS_APPROVE}(?=\s*(?:[.!]|$))`, 'gi');
+const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`(?<!\s)(?:\s*[,;])?\s+(?:and|but|so)\s+${OTHERS_APPROVE}(?=\s{0,9}(?:[.!]|$))`, 'gi');
 
 // Defty is told before it writes that nobody can approve here (agent-runner.ts). What follows takes out what it says of a
 // proposal all the same: only Defty's own doings and the state of a proposal, never what somebody else did.
@@ -59,7 +59,7 @@ const APPROVER = String.raw`(?:owners?|admins?|administrators?|somebody|someone|
 const I_DID = new RegExp(String.raw`(?<![\p{L}\d])(?:I|we)(?:(?:['’]ve|\s+have)?${ADVERBS}\s+(?:${HANDED_IN}(?![\p{L}])|${MADE}\s[^.!?\n]{0,160}(?<![\p{L}])(?:${THING}|it|this|that|${APPROVER}|queue)(?![\p{L}]))`
   + String.raw`|(?:['’]ll|\s+will|(?:['’]m|\s+am)\s+going\s+to)${ADVERBS}\s+(?:draft|queue|prepare|propose|submit|create|set\s+up|send|forward|pass|hand|post|request|schedule|ask|notify|inform|let|tell)(?![\p{L}])`
   + String.raw`|(?:['’]m|\s+am)${ADVERBS}\s+(?:drafting|queu(?:e)?ing|preparing|submitting|creating|setting\s+up|sending|forwarding|passing|posting|requesting|asking|notifying)(?![\p{L}]))`, 'iu');
-const IT_WAS_DONE = new RegExp(String.raw`(?<![\p{L}\d])${SUBJECT}${IS}${ADVERBS}\s+(?!(?:scheduled|assigned)(?![\p{L}]))(?:${HANDED_IN}|on\s+(?:its|their)\s+way|in\s+the\s+queue)(?![\p{L}])|^\s*(?:[-*]\s+)?${HANDED_IN}(?![\p{L}])`, 'iu');
+const IT_WAS_DONE = new RegExp(String.raw`(?<![\p{L}\d])${SUBJECT}(?!(?:['’]s|\s+(?:is|are))${ADVERBS}\s+(?:scheduled|assigned)(?![\p{L}]))${IS}${ADVERBS}\s+(?:${HANDED_IN}|on\s+(?:its|their)\s+way|in\s+the\s+queue)(?![\p{L}])|^\s*(?:[-*]\s+)?${HANDED_IN}(?![\p{L}])`, 'iu');
 const IS_READY = /(?<![\p{L}])(?:it|draft|message|request|proposal|reminder)(?:['’]s|\s+is)(?:\s+now)?\s+ready(?![\p{L}])/iu;
 const ONLY_DONE = /^\s*(?:it['’]s\s+|all\s+)?(?:done|set|sent|posted|on\s+it|will\s+do)\s*[.!]*\s*$/i;
 const IT_WAITS = new RegExp(String.raw`(?<![\p{L}\d])${SUBJECT}(?:['’]s|\s+(?:is|are|was|has|have))?${ADVERBS}\s+(?:waits?|waiting|pending|awaits?|awaiting|needs?|requires?|up|under|with|has|have|must|will|can|should)(?![\p{L}])[^.!?\n]{0,160}(?<![\p{L}])(?:approv\p{L}*|review(?:ed|s)?|sign(?:ed)?[- ]?off|confirm\p{L}*|decision|go-ahead|owners?|admins?)(?![\p{L}])`, 'iu');
@@ -75,7 +75,11 @@ const OWNER_OR_ADMIN_WORD = /(?<![\p{L}])(?:owner|admin)/iu;
 const ABOUT_DOCUMENT = /(?<![\p{L}])(?:documents?|docs?|spreadsheets?|sheets?|paragraphs?|sections?|cells?|rows?|suggest\p{L}*|edits?|changes?)(?![\p{L}])/iu;
 const ABOUT_OTHER = /(?<![\p{L}])(?:tasks?|messages?|requests?|reminders?|post(?:s|ed)?|notes?|wiki|events?|meetings?|comments?|owners?|admins?|and\s+(?:sent|created|queued|scheduled|assigned))(?![\p{L}])/iu;
 
-function claimsProposal(sentence: string): boolean {
+/** A sentence as the patterns read it: one blank between words, none around it, so a long run of blanks costs nothing. */
+const squeezed = (sentence: string): string => sentence.replace(/\s+/g, ' ').trim();
+
+function claimsProposal(written: string): boolean {
+  const sentence = squeezed(written);
   if (I_DID.test(sentence) || IS_READY.test(sentence) || ONLY_DONE.test(sentence) || THEY_DECIDE.test(sentence) || ONCE_APPROVED.test(sentence)) return true;
   if (IT_WAITS.test(sentence)) return OWNER_OR_ADMIN_WORD.test(sentence) || !(NAMES_APPROVER.test(sentence) || DONE_BY_OTHERS.test(sentence));
   return IT_WAS_DONE.test(sentence) && !DONE_BY_OTHERS.test(sentence);
@@ -100,7 +104,7 @@ export function nobodyApprovesCopy(text: string): string {
 const SENTENCES = /(?<=[.!?])(?=\s)|(?=\n)/u;
 /** A reply without the sentences that send its reader to a card, or that say who approves. */
 const withoutApprovalWords = (text: string): string => text.replace(SENT_AWAY, '').replace(ALSO_THERE, '').replace(OTHERS_APPROVE_CLAUSE, '').split(SENTENCES)
-  .filter((sentence) => !POINTS_AT_CARD.test(sentence) && !OTHERS_APPROVE_SENTENCE.test(sentence)).join('').replace(/\n{3,}/g, '\n\n').trim();
+  .filter((sentence) => !POINTS_AT_CARD.test(squeezed(sentence)) && !OTHERS_APPROVE_SENTENCE.test(squeezed(sentence))).join('').replace(/\n{3,}/g, '\n\n').trim();
 
 /**
  * Defty's own words about where an approval waits give way to one wording: its card is under the message. With
