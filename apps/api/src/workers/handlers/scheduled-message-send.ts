@@ -1,6 +1,6 @@
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 import { and, asc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm';
-import { files, messageAttachments as messageAttachmentLinks, messages, orgMembers, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
+import { files, messageAttachments as messageAttachmentLinks, messages, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../../lib/db.js';
 import { againAfterDeadlock } from '../../lib/deadlock.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
@@ -14,7 +14,7 @@ import {
 } from '../../lib/message-attachments.js';
 import { notADriveFileSql } from '../../lib/drive-file-guards.js';
 import { releaseScheduledMessageAttachments } from '../../lib/scheduled-message-cancel.js';
-import { tellUnsentScheduledMessage } from '../../lib/scheduled-work-notice.js';
+import { holdSenderMembership, tellUnsentScheduledMessage } from '../../lib/scheduled-work-notice.js';
 
 type ScheduledMessageJobData = {
   scheduledId?: unknown;
@@ -24,15 +24,6 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Whether the message is more than an hour late, by the database's clock. The column holds UTC without a zone. */
 const tooLate = sql<boolean>`clock_timestamp() > (${scheduledMessages.scheduled_for} + interval '1 hour') AT TIME ZONE 'UTC'`;
-
-/** Whether the sender is in the workspace, held until the transaction ends. */
-async function holdSenderMembership(tx: Tx, { org_id, user_id }: typeof scheduledMessages.$inferSelect): Promise<boolean> {
-  const [account] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user_id)).for('key share');
-  if (!account) return false;
-  const [membership] = await tx.select({ id: orgMembers.id }).from(orgMembers)
-    .where(and(eq(orgMembers.org_id, org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true))).for('share');
-  return Boolean(membership);
-}
 
 /**
  * Whether the sender may still post in the room, held until the transaction ends: a removal or an archiving at the same
@@ -101,8 +92,8 @@ async function sendOne(scheduledId: string): Promise<boolean> {
     const { late, ...scheduled } = claimed;
 
     if (late || !(await holdSenderPlace(tx, scheduled))) {
-      // Who left the workspace is not told of a late one.
-      const tells = !late || await holdSenderMembership(tx, scheduled);
+      // Who left the workspace is not told.
+      const tells = await holdSenderMembership(tx, scheduled);
       await tx
         .update(scheduledMessages)
         .set({ status: 'cancelled' })

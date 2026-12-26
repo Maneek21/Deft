@@ -146,10 +146,12 @@ test('an earlier message that cannot go out does not hold up the next', options,
 /** Each way to lose the place: by hand up to the commit, and as the app does it. */
 const losses = {
   'the sender leaves the room': {
+    told: true,
     byHand: (room: string, person: string) => [['DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [room, person]]],
     inApp: (room: string, person: string) => request(person, 'DELETE', `/spaces/${room}/members/me`),
   },
   'the sender is removed from the workspace': {
+    told: false,
     byHand: (_room: string, person: string) => [
       ['SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [person]],
       ['UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [ws.orgId, person]],
@@ -158,13 +160,14 @@ const losses = {
     inApp: (_room: string, person: string) => request(owner, 'DELETE', `/members/${person}`),
   },
   'the room is archived': {
+    told: true,
     byHand: (room: string) => [['UPDATE spaces SET is_archived = true WHERE id = $1', [room]]],
     inApp: (room: string) => request(owner, 'DELETE', `/spaces/${room}`),
   },
 } as const;
 
-for (const [name, { byHand, inApp }] of Object.entries(losses)) {
-  test(`${name} first: nothing is sent, and the sender is told`, options, async () => {
+for (const [name, { told: tells, byHand, inApp }] of Object.entries(losses)) {
+  test(`${name} first: nothing is sent, and the sender is ${tells ? '' : 'not '}told`, options, async () => {
     const person = await ws.person('Finn');
     const room = await ws.room('private', [owner, person]);
     const id = await plan(room, person, 'too late');
@@ -174,7 +177,7 @@ for (const [name, { byHand, inApp }] of Object.entries(losses)) {
     await waiterOf(await handPid());
     await hand.query('COMMIT');
     assert.equal(await sending, false);
-    assert.deepEqual([await status(id), await sent(room), await told(person)], ['cancelled', [], ['too late']]);
+    assert.deepEqual([await status(id), await sent(room), await told(person)], ['cancelled', [], tells ? ['too late'] : []]);
   });
 
   test(`${name} while a message goes out: it is sent, and the change follows`, options, async () => {

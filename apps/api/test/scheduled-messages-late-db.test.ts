@@ -11,6 +11,7 @@ import pg from 'pg';
 import { files, messages, scheduledMessages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { dequeueJob, enqueue, QUEUE_NAMES } from '../src/lib/queues.js';
+import { giveUpScheduledMessage } from '../src/lib/scheduled-work-notice.js';
 import { rehydratePendingScheduledMessages, sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
 import { _processDequeuedJobForTest } from '../src/workers/index.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
@@ -242,6 +243,34 @@ test('a sender without a place in the room is told; one who left the workspace i
   for (const id of ids) assert.equal(await sendScheduledMessage(id), false);
   assert.deepEqual([await status(ids[0]!), await status(ids[1]!), await sent(room)], ['cancelled', 'cancelled', []]);
   assert.deepEqual([await notices(away), await notices(gone)], [[notice('away')], []]);
+});
+
+test('on time or after the last try, too: who lost only the room is told, who left the workspace is not', options, async () => {
+  for (const end of [sendScheduledMessage, (id: string) => giveUpScheduledMessage(ws.orgId, id)]) {
+    const [away, shut, gone] = [await ws.person('Max', 'guest'), await ws.person('Nia'), await ws.person('Oz')];
+    const [room, archived] = [await ws.room('private', [gone]), await ws.room('private', [shut])];
+    await hand.query('UPDATE spaces SET is_archived = true WHERE id = $1', [archived]);
+    await hand.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [gone]);
+    const file = await stagedFile(gone);
+    const ids = [await plan(room, away, 'away', 0), await plan(archived, shut, 'shut', 0), await plan(room, gone, `gone ${marker(file)}`, 0)];
+    for (const id of ids) await end(id);
+    assert.deepEqual([await Promise.all(ids.map(status)), await sent(room), await sent(archived)], [Array(3).fill('cancelled'), [], []]);
+    assert.deepEqual([await notices(away), await notices(shut), await notices(gone)], [[notice('away')], [notice('shut')], []]);
+    assert.ok((await db.select().from(files).where(eq(files.id, file)))[0]!.staged_expires_at! < new Date(Date.now() + 89 * 86_400_000));
+  }
+});
+
+test('after the last try, somebody removed from the workspace at that moment is not told', options, async () => {
+  const person = await ws.person('Pat');
+  const id = await plan(await ws.room('private', [person]), person, 'words', 0);
+  await hand.query('BEGIN');
+  await hand.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [person]);
+  await hand.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [person]);
+  const ending = giveUpScheduledMessage(ws.orgId, id);
+  await waiter();
+  await hand.query('COMMIT');
+  await ending;
+  assert.deepEqual([await status(id), await notices(person)], ['cancelled', []]);
 });
 
 for (const hours of [-3, 3]) {

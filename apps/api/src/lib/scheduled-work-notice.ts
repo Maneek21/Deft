@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { reminders, scheduledMessages } from '@deft/db/schema';
+import { orgMembers, reminders, scheduledMessages, users } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { againAfterDeadlock, DEADLOCK_ATTEMPTS, isDeadlock } from './deadlock.js';
@@ -13,6 +13,15 @@ async function tell(notice: Parameters<typeof createNotificationIfAllowed>[0]): 
   // The person asked for this themselves, so no notice setting drops it, as for a reminder.
   const row = await createNotificationIfAllowed(notice, { bypassUserPreferences: true, onConflictDoNothing: true });
   if (row) emitToUser(row.org_id, row.user_id, 'notification:new', row);
+}
+
+/** Whether the sender is in the workspace, held until the transaction ends. */
+export async function holdSenderMembership(tx: CoreDatabaseTransaction, { org_id, user_id }: typeof scheduledMessages.$inferSelect): Promise<boolean> {
+  const [account] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user_id)).for('key share');
+  if (!account) return false;
+  const [membership] = await tx.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true))).for('share');
+  return Boolean(membership);
 }
 
 /**
@@ -34,9 +43,9 @@ export async function tellUnsentScheduledMessage(tx: CoreDatabaseTransaction, sc
 }
 
 /**
- * Its job failed for good: it is called off, so nothing sends it later, its files are let go, and its sender is told.
- * The notice has a savepoint of its own: when it cannot be written, the message is called off all the same. Only a
- * deadlock runs the whole again first.
+ * Its job failed for good: it is called off, so nothing sends it later, its files are let go, and its sender, if still
+ * in the workspace, is told. The notice has a savepoint of its own: when it cannot be written, the message is called
+ * off all the same. Only a deadlock runs the whole again first.
  */
 export async function giveUpScheduledMessage(orgId: string, scheduledId: string): Promise<void> {
   const showNotice = await againAfterDeadlock((attempt) => db.transaction(async (tx) => {
@@ -44,7 +53,10 @@ export async function giveUpScheduledMessage(orgId: string, scheduledId: string)
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.org_id, orgId), eq(scheduledMessages.status, 'pending')))
       .returning();
     if (!row) return null;
-    const show = await tx.transaction((notice) => tellUnsentScheduledMessage(notice, row)).catch((error: unknown) => {
+    // Asked before the files are held, as a removal and the sending take their locks. Who left the workspace is not told.
+    const show = await tx.transaction(async (notice) => (
+      await holdSenderMembership(notice, row) ? tellUnsentScheduledMessage(notice, row) : null
+    )).catch((error: unknown) => {
       if (isDeadlock(error) && attempt < DEADLOCK_ATTEMPTS) throw error;
       console.warn('[scheduled-message] called off without a notice');
       return null;
