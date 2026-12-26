@@ -459,6 +459,8 @@ jobs:
           src/lib/attention-preview.test.ts
           src/lib/agent-citations-blind.test.ts
           src/lib/native-create-intent.test.ts
+          src/lib/random-uuid.test.ts
+          src/lib/sha256.test.ts
           src/lib/time.test.ts
           src/lib/calendar-event-form.test.ts
           src/lib/app-connection-reconnect.test.ts
