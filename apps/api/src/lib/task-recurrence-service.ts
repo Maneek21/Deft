@@ -6,6 +6,7 @@ import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
+import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
 
@@ -131,6 +132,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       title: recurringTask.title,
       description: recurringTask.description,
       status: 'todo',
+      sort_order: newTaskPlaceSql(recurringTask.org_id, recurringTask.project_id),
       priority: recurringTask.priority,
       assignee_id: stays ? assigneeId : null,
       due_date: nextDue,

@@ -35,12 +35,13 @@ export async function tableDays(requestedTz: string | undefined, user: { id: str
 
 export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
+    // Overdue, Today, Next 7 days, Later, No due date: the most pressing first, as the table shows them.
     return sql`case
-      when ${tasks.due_date} is null then 'No due date'
-      when ${overdueSql(days.today)} then 'Overdue'
-      when ${dueDaySql} < ${days.tomorrow}::date then 'Today'
-      when ${dueDaySql} < ${days.weekEnd}::date then 'Next 7 days'
-      else 'Later'
+      when ${tasks.due_date} is null then 4
+      when ${overdueSql(days.today)} then 0
+      when ${dueDaySql} < ${days.tomorrow}::date then 1
+      when ${dueDaySql} < ${days.weekEnd}::date then 2
+      else 3
     end`;
   }
   switch (key.field) {

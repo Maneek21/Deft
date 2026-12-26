@@ -5,7 +5,7 @@ import useSWR from 'swr';
 import { useAuth } from '@/lib/auth-context';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { api, isSameWebSession } from '@/lib/api';
-import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
+import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref, taskViewPatch } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
@@ -14,17 +14,18 @@ import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePaste
 import { onProjectChange } from '@/lib/project-changes';
 import { readProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
-import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
-import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
+import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten, personBoard } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
 import { TaskFilters, type Filters } from '@/components/task-filters';
 import { TaskExportButton } from '@/components/task-export-button';
-import { taskTableParams } from '@/lib/task-table-query';
+import { sortInProjects, taskTableParams } from '@/lib/task-table-query';
 import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
+import { placeTask, type PlacedTask } from '@deft/shared/task-place';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
@@ -80,6 +81,7 @@ import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
+import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
 import type { SignOffMark } from '@/lib/task-sign-offs';
 
 type Task = {
@@ -115,6 +117,9 @@ type Task = {
   subtask_done_count: number;
   estimation?: string | null;
   sign_off?: SignOffMark | null;
+  recurrence?: 'daily' | 'weekly' | 'biweekly' | 'monthly' | null;
+  /** What it waits for, finished or not (lib/task-blockers.ts). */
+  blockers?: TaskBlocker[];
   created_at: string;
   updated_at: string;
 };
@@ -124,6 +129,8 @@ const NO_MEMBERS: Member[] = [];
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
+  /** Puts the task after this one, where the two there leave no place between them. */
+  after_task_id?: string;
 };
 
 /** What the read of one task answers, as a row of the list. */
@@ -184,13 +191,16 @@ type ShownList = {
 };
 
 /** What a board opens with: what it showed last in this session, or nothing yet. A page of the table is the server's. */
-function openBoard(scope: string | null, board: string | null, view: TaskSurfaceView): ShownList {
-  const kept = board === null || view === 'table' ? null : keptBoard<Task>(scope, board);
+function openBoard(scope: string | null, board: string | null, paged: boolean): ShownList {
+  const kept = board === null || paged ? null : keptBoard<Task>(scope, board);
   return { scope, board, tasks: kept ?? [], whole: kept !== null, readIn: boardsGeneration(), remembered: kept !== null, load: kept ? 'ready' : 'loading' };
 }
 
 /** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
 type OwnChanges = { row: Task; adds: Array<Partial<Task>> };
+
+/** Where the marks and the moves stood when a read began. */
+type ReadBegan = { mark: number; sent: number };
 
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
@@ -237,23 +247,25 @@ export default function TasksPage() {
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
   const requestedView = searchParams.get('view');
-  const view: View = parseTaskSurfaceView(requestedView) ?? 'board';
+  const isMyTasksView = requestedView === 'my';
+  const view: View = parseTaskSurfaceView(isMyTasksView ? searchParams.get('layout') : requestedView) ?? 'board';
+  /** A project's table is read page by page. My Tasks is read whole, whatever shows it. */
+  const paged = view === 'table' && !isMyTasksView;
 
   // The address alone says which project is open, and the list on the screen is that board's or none: when the address
   // changes, the new board is taken before anything is drawn.
   const currentProjectId = searchParams.get('project');
-  const isMyTasksView = requestedView === 'my';
   /** The list across projects is this person's, not the reader's own: a number on Home's Team card opens it. */
   const personId = isMyTasksView ? searchParams.get('person') || null : null;
   const selectedProject = useMemo(
     () => (isMyTasksView ? null : projectOfAddress(projects, searchParams) ?? null),
     [isMyTasksView, projects, searchParams],
   );
-  const board = personId ? `person:${personId}` : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
-  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, view));
+  const board = personId ? personBoard(personId) : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
+  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, paged));
   let list = storedList;
   if (list.board !== board || list.scope !== sessionCacheScope) {
-    list = openBoard(sessionCacheScope, board, view);
+    list = openBoard(sessionCacheScope, board, paged);
     setList(list);
   }
   const { tasks, load: taskLoad } = list;
@@ -308,7 +320,11 @@ export default function TasksPage() {
   }, [requestedView, setQuery]);
 
   // Reload and browser history reconstruct the same filters shown in the URL.
-  const filters = useMemo(() => taskFiltersFromSearch(searchParams), [searchParams]);
+  const filters = useMemo(() => {
+    const asked = taskFiltersFromSearch(searchParams);
+    // Which project is a question of the list across projects only: an open one holds its own tasks.
+    return isMyTasksView || asked.projectId === null ? asked : { ...asked, projectId: null };
+  }, [searchParams, isMyTasksView]);
   const [layoutConfig, setLayoutConfig] = useState<TaskViewConfigV1>(() => ({
     ...DEFAULT_TASK_VIEW_CONFIG,
     view: 'table',
@@ -530,12 +546,36 @@ export default function TasksPage() {
   const ownChanges = useRef(new Map<string, OwnChanges>());
   /** Tasks whose answer was left aside for a change of this person that is still on its way. */
   const asideRef = useRef(new Set<string>());
+  /**
+   * Moves of this person that are under way. `places`: by task, the place the server gave last, and the number of the
+   * move it came with. The board shows the cards where they were put until the last of these moves ends.
+   */
+  const moves = useRef({ open: 0, sent: 0, overlapped: false, places: new Map<string, { place: number; from: number }>() });
+  const placeKnown = useCallback((id: string, place: number, from: number) => {
+    const { places } = moves.current;
+    if ((places.get(id)?.from ?? 0) <= from) places.set(id, { place, from });
+  }, []);
+  const readAllRef = useRef(() => {});
   const readAgainRef = useRef<(ids: string[]) => void>(() => {});
   const readAgain = useCallback((ids: string[]) => {
     for (const id of ids) if (marks.isChanging(id)) asideRef.current.add(id);
     const now = ids.filter((id) => !marks.isChanging(id));
     if (now.length > 0) readAgainRef.current(now);
   }, [marks]);
+  /** Taken when a read begins: what was changed, and which moves were sent, before it. */
+  const beginRead = useCallback((): ReadBegan => ({ mark: marks.begin(), sent: moves.current.sent }), [marks]);
+  /** The rows of a read as they may be shown over `shown`: while moves are under way, their cards keep their places. */
+  const rowsOver = useCallback((began: ReadBegan, shown: readonly Task[], rows: readonly Task[]) => {
+    const { places } = moves.current;
+    const put = new Map(shown.filter((task) => places.has(task.id)).map((task) => [task.id, task.sort_order]));
+    return marks.rows(began.mark, shown, rows).map((row) => (put.has(row.id) ? { ...row, sort_order: put.get(row.id)! } : row));
+  }, [marks]);
+  /** The rows of a read were shown, except those this person changed since it began. */
+  const rowsShown = useCallback((began: ReadBegan, rows: readonly Task[]) => {
+    const again = marks.again(began.mark, rows);
+    for (const row of rows) if (moves.current.places.has(row.id) && !again.includes(row.id)) placeKnown(row.id, row.sort_order, began.sent);
+    readAgain(again);
+  }, [marks, placeKnown, readAgain]);
   /** What changed since the last read was told to nobody here: there was no connection. */
   const lostRef = useRef(false);
   // An address without a project waits for the list of projects. When that cannot be read, the remembered board is read.
@@ -550,21 +590,21 @@ export default function TasksPage() {
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
     requestedTablePageRef.current = at;
-    const began = marks.begin();
+    const began = beginRead();
     const readIn = boardsGeneration();
     const place = taskChangeSent();
     const token = localStorage.getItem('deft-access-token');
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
-      changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
+      changeList((now) => ({ tasks: rowsOver(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
       tasksRead(rows.map((row) => row.id), place);
-      readAgain(marks.again(began, rows));
+      rowsShown(began, rows);
     };
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
-    if (view === 'table') {
-      const params = taskTableParams({ mine: isMyTasksView, personId, projectId: isMyTasksView ? filters.projectId : board, filters, layout: layoutConfig });
+    if (paged) {
+      const params = taskTableParams({ mine: false, projectId: board, filters, layout: layoutConfig });
       if (at.cursor) params.set('cursor', at.cursor);
       params.set('page_size', isMobile ? '50' : '200');
       params.set('without', 'description');
@@ -609,7 +649,7 @@ export default function TasksPage() {
     if (!current()) return null;
     show(data, true);
     return true;
-  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
+  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, beginRead, rowsOver, rowsShown]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
@@ -638,10 +678,10 @@ export default function TasksPage() {
       // A whole read under way may be older than these changes: they come after it.
       const brought = await listReadRef.current;
       const { board: onScreen, whole } = listRef.current;
-      if (view === 'table' || board === null || (brought !== board && !(whole && onScreen === board))) return false;
+      if (paged || board === null || (brought !== board && !(whole && onScreen === board))) return false;
       const wholeRead = taskLoadSeqRef.current;
       const session = api.getAccessToken();
-      const began = marks.begin();
+      const began = beginRead();
       const place = taskChangeSent();
       // A whole read that began meanwhile has the changes too.
       const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
@@ -653,11 +693,11 @@ export default function TasksPage() {
         const rows = await res.json() as Task[];
         if (!current()) return true;
         changeList((now) => {
-          const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
+          const next = withChangedTasks(now.tasks, ids, rowsOver(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
           return next === now.tasks ? null : { tasks: next };
         });
         tasksRead(rows.map((row) => row.id), place);
-        readAgain(marks.again(began, rows));
+        rowsShown(began, rows);
         return true;
       } catch {
         return !current();
@@ -668,7 +708,7 @@ export default function TasksPage() {
     const reading = before.then(read);
     changedReadRef.current = { board, last: reading };
     return reading;
-  }, [board, isMyTasksView, personQuery, view, changeList, marks, readAgain]);
+  }, [board, isMyTasksView, personQuery, paged, changeList, beginRead, rowsOver, rowsShown]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
@@ -681,7 +721,9 @@ export default function TasksPage() {
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   const countsSubtasksRef = useRef(false);
   const signedTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const shownTasksRef = useRef(tasks);
   useEffect(() => {
+    shownTasksRef.current = tasks;
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
     countsSubtasksRef.current = tasks.some((task) => task.subtask_count > 0);
     signedTaskIdsRef.current = new Set(tasks.filter((task) => task.sign_off).map((task) => task.id));
@@ -695,12 +737,13 @@ export default function TasksPage() {
     const changes = createTaskListChanges({
       readChanged: readChangedTasks,
       readAll: () => {
-        if (view !== 'table') return loadTasks();
+        if (!paged) return loadTasks();
         const asked = requestedTablePageRef.current;
         return loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
       },
-    }, view === 'table' ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
-    readAgainRef.current = (ids) => { if (view === 'table') changes.everything(); else changes.changed(ids); };
+    }, paged ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
+    readAllRef.current = changes.everything;
+    readAgainRef.current = (ids) => { if (paged) changes.everything(); else changes.changed(ids); };
     const stopForgotten = onBoardsForgotten(() => changes.everything());
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
@@ -708,11 +751,17 @@ export default function TasksPage() {
       shownIds: shownTaskIdsRef.current,
       countsSubtasks: countsSubtasksRef.current,
     });
+    /** The shown tasks that wait for one of these: the event of a task does not name them. */
+    const readWaiting = (payload: TaskEventPayload) => {
+      const waiting = paged ? [] : tasksWaitingFor(shownTasksRef.current, taskEventIds(payload));
+      if (waiting.length > 0) changes.changed(waiting);
+    };
     const onTaskEvent = (payload: TaskEventPayload) => {
+      if (taskEventTouches(payload, ['status'])) readWaiting(payload);
       if (!taskEventConcernsList(payload, scope())) return;
       // The table does not show the place on the board.
-      if (view === 'table' && taskOnlyMoved(payload)) return;
-      if (view === 'table' || taskEventNeedsWholeList(payload, scope())) changes.everything();
+      if (paged && taskOnlyMoved(payload)) return;
+      if (paged || taskEventNeedsWholeList(payload, scope())) changes.everything();
       else changes.changed(taskEventIds(payload));
     };
     // No list shows a description, but the mark of a sign-off says whether it changed.
@@ -723,10 +772,11 @@ export default function TasksPage() {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
       marks.deleted(ids);
+      readWaiting(payload);
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
       changes.deleted(ids);
       // TaskDetail handles the same event and stays open when there is a draft to copy.
-      if (view === 'table') changes.everything();
+      if (paged) changes.everything();
     };
     // What changed while the connection was lost was told to nobody here. The server says `presence:init` once this
     // connection hears the workspace again.
@@ -747,6 +797,7 @@ export default function TasksPage() {
 
     return () => {
       changes.cancel();
+      readAllRef.current = () => {};
       readAgainRef.current = () => {};
       stopForgotten();
       socket.off('disconnect', onLost);
@@ -757,7 +808,7 @@ export default function TasksPage() {
       socket.off('task:description_changed', onDescription);
       socket.off('task:deleted', onDeleted);
     };
-  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
+  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, paged, marks, setTasks]);
 
   const readLabels = useCallback(async () => {
     const res = await api.get('/api/tasks/labels');
@@ -1035,12 +1086,19 @@ export default function TasksPage() {
       const isDefty = (id: string | null) => deftyUserId !== null && id === deftyUserId;
       return {
         ...task,
+        ...blockedMark(task),
         assignee_kind: task.assignee_kind ?? kind(task.assignee_id),
         assignee_is_defty: isDefty(task.assignee_id),
         additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
       };
     });
   }, [tasks, filters, orgMembers, deftyUserId]);
+
+  /** The list across projects names the assignee by id alone. */
+  const withAssignee = useCallback((task: Task): Task => {
+    const member = task.assignee_name ? undefined : orgMembers.find((candidate) => candidate.id === task.assignee_id);
+    return member ? { ...task, assignee_name: member.name, assignee_avatar: member.avatar_url } : task;
+  }, [orgMembers]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -1054,10 +1112,14 @@ export default function TasksPage() {
           tasks: [],
         });
       }
-      map.get(task.project_id)!.tasks.push(task);
+      map.get(task.project_id)!.tasks.push(withAssignee(task));
     });
     return Array.from(map.values());
-  }, [filteredTasks, projects]);
+  }, [filteredTasks, projects, withAssignee]);
+
+  const givePlaces = (places: ReadonlyMap<string, number>) => {
+    if (places.size > 0) setTasks((prev) => prev.map((row) => (places.has(row.id) ? { ...row, sort_order: places.get(row.id)! } : row)));
+  };
 
   const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
@@ -1066,8 +1128,15 @@ export default function TasksPage() {
     const member = patch.assignee_id !== undefined
       ? orgMembers.find((candidate) => candidate.id === patch.assignee_id)
       : null;
+    const { after_task_id: afterId, ...fields } = patch;
+    // The tasks that move on to make room for this one: shown at once, as the server will do it.
+    const column = afterId === undefined ? []
+      : tasks.filter((task) => task.id !== taskId && task.project_id === previousTask.project_id && task.status === (patch.status ?? previousTask.status)).sort(byPlace);
+    const after = column.findIndex((task) => task.id === afterId);
+    const placed = after < 0 ? null : placeTask(column, after + 1);
     const add: Partial<Task> = {
-      ...patch,
+      ...fields,
+      ...(placed ? { sort_order: placed.place } : {}),
       ...(patch.assignee_id !== undefined ? {
         assignee_name: member?.name ?? null,
         assignee_avatar: member?.avatar_url ?? null,
@@ -1081,26 +1150,47 @@ export default function TasksPage() {
     ownChanges.current.set(taskId, own);
     own.adds.push(add);
     const arrived = marks.changing(taskId);
-    const { label_ids: labelIds, ...fields } = patch;
+    const { label_ids: labelIds, ...values } = fields;
     const before = previousTask.labels.map((label) => label.id);
-    const made = startTaskChange(taskId, [...thingsOf(fields), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])]);
+    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])]);
     const show = () => {
-      const row: Task = Object.assign({}, own.row, ...own.adds);
-      setTasks((prev) => prev.map((task) => (task.id === taskId ? row : task)));
-      setSelectedTask((open) => (open?.id === taskId ? row : open));
+      const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
+      setTasks((prev) => prev.map((task) => (task.id === taskId ? { ...row, sort_order: put ?? task.sort_order } : task)));
+      setSelectedTask((open) => (open?.id === taskId ? { ...row, sort_order: put ?? open.sort_order } : open));
     };
+    // The table shows no places, and reads its page after every change.
+    const move = !paged && (patch.status !== undefined || add.sort_order !== undefined);
+    if (move) {
+      const now = moves.current;
+      now.open += 1;
+      if (now.open > 1) now.overlapped = true;
+      const shifted = new Set([taskId, ...(placed?.moved ?? []).map((task) => task.id)]);
+      for (const task of tasks) if (shifted.has(task.id) && !now.places.has(task.id)) placeKnown(task.id, task.sort_order, 0);
+    }
     show();
+    if (placed) givePlaces(new Map(placed.moved.map((task) => [task.id, task.sort_order])));
     const session = api.getAccessToken();
+    let sent = 0;
     const answer = await made.send(async () => {
+      if (move) sent = ++moves.current.sent;
       const res = isSameWebSession(session, api.getAccessToken())
         ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }, { keepalive: true }).catch(() => null)
         : null;
       return { res, updated: res?.ok ? await res.json().catch(() => ({})) : null };
     });
     const { res, updated } = answer ?? { res: null, updated: null };
-    if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
+    if (updated) {
+      const { moved: _moved, ...row } = updated;
+      own.row = { ...own.row, ...add, ...listRow(row) };
+    }
     own.adds.splice(own.adds.indexOf(add), 1);
     show();
+    const overlapped = move && moves.current.overlapped;
+    if (move && updated) {
+      const moved: PlacedTask[] = updated.moved ?? [];
+      for (const { id } of moved) marks.changed(id);
+      for (const { id, sort_order } of [{ id: taskId, sort_order: own.row.sort_order }, ...moved]) placeKnown(id, sort_order, sent);
+    }
     arrived();
     if (own.adds.length === 0) {
       ownChanges.current.delete(taskId);
@@ -1108,6 +1198,12 @@ export default function TasksPage() {
     }
     if (updated) made.saved();
     else made.failed();
+    if (move && (moves.current.open -= 1) === 0) {
+      givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
+      moves.current = { ...moves.current, overlapped: false, places: new Map() };
+      // Each answer knows only its own move: the order after all of them is the server's to say.
+      if (overlapped) readAllRef.current();
+    }
     // Not sent: a later change of the same counts.
     if (!answer) return true;
     if (updated) {
@@ -1121,7 +1217,7 @@ export default function TasksPage() {
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
         : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
-    if (code === 'TASK_STALE') await loadTask(taskId);
+    if (code === 'TASK_STALE' && !overlapped) await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
 
@@ -1190,7 +1286,8 @@ export default function TasksPage() {
     setLayoutConfig(config);
     setUserSelectedView(true);
     setQuery({
-      view: config.view,
+      // One that names no project shows My Tasks its way, and does not leave it.
+      ...taskViewPatch(isMyTasksView && config.projectId === null, config.view),
       project: config.projectId,
       assignee: config.filters.assigneeIds.length ? config.filters.assigneeIds.join(',') : null,
       priority: config.filters.priorities.length ? config.filters.priorities.join(',') : null,
@@ -1201,7 +1298,7 @@ export default function TasksPage() {
       dateTo: config.filters.dateTo,
       filterProject: config.filters.projectId,
     });
-  }, [setQuery]);
+  }, [setQuery, isMyTasksView]);
 
   const showAgentDispatchNotice = (createdData?: Record<string, unknown> | null, explicitNotice?: { message: string } | null) => {
     const rawNotice = explicitNotice ?? (createdData?.agent_dispatch_notice as { queued?: unknown; message?: unknown } | null | undefined);
@@ -1395,7 +1492,7 @@ export default function TasksPage() {
 
   const personName = personId && orgMembers.find((member) => member.id === personId)?.name;
   const personTitle = personName ? `${personName}’s tasks` : 'Tasks of one person';
-  const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
+  const total = paged && tablePage.serverBacked ? tablePage.total : filteredTasks.length;
   const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
     || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
   // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
@@ -1553,7 +1650,7 @@ export default function TasksPage() {
         <TaskFilters
           filters={filters}
           onChange={handleFiltersChange}
-          projects={projects}
+          projects={isMyTasksView ? projects : undefined}
           statuses={resolvedConfig?.statuses}
           priorityVocab={resolvedConfig?.priority_vocab}
           viewConfig={currentViewConfig}
@@ -1561,7 +1658,7 @@ export default function TasksPage() {
           viewSwitcher={
             <div className="flex min-w-0 items-center gap-1.5">
               <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+                onSelect={(value) => { setQuery(taskViewPatch(isMyTasksView, value)); setUserSelectedView(true); }} />
               <HoursLink />
             </div>
           }
@@ -1589,7 +1686,7 @@ export default function TasksPage() {
                   label: option.label,
                   icon: option.icon,
                   onSelect: () => {
-                    setQuery({ view: option.value });
+                    setQuery(taskViewPatch(isMyTasksView, option.value));
                     setUserSelectedView(true);
                   },
                 })), ...(docsTabOffered ? [{
@@ -1614,8 +1711,8 @@ export default function TasksPage() {
               personId,
               projectId: isMyTasksView ? filters.projectId : selectedProject?.id ?? null,
               filters,
-              // My Tasks is shown by project and has no sort of its own, and so is its file.
-              layout: isMyTasksView ? { sort: [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
+              // My Tasks is shown by project, and so is its file. In each, its table has an order; the other views have none.
+              layout: isMyTasksView ? { sort: view === 'table' ? sortInProjects(layoutConfig) : [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
             })} />
           )}
           tools={
@@ -1685,8 +1782,8 @@ export default function TasksPage() {
           ) : listWaits || (taskLoad === 'loading' && tasks.length === 0) ? (
             // Before the first answer there is nothing to count: no column says 0, and no list says it is empty.
             <div className="h-full" aria-busy="true"><TasksLoading board={view === 'board'} /></div>
-          ) : isMyTasksView ? (
-            /* My Tasks: grouped by project */
+          ) : isMyTasksView && (view === 'board' || view === 'table' || groupedByProject.length === 0) ? (
+            /* My Tasks: grouped by project, but for its timeline and calendar, which are one for all */
             <div className="h-full overflow-y-auto">
               {groupedByProject.length === 0 && taskLoad === 'ready' && (
                 <EmptyState
@@ -1738,7 +1835,7 @@ export default function TasksPage() {
               ))}
             </div>
           ) : (
-            /* Project view: one canonical renderer per task view */
+            /* One canonical renderer per task view */
             <div className="flex flex-col h-full">
               <div className="min-h-0 flex-1 overflow-hidden">
             {view === 'board' ? (
@@ -1790,11 +1887,11 @@ export default function TasksPage() {
               />
             ) : view === 'calendar' ? (
               <TaskCalendarView
-                tasks={filteredTasks}
+                tasks={isMyTasksView ? filteredTasks.map(withAssignee) : filteredTasks}
                 projectPrefix={selectedProject?.prefix || ''}
                 hidePrefixIds={resolvedConfig?.hide_prefix_ids}
                 onTaskClick={handleTaskClick}
-                onAddOnDate={canAddTasks ? (iso) => {
+                onAddOnDate={selectedProject && canAddTasks ? (iso) => {
                   setQuickCreateStatus(undefined);
                   setQuickCreateDueDate(iso);
                   setQuickCreateOpen(true);
@@ -1802,7 +1899,7 @@ export default function TasksPage() {
                 onTaskReschedule={(taskId, dueDate) => handleTaskPatch(taskId, { due_date: dueDate })}
               />
             ) : (
-              view === 'timeline' && selectedProject && (
+              view === 'timeline' && (selectedProject || isMyTasksView) && (
                 <Suspense fallback={<div role="status" aria-label="Loading the timeline" className="flex items-center justify-center py-12 text-[var(--outline)]"><Loader2 size={20} className="animate-spin" aria-hidden="true" /></div>}>
                   <TaskTimeline
                     tasks={filteredTasks}
@@ -1811,7 +1908,7 @@ export default function TasksPage() {
                       if (task) handleTaskClick(task);
                     }}
                     onTaskPatch={handleTaskPatch}
-                    projectPrefix={selectedProject.prefix}
+                    projectPrefix={selectedProject?.prefix || ''}
                   />
                 </Suspense>
               )

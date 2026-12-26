@@ -596,10 +596,19 @@ export function getIO(): SocketIOServer | null {
 /**
  * Emit an identifier-only task event to the workspace `orgId`: its owners,
  * admins and members get it at once, and a guest only for the tasks they may
- * see (see `routeOrgAudiencePacket`).
+ * see (see `routeOrgAudiencePacket`). `linkedTaskId` is for an event about a
+ * link: the task at its other end, which a guest has to see too. It is never sent.
  */
-export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload): void {
+export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload, linkedTaskId?: string): void {
   try {
+    if (linkedTaskId) {
+      const reduced = orgTaskEventPayload(event, payload);
+      io?.to(`org-members:${orgId}`).emit(event, reduced);
+      void sendOrgTaskEventToGuests(orgId, event, reduced, undefined, linkedTaskId).catch(() => {
+        // Best-effort, as below.
+      });
+      return;
+    }
     io?.to(`org:${orgId}`).emit(event, orgTaskEventPayload(event, payload));
   } catch {
     // Realtime delivery is best-effort; clients also reload on navigation.
@@ -792,18 +801,19 @@ function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions)
   return [reduced, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
 }
 
-/** The task event to each connected guest of `orgId` who may see its task(s), in one batched query. */
+/** The task event to each connected guest of `orgId` who may see its task(s), and `linkedTaskId` if given, in one batched query. */
 async function sendOrgTaskEventToGuests(
   orgId: string,
   event: string,
   payload: GuestRoutedPayload,
   except?: Set<string>,
+  linkedTaskId?: string,
 ): Promise<void> {
   const server = io;
   if (!server) return;
   const single = typeof payload.id === 'string' ? payload.id : typeof payload.task_id === 'string' ? payload.task_id : undefined;
   const listed = Array.isArray(payload.task_ids) ? payload.task_ids.filter((id): id is string => typeof id === 'string') : undefined;
-  const taskIds = [...new Set([single, ...(listed ?? [])].filter((id): id is string => typeof id === 'string'))];
+  const taskIds = [...new Set([single, linkedTaskId, ...(listed ?? [])].filter((id): id is string => typeof id === 'string'))];
   if (taskIds.length === 0) return;
 
   const { guestSockets } = collectConnectedOrgSockets(orgId, except);
@@ -838,6 +848,7 @@ async function sendOrgTaskEventToGuests(
     const visible = visibleByGuest.get(guestId);
     if (!visible || visible.size === 0) continue;
     if (single && !visible.has(single)) continue;
+    if (linkedTaskId && !visible.has(linkedTaskId)) continue;
     let shown: GuestRoutedPayload = payload;
     if (listed) {
       const ids = listed.filter((id) => visible.has(id));

@@ -25,6 +25,7 @@ import {
   setTaskTableColumnVisibility,
   setTaskTableColumnWidth,
   taskTableColumnConfig,
+  TASK_COLUMN_WIDTH,
   TASK_TABLE_COLUMNS,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
@@ -44,6 +45,7 @@ export type Filters = {
 type Props = {
   filters: Filters;
   onChange: (filters: Filters) => void;
+  /** Offers a filter by project: only for a list across them. */
   projects?: { id: string; name: string; prefix: string; color: string | null }[];
   /** Resolved project vocabulary drives status chips and priority labels. */
   statuses?: ResolvedStatus[];
@@ -182,6 +184,35 @@ const MenuSearch = ({ value, onChange, label }: { value: string; onChange: (valu
     <input value={value} onChange={(event) => onChange(event.target.value)} placeholder={label} aria-label={label} className="deft-input px-2.5 text-[13px]" />
   </div>
 );
+/** The width of a column: used when the typing ends (Enter, leaving the field or the menu), never on the way there. Escape drops it. */
+function WidthField({ label, value, onCommit }: { label: string; value: number; onCommit: (width: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const leave = useRef(() => {});
+  const finish = () => {
+    if (draft === null) return;
+    leave.current = () => {};
+    setDraft(null);
+    const width = Math.round(Number(draft));
+    if (draft.trim() && Number.isFinite(width) && width !== value) onCommit(width);
+  };
+  useEffect(() => { leave.current = finish; });
+  // A click outside closes the menu before the field is left.
+  useEffect(() => () => leave.current(), []);
+  return (
+    <input
+      type="number"
+      min={TASK_COLUMN_WIDTH.min}
+      max={TASK_COLUMN_WIDTH.max}
+      value={draft ?? value}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={finish}
+      onKeyDown={(event) => { if (event.key === 'Enter') finish(); else if (event.key === 'Escape') leave.current = () => {}; }}
+      aria-label={label}
+      title={`${TASK_COLUMN_WIDTH.min} to ${TASK_COLUMN_WIDTH.max} pixels`}
+      className="deft-input min-h-7 w-[68px] flex-none px-1.5 text-[12px]"
+    />
+  );
+}
 const Line = () => <div role="separator" className="my-1.5 h-px bg-[var(--outline-variant)]" />;
 
 export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig, viewSwitcher, viewMenu, exportButton, tools }: Props) {
@@ -529,15 +560,10 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                       />
                       <button type="button" disabled={required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, -1))} aria-label={`Move ${column.label} left`} className="deft-icon-button"><ChevronLeft size={14} aria-hidden="true" /></button>
                       <button type="button" disabled={required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, 1))} aria-label={`Move ${column.label} right`} className="deft-icon-button"><ChevronRight size={14} aria-hidden="true" /></button>
-                      <input
-                        type="number"
-                        min={64}
-                        max={800}
-                        step={8}
+                      <WidthField
+                        label={`${column.label} width`}
                         value={taskTableColumnConfig(viewConfig, column.id).width ?? (column.width.endsWith('px') ? parseInt(column.width, 10) : 280)}
-                        onChange={(event) => onApplyViewConfig(setTaskTableColumnWidth(viewConfig, column.id, Number(event.target.value)))}
-                        aria-label={`${column.label} width`}
-                        className="deft-input min-h-7 w-[68px] flex-none px-1.5 text-[12px]"
+                        onCommit={(width) => onApplyViewConfig(setTaskTableColumnWidth(viewConfig, column.id, width))}
                       />
                     </div>
                   );

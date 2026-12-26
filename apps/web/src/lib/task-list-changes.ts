@@ -15,7 +15,7 @@ export const TASK_CHANGES_MAX = 50;
 
 type ListedTask = { id: string };
 
-/** The order of a project's list on the server: tasks nobody has dragged share a place and stay in the order they were made in. */
+/** The order of a project's list on the server: tasks that share a place stay in the order they were made in. */
 export const byPlace = (a: { sort_order: number; number: number }, b: { sort_order: number; number: number }) => a.sort_order - b.sort_order || a.number - b.number;
 
 /** Whether `row` says nothing that `shown` does not say already. */

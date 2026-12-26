@@ -108,9 +108,9 @@ const DEFAULT_STATUS_OPTIONS = TASK_STATUS_COLUMNS.map((s) => ({ value: s.id, la
 
 const PRIORITY_ORDER = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const PAGE_SIZE = 50;
+/** How long one click on a title waits for a second. */
+const DOUBLE_CLICK_MS = 300;
 
-/** The key column, as wide as a six-letter prefix with three digits; the title is frozen beside it. */
-const KEY_WIDTH = 104;
 const CHECK_WIDTH = 44;
 const CELL = 'border-b border-[var(--ghost-border)] px-3';
 /** An inline field: its edge shows on hover and focus, so a full table stays quiet. */
@@ -137,6 +137,9 @@ function sortValue(task: Task, field: SortField): string | number {
   }
 }
 
+/** The most pressing first, in the order of the server's table. */
+const DUE_BUCKETS = ['Overdue', 'Today', 'Next 7 days', 'Later', 'No due date'];
+
 function dueBucket(value: string | null): string {
   // A due date is a calendar date, counted from the viewer's local today (lib/due-date.ts).
   const days = dueDayOffset(value);
@@ -159,20 +162,26 @@ function taskGroup(task: Task, field: string): string {
   }
 }
 
+/** A column whose width somebody chose is exactly that wide: what does not fit is cut off at its edge. */
+const exactWidth = (width: number): React.CSSProperties => ({ width, minWidth: width, maxWidth: width, overflow: 'hidden' });
+
 function OrderedTableCells({
   columns,
   children,
 }: {
-  columns: ReadonlyArray<{ id: TaskTableColumnId }>;
+  columns: ReadonlyArray<{ id: TaskTableColumnId; width: number | string }>;
   children: React.ReactNode;
 }) {
-  const cells = new Map<TaskTableColumnId, React.ReactElement>();
+  const cells = new Map<TaskTableColumnId, React.ReactElement<{ 'data-column-id'?: TaskTableColumnId; style?: React.CSSProperties }>>();
   React.Children.forEach(children, (child) => {
-    if (!React.isValidElement<{ 'data-column-id'?: TaskTableColumnId }>(child)) return;
+    if (!React.isValidElement<{ 'data-column-id'?: TaskTableColumnId; style?: React.CSSProperties }>(child)) return;
     const id = child.props['data-column-id'];
     if (id) cells.set(id, child);
   });
-  return <>{columns.map((column) => <React.Fragment key={column.id}>{cells.get(column.id)}</React.Fragment>)}</>;
+  return <>{columns.map((column) => {
+    const cell = cells.get(column.id);
+    return <React.Fragment key={column.id}>{cell && typeof column.width === 'number' ? React.cloneElement(cell, { style: { ...cell.props.style, ...exactWidth(column.width) } }) : cell}</React.Fragment>;
+  })}</>;
 }
 
 export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, members, availableLabels, selectedTaskId, selectionMode, selectedTaskIds, onToggleSelect, statuses, allowedTransitions, hidePrefixIds, priorityVocab, viewConfig, onViewConfigChange, onInlineCreate, pagination }: Props) {
@@ -200,6 +209,9 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
     setInlineDropdown((open) => (open?.taskId === taskId && open.field === field ? null : { taskId, field }));
   };
   const [editingTitle, setEditingTitle] = useState<{ taskId: string; value: string } | null>(null);
+  /** The one click on a title that waits for a second. */
+  const titleClick = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(titleClick.current), []);
   const [savingCells, setSavingCells] = useState<Set<string>>(new Set());
   const [savedCells, setSavedCells] = useState<Set<string>>(new Set());
   const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
@@ -233,7 +245,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
   const sorted = [...tasks].sort((a, b) => {
       const groupField = viewConfig.groupBy?.field;
       if (groupField) {
-        const groupComparison = taskGroup(a, groupField).localeCompare(taskGroup(b, groupField));
+        const groupComparison = groupField === 'due_date' ? DUE_BUCKETS.indexOf(dueBucket(a.due_date)) - DUE_BUCKETS.indexOf(dueBucket(b.due_date))
+          : taskGroup(a, groupField).localeCompare(taskGroup(b, groupField));
         if (groupComparison) return viewConfig.groupBy?.direction === 'desc' ? -groupComparison : groupComparison;
       }
       for (const clause of configuredSorts.length ? configuredSorts : [primarySort]) {
@@ -264,6 +277,10 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
       return { ...column, ...saved, width: saved.width ?? column.width };
     })
     .sort((a, b) => a.position - b.position);
+  /** The key column is as wide as a six-letter prefix with three digits, unless somebody chose; the title is frozen beside it. */
+  const keyWidth = parseInt(String(columns.find((column) => column.id === 'number')!.width), 10);
+  // The title takes the room that is left. With a width of its own nothing does, and the table is as wide as its columns.
+  const titleIsSet = typeof columns.find((column) => column.id === 'title')!.width === 'number';
   const columnVisible = (id: TaskTableColumnId) => isTaskTableColumnVisible(viewConfig, id);
   const rowPadding = viewConfig.density === 'compact' ? 'py-1.5' : 'py-2.5';
 
@@ -461,7 +478,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
 
   return (
     <div className="task-table-shell h-full overflow-auto bg-[var(--surface)]">
-      <table className="task-table-grid w-full min-w-[900px]" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+      <table className={`task-table-grid ${titleIsSet ? 'w-max' : 'w-full min-w-[900px]'}`} style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             {selectionMode && (
@@ -477,10 +494,11 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 aria-sort={configuredSorts[0]?.field === col.id ? (configuredSorts[0].direction === 'asc' ? 'ascending' : 'descending') : undefined}
                 className={`sticky top-0 border-b border-[var(--outline-variant)] bg-[var(--surface)] p-0 text-left ${col.id === 'title' ? 'task-table-frozen-title' : ''}`}
                 style={{
-                  width: col.id === 'number' ? KEY_WIDTH : typeof col.width === 'number' ? `${col.width}px` : col.width === '1fr' ? undefined : col.width,
-                  minWidth: col.id === 'number' ? KEY_WIDTH : col.id === 'status' ? 124 : undefined,
-                  maxWidth: col.id === 'number' ? KEY_WIDTH : undefined,
-                  left: col.id === 'number' ? (selectionMode ? CHECK_WIDTH : 0) : col.id === 'title' ? (selectionMode ? CHECK_WIDTH : 0) + KEY_WIDTH : undefined,
+                  width: col.width === '1fr' ? undefined : col.width,
+                  minWidth: col.id === 'number' ? keyWidth : col.id === 'status' ? 124 : undefined,
+                  maxWidth: col.id === 'number' ? keyWidth : undefined,
+                  ...(typeof col.width === 'number' ? exactWidth(col.width) : {}),
+                  left: col.id === 'number' ? (selectionMode ? CHECK_WIDTH : 0) : col.id === 'title' ? (selectionMode ? CHECK_WIDTH : 0) + keyWidth : undefined,
                   zIndex: col.id === 'number' || col.id === 'title' ? 4 : 2,
                 }}
               >
@@ -561,7 +579,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   data-column-id="number"
                   hidden={!columnVisible('number')}
                   className={`${CELL} ${rowPadding}`}
-                  style={{ position: 'sticky', left: selectionMode ? CHECK_WIDTH : 0, zIndex: 2, width: KEY_WIDTH, minWidth: KEY_WIDTH, maxWidth: KEY_WIDTH, background: 'var(--task-row-bg)' }}
+                  style={{ position: 'sticky', left: selectionMode ? CHECK_WIDTH : 0, zIndex: 2, width: keyWidth, minWidth: keyWidth, maxWidth: keyWidth, background: 'var(--task-row-bg)' }}
                 >
                   {!hidePrefixIds && <RecordKey value={recordKey} />}
                 </td>
@@ -571,7 +589,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   data-column-id="title"
                   hidden={!columnVisible('title')}
                   className={`task-table-frozen-title min-w-[220px] max-w-[560px] ${CELL} ${rowPadding} text-[13px] leading-5 text-[var(--on-surface)]`}
-                  style={{ position: 'sticky', left: (selectionMode ? CHECK_WIDTH : 0) + KEY_WIDTH, zIndex: 2, background: 'var(--task-row-bg)' }}
+                  style={{ position: 'sticky', left: (selectionMode ? CHECK_WIDTH : 0) + keyWidth, zIndex: 2, background: 'var(--task-row-bg)' }}
                   onClick={(event) => event.stopPropagation()}
                 >
                   {editingTitle?.taskId === task.id ? (
@@ -600,8 +618,18 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       disabled={savingCells.has(`${task.id}:title`)}
                       type="button"
                       className="min-h-7 w-full truncate rounded-[var(--radius-sm)] px-1 text-left font-medium"
-                      onClick={() => setEditingTitle({ taskId: task.id, value: task.title })}
-                      onDoubleClick={() => onTaskClick(task)}
+                      onClick={(event) => {
+                        window.clearTimeout(titleClick.current);
+                        const title = event.currentTarget;
+                        // Safari does not focus a button that is clicked, and then nothing says that it is left.
+                        title.focus();
+                        const edit = () => { if (title.isConnected) setEditingTitle({ taskId: task.id, value: task.title }); };
+                        // The keyboard clicks once; the mouse may click again, which opens the task.
+                        if (event.detail === 0) edit();
+                        else if (event.detail === 1) titleClick.current = window.setTimeout(edit, DOUBLE_CLICK_MS);
+                      }}
+                      onBlur={() => window.clearTimeout(titleClick.current)}
+                      onDoubleClick={() => { window.clearTimeout(titleClick.current); onTaskClick(task); }}
                       title="Edit title; double-click for task details"
                     >
                       <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{task.title}</span><SignOffMark mark={task.sign_off} iconOnly />{cellState(task.id, 'title')}</span>
