@@ -114,9 +114,9 @@ export const EMPLOYEE_EDIT_REFUSAL = 'This agent edits documents through its own
 
 /** An edit whose `read_id` is unknown, too old, or of another document. */
 const READ_NOT_KEPT_COPY = 'The read this edit names is no longer kept. Read the document again, then send the edit with the new read_id.';
-
 /** An edit that replaces or deletes, with no read of the document to compare it with. */
 const NOT_READ_COPY = 'This edit does not say which version of the document it was made from, so people\'s newer words could be lost. Read the document again, then send the edit with the read_id you get.';
+
 /** The most operations one edit may carry. */
 const MAX_EDIT_OPS = 200;
 /** The longest summary kept (it names the agent version). */
@@ -569,6 +569,14 @@ export async function decideSheetEdit(i: {
   };
 }
 
+/** Why an edit waits as a suggestion although the person's setting may say otherwise. */
+const SUGGESTED_BECAUSE: Readonly<Record<string, string>> = {
+  conservative_trust: 'because this workspace\'s trust level lets no agent change a document by itself',
+  drive_suggest_only: 'because this drive takes suggestions only from agents',
+  guest_can_open: 'because a guest can open this document',
+  others_open: 'because someone else has the document open now',
+};
+
 /** What the model is told where an edit landed: the brief's outcome, with the document named (held to the room's audience by the runner). */
 export function documentEditReply(
   decision: Extract<DocumentEditDecision, { kind: 'direct' | 'suggest' }> | Extract<SheetEditDecision, { kind: 'direct' | 'suggest' }>,
@@ -580,6 +588,8 @@ export function documentEditReply(
     url: `/d/${decision.call.documentId}`,
     landing: decision.landing.landing,
     reason: decision.landing.reason,
+    ...(decision.landing.landing === 'suggest' && Object.hasOwn(SUGGESTED_BECAUSE, decision.landing.reason)
+      ? { tell_the_person: `This waits as a suggestion for them to review, ${SUGGESTED_BECAUSE[decision.landing.reason]}.` } : {}),
     ...(decision.landing.landing === 'direct' && actionId ? { undo: { action_id: actionId } } : {}),
   };
 }
@@ -1453,16 +1463,6 @@ export function directDocumentEditRefs(
 
 type CreateOutcome = { success: true; result: { document_id: string; url: string } } | { success: false; result: { terminal_refusal: true } | null; error: string };
 
-const optionalId = (value: unknown): string | undefined | null =>
-  value === undefined || value === null || value === '' ? undefined : typeof value === 'string' ? value : null;
-
-/** The Markdown as a document; empty Markdown is an empty document. */
-function markdownDocument(markdown: string): JSONContent {
-  return markdown.trim() ? markdownToJson(markdown) as JSONContent : structuredClone(EMPTY_DOCUMENT) as JSONContent;
-}
-
-/** The owner of a member's own agent may not create where it did. The transaction that made the document ends with it. */
-class OwnerMayNotCreate extends DocumentRefusal {}
 /**
  * Why create_document's params can't be used, asked before the request is stored
  * (it may wait for approval, and U+0000 can't be stored at all). Null when
@@ -1476,6 +1476,16 @@ export function createDocumentParamsRefusal(params: Record<string, any>): { erro
   return nullCharacterRefusal(params);
 }
 
+const optionalId = (value: unknown): string | undefined | null =>
+  value === undefined || value === null || value === '' ? undefined : typeof value === 'string' ? value : null;
+
+/** The Markdown as a document; empty Markdown is an empty document. */
+function markdownDocument(markdown: string): JSONContent {
+  return markdown.trim() ? markdownToJson(markdown) as JSONContent : structuredClone(EMPTY_DOCUMENT) as JSONContent;
+}
+
+/** The owner of a member's own agent may not create where it did. The transaction that made the document ends with it. */
+class OwnerMayNotCreate extends DocumentRefusal {}
 
 /**
  * When `creatorId` is a member's own agent: `lock` holds its owner's rows,

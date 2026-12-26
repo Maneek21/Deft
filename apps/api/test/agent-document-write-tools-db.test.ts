@@ -2552,3 +2552,57 @@ test('Defty\'s direct edit keeps what a person typed after it read the document,
   assert.equal((await blocks(doc.id))[1]![1], expected);
   await pollUntil(() => colleague.ydoc.getXmlFragment('default').toString().includes(expected), 'the colleague has it');
 });
+
+test('an edit that waits although the asker chose straight in tells the model why; the model asking direct keeps their setting', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  await setMode(member, 'direct');
+  await setTrust('standard');
+  const direct = await twoBlocks(fx.workspaceDriveId, token('straight'), 'Straight plan');
+  const call = { ...edit(direct.id, direct.b, 'Beta, tidied', { mode: 'direct' }), id: `toolu_m7_straight_${run}` };
+  const { results } = await askDefty({ asker: member, spaceId: dm, content: 'Tidy the second paragraph', turns: [[call]] });
+  assert.deepEqual([results.get(call.id)?.content.landing, results.get(call.id)?.content.reason], ['direct', 'mode_direct']);
+  assert.equal(results.get(call.id)?.content.tell_the_person, undefined);
+
+  await setTrust('conservative');
+  const waits = await twoBlocks(fx.workspaceDriveId, token('waits'), 'Waiting plan');
+  const second = { ...edit(waits.id, waits.b, 'Beta, tidied'), id: `toolu_m7_waits_${run}` };
+  const later = await askDefty({ asker: member, spaceId: dm, content: 'Tidy that one too', turns: [[second]] });
+  assert.equal(later.results.get(second.id)?.content.landing, 'suggest');
+  assert.match(later.results.get(second.id)?.content.tell_the_person, /waits as a suggestion .*trust level/);
+});
+
+test('in a direct chat the outcome of a suggested edit stands under its own suggestion once another came after it', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  await setTrust('conservative');
+  const docs = [];
+  for (const label of ['first', 'second']) {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`under${label}`), `Under ${label}`);
+    await askDefty({ asker: member, spaceId: dm, content: `Tidy the ${label} plan`, turns: [[edit(doc.id, doc.b, `Beta ${label}`)]] });
+    const [action] = await editActions(doc.id);
+    docs.push({ doc, action });
+  }
+  const [first, second] = docs as [typeof docs[number], typeof docs[number]];
+  assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${first.action.id}/approve`, {})).status, 200);
+  assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${second.action.id}/reject`, {})).status, 200);
+  const outcome = async (action: { message_id: string }) => (await fx.client.query(
+    "SELECT content, parent_id FROM messages WHERE org_id = $1 AND metadata->>'approval_confirmation_for_message_id' = $2", [fx.orgId, action.message_id])).rows[0];
+  assert.deepEqual(await outcome(first.action), {
+    content: `Done - Applied the suggested edit. [Open it](/d/${first.doc.id})`, parent_id: first.action.message_id,
+  });
+  const rejected = await outcome(second.action);
+  assert.match(rejected.content, /rejected 1 proposed action/);
+  assert.equal(rejected.parent_id, null, 'nothing came after the second suggestion but its own outcome');
+});
+
+test('a spreadsheet that could never be made is told to the model, and no card is stored', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const call: Call = { id: `toolu_m7_nul_${run}`, name: 'create_document', input: { title: 'Plan', markdown: `One${String.fromCharCode(0)}two` } };
+  const { results } = await askDefty({ asker: member, spaceId: dm, content: 'Create a plan document', turns: [[call]] });
+  assert.equal(results.get(call.id!)?.isError, true);
+  assert.match(results.get(call.id!)?.content.error, /U\+0000/);
+  const { rows } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND tool_use_id = $2', [fx.orgId, call.id]);
+  assert.deepEqual(rows, []);
+});
