@@ -793,6 +793,24 @@ async function executeReviewedPlanDependency(params: {
   }
 }
 
+type PlanStepRun = typeof agentActions.$inferSelect;
+const runDone = (run: PlanStepRun) => Boolean(run.executed_at && !run.error);
+const runRefusedForGood = (run: PlanStepRun) => Boolean(run.executed_at && run.error
+  && (isTerminalRefusalResult(run.result) || run.error === CONNECTED_TOOL_UNAVAILABLE_ERROR));
+
+/**
+ * The steps of a plan that were approved or begun and keep that outcome (earlierRun, executeReviewedPlanDependency):
+ * done, refused for good, or not known. With another tool or input they would never run. One that failed may be mended.
+ */
+export async function startedPlanSteps(executor: Pick<typeof db, 'select'>, orgId: string, userId: string, planId: string): Promise<Set<string>> {
+  const runs = await executor.select().from(agentActions).where(and(
+    eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.plan_id, planId),
+    eq(agentActions.source, 'plan'), eq(agentActions.approval_status, 'approved'),
+  ));
+  return new Set(runs.filter((run) => run.plan_step_id && (runDone(run) || runRefusedForGood(run)
+    || (!run.executed_at && !run.error) || run.error === APPROVAL_INTERRUPTED_ERROR || isInterruptedApproval(run))).map((run) => run.plan_step_id!));
+}
+
 /**
  * What the earlier runs of this step came to, with or without an approval of its own, when it needs none now: a step
  * that was done is not done again, and one that ended in a final refusal keeps that answer. Null when there was none,
@@ -805,15 +823,14 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
     eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
     eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), eq(agentActions.approval_status, 'approved'),
   ));
-  const done = runs.find((run) => run.executed_at && !run.error);
+  const done = runs.find(runDone);
   if (done) return { actionId: done.id, success: true, result: done.result };
   // Only a run that needed no approval begins as its row is written. An approval marks the row when it begins the step,
   // and until it ends the row can hold the text it waited with as its error.
   const outcomeUnknown = runs.some((run) => run.error === APPROVAL_INTERRUPTED_ERROR || isInterruptedApproval(run)
     || (!run.executed_at && !run.error && run.runtime_request_key === null));
   if (!outcomeUnknown) {
-    const refused = runs.find((run) => run.executed_at && run.error
-      && (isTerminalRefusalResult(run.result) || run.error === CONNECTED_TOOL_UNAVAILABLE_ERROR));
+    const refused = runs.find(runRefusedForGood);
     return refused ? { actionId: refused.id, success: false, result: refused.result, error: refused.error! } : null;
   }
   throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);

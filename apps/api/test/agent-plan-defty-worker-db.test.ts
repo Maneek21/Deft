@@ -708,6 +708,46 @@ test('a step that ran before the plan stopped is not run a second time', { skip:
   assert.deepEqual([retried.plan.status, retried.tasks.length], ['completed', 1], JSON.stringify(retried.plan));
 });
 
+test('a step of a paused plan that was begun keeps its tool and input, and every other step can be changed', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const title = `Begun step ${suffix}`, other = `Other step ${suffix}`;
+  const task = (id: string, name: string, extra: object = {}) => ({ id, description: 'Create a task', tool: 'create_task', params: { title: name, project_name: projectName, ...extra } });
+  const planId = await createApprovedPlan(defty.employeeId, [task('begun', title)]);
+  const stored = async () => (await client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId])).rows[0].steps;
+  const edit = async (steps: unknown[]) => {
+    const response = await app.request(`/api/agent-plans/${planId}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Edited', steps }) });
+    return [response.status, response.status === 200 ? null : await response.json()];
+  };
+  const refusal = [409, { error: 'This step was already started. Ask for a new plan for the rest.', code: 'STEP_STARTED' }];
+  await handlePlanExecutor(planJob(planId));
+  // Paused while it ran: its outcome is with its action, not in the plan.
+  const pause = () => client.query(`UPDATE agent_plans SET title = 'Before', status = 'paused', context = '{}'::jsonb, current_step = 0, steps = $2 WHERE id = $1`,
+    [planId, JSON.stringify([{ ...task('begun', title), status: 'running' }, { ...task('later', other), status: 'pending' }])]);
+  await pause();
+  for (const steps of [[task('begun', `${title} changed`), task('later', other)], [{ ...task('begun', title), tool: 'create_note' }, task('later', other)], [task('begun', title, { priority: 'p0' })]]) {
+    assert.deepEqual(await edit(steps), refusal);
+    assert.equal((await stored())[0].params.title, title);
+    assert.equal((await client.query('SELECT title FROM agent_plans WHERE id = $1', [planId])).rows[0].title, 'Before', 'nothing of a refused edit is kept');
+  }
+  // Nor under its old name, once it was taken out.
+  assert.deepEqual(await edit([task('later', other)]), [200, null]);
+  assert.deepEqual(await edit([task('begun', `${title} changed`), task('later', other)]), refusal);
+  await pause();
+  // Its words, and the same input in another order, are no change of it.
+  assert.deepEqual(await edit([{ ...task('begun', title), description: 'Said better', params: { project_name: projectName, title } }, task('later', `${other} changed`)]), [200, null]);
+  await resumePlan(planId);
+  await handlePlanExecutor(planJob(planId));
+  const made = await client.query('SELECT title FROM tasks WHERE org_id = $1 AND (title LIKE $2 OR title LIKE $3) ORDER BY title', [orgId, `${title}%`, `${other}%`]);
+  assert.deepEqual(made.rows.map((row) => row.title), [title, `${other} changed`]);
+
+  // Of unknown outcome: begun. One that failed can be mended.
+  for (const [outcome, answer] of [["executed_at = NULL, result = NULL, error = NULL", refusal], ["executed_at = NULL, result = NULL, error = 'Project not found'", [200, null]]] as const) {
+    await client.query(`UPDATE agent_actions SET ${outcome} WHERE plan_id = $1 AND plan_step_id = 'begun'`, [planId]);
+    await pause();
+    assert.deepEqual(await edit([task('begun', `${title} changed`), task('later', other)]), answer, outcome);
+  }
+});
+
 test('a step that ran after its own approval is not run a second time when it needs none', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
   const start = async (label: string) => {
