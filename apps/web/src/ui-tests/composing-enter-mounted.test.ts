@@ -21,9 +21,10 @@ import { createRoot } from 'react-dom/client';
 import { TemplateEditorDialog } from ${from('components/template-editor-dialog.tsx')};
 import { ExperienceComposeAddressControl } from ${from('components/apps/experience-compose-controls-recipients.tsx')};
 import { TaskQuickCreate } from ${from('components/task-quick-create.tsx')};
+import { NamingForm } from ${from('components/naming-form.tsx')};
 const Address = () => { const [value, onChange] = useState([]); const [pendingText, onPendingTextChange] = useState(''); return createElement(ExperienceComposeAddressControl, { label: 'To', value, onChange, pendingText, onPendingTextChange }); };
 const template = { id: 't1', name: 'Open day', description: null, updated_at: '2026-12-01T10:00:00.000Z', tasks: [{ title: 'Book the hall' }] };
-const views = { address: [Address, {}], task: [TaskQuickCreate, { projectId: 'p1', onClose() { window.__closed = true; }, onCreated() {} }], template: [TemplateEditorDialog, { template, onClose() {}, onSaved() {} }] };
+const views = { address: [Address, {}], naming: [NamingForm, { label: 'Edit Night shift', initial: { name: 'Night shift', handle: 'night', description: null }, onSave: async () => null, onCancel() { window.__closed = true; } }], task: [TaskQuickCreate, { projectId: 'p1', onClose() { window.__closed = true; }, onCreated() {} }], template: [TemplateEditorDialog, { template, onClose() {}, onSaved() {} }] };
 createRoot(document.getElementById('root')).render(createElement(...views[window.__view]));`,
       resolveDir: web, loader: 'tsx',
     },
@@ -73,15 +74,15 @@ for (const [view, label, typed, removes] of [
   });
 }
 
-test('a dialog stays open at the Escape that gives up a word, and closes at the next Escape', async () => {
-  const tab = await mount('task');
+for (const [view, label] of [['task', 'Task title'], ['naming', 'Name']] as const) test(`${view}: it stays open at the Escape that gives up a word, and closes at the next Escape`, async () => {
+  const tab = await mount(view);
   const closed = () => tab.evaluate(() => (window as any).__closed === true);
-  await tab.getByLabel('Task title', { exact: true }).evaluate((input: HTMLInputElement) => {
+  await tab.getByLabel(label, { exact: true }).evaluate((input: HTMLInputElement) => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
   });
   assert.equal(await closed(), false);
-  await tab.getByLabel('Task title', { exact: true }).press('Escape');
+  await tab.getByLabel(label, { exact: true }).press('Escape');
   assert.equal(await closed(), true);
   await tab.close();
 });

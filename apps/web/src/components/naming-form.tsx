@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 
 type Visibility = 'org' | 'private';
 type Naming = { name: string; handle: string; description: string | null; visibility?: Visibility };
@@ -66,7 +67,7 @@ export function NamingForm({ label, initial, handleNote, refuseHandle, onSave, o
     <form
       aria-label={label}
       onSubmit={save}
-      onKeyDown={(event) => { if (event.key === 'Escape' && !saving) cancel(); }}
+      onKeyDown={(event) => { if (event.key === 'Escape' && !isComposingKey(event) && !saving) cancel(); }}
       className="grid gap-3 sm:grid-cols-2"
     >
       <label className="block min-w-0">

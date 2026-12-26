@@ -30,6 +30,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type Keyboa
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { agentAccessNotice } from '@/lib/agent-access';
+import { isComposingKey } from '@/lib/composing-key';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
   commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
@@ -152,7 +153,7 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Escape' && mention && !event.nativeEvent.isComposing) closeFor(mention);
+    if (event.key === 'Escape' && mention && !isComposingKey(event)) closeFor(mention);
     if (!sendsComment(event, { text, busy: busy || sending.current, picking: mention !== null && options.current > 0 })) return;
     event.preventDefault();
     void send();
