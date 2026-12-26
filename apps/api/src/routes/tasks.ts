@@ -2327,6 +2327,12 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
+    // Not dates at all, whatever the task holds.
+    for (const [field, name] of [['due_date', 'due date'], ['start_date', 'start date']] as const) {
+      const date = parsed.data[field];
+      if (date && isNaN(new Date(date).getTime())) return c.json({ error: `Invalid ${name}`, code: 'VALIDATION_ERROR' }, 400);
+    }
+
     // Checked again under the row lock of the write, below.
     const expected = parsed.data.expected;
     if (expected && !expectedFitsChange(expected, parsed.data)) {
@@ -2388,10 +2394,6 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (parsed.data.due_date !== undefined) {
       const newDueDate = parsed.data.due_date ? new Date(parsed.data.due_date) : null;
-      // Check for Invalid Date
-      if (newDueDate && isNaN(newDueDate.getTime())) {
-        return c.json({ error: 'Invalid due date', code: 'VALIDATION_ERROR' }, 400);
-      }
       updateData.due_date = newDueDate;
       activityEntries.push({
         action: 'due_date_changed',
@@ -2403,9 +2405,6 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (parsed.data.start_date !== undefined) {
       const newStartDate = parsed.data.start_date ? new Date(parsed.data.start_date) : null;
-      if (newStartDate && isNaN(newStartDate.getTime())) {
-        return c.json({ error: 'Invalid start date', code: 'VALIDATION_ERROR' }, 400);
-      }
       updateData.start_date = newStartDate;
     }
 
@@ -2594,7 +2593,7 @@ taskRoutes.patch('/:id', async (c) => {
             if (at >= 0) activityEntries.splice(at, 1);
           }
           for (const entry of activityEntries) {
-            const held = entry.field in expected ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
+            const held = Object.hasOwn(expected, entry.field) ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
             if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
           }
         }

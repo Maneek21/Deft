@@ -1,22 +1,27 @@
 import { z } from 'zod';
 import { withoutTaskAssignmentMetadata } from './task-assignment-revision.js';
+import { taskPrioritySchema } from './task-priority.js';
 
 /** The values a page knows a field may hold. */
 const oneOf = <T extends z.ZodType>(value: T) => z.array(value).min(1).max(50).optional();
 const text = z.string().nullable();
+/** An empty text is no date, as in the change itself. */
+const date = z.string().refine((value) => !value || !Number.isNaN(new Date(value).getTime())).nullable();
+const repeat = z.enum(['daily', 'weekly', 'biweekly', 'monthly']).nullable();
+const notEmpty = (value: object) => Object.keys(value).length > 0;
 
 /** For fields with one value. The description has a version check of its own. */
 export const expectedTaskValuesSchema = z.object({
   title: oneOf(z.string()),
   status: oneOf(z.string()),
-  priority: oneOf(z.string()),
+  priority: oneOf(taskPrioritySchema),
   assignee_id: oneOf(text),
-  due_date: oneOf(text),
-  start_date: oneOf(text),
+  due_date: oneOf(date),
+  start_date: oneOf(date),
   estimation: oneOf(text),
-  recurrence: oneOf(text),
-  metadata: z.record(z.string(), z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])).min(1).max(50)).optional(),
-}).strict();
+  recurrence: oneOf(repeat),
+  metadata: z.record(z.string(), z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])).min(1).max(50)).refine(notEmpty).optional(),
+}).strict().refine(notEmpty);
 
 export type ExpectedTaskValues = z.infer<typeof expectedTaskValuesSchema>;
 type Values = Record<string, unknown>;
@@ -39,7 +44,7 @@ function same(field: string, held: unknown, value: unknown): boolean {
 export function expectedFitsChange(expected: ExpectedTaskValues, change: Values): boolean {
   const { metadata, ...fields } = expected;
   return Object.keys(fields).every((field) => change[field] !== undefined)
-    && Object.keys(metadata ?? {}).every((id) => id in plain(change.metadata));
+    && Object.keys(metadata ?? {}).every((id) => Object.hasOwn(plain(change.metadata), id));
 }
 
 /**

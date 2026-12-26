@@ -89,7 +89,7 @@ test('every field with one value is compared as it is written', async () => {
     // A date comes back as a time of day; both name the same day.
     if (field.endsWith('_date')) assert.equal((await patch(mara, { [field]: null, expected: { [field]: [`${day}T00:00:00.000Z`] } })).status, 200, field);
     assert.equal((await patch(jonas, { [field]: other })).status, 200, field);
-    const late = await patch(mara, { [field]: next, expected: { [field]: [before === null ? 'none' : before] } });
+    const late = await patch(mara, { [field]: next, expected: { [field]: [before ?? ({ due_date: '2025-01-01', start_date: '2025-01-01', recurrence: 'monthly' }[field] ?? 'none')] } });
     assert.deepEqual([late.status, late.body.code], [409, 'FIELD_CHANGED'], field);
     assert.deepEqual(Object.keys(late.body.current), [field]);
   }
@@ -149,9 +149,22 @@ test('somebody who may not see the task is told nothing of it', async () => {
 test('without expected values a change is written as before, and wrong ones are refused as input', async () => {
   assert.equal((await patch(jonas, { title: 'His' })).status, 200);
   assert.equal((await patch(mara, { title: 'Mine' })).status, 200);
-  for (const expected of [{ description: ['x'] }, { title: [] }, { priority: ['p2'] }, { title: 'Mine' }, { metadata: { paper: ['Coated'] } }]) {
+  for (const expected of [{}, { title: ['Mine'], metadata: {} }, { description: ['x'] }, { title: [] }, { priority: ['p2'] }, { title: 'Mine' }, { metadata: { paper: ['Coated'] } }]) {
     const wrong = await patch(mara, { title: 'New', expected });
     assert.deepEqual([wrong.status, wrong.body.code], [400, 'VALIDATION_ERROR'], JSON.stringify(expected));
   }
   assert.equal((await held()).title, 'Mine');
+  // Neither a date, nor a priority, nor a repeat; and a name that every object has is no field that is changed.
+  for (const body of [
+    { due_date: null, expected: { due_date: ['soon'] } }, { start_date: null, expected: { start_date: [null, '2026-13-45'] } },
+    { priority: 'p1', expected: { priority: ['urgent'] } }, { recurrence: null, expected: { recurrence: ['yearly'] } },
+    { metadata: { paper: 'Matt' }, expected: { metadata: { toString: ['x'] } } },
+    // Its own dates come first, whatever the field holds.
+    { due_date: 'soon', expected: { due_date: ['2020-01-01'] } }, { start_date: 'soon', title: 'New', expected: { title: ['Other'] } },
+  ]) {
+    const wrong = await patch(mara, body);
+    assert.deepEqual([wrong.status, wrong.body.code], [400, 'VALIDATION_ERROR'], JSON.stringify(body));
+  }
+  // An empty text is no date, as in the change itself.
+  assert.equal((await patch(mara, { due_date: '2026-12-24', expected: { due_date: [''] } })).status, 200);
 });
