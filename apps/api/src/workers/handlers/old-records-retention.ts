@@ -1,6 +1,8 @@
 // The daily clean-up of old records: read notices and technical logs older
 // than 12 months are deleted. Only the tables of OLD_RECORDS below, each under
-// its own condition; an unread notice stays whatever its age. Deletes go in
+// its own condition; an unread notice stays whatever its age. Records of who
+// did what (approvals, the audit log, the tool calls of agents) are not in the
+// list: they stay. Deletes go in
 // bounded batches, each its own statement, and a run stops after its batch
 // budget (the next day's run continues). It keeps its days as
 // document-history-retention.ts does: a job key for each UTC day, the next
@@ -29,9 +31,7 @@ const MAX_BATCHES = 20;
  *   it the message counts as one more unread one (lib/room-notices.ts). Tags
  *   published by lib/native-mentions.ts have their own record of that;
  * - an agent's latest heartbeat turn of each outcome, which the next one is
- *   compared with (agent-employee-heartbeat.ts);
- * - the tool calls of an agent's onboarding check, unfinished or passed: its
- *   result is worked out from them each time (routes/agent-employees.ts).
+ *   compared with (agent-employee-heartbeat.ts).
  */
 const OLD_RECORDS: ReadonlyArray<{ table: string; mayGo: (before: SQL) => SQL }> = [
   {
@@ -48,12 +48,6 @@ const OLD_RECORDS: ReadonlyArray<{ table: string; mayGo: (before: SQL) => SQL }>
     table: 'agent_heartbeat_turns',
     mayGo: (before) => sql`old.fired_at < ${before} AND EXISTS (SELECT 1 FROM agent_heartbeat_turns later
       WHERE later.agent_employee_id = old.agent_employee_id AND later.outcome = old.outcome AND later.fired_at > old.fired_at)`,
-  },
-  {
-    table: 'agent_mcp_call_audit',
-    mayGo: (before) => sql`old.created_at < ${before} AND NOT EXISTS (SELECT 1 FROM agent_certification_challenges proven
-      WHERE proven.employee_id = old.employee_id AND proven.status IN ('pending', 'completed') AND old.created_at >= proven.started_at
-        AND (proven.completed_at IS NULL OR old.created_at <= proven.completed_at))`,
   },
   {
     table: 'workflow_runs',

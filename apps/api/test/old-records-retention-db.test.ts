@@ -27,10 +27,10 @@ const { deleteOldRecords, ensureOldRecordsRetention, handleOldRecordsRetention, 
 const { dequeueJob, QUEUE_NAMES } = await import('../src/lib/queues.js');
 const { _processDequeuedJobForTest, _runUpkeepForTest, stopWorkers } = await import('../src/workers/index.js');
 
-const TABLES = ['notifications', 'agent_heartbeat_turns', 'agent_mcp_call_audit', 'workflow_runs'];
+const TABLES = ['notifications', 'agent_heartbeat_turns', 'workflow_runs'];
 /** Kept whatever their age: a year-old row of each is there before and after. */
 const KEPT = ['messages', 'message_versions', 'message_bookmarks', 'tasks', 'task_activity', 'task_comments', 'documents', 'document_versions', 'files', 'wiki_pages',
-  'wiki_page_versions', 'agent_actions', 'action_receipts', 'audit_log', 'oauth_audit_events', 'wiki_ops_log', 'agent_cooperative_log', 'automation_runs',
+  'wiki_page_versions', 'agent_actions', 'action_receipts', 'audit_log', 'oauth_audit_events', 'agent_mcp_call_audit', 'wiki_ops_log', 'agent_cooperative_log', 'automation_runs',
   'agent_channel_events', 'agent_channel_delivery_attempts', 'agent_session_turns', 'native_mention_deliveries', 'attention_items', 'attention_events', 'attention_deliveries'];
 /** Values a table's own checks ask for. */
 const CHECKED: Record<string, Record<string, unknown>> = {
@@ -113,23 +113,14 @@ test('technical logs go after 12 months, and unfinished ones stay, in both works
   for (const org of [fx.orgId, fx.otherOrgId]) {
     const employee = randomUUID();
     const turn = (months: number, outcome = 'dispatched') => add('agent_heartbeat_turns', { org_id: org, agent_employee_id: employee, fired_at: monthsAgo(months), outcome });
-    const called = (months: number, by = employee) => add('agent_mcp_call_audit', { org_id: org, employee_id: by, created_at: monthsAgo(months), updated_at: monthsAgo(months) });
     const ran = (months: number, status = 'success') => add('workflow_runs', { rule_id: randomUUID(), executed_at: monthsAgo(months), status });
-    const gone = [['agent_heartbeat_turns', await turn(13)], ['agent_mcp_call_audit', await called(13)], ['workflow_runs', await ran(13)], ['workflow_runs', await ran(13, 'failed')]] as const;
-    const kept = [['agent_heartbeat_turns', await turn(11)], ['agent_mcp_call_audit', await called(11)], ['workflow_runs', await ran(11)], ['workflow_runs', await ran(13, 'running')],
+    const gone = [['agent_heartbeat_turns', await turn(13)], ['workflow_runs', await ran(13)], ['workflow_runs', await ran(13, 'failed')]] as const;
+    const kept = [['agent_heartbeat_turns', await turn(11)], ['workflow_runs', await ran(11)], ['workflow_runs', await ran(13, 'running')],
       // The latest turn with this outcome, which the next one is compared with.
       ['agent_heartbeat_turns', await turn(14, 'skipped_unhealthy')]] as const;
-    // An onboarding check: the calls it is judged by stay while it is unfinished and when it is passed.
-    const checked: string[] = [];
-    for (const status of ['pending', 'completed', 'reset']) {
-      const by = randomUUID();
-      await add('agent_certification_challenges', { org_id: org, employee_id: by, required_tools: '{}', status, started_at: monthsAgo(14), completed_at: status === 'pending' ? null : monthsAgo(12.5) });
-      checked.push(await called(13, by));
-    }
     await run();
     for (const [table, id] of gone) assert.equal(await there(table, id), false, `${table}: 13 months old`);
     for (const [table, id] of kept) assert.equal(await there(table, id), true, `${table}: stays`);
-    assert.deepEqual(await Promise.all(checked.map((id) => there('agent_mcp_call_audit', id))), [true, true, false]);
   }
 });
 

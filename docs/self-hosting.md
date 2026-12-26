@@ -1181,12 +1181,13 @@ file's older versions are deleted with it. Deft empties the trash by itself afte
 
 Deft deletes notices that were read, and its technical logs, after 12 months. It does this by
 itself once a day, a limited number at a time, so a large backlog takes a few days. The logs are
-the check-ins and tool calls of agents, and the runs of task rules.
+the check-ins of agents and the runs of task rules.
 
 An unread notice stays. So do a few old records that still have a use, such as the notice of a
 mention in a document comment: it keeps an edit of that comment from telling the person again.
-Messages, tasks and their history, documents, files, Knowledge pages, approvals and the audit log
-are never deleted by this. A backup made earlier still holds the older rows.
+Messages, tasks and their history, documents, files, Knowledge pages, approvals, the audit log and
+the record of what each agent did are never deleted by this. A backup made earlier still holds the
+older rows.
 
 ## Backups
 

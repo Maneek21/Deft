@@ -10,7 +10,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-- Read notices and technical logs are deleted after 12 months, by themselves. Unread notices, messages, tasks, documents, files, Knowledge pages, approvals and the audit log stay.
+- Read notices and technical logs (the check-ins of agents and the runs of task rules) are deleted after 12 months, by themselves. Unread notices, messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay.
 
 ## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
 
