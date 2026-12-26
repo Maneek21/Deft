@@ -8,6 +8,7 @@
  */
 
 import { sessionSWRPath, sessionSWRScope } from './session-cache';
+import { onSessionEnd } from './session-local-data';
 
 export const SPACE_ACCESS_LOST_EVENT = 'space:access_lost';
 export const SPACE_ARCHIVED_EVENT = 'space:deleted';
@@ -216,6 +217,7 @@ export function showsNoAccessNotice(urlSpaceId: string | null, lostSpaceId: stri
 
 /** The rooms this tab asked to leave, until a refusal, until the chat page shows the room no more, or until the person is in it again: losing one is no surprise, so another room opens and no notice is shown. */
 const leaving = new Set<string>();
+onSessionEnd(() => leaving.clear());
 export const leavingRoom = {
   begin: (spaceId: string) => { leaving.add(spaceId); },
   end: (spaceId: string) => { leaving.delete(spaceId); },
