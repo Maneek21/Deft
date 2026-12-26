@@ -24,11 +24,11 @@ export function deftOrigins(): string[] {
 /** Deft's pages can only be opened on this one computer: an app may be there too. NEXT_PUBLIC_APP_URL is localhost while only DEFT_PUBLIC_URL is set, so both count. */
 export const deftIsOnThisComputer = (): boolean => [appPublicUrl(), env.NEXT_PUBLIC_APP_URL].every(isThisComputer);
 
-/** Where Deft itself is, for the window that sets an app up. `api`: only when the API has an address of its own. */
+/** Where Deft itself is, for the window that sets an app up. `api`: only when the API has an address of its own. `taken`: what no app can have. */
 export function deftAddress() {
   const url = originOf(appPublicUrl()) ?? appPublicUrl();
   const api = originOf(apiPublicUrl());
-  return { url, api: api === url ? null : api, local: deftIsOnThisComputer() };
+  return { url, api: api === url ? null : api, local: deftIsOnThisComputer(), taken: deftOrigins() };
 }
 
 export const readAddressApps = (orgId: string) => db.select({ app: addressApps.app, origin: addressApps.origin })

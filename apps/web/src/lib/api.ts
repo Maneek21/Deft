@@ -588,6 +588,7 @@ class ApiClient {
         return new Response(null, { status: 401 });
       }
     }
+    if (!this.accessToken && signOutWaits()) return new Response(null, { status: 401 });
 
     const requestAccessToken = this.accessToken;
     if (this.accessToken) {

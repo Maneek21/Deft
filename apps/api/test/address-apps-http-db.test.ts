@@ -139,7 +139,7 @@ test('Deft’s own address is told to an owner or admin only', { skip }, async (
     [{}, { url: 'http://localhost:3000', api: 'http://localhost:3001', local: true }],
   ] as const) {
     settings(given);
-    for (const person of [owner, admin]) assert.deepEqual((await call('GET', '', person)).body, { apps: [], deft });
+    for (const person of [owner, admin]) assert.deepEqual((await call('GET', '', person)).body, { apps: [], deft: { ...deft, taken: deftOrigins() } });
     assert.deepEqual((await call('GET', '', member)).body, { apps: [] });
   }
 });

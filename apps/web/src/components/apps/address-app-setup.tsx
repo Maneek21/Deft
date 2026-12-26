@@ -85,7 +85,7 @@ export function AddressAppSetup({ app, deft, workspace, current, onSaved, onClos
   const [added, setAdded] = useState(false);
   const field = useRef<HTMLInputElement>(null);
 
-  const address = readAppAddress(text, { local: deft.local, taken: [deft.url, deft.api ?? deft.url, window.location.origin] });
+  const address = readAppAddress(text, { local: deft.local, taken: [...deft.taken, window.location.origin] });
   const origin = address.ok ? address.origin : null;
   const answer = checked && checked.origin === origin ? checked : null;
 

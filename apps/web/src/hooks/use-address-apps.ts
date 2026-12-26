@@ -9,7 +9,7 @@ import { onConnectionReturn } from '@/lib/connection-return';
 import { sessionSWRKey, sessionSWRPath } from '@/lib/session-cache';
 import { getSocket } from '@/lib/socket';
 
-export type DeftAddress = { url: string; api: string | null; local: boolean };
+export type DeftAddress = { url: string; api: string | null; local: boolean; taken: string[] };
 /** `deft`: only for an owner or admin. */
 export type AddressApps = { apps: Array<{ app: string; origin: string }>; deft?: DeftAddress };
 

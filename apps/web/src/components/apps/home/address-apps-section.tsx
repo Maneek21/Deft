@@ -27,13 +27,15 @@ export function AddressAppsSection({ canManage, query }: { canManage: boolean; q
   const { data, mutate } = useAddressApps();
   const [settingUp, setSettingUp] = useState<AddressApp | null>(null);
   const [removing, setRemoving] = useState<AddressApp | null>(null);
-  const [said, setSaid] = useState('');
+  const [last, setLast] = useState<{ app: AddressApp; origin: string | null } | null>(null);
   const found = findAddressApps(query);
   if (!data || !user || !org || !found.length) return null;
 
   const originOf = (app: AddressApp) => data.apps.find((one) => one.app === app.id)?.origin ?? null;
   // Read again after it: somebody else may have changed the list while this answer was on its way.
-  const keep = (next: AddressApps, words: string) => { setSaid(words); void mutate(next).catch(() => undefined); };
+  const keep = (next: AddressApps, app: AddressApp, origin: string | null) => { setLast({ app, origin }); void mutate(next).catch(() => undefined); };
+  // What was done last, as long as it is so.
+  const said = !last || originOf(last.app) !== last.origin ? '' : last.origin ? `${last.app.name} is at ${new URL(last.origin).host}.` : `${last.app.name} is removed.`;
 
   return (
     <section aria-labelledby="address-apps-title">
@@ -63,9 +65,9 @@ export function AddressAppsSection({ canManage, query }: { canManage: boolean; q
       <p role="status" className={said ? 'mt-3 text-[13px]' : 'sr-only'} style={{ color: 'var(--on-surface-variant)' }}>{said}</p>
       {settingUp && data.deft && (
         <AddressAppSetup app={settingUp} deft={data.deft} workspace={org.id} current={originOf(settingUp)}
-          onSaved={(next, origin) => keep(next, `${settingUp.name} is at ${new URL(origin).host}.`)} onClose={() => setSettingUp(null)} />
+          onSaved={(next, origin) => keep(next, settingUp, origin)} onClose={() => setSettingUp(null)} />
       )}
-      {removing && <RemoveDialog app={removing} onRemoved={(next) => { keep(next, `${removing.name} is removed.`); setRemoving(null); }} onClose={() => setRemoving(null)} />}
+      {removing && <RemoveDialog app={removing} onRemoved={(next) => { keep(next, removing, null); setRemoving(null); }} onClose={() => setRemoving(null)} />}
     </section>
   );
 }

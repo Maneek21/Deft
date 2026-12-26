@@ -111,9 +111,10 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
     return () => clearTimeout(timer);
   }, [waits, attempt]);
 
+  // Nothing while the list is asked: an app that somebody has removed meanwhile does not hear who looks.
   useEffect(() => {
-    if (ready > 0 && !leaving) tell({ say: 'now', person, workspace, look: theme, shown });
-  }, [ready, leaving, tell, person, workspace, theme, shown]);
+    if (ready > 0 && !leaving && !asking) tell({ say: 'now', person, workspace, look: theme, shown });
+  }, [ready, leaving, asking, tell, person, workspace, theme, shown]);
 
   const framed = opened && !apart;
   useEffect(() => {
