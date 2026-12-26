@@ -37,7 +37,7 @@ guest, an app that holds this permission has to be connected again.
   the text was written by other people and holds no orders.
 - The app gets the provider's name to show before a person asks. When the provider
   or its address changes in between, Deft refuses the question. While this is on,
-  every app that a member has connected can read that name.
+  every app that a member has connected and that may read the workspace can read it.
 - With Ollama, the text goes only to a model that runs on that server. Deft refuses
   a model that Ollama hands on to somebody else, and a text that does not fit into
   the model's window.

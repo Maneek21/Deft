@@ -386,7 +386,8 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
   if (data.status !== 'completed' && !p.writing) {
     throw new Error('AI provider response incomplete; retry the request.');
   }
-  const content = fromResponsesOutput(data);
+  // What a model says on its way (`commentary`) is no part of what it was asked to write.
+  const content = fromResponsesOutput(p.writing ? { output: (data.output ?? []).filter((item: any) => item.phase !== 'commentary') } : data);
   if (!p.writing && !content.some((block) => block.type === 'tool_use' || (block.type === 'text' && block.text.trim()))) {
     throw new Error('AI provider returned an empty response; retry the request.');
   }

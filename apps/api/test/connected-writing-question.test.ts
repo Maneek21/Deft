@@ -178,6 +178,16 @@ test('thinking next to the text is left out of the answer', async (t) => {
   assert.deepEqual(await ask(), { outcome: 'written', text: 'Yes.', tokens: { in: 120, out: 7 } });
 });
 
+test('what a model says on its way is no part of the answer, and no answer alone', async (t) => {
+  const says = (phase: string, text: string) => ({ type: 'message', status: 'completed', phase, content: [{ type: 'output_text', text }] });
+  let output = [says('commentary', 'I will check the dates.'), says('final_answer', 'Yes.')];
+  const { ask } = await start(t, 'openai-responses', () => madeUpAnswer('openai-responses', '', { output }));
+  const tokens = { in: 120, out: 30 };
+  assert.deepEqual(await ask(), { outcome: 'written', text: 'Yes.', tokens });
+  output = output.slice(0, 1);
+  assert.deepEqual(await ask(), { outcome: 'NOT_WRITTEN', tokens });
+});
+
 test('the effort is low where the model is known to take it, and not sent otherwise', async (t) => {
   const at = (provider: 'anthropic' | 'openai' | 'openrouter' | 'ollama', model: string, baseUrl?: string) => writingEffort({ provider, model, baseUrl });
   for (const model of ['claude-sonnet-5-5', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-opus-4-5-20251101', 'claude-fable-5-2', 'claude-sonnet-4-20250514']) {
