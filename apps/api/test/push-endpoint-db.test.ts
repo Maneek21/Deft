@@ -192,8 +192,10 @@ test('a phone whose device token ended is kept as expired until it is replaced o
 
   const reached: string[] = [];
   let answer = 410;
+  let meanwhile: (() => Promise<unknown>) | null = null;
   t.mock.method(webpush, 'sendNotification', async (subscription: { endpoint: string }) => {
     reached.push(subscription.endpoint);
+    await meanwhile?.();
     if (answer === 410) throw Object.assign(new Error('Gone'), { statusCode: 410 });
     return { statusCode: 201, body: '', headers: {} };
   });
@@ -219,11 +221,19 @@ test('a phone whose device token ended is kept as expired until it is replaced o
   await deliver();
   assert.equal(reached.length, 3);
 
-  // Removed by its person, by the hash as well: it is in neither list any more.
+  // Renewed while the old address was being tried: "gone" is said of that one, and the phone stays on.
+  const renewed = `${phone}-renewed`;
   answer = 410;
+  meanwhile = async () => assert.equal((await subscribe(renewed, undefined, hash(phone))).status, 200);
   await deliver();
-  assert.deepEqual(await status(), [[], [hash(phone)]]);
-  assert.equal((await app.request(`/api/push/${hash(phone)}`, { method: 'DELETE' })).status, 200);
+  meanwhile = null;
+  assert.equal(reached.at(-1), phone);
+  assert.deepEqual(await status(), [[hash(renewed)], []]);
+
+  // Removed by its person, by the hash as well: it is in neither list any more.
+  await deliver();
+  assert.deepEqual(await status(), [[], [hash(renewed)]]);
+  assert.equal((await app.request(`/api/push/${hash(renewed)}`, { method: 'DELETE' })).status, 200);
   assert.deepEqual(await status(), [[], []]);
 });
 

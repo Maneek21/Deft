@@ -713,7 +713,9 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const statusCode = typeof error === 'object' && error && 'statusCode' in error ? Number((error as { statusCode?: unknown }).statusCode) : null;
       if ((statusCode === 404 || statusCode === 410) && phone) {
         // Kept, switched off: the phone makes a new one by itself, unless its person removed it (`/api/push/status`).
-        await db.update(webPushSubscriptions).set({ is_active: false, updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
+        // Not when it has done so already, in this same row, while the old address was being tried.
+        await db.update(webPushSubscriptions).set({ is_active: false, updated_at: new Date() })
+          .where(and(eq(webPushSubscriptions.id, subscription.id), eq(webPushSubscriptions.endpoint_hash, subscription.endpoint_hash)));
       } else if (statusCode === 404 || statusCode === 410) {
         await db.delete(webPushSubscriptions).where(eq(webPushSubscriptions.id, subscription.id));
       } else {
