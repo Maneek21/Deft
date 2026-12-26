@@ -11,7 +11,7 @@ import { logId } from '../../lib/log-metadata.js';
  * Phase 9: every employee is BYOA. We never push into a runtime; we
  * record the invitation and let the agent decide when to wake.
  */
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, or, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
@@ -48,18 +48,18 @@ export type TriggerInvocation = {
 
 /** At most this many webhook calls wait for one employee, and never more than its limit for a day. */
 const MAX_WAITING_WEBHOOK_CALLS = 100;
-/** A waiting call is looked at again this often, because an admin can raise the limit during the day. */
+/** A waiting call is looked at again this often, because an admin can raise the limit, or resume the employee, during the day. */
 const WAITING_CALL_MS = 60 * 60_000;
 
 /**
- * How long a webhook's call waits in the queue for the employee's daily reset, or null when it is not kept: enough
+ * How long a webhook's call waits in the queue for the employee's daily reset or the end of its pause, or null when it is not kept: enough
  * calls wait already, or this one has waited three days. The time is the database's, as in the daily limit. The
- * waiting calls are found by the note that the queue keeps with them, without reading their payloads.
+ * waiting calls are found by the notes that the queue keeps with them, without reading their payloads.
  */
-async function webhookCallWaitMs(jobId: string, orgId: string, note: string, maxDailyActions: number): Promise<number | null> {
+async function webhookCallWaitMs(jobId: string, orgId: string, notes: string[], maxDailyActions: number): Promise<number | null> {
   const { rows } = await db.execute<{ waiting: number; expired: boolean; until_reset_ms: number }>(sql`SELECT
     (SELECT count(*)::int FROM job_queue WHERE status = 'pending' AND queue = ${QUEUE_NAMES.AGENT_JOBS}
-      AND org_id = ${orgId} AND error = ${note}) AS waiting,
+      AND org_id = ${orgId} AND error IN (${sql.join(notes.map((note) => sql`${note}`), sql`, `)})) AS waiting,
     EXISTS (SELECT 1 FROM job_queue WHERE id = ${jobId} AND created_at < now() - interval '3 days') AS expired,
     (extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day' - now() AT TIME ZONE 'UTC') * 1000)::float8 AS until_reset_ms`);
   const { waiting, expired, until_reset_ms } = rows[0]!;
@@ -80,17 +80,19 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   console.log(`[employee-trigger] Queueing <redacted> for employee ${logId(employee_id)}`
   );
 
-  // 1. Load the employee from the job's org and verify it is active.
+  // 1. Load the employee from the job's org and verify it may be woken.
   const [employee] = await db
     .select({
       id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      is_active: agentEmployees.is_active,
       daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
     })
     .from(agentEmployees)
     .where(and(
       eq(agentEmployees.id, employee_id),
       eq(agentEmployees.org_id, orgId),
-      eq(agentEmployees.is_active, true),
+      // A paused employee keeps a webhook's calls, as it keeps the questions people ask it.
+      trigger_kind === 'webhook' ? or(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false)) : eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
       acceptsTriggerSql({
         kind: trigger_kind,
@@ -133,13 +135,15 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
 
   // 2. Action budget gate. The sender of a webhook's call was told it is accepted and does not send it again,
   // so the call waits in the queue.
-  if (employee.daily_action_count >= employee.max_daily_actions) {
+  if (!employee.is_active || employee.daily_action_count >= employee.max_daily_actions) {
     if (webhookSlug) {
-      const note = `waits for the daily limit of agent ${employee.id}`;
-      const waitMs = await webhookCallWaitMs(job.id, orgId, note, employee.max_daily_actions);
-      if (waitMs !== null) throw new RetryLaterJobError(note, waitMs);
+      const paused = `waits while agent ${employee.id} is paused`;
+      const limited = `waits for the daily limit of agent ${employee.id}`;
+      // Both count together: a call keeps its place when the reason it waits for changes.
+      const waitMs = await webhookCallWaitMs(job.id, orgId, [paused, limited], employee.max_daily_actions);
+      if (waitMs !== null) throw new RetryLaterJobError(employee.is_active ? limited : paused, waitMs);
     }
-    console.warn("[employee-trigger] Employee <redacted> has exhausted daily action budget"
+    console.warn("[employee-trigger] Employee <redacted> is paused or has exhausted daily action budget"
     );
     return;
   }

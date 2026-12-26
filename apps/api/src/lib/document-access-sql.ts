@@ -614,10 +614,9 @@ export function adminListedDriveCondition(userId: string, orgId: string): SQL {
  * of `orgId` that nobody manages (spec 5.2; consult rule C5, F6): no `full`
  * member row held in their own name by someone who can act in the workspace
  * (activeActorSql: an active member, or an agent user whose employee is
- * active). A chat holding `full` doesn't count: a manager is a person. A
- * departed member's row stays, so a drive whose last manager left, or was
- * deactivated, is listed. Frozen drives are left out: the owner hands them
- * on instead.
+ * active). A chat holding `full` doesn't count: a manager is a person. So a
+ * drive whose last manager left is listed. Frozen drives are left out: the
+ * owner hands them on instead.
  */
 export function driveWithoutManagerCondition(orgId: string): SQL {
   return sql`(${drives.org_id} = ${orgId} AND ${drives.is_deleted} = false

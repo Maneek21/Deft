@@ -630,10 +630,14 @@ export async function systemCreateDocumentInTx(tx: Tx, input: SystemCreateDocume
   });
 }
 
-/** F9's sub-page share rule (lib/document-shares.ts): the new sub-page starts with every share of its parent, as it is. */
+/**
+ * F9's sub-page share rule (lib/document-shares.ts): the new sub-page starts
+ * with every share of its parent, as it is. They are locked until the sub-page
+ * is there: someone leaving, whose shares end, waits for it (lib/drives.ts).
+ */
 async function copySharesInTx(tx: Tx, orgId: string, parentId: string, documentId: string): Promise<void> {
   const shares = await tx.select().from(documentShares)
-    .where(and(eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId)));
+    .where(and(eq(documentShares.org_id, orgId), eq(documentShares.document_id, parentId))).for('share');
   if (shares.length === 0) return;
   await tx.insert(documentShares).values(shares.map((share) => ({
     org_id: orgId, document_id: documentId, principal_type: share.principal_type, principal_id: share.principal_id,
