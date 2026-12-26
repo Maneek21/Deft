@@ -63,11 +63,12 @@ async function inParts<T>(count: number, part: (from: number, count: number) => 
 
 /**
  * The share of trials that may still lose text, or double it where it isn't without the repair: two people who replace one
- * block at once leave two blocks. After a restart nothing tells what a block was.
+ * block at once leave two blocks. After a restart nothing tells what a block was. Around mentions and line breaks the
+ * editor writes words anew, and loses some of two people's by itself.
  */
-const RARE = { restart: 0.25, everyone: 0.2 } as Record<string, number>;
+const RARE = { restart: 0.25, everyone: 0.2, inline: 0.2 } as Record<string, number>;
 
-for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline']) {
+for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline', 'keys']) {
   test(`${TRIALS} random trials, ${group}: text isn't lost or doubled, and everybody has the same`, async () => {
     const done = await inParts<Compared>(TRIALS, (from, count) => tab.evaluate(([first, many, which]: any) => (window as any).compare(first, many, which), [from, count, group]));
     assert.ok(done.some(({ without }) => without.lost), 'the trials notice text that is lost without the repair');

@@ -60,9 +60,9 @@ export function repairing(server: Y.Doc, failing: Failing | null = null): Repair
   };
 }
 
-/** `inline`: with mentions and line breaks anywhere in a text, where the editor writes what stands behind them anew. */
-export type Group = 'two' | 'three' | 'undo' | 'everyone' | 'formatted' | 'restart' | 'inline';
-export const GROUPS: readonly Group[] = ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline'];
+/** `inline`: with mentions and line breaks anywhere in a text, where the editor writes what stands behind them anew. `keys`: kinds changed by what is typed at the start of a block. */
+export type Group = 'two' | 'three' | 'undo' | 'everyone' | 'formatted' | 'restart' | 'inline' | 'keys';
+export const GROUPS: readonly Group[] = ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline', 'keys'];
 
 /** `tag`: a mention is missing. In the middle of a text the repair leaves it out, as the document does without it. */
 type Problem = 'dropped' | 'lost' | 'tag' | 'doubled' | 'returned' | 'order' | 'place' | 'format' | 'twice' | 'apart' | 'broken';
@@ -114,6 +114,16 @@ export function changeKind(person: Person, id: string, kind: KindChange): void {
     case 'codeBlock': commands.toggleCodeBlock(); break;
     case 'indent': commands.sinkListItem(inItem); break;
     case 'outdent': commands.liftListItem(inItem); break;
+  }
+}
+
+/** What the editor makes of these when they are typed at the start of a block. */
+const KEYS: Partial<Record<KindChange, string>> = { heading: '## ', bulletList: '- ', orderedList: '1. ', taskList: '[ ] ', blockquote: '> ', codeBlock: '``` ' };
+function typeKeys(person: Person, id: string, keys: string): void {
+  person.at(id, 0);
+  for (const key of keys) {
+    const { view, state: { selection: { from, to } } } = person.editor;
+    if (!view.someProp('handleTextInput', (handle) => handle(view, from, to, key, () => view.state.tr.insertText(key, from, to)))) person.type(key);
   }
 }
 
@@ -226,7 +236,9 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
         const kind = KINDS[group === 'formatted' && what === 6 ? 0 : what]!;
         if (kind === 'codeBlock') code = true;
         log.push(`${person.mark} ${kind} ${target.id}`);
-        if (rounds.length < still) changeKind(person, target.id, kind);
+        const keys = group === 'keys' && target.kind === 'paragraph' ? KEYS[kind] : undefined;
+        if (rounds.length < still && keys) typeKeys(person, target.id, keys);
+        else if (rounds.length < still) changeKind(person, target.id, kind);
       } else if (what === 9) {
         log.push(`${person.mark} joins ${target.id}`);
         moves = true;
@@ -496,6 +508,25 @@ export const cases: Case[] = [
       act: (ana, ben) => meet(ana, ben, how, 'p1', () => changeKind(ana, 'p1', kind as KindChange)),
       expect: `${expect} ${CALL}${NOTE}\nparagraph Next line.`,
     })),
+    ...Object.entries(KEYS).flatMap(([kind, keys]): Case[] => [
+      {
+        name: `a paragraph becomes ${kind} by "${keys}" while somebody types, ${how}`, blocks: call(),
+        act: (ana, ben) => meet(ana, ben, how, 'p1', () => typeKeys(ana, 'p1', keys)),
+        expect: `${KINDS_SHOWN[kind as keyof typeof KINDS_SHOWN]} ${CALL}${NOTE}\nparagraph Next line.`,
+      },
+      {
+        name: `a paragraph becomes ${kind} by "${keys}" and what somebody deleted in it stays deleted, ${how}`, blocks: call(),
+        act(ana, ben) {
+          const away = how === 'other away' ? ana : ben;
+          away.away();
+          if (how === 'typist away') typeKeys(ana, 'p1', keys);
+          ben.at('p1', 11).backspace(3);
+          if (how !== 'typist away') typeKeys(ana, 'p1', keys);
+          away.back(how === 'online' ? 'queued' : 'synced');
+        },
+        expect: `${KINDS_SHOWN[kind as keyof typeof KINDS_SHOWN]} The call on Thursday.\nparagraph Next line.`,
+      },
+    ]),
     {
       name: `a heading becomes a paragraph while somebody types, ${how}`, blocks: [{ type: 'heading', attrs: { id: 'p1', level: 2 }, content: [{ type: 'text', text: CALL }] }, paragraph('p2', 'Next line.')],
       act: (ana, ben) => meet(ana, ben, how, 'p1', () => changeKind(ana, 'p1', 'heading')),
