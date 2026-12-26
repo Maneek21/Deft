@@ -400,13 +400,12 @@ export async function resolvePendingActionTargets(
    * claim row records (agent-document-write-tools.ts claimEditRequest). An
    * edit that links an existing action is kept only when that action is this
    * request's own (pendingEditLinkIsOwn); without it, none is.
+   * `documentWarnings` gets those of the warnings that are about a change to a document.
    */
-  run?: { requestMessageId: string } | null,
-): Promise<{ actions: any[]; warnings: string[]; documentWarnings: string[] }> {
+  run?: { requestMessageId: string; documentWarnings?: string[] } | null,
+): Promise<{ actions: any[]; warnings: string[] }> {
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
-  /** Those of the warnings that are about a change to a document. */
-  const documentWarnings: string[] = [];
 
   for (let action of actions) {
     if (!isRecord(action?.params)) {
@@ -694,7 +693,7 @@ export async function resolvePendingActionTargets(
       // it keeps the document, the summary and the operations its suggestion is
       // made from (persistAgentReplyWithActions stores { document_id, summary }).
       const documentId = typeof action.params.document_id === 'string' ? action.params.document_id : '';
-      const refuse = (warning: string) => { warnings.push(warning); documentWarnings.push(warning); };
+      const refuse = (warning: string) => { warnings.push(warning); run?.documentWarnings?.push(warning); };
       const role = documentId ? await documentRoleFor(userId, orgId, documentId) : null;
       if (!role) {
         refuse('I could not find that document.');
@@ -807,7 +806,7 @@ export async function resolvePendingActionTargets(
     resolvedActions.push(action);
   }
 
-  return { actions: resolvedActions, warnings, documentWarnings };
+  return { actions: resolvedActions, warnings };
 }
 
 const isDocumentEdit = (action: unknown): boolean => action === DOCUMENT_EDIT_ACTION || action === WRITE_SHEET_CELLS_ACTION;
@@ -2444,8 +2443,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const validatedPendingActions: any[] = [];
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
-    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
-    let documentWarnings = [...resolvedPendingActions.documentWarnings];
+    let documentWarnings: string[] = [];
+    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId, documentWarnings });
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);
