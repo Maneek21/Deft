@@ -753,7 +753,7 @@ taskRoutes.get('/table', async (c) => {
 
     const days = await tableDays(c.req.query('tz'), user);
     // The table lists top-level tasks; the export adds their subtasks (lib/task-csv-export.ts).
-    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
+    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine && query.personId === null ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
     const cursorSignature = JSON.stringify({
