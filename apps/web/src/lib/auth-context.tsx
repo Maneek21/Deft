@@ -478,14 +478,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  /** Whoever was signed in in this browser is signed out here: the person who signs in now has a step to go. */
+  const endSignInBefore = (options?: { keepDrafts: boolean }) => {
+    void endBrowserPush(readStoredRefreshToken());
+    api.clearTokens(options);
+    leaveSession();
+  };
+
+  // The window leaves the session it showed, but what is stored is replaced only by a sign-in that worked: a mistyped
+  // password ends nobody's notifications, and this window goes on with whoever is stored (ownSignIn).
   const login = (email: string, password: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    void endBrowserPush(readStoredRefreshToken());
     // Drafts wait: /me says whose they are (fetchMe).
-    api.clearTokens({ keepDrafts: true });
     leaveSession();
     setLoading(true);
     try {
@@ -500,11 +507,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         if (pending.status === 'enrolment_required') {
+          endSignInBefore({ keepDrafts: true });
           storeEnrolToken(pending.token);
           // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
           router.push(`/two-step-setup${oauthMarkerQuery()}`);
           return;
         }
+        // Until the code is in, this window asks for nobody.
+        shownSession.current = storedSessionIdentity();
         return pending;
       }
       keepSession(data.accessToken, data.refreshToken);
@@ -536,6 +546,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!authGeneration.current.isCurrent(generation)) return;
     // A recovery code: no session yet. A new authenticator comes first.
     if ('token' in session) {
+      endSignInBefore({ keepDrafts: true });
       storeEnrolToken(session.token, session.reason);
       router.push(`/two-step-setup${oauthMarkerQuery()}`);
       return;
@@ -552,8 +563,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    void endBrowserPush(readStoredRefreshToken());
-    api.clearTokens();
     leaveSession();
     setLoading(true);
     try {
@@ -566,11 +575,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const pending = readTwoStepPending(data);
       if (pending) {
         setLoading(false);
+        endSignInBefore();
         storeEnrolToken(pending.token);
         keepReturnAddress('/setup-ai');
         router.push('/two-step-setup');
         return;
       }
+      clearSessionLocalData();
       keepSession(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;

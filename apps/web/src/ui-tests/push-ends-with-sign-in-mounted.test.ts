@@ -558,3 +558,62 @@ test('a subscription that takes long to reach the server is not ended by a tab o
   assert.equal((await f.kept()).push, NEW);
   assert.deepEqual([...f.state.rows], [[hashOf(NEW), 'ana']]);
 });
+
+// Signing in where a sign-in still is.
+test('the same person signs in again: their notifications stay, in every tab', async (t) => {
+  const f = await open(t);
+  const other = await f.tab();
+  await f.signedIn('ana');
+  await f.signedIn('ana', other);
+  await f.page.evaluate(() => (window as any).__auth.login('ana', 'x'));
+  await f.signedIn('ana');
+  await settle(f.page);
+  assert.deepEqual(await f.kept(), KEPT);
+  assert.deepEqual([...f.state.rows], [[hashOf(HERE), 'ana']]);
+});
+
+test('a mistyped password ends nothing; then the same person keeps their notifications, and another ends them', async (t) => {
+  const f = await open(t);
+  const other = await f.tab();
+  await f.signedIn('ana');
+  await f.signedIn('ana', other);
+  const login = (person: string, password: string) => f.page.evaluate(([who, what]: string[]) => (window as any).__auth.login(who, what).then(() => 'in', (error: Error) => error.message), [person, password]);
+  assert.equal(await login('ana', 'mistyped'), 'Invalid credentials');
+  await settle(f.page);
+  await f.signedIn('ana', other);
+  assert.deepEqual(await f.kept(), KEPT);
+  assert.equal(await login('ana', 'x'), 'in');
+  await settle(f.page);
+  assert.deepEqual(await f.kept(), KEPT);
+  assert.equal(f.state.rows.size, 1);
+  assert.equal(await login('ben', 'mistyped'), 'Invalid credentials');
+  assert.equal(f.state.rows.size, 1);
+  assert.equal(await login('ben', 'x'), 'in');
+  await f.ended();
+  assert.equal(f.state.rows.size, 0);
+  await f.signedIn('ben');
+  await f.signedIn('ben', other);
+});
+
+test('somebody else signs in with a password and a code: nothing of the person before stays', async (t) => {
+  const f = await open(t, { answer: (path) => (path === '/api/auth/login' ? { body: { two_step: { status: 'code_required', token: 'challenge', expires_at: '' } } } : path === '/api/auth/two-step/verify' ? session('ben') : undefined) });
+  await f.signedIn('ana');
+  assert.equal(await f.page.evaluate(async () => (await (window as any).__auth.login('ben', 'x')).status), 'code_required');
+  assert.deepEqual(await f.kept(), KEPT);
+  await f.page.evaluate(() => (window as any).__auth.verifyTwoStep('challenge', { code: '123456' }));
+  await f.signedIn('ben');
+  await f.ended();
+  assert.equal(f.state.rows.size, 0);
+});
+
+for (const how of ['the password', 'a recovery code']) {
+  test(`two-step has to be set up after ${how}: whoever was signed in is signed out, with their notifications`, async (t) => {
+    const f = await open(t, { answer: (path) => (path === '/api/auth/login' || path === '/api/auth/two-step/verify' ? TWO_STEP : undefined) });
+    await f.signedIn('ana');
+    await f.page.evaluate((first: boolean) => (first ? (window as any).__auth.login('ben', 'x') : (window as any).__auth.verifyTwoStep('challenge', { recovery_code: 'x' })), how === 'the password');
+    await f.page.getByText(GONE).waitFor();
+    await f.ended();
+    assert.equal(f.state.rows.size, 0);
+    assert.equal(await f.page.evaluate(() => localStorage.getItem('deft-refresh-token')), null);
+  });
+}

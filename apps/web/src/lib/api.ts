@@ -429,11 +429,13 @@ class ApiClient {
     const headers = new Headers(options.headers);
     if (!headers.has('Accept')) headers.set('Accept', ACCEPT);
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
+    // A sign-in has nothing to do with whoever is signed in still.
+    const signingIn = SESSION_REFRESH_EXEMPT_PATHS.has(path);
 
     // Proactive refresh: if we have a refresh token but no access token
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
-    if (!this.accessToken && this.refreshToken) {
+    if (!signingIn && !this.accessToken && this.refreshToken) {
       await this.refreshFor(options.method, path);
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
@@ -447,7 +449,7 @@ class ApiClient {
     }
 
     const requestAccessToken = this.accessToken;
-    if (this.accessToken) {
+    if (this.accessToken && !signingIn) {
       headers.set('Authorization', `Bearer ${this.accessToken}`);
     }
     const method = (options.method ?? 'GET').toUpperCase();
@@ -460,7 +462,7 @@ class ApiClient {
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
     // request exactly once. Only an explicitly denied refresh clears tokens.
-    if (response.status === 401 && !SESSION_REFRESH_EXEMPT_PATHS.has(path)) {
+    if (response.status === 401 && !signingIn) {
       if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       // Another request already refreshed this session: use its token before
       // asking for one more.
