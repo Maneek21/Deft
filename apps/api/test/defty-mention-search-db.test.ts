@@ -224,7 +224,7 @@ test('Defty is found by @-mention search in a new workspace', { skip: !safe, tim
       'only the active, undeleted agent is listed');
 
     // A guest sees only the people they share a chat with: Defty is in no chat with them.
-    const guest = await addPerson(orgId, 'guest');
+    const guest = await addPerson(orgId, 'guest', 'human', 'Visitor');
     assert.deepEqual(await found(orgId, guest, 'Def'), [], 'a guest in no chat with Defty finds nothing');
     const room = randomUUID();
     await admin.query(`INSERT INTO "${schema}".spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'launch', 'public', $3)`, [room, orgId, ownerId]);
