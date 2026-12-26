@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createServer } from 'node:https';
+import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,12 +25,13 @@ function madeUpCertificate() {
   }
 }
 
-export type Served = { port: number; close: () => Promise<void> };
+export type Served = { server: Server; port: number; close: () => Promise<void> };
 /** An https server on this computer, for any .example name. */
 export async function serve(answer: (request: IncomingMessage, response: ServerResponse) => void): Promise<Served> {
   const server = createServer(madeUpCertificate(), answer);
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   return {
+    server,
     port: (server.address() as AddressInfo).port,
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };

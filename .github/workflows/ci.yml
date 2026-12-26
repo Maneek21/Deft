@@ -1086,7 +1086,7 @@ jobs:
         run: |
           pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
           pnpm --filter @deft/web exec next build --webpack
-      - name: Verify the policy of the page for people outside in the built Web
+      - name: Verify the policies of the page for people outside and of the page that holds an app in the built Web
         run: node --test scripts/outside-page-built.test.mjs
 
   versioned-upgrade:
