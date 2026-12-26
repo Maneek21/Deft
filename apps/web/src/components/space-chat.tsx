@@ -997,8 +997,8 @@ export function SpaceChat({
   }, [listEnd]);
 
   // Where "New messages" stands on this visit: after what had been read when the room opened (a time or a message), or
-  // at the message the person marked unread.
-  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; from?: string } | null>(null);
+  // at the message the person marked unread. What comes after `until`, the newest message there was then, is not counted.
+  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; until?: number; from?: string } | null>(null);
   const unreadVisit = useRef<string | null>(null);
 
   // Mark space as read when it becomes active. The first answer of a visit says how far it was read before.
@@ -1047,15 +1047,24 @@ export function SpaceChat({
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
+  // Fixed once: when the first messages and the answer of the read request are both there.
+  useEffect(() => {
+    if (historyStatus !== 'ready' || !unread || unread.from || unread.until !== undefined) return;
+    const until = Date.parse(newestShown(messages)?.createdAt ?? '') || 0;
+    setUnread((now) => (now === unread ? { ...now, until } : now));
+  }, [historyStatus, unread, messages]);
   const unreadFrom = useMemo(() => {
     if (!unread || unread.from) return unread?.from ?? null;
-    const { after, afterId } = unread;
-    const at = after === undefined
+    const { after, afterId, until } = unread;
+    if (until === undefined) return null;
+    const first = after === undefined
       ? drawnMessages.findIndex((_, index) => index > 0 && !!afterId && drawnMessages[index - 1]!.id === afterId)
       : drawnMessages.findIndex((message) => Date.parse(message.created_at) > after);
     // At the top of what is shown, more unread messages may come before it.
-    if (at < 0 || (at === 0 && hasEarlierHistory)) return null;
-    return drawnMessages[at]!.user_id === user?.id ? null : drawnMessages[at]!.id;
+    if (first < 0 || (first === 0 && hasEarlierHistory)) return null;
+    // Their own words are not new to the person, except the message they marked unread: it was read to the millisecond before.
+    const from = drawnMessages.slice(first).find((message) => message.user_id !== user?.id || Date.parse(message.created_at) - 1 === after);
+    return from && Date.parse(from.created_at) <= until ? from.id : null;
   }, [unread, drawnMessages, hasEarlierHistory, user?.id]);
   // The server's next_cursor for the page before the oldest page read, kept
   // apart from the shown list (whose millisecond timestamps can tie).

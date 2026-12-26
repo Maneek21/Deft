@@ -59,7 +59,9 @@ const CHAT = `(() => {
     if (method === 'POST' && w.__answers && w.__answers[bare]) return w.__answers[bare];
     if (method === 'POST' && bare.endsWith('/read')) {
       const before = readAt[space];
-      readAt[space] = rooms[space].at(-1).created_at;
+      const through = (w.__deftLastPost || {}).through;
+      const upTo = rooms[space].find((one) => one.id === through);
+      readAt[space] = upTo ? [before, upTo.created_at].sort()[1] : rooms[space].at(-1).created_at;
       return { body: { success: true, read_before: before } };
     }
     if (method === 'POST' && bare.endsWith('/mark-unread')) {
@@ -258,6 +260,59 @@ test('"New messages" stands where this visit begins, and follows "Mark unread"',
   await row(page, 'new2').waitFor();
   await page.waitForTimeout(400);
   assert.deepEqual(await line(page), ['a158']);
+});
+
+const visit = async (page: any, name: string, shows: string) => {
+  await room(page, name).click();
+  await row(page, shows).waitFor();
+  await page.waitForTimeout(400);
+};
+test('"New messages" stays where the visit began when more messages come', async (t) => {
+  const page = await open(t);
+  await arrive(page, 'new1', 170);
+  await row(page, 'new1').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), [], 'everything was read when the room was opened');
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'new2', 171);
+  await visit(page, 'general', 'new2');
+  assert.deepEqual(await line(page), ['new2']);
+  await arrive(page, 'new3', 172);
+  await row(page, 'new3').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), ['new2']);
+});
+
+test('the first unread message is found when earlier ones are loaded, also after a new one came', async (t) => {
+  const page = await open(t);
+  await visit(page, 'design', 'b0');
+  await page.evaluate(() => { const w = window as any; w.__readAt['space-a'] = w.__rooms['space-a'][90].created_at; });
+  await visit(page, 'general', 'a159');
+  assert.deepEqual(await line(page), [], 'it is further back');
+  await arrive(page, 'new1', 170);
+  await page.getByRole('button', { name: 'Load earlier messages' }).click();
+  await row(page, 'a91').waitFor({ state: 'attached' });
+  await page.waitForTimeout(200);
+  assert.deepEqual(await line(page), ['a91']);
+});
+
+test('the person’s own message does not hide "New messages", and has it when they marked it unread', async (t) => {
+  const page = await open(t, { mine: true });
+  const own = { user_id: 'u-priya', user_name: 'Priya Shah' };
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'mine1', 170, own);
+  await visit(page, 'general', 'mine1');
+  assert.deepEqual(await line(page), [], 'their own words are not new to them');
+  await visit(page, 'design', 'b0');
+  await arrive(page, 'mine2', 171, own);
+  await arrive(page, 'new1', 172);
+  await visit(page, 'general', 'new1');
+  assert.deepEqual(await line(page), ['new1']);
+  await menu(page, 'a159', 'Mark unread');
+  await page.getByText('Marked unread').waitFor();
+  await visit(page, 'design', 'b0');
+  await visit(page, 'general', 'new1');
+  assert.deepEqual(await line(page), ['a159']);
 });
 
 test('the box to edit the newest message is all on the screen', async (t) => {
