@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, isSameWebSession, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, readStoredRefreshToken, saysSessionIsOver, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -10,12 +10,15 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { endBrowserPush, endPushOfAnother, keepOnlyOwnPush } from './browser-push';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
+
+export { revokeWebSessionBestEffort } from './browser-push';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -92,8 +95,6 @@ type LogoutOptions = {
   revokeServer?: boolean;
   destination?: string;
 };
-
-const LOGOUT_TIMEOUT_MS = 3000;
 
 export class AuthRequestGeneration {
   private value = 0;
@@ -172,28 +173,6 @@ export function identityCheckFailure(error: unknown): { kind: 'retry-quietly'; a
 
 export function isCurrentRefreshStorageEvent(eventValue: string | null, storedValue: string | null): boolean {
   return eventValue === storedValue;
-}
-
-export async function revokeWebSessionBestEffort(
-  refreshToken: string,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs = LOGOUT_TIMEOUT_MS,
-): Promise<void> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-  try {
-    await fetchImpl(`${apiUrl}/api/auth/logout`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-      signal: controller.signal,
-    });
-  } catch {
-    // Local logout has already completed; server revocation is best effort.
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 
 /** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
@@ -328,6 +307,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         adoptAppearanceFor(data.user.id, data.user.appearance);
+        void keepOnlyOwnPush();
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {
           // The first session after a dropped one: forget the request dedupe the previous session's reads left behind
@@ -352,6 +332,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           api.useStoredTokens(null, null);
           leaveSession();
         } else {
+          const over = await saysSessionIsOver(res);
+          if (!authGeneration.current.isCurrent(generation) || replaced()) return;
+          // The refused sign-in is still stored.
+          if (over) void endBrowserPush(readStoredRefreshToken(), { next: readStoredRefreshToken() });
           clearSessionCacheScope();
           setUser(null);
           setOrg(null);
@@ -481,13 +465,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const keepSession = (accessToken: string, refreshToken: string) => {
+    endPushOfAnother(accessToken);
+    api.setTokens(accessToken, refreshToken);
+  };
+
+  /** Whoever was signed in in this browser is signed out here: the person who signs in now has a step to go. */
+  const endSignInBefore = (options?: { keepDrafts: boolean }) => {
+    void endBrowserPush(readStoredRefreshToken());
+    api.clearTokens(options);
+    leaveSession();
+  };
+
+  // What is stored is replaced only by a sign-in that worked: a mistyped password signs nobody out.
   const login = (email: string, password: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
     const generation = authGeneration.current.advance();
     // Drafts wait: /me says whose they are (fetchMe).
-    api.clearTokens({ keepDrafts: true });
     leaveSession();
     setLoading(true);
     try {
@@ -502,14 +498,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         if (pending.status === 'enrolment_required') {
+          endSignInBefore({ keepDrafts: true });
           storeEnrolToken(pending.token);
           // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
           router.push(`/two-step-setup${oauthMarkerQuery()}`);
           return;
         }
+        // Until the code is in, this window asks for nobody.
+        shownSession.current = storedSessionIdentity();
         return pending;
       }
-      api.setTokens(data.accessToken, data.refreshToken);
+      keepSession(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
       const redirect = safePostLoginDestination(
@@ -542,12 +541,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!authGeneration.current.isCurrent(generation)) return;
     // A recovery code: no session yet. A new authenticator comes first.
     if ('token' in session) {
+      endSignInBefore({ keepDrafts: true });
       storeEnrolToken(session.token, session.reason);
       router.push(`/two-step-setup${oauthMarkerQuery()}`);
       return;
     }
     sessionCacheEpoch.current += 1;
-    api.setTokens(session.accessToken, session.refreshToken);
+    keepSession(session.accessToken, session.refreshToken);
     setLoading(true);
     await fetchMe();
     if (!authGeneration.current.isCurrent(generation)) return;
@@ -562,7 +562,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    api.clearTokens();
     leaveSession();
     setLoading(true);
     try {
@@ -575,12 +574,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const pending = readTwoStepPending(data);
       if (pending) {
         setLoading(false);
+        endSignInBefore();
         storeEnrolToken(pending.token);
         sessionStorage.setItem('deft-redirect-after-login', '/setup-ai');
         router.push('/two-step-setup');
         return;
       }
-      api.setTokens(data.accessToken, data.refreshToken);
+      clearSessionLocalData();
+      keepSession(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
       router.push('/setup-ai');
@@ -600,14 +601,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     setQuietRetryMs(null);
     clearEnrolToken();
-    const refreshToken = localStorage.getItem('deft-refresh-token');
     authGeneration.current.advance();
+    // Before the tokens go: another tab that sees them go ends the subscription too.
+    const ended = endBrowserPush(readStoredRefreshToken(), { session: options.revokeServer !== false });
     api.clearTokens();
     leaveSession();
     router.replace(options.destination ?? '/login');
-    if (refreshToken && options.revokeServer !== false) {
-      await revokeWebSessionBestEffort(refreshToken);
-    }
+    await ended;
   };
 
   const replaceUser = useCallback((nextUser: User) => {

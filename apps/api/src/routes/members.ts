@@ -28,6 +28,7 @@ import {
   userGroupMembers,
   userGroups,
   wikiPages,
+  webPushSubscriptions,
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
@@ -204,6 +205,8 @@ async function endWorkspaceAccess(
   if (sessions.length) {
     await tx.update(webSessions).set({ revoked_at: revokedAt }).where(inArray(webSessions.id, sessions.map(session => session.id)));
   }
+  await tx.delete(webPushSubscriptions)
+    .where(and(eq(webPushSubscriptions.org_id, orgId), eq(webPushSubscriptions.user_id, memberId)));
 
   await tx.execute(sql`
     DELETE FROM ${spaceMembers}

@@ -474,3 +474,90 @@ test("an assistant's unread list agrees with a read marker at a message's exact 
     await q('DELETE FROM users WHERE id=$1', [agentUser]);
   }
 });
+
+// A sign-out while an alert is under way: each device's own row is read again right before its message leaves.
+const NO_DEVICES = { skipped: true, reason: 'no_devices' };
+/** Another device of Ben's, gone after the test. */
+async function secondDevice(t: TestContext) {
+  const { protectPushSubscription } = await import('../src/lib/push-subscription.js');
+  const id = randomUUID();
+  const made = protectPushSubscription({ endpoint: `https://fcm.googleapis.com/fcm/send/${id}`, p256dh: env.VAPID_PUBLIC_KEY, auth: 'abcdefghijklmnop' });
+  await q('INSERT INTO web_push_subscriptions(id,org_id,user_id,endpoint,endpoint_hash,p256dh,auth) VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [id, orgId, ids.ben, made.endpoint, made.endpoint_hash, made.p256dh, made.auth]);
+  t.after(() => q('DELETE FROM web_push_subscriptions WHERE id=$1', [id]));
+  return id;
+}
+/** Ben's devices sign out while the address of the first one is checked, and are back after the test. */
+function signedOutMeanwhile(t: TestContext) {
+  duringLookup = async () => { await q('UPDATE web_push_subscriptions SET is_active=false WHERE org_id=$1', [orgId]); };
+  t.after(() => q('UPDATE web_push_subscriptions SET is_active=true, failure_count=0 WHERE org_id=$1', [orgId]));
+}
+const failures = async () => (await q('SELECT coalesce(sum(failure_count),0)::int AS n FROM web_push_subscriptions WHERE org_id=$1', [orgId])).rows[0].n as number;
+
+test('one of two devices signs out while an alert is under way: only the other one gets it', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const gone = await secondDevice(t);
+  const delivery = await queued({ type: 'message', id: await message(rooms.design, '@Ben two devices.') });
+  duringLookup = async () => { await q('DELETE FROM web_push_subscriptions WHERE id=$1', [gone]); };
+  const before = sends.length;
+  expectPushed(t, await send(delivery), before);
+  assert.equal(await deliveryStatus(delivery), 'sent');
+  assert.equal(await failures(), 0);
+});
+
+test('a device that is somebody else’s by now gets nothing', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  t.after(() => q('UPDATE web_push_subscriptions SET user_id=$1 WHERE org_id=$2', [ids.ben, orgId]));
+  const delivery = await queued({ type: 'message', id: await message(rooms.design, '@Ben for you only.') });
+  duringLookup = async () => { await q('UPDATE web_push_subscriptions SET user_id=$1 WHERE org_id=$2', [ids.ana, orgId]); };
+  const before = sends.length;
+  assert.deepEqual(await send(delivery), NO_DEVICES);
+  assert.equal(sends.length, before);
+});
+
+for (const how of ['waited in the queue', 'is tried again', 'was put off by quiet hours']) {
+  test(`every device signs out while an alert that ${how} is under way: nothing leaves, and it had no devices`, async (t) => {
+    if (unavailable) return t.skip(unavailable);
+    await secondDevice(t);
+    const { scheduleAttentionDelivery } = await import('../src/lib/web-push.js');
+    const { db } = await import('../src/lib/db.js');
+    const { attentionItems } = await import('@deft/db/schema');
+    const { eq } = await import('drizzle-orm');
+    const clock = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString().slice(11, 16);
+    if (how === 'was put off by quiet hours') {
+      const push = { enabled: true, chat: true };
+      await q('UPDATE users SET notification_preferences=$1 WHERE id=$2', [{ push: { ...push, quiet_hours: { enabled: true, start: clock(-1), end: clock(2) } } }, ids.ben]);
+      t.after(() => q('UPDATE users SET notification_preferences=$1 WHERE id=$2', [{ push }, ids.ben]));
+    }
+    // Scheduled as the app does it.
+    const draft = await queued({ type: 'message', id: await message(rooms.design, '@Ben on its way.') });
+    const [{ attention_item_id: itemId }] = (await q('DELETE FROM attention_deliveries WHERE id=$1 RETURNING attention_item_id', [draft])).rows as [{ attention_item_id: string }];
+    const [item] = await db.select().from(attentionItems).where(eq(attentionItems.id, itemId));
+    const scheduled = await scheduleAttentionDelivery(item!);
+    assert.ok(scheduled);
+    const waits = scheduled.next_attempt_at!.getTime() - Date.now();
+    assert.ok(how === 'was put off by quiet hours' ? waits > 3600_000 : waits < 3600_000, `${waits} ms`);
+    if (how === 'is tried again') {
+      const working = webpush.sendNotification;
+      (webpush as { sendNotification: unknown }).sendNotification = async () => { throw Object.assign(new Error('Busy'), { statusCode: 503 }); };
+      try { await assert.rejects(send(scheduled.id)); } finally { (webpush as { sendNotification: unknown }).sendNotification = working; }
+      assert.equal(await deliveryStatus(scheduled.id), 'queued');
+    }
+    const failed = await failures();
+    signedOutMeanwhile(t);
+    const before = sends.length;
+    assert.deepEqual(await send(scheduled.id), NO_DEVICES);
+    assert.equal(sends.length, before);
+    assert.equal(await deliveryStatus(scheduled.id), 'no_devices');
+    assert.equal(await failures(), failed, 'a sign-out is no failure of the device');
+  });
+}
+
+test('the test notification does not reach a device that signs out meanwhile', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendPushTest } = await import('../src/lib/web-push.js');
+  signedOutMeanwhile(t);
+  const before = sends.length;
+  assert.deepEqual(await sendPushTest({ orgId, userId: ids.ben }), { sent: 0, configured: true });
+  assert.equal(sends.length, before);
+});

@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
-import { hasStoredSessionChanged, hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
+import { hasStoredSessionChanged, hasWebSessionChanged, isSameWebSession, readStoredRefreshToken, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
+import { endBrowserPush } from './browser-push';
 import { reportPausedRefusal } from './paused-notice';
 import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
 
@@ -148,6 +149,8 @@ export function getSocket(token: string): Socket {
         createdSocket.connect();
         return;
       }
+      // This sign-in was ended somewhere else, and is still what is stored here.
+      if (fresh === null && !hasStoredSessionChanged(token)) void endBrowserPush(readStoredRefreshToken(), { next: token });
       // Refresh failed — stop reconnect attempts to avoid a login-redirect loop. Or someone else is signed in by
       // now: this connection ends, and theirs is opened when this window changes over (auth-context.tsx).
       console.warn('[socket] no renewed token for this session; stopping reconnect attempts');
