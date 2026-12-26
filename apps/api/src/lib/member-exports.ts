@@ -119,7 +119,7 @@ export const PLAIN_WORDS: Readonly<Record<string, string>> = {
     'Bookmarks, saved views, favorites, your sections of channels and version history. The saved versions of documents you can edit are included.',
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.':
     'Changes to a document that are still being saved.',
-  'Records Deft keeps for its own work: imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.':
+  'Records Deft keeps for its own work: imports of tasks, questions connected apps asked Defty, email it sent, notices about storage, and downloads of a person\'s data.':
     'Records Deft keeps for its own work, such as those of imports, email it sent and downloads like this one.',
   'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.':
     'Links from app records, such as Contacts, to other things in Deft.',

@@ -76,6 +76,6 @@ export const NOT_INCLUDED: readonly string[] = [
   'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).',
   'Personal preferences (bookmarks, saved views, favorites, sections of channels) and version history, except the saved versions of documents: a member\'s export has those only for the documents they can edit, and a guest\'s none.',
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.',
-  'Records Deft keeps for its own work: imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.',
+  'Records Deft keeps for its own work: imports of tasks, questions connected apps asked Defty, email it sent, notices about storage, and downloads of a person\'s data.',
   'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.',
 ];
