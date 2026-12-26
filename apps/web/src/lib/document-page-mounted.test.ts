@@ -2724,6 +2724,37 @@ test('words typed offline that can’t be saved after the page has closed are sa
   }
 });
 
+test('words typed offline, with the right to edit gone at the next connection, are said with the page still open, and can be copied', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down = false;
+    const collab: Collab = { mode: 'sync', doc, down: () => down };
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined }, collab, permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    down = true;
+    await sockets.at(-1).close({ code: 1011 });
+    await tab.getByText(/You’re offline\./).waitFor();
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' Typed offline.');
+    collab.scope = 'readonly';
+    down = false;
+    const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+    await said.getByText('The last changes to “Launch spec” were not saved, and can’t be saved any more.').waitFor({ timeout: 40_000 });
+    assert.equal(await tab.locator('.ProseMirror').isVisible(), true, 'the page is still there');
+    assert.equal(await asksBeforeClosing(tab), true, 'closing the tab asks');
+    await said.getByRole('button', { name: 'Copy its text' }).click();
+    await said.waitFor({ state: 'detached' });
+    assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'Ship the checkout redesign. Typed offline.');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a blank document takes the first words at once, and Enter in the title goes on to the text', async () => {
   const browser = await launch();
   try {
@@ -2849,6 +2880,38 @@ test('the table bar shows only while its table is in view, under the formatting 
       assert.equal(await reader.tab.getByRole('toolbar').count(), 0, `${width}: a reader has no bar`);
       await reader.tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the table bar stays inside the text beside an open panel and above what stands under the page', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: tableDoc(40) }, ready: 'Cell 40' });
+    // The page ends above the window's end, as over a phone's tab bar.
+    await tab.addStyleTag({ content: '#root { display: flex; height: calc(100vh - 80px) }' });
+    await tab.getByText('Cell 20', { exact: true }).scrollIntoViewIfNeeded();
+    await tab.getByText('Cell 20', { exact: true }).click();
+    const bar = tab.getByRole('toolbar', { name: 'Table' });
+    await bar.waitFor();
+    const within = async (what: string) => {
+      await tab.waitForTimeout(200);
+      const [box, area] = [(await bar.boundingBox())!, (await tab.locator('main').boundingBox())!];
+      assert.ok(box.y + box.height <= area.y + area.height, `${what}: ${JSON.stringify({ box, area })}`);
+      assert.ok(box.x >= area.x && box.x + box.width <= area.x + area.width, `${what}: ${JSON.stringify({ box, area })}`);
+      return box;
+    };
+    await within('the text alone');
+    await tab.getByRole('button', { name: 'History' }).click();
+    await tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
+    await within('beside History');
+    for (const width of [1100, 1024, 900]) {
+      await tab.setViewportSize({ width, height: 800 });
+      await within(String(width));
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
   } finally {
     await browser.close();
   }

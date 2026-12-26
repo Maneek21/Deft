@@ -17,10 +17,13 @@ after(() => { Object.assign(globalThis, globals); });
 // Loaded once the window is there: the client reads it as it starts.
 let api: typeof import('./api').api;
 let openDocumentSession: typeof import('./collab-session').openDocumentSession;
+let dropDocumentSession: typeof import('./collab-session').dropDocumentSession;
+let clearSessionLocalData: typeof import('./session-local-data').clearSessionLocalData;
 let lost: LostChanges[] = [];
 before(async () => {
   ({ api } = await import('./api'));
-  ({ openDocumentSession } = await import('./collab-session'));
+  ({ openDocumentSession, dropDocumentSession } = await import('./collab-session'));
+  ({ clearSessionLocalData } = await import('./session-local-data'));
   (await import('./lost-changes')).onChangesLost((changes) => { lost.push(changes); });
 });
 beforeEach(() => { api.clearTokens(); lost = []; });
@@ -215,4 +218,167 @@ test('leaving a document in a workspace paused meanwhile says what was not saved
     assert.deepEqual(lost, typed ? [{ title: 'Plan', text: 'Stored. Typed offline.' }] : []);
     assert.equal(asks(), false);
   }
+});
+
+/** Live and the page open, with words the server never gets: the role is read only from the next connection on. */
+async function readOnlyMeanwhile(server: ReturnType<typeof collabServer>) {
+  const { session } = open(server);
+  await until(() => session.status === 'live', 'it is live');
+  server.state.scope = 'readonly';
+  server.sockets.at(-1)!.end(1011);
+  type(session, ' Typed offline.');
+  await until(() => session.readOnlyScope, 'it can only be read now');
+  return session;
+}
+const LOST = { title: 'Plan', text: 'Stored. Typed offline.' };
+
+test('a page still open when its document can only be read now says what was not saved, once, and asks before the tab closes', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const session = await readOnlyMeanwhile(server);
+  assert.equal(asks(), true, 'it asks at once');
+  await until(() => lost.length > 0, 'it is said with the page open');
+  assert.deepEqual(lost, [LOST]);
+  assert.equal(asks(), true, 'and still asks: the words are only here');
+  server.sockets.at(-1)!.end(1011);
+  await until(() => server.sockets.length === 3 && session.status === 'live', 'it is connected again');
+  await delay(2_100);
+  session.release();
+  await delay(20);
+  assert.deepEqual(lost, [LOST], 'said once');
+  assert.equal(asks(), false);
+});
+
+test('a page still open when its document can be edited again in time has its words saved, and says nothing', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const session = await readOnlyMeanwhile(server);
+  server.state.scope = 'read-write';
+  server.sockets.at(-1)!.end(4409);
+  await until(() => server.text().includes('Typed offline.'), 'the server has the words');
+  await until(() => !asks(), 'nothing is left to ask about');
+  await delay(2_100);
+  session.release();
+  assert.deepEqual(lost, []);
+});
+
+test('leaving a document that can only be read now waits for the server’s answer: nothing is said of words it had', async () => {
+  for (const had of [true, false]) {
+    lost = [];
+    signIn('ana');
+    const server = collabServer();
+    const { session } = open(server);
+    await until(() => session.status === 'live', 'it is live');
+    if (had) {
+      type(session, ' Typed.');
+      await until(() => server.text().includes('Typed.'), 'the server has the words');
+    }
+    server.state.scope = 'readonly';
+    server.sockets.at(-1)!.end(1011);
+    if (!had) type(session, ' Typed offline.');
+    // The page closes the moment it is live again, before the server has said which changes it has.
+    await until(() => session.readOnlyScope, 'it can only be read now');
+    session.release();
+    assert.deepEqual(lost, [], 'nothing is said before the answer');
+    if (had) await until(() => !asks(), 'it closes');
+    else {
+      assert.equal(asks(), true, 'the tab asks meanwhile');
+      await until(() => lost.length > 0, 'then it is said');
+    }
+    await delay(50);
+    assert.deepEqual(lost, had ? [] : [LOST]);
+    assert.equal(asks(), false);
+  }
+});
+
+test('going back to a document whose last changes can’t be saved any more opens it anew, and the changes are still spoken of', async () => {
+  // While the server's answer is waited for.
+  signIn('ana');
+  const server = collabServer();
+  const old = await kept(server);
+  Object.assign(server.state, { down: null, scope: 'readonly' });
+  await until(() => old.readOnlyScope, 'it can only be read now');
+  assert.equal(asks(), true, 'closing the tab asks while the answer is waited for');
+  const back = open(server);
+  assert.notEqual(back.session, old);
+  await until(() => lost.length > 0, 'it is said');
+  assert.deepEqual(lost, [LOST]);
+  await until(() => back.session.status === 'live', 'the new one is live');
+  assert.ok(!back.session.ydoc.getXmlFragment('default').toString().includes('Typed offline.'));
+  back.session.release();
+
+  // Just after an end.
+  lost = [];
+  const other = collabServer();
+  const ended = await kept(other);
+  other.state.down = { code: 4413 };
+  let next: ReturnType<typeof open> | null = null;
+  const close = other.sockets.length;
+  await until(() => other.sockets.length > close || ended.status === 'too_large', 'it tries again');
+  await until(() => { if (ended.status !== 'too_large') return false; next = open(other); return true; }, 'it has ended');
+  assert.notEqual(next!.session, ended);
+  await until(() => lost.length > 0, 'it is said');
+  assert.deepEqual(lost, [LOST]);
+  next!.session.release();
+});
+
+test('access lost while the server’s answer is waited for closes the document at once, and nothing of it is given', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const session = await readOnlyMeanwhile(server);
+  session.release();
+  dropDocumentSession('ana:org', 'doc-1');
+  assert.deepEqual(lost, [{ title: 'Plan', text: '' }]);
+  assert.equal(asks(), false);
+  await delay(2_100);
+  assert.equal(lost.length, 1);
+});
+
+for (const [what, end] of [
+  ['the person is removed from the workspace', () => clearSessionLocalData({ keepDrafts: true })],
+  ['they sign out and the browser refuses storage', () => {
+    const { localStorage } = globalThis as any;
+    const refuse = () => { throw new Error('refused'); };
+    (globalThis as any).localStorage = { getItem: refuse, setItem: refuse, removeItem: refuse };
+    try { api.clearTokens(); } finally { (globalThis as any).localStorage = localStorage; }
+  }],
+] as const) {
+  test(`a document whose page is still open closes when ${what}`, async () => {
+    signIn('ana');
+    const server = collabServer();
+    const { session } = open(server);
+    await until(() => session.status === 'live', 'it is live');
+    server.state.down = { code: 1011 };
+    server.sockets.at(-1)!.end(1011);
+    type(session, ' Typed offline.');
+    assert.equal(asks(), true);
+    end();
+    assert.equal(asks(), false, 'no question');
+    const { length } = server.sockets;
+    server.state.down = null;
+    await delay(150);
+    session.release();
+    await delay(50);
+    assert.equal(server.sockets.length, length, 'no further connection');
+    assert.ok(!server.text().includes('Typed offline.'));
+    assert.equal(asks(), false);
+    assert.deepEqual(lost, []);
+  });
+}
+
+test('signed out in another tab, with this one yet to hear of it, nothing more is sent', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const session = openDocumentSession({ scope: 'ana:org', documentId: 'doc-1', onStatus: () => {},
+    seams: { url: 'ws://collab.test/collab', WebSocketPolyfill: server.Socket, reconnectDelayMs: 20, readOnlyRetryMs: 30 } });
+  await until(() => session.status === 'live', 'it is live');
+  const sent = server.tokens.length;
+  stored.clear();
+  assert.equal(api.getAccessToken(), jwt('ana'), 'this tab still holds its token');
+  server.sockets.at(-1)!.end(1011);
+  type(session, ' Typed offline.');
+  await delay(200);
+  assert.deepEqual(server.tokens.slice(sent), []);
+  assert.ok(!server.text().includes('Typed offline.'));
+  session.release();
 });

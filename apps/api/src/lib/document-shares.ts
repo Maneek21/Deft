@@ -98,6 +98,7 @@ import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './docu
 import { emitDocumentAccessChanged, sendDocumentEvent, type DocumentAccessChange } from './document-access-events.js';
 import { DocumentRefusal, subtreeIds } from './documents.js';
 import { lockActorInTx, type DriveActor } from './drive-locks.js';
+import { againAfterDeadlock } from './deadlock.js';
 import { canHoldDocumentAccessLocked } from './drives.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
@@ -531,7 +532,8 @@ export async function removeShare(input: { orgId: string; userId: string; docume
 }> {
   const { orgId, userId, documentId, shareId } = input;
   const actor = actorOf(orgId, userId);
-  const outcome = await db.transaction(async (tx) => {
+  // Again after a deadlock: the same person may be leaving the workspace at this moment, which ends these rows too.
+  const outcome = await againAfterDeadlock(() => db.transaction(async (tx) => {
     // 404 and 403 before any lock (header).
     await requireEditInTx(tx, actor, documentId);
     const driveId = await liveDriveOf(tx, orgId, documentId);
@@ -551,7 +553,7 @@ export async function removeShare(input: { orgId: string; userId: string; docume
     )).returning({ document_id: documentShares.document_id })).map((gone) => gone.document_id).sort();
     const loss = await accessLossInTx(tx, shareChange(orgId, [documentId, ...removed], row.principal_type, row.principal_id));
     return { loss, removed, skipped };
-  });
+  }));
   await finishLoss(outcome.loss);
   return { removedSubpages: outcome.removed.length, skippedSubpages: outcome.skipped };
 }
