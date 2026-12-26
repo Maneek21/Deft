@@ -115,6 +115,8 @@ async function open(t: test.TestContext, { at = '/tasks', who = 'ada', manner = 
 /** The app's own page, inside the holder inside Deft. */
 const inside = (page: any) => page.frameLocator('iframe[title="Email"]').frameLocator('iframe');
 const appFrame = (page: any) => page.frames().find((frame: any) => frame.url().startsWith(EMAIL()));
+/** The app was asked for a moment before its frame is there. */
+const answers = (page: any) => until(async () => appFrame(page)?.evaluate(() => typeof (window as any).say), 'function', 'the frame of the app is there');
 const heard = (page: any): Promise<any[]> => appFrame(page).evaluate(() => (window as any).heard);
 const place = (page: any) => page.locator('[data-address-app="email"]');
 const row = (page: any) => page.locator('aside').getByRole('link', { name: 'Email' });
@@ -346,6 +348,7 @@ test('an app that answers for the first time while the list is asked again hears
   state.hold = new Promise((resolve) => { let_go = resolve; });
   await go('/apps/at/email');
   await until(() => app.state.asked.length, 2, 'loaded again');
+  await answers(page);
   await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
   await page.waitForTimeout(200);
   assert.deepEqual(await heard(page), []);
@@ -501,6 +504,7 @@ test('nothing answers for ten seconds: try again, or its own window; a late answ
   await page.getByRole('button', { name: 'Try again' }).click();
   await page.getByText('Opening Email…').waitFor();
   await until(() => app.state.asked.length, 2, 'loaded again');
+  await answers(page);
   await page.clock.runFor(10_500);
   await page.getByText('Nothing answers').waitFor();
   await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
