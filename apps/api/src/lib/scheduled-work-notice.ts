@@ -1,9 +1,10 @@
 import { and, eq } from 'drizzle-orm';
 import { reminders, scheduledMessages } from '@deft/db/schema';
 import { db } from './db.js';
+import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { emitToUser } from '../socket.js';
 import { extractLegacyAttachmentIds } from './message-attachments.js';
-import { createNotificationIfAllowed } from './notification-policy.js';
+import { createNotificationIfAllowed, createNotificationsIfAllowed } from './notification-policy.js';
 import { releaseScheduledMessageAttachments } from './scheduled-message-cancel.js';
 import { htmlToText } from '@deft/shared/rich-text';
 
@@ -13,10 +14,13 @@ async function tell(notice: Parameters<typeof createNotificationIfAllowed>[0]): 
   if (row) emitToUser(row.org_id, row.user_id, 'notification:new', row);
 }
 
-/** Tells the sender that a scheduled message will not be sent, with their own words to send again. */
-export async function tellUnsentScheduledMessage(scheduled: typeof scheduledMessages.$inferSelect): Promise<void> {
+/**
+ * Tells the sender that a scheduled message will not be sent, with their own words to send again. The notice is part of
+ * `tx`, which calls the message off; what is returned shows it at once in an open app, after the commit.
+ */
+export async function tellUnsentScheduledMessage(tx: CoreDatabaseTransaction, scheduled: typeof scheduledMessages.$inferSelect): Promise<() => void> {
   const words = htmlToText(scheduled.content, { keepTypeArguments: true, blockSeparator: '\n' }).replace(/\[\[file:[^\n]*?\]\]/g, '').trim();
-  await tell({
+  const rows = await createNotificationsIfAllowed([{
     org_id: scheduled.org_id,
     user_id: scheduled.user_id,
     type: 'system',
@@ -24,23 +28,23 @@ export async function tellUnsentScheduledMessage(scheduled: typeof scheduledMess
     // Not the room: a notice outlives the person's place in it.
     body: words || null,
     metadata: { scheduled_message_id: scheduled.id },
-  });
+  }], { bypassUserPreferences: true, onConflictDoNothing: true }, tx);
+  return () => { for (const row of rows) emitToUser(row.org_id, row.user_id, 'notification:new', row); };
 }
 
 /** Its job failed for good: it is called off, so nothing sends it later, its files are let go, and its sender is told. */
 export async function giveUpScheduledMessage(orgId: string, scheduledId: string): Promise<void> {
-  const given = await db.transaction(async (tx) => {
+  const showNotice = await db.transaction(async (tx) => {
     const [row] = await tx.update(scheduledMessages).set({ status: 'cancelled' })
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.org_id, orgId), eq(scheduledMessages.status, 'pending')))
       .returning();
-    if (row) {
-      await releaseScheduledMessageAttachments(tx, {
-        orgId, userId: row.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(row.content))),
-      });
-    }
-    return row ?? null;
+    if (!row) return null;
+    await releaseScheduledMessageAttachments(tx, {
+      orgId, userId: row.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(row.content))),
+    });
+    return tellUnsentScheduledMessage(tx, row);
   });
-  if (given) await tellUnsentScheduledMessage(given);
+  showNotice?.();
 }
 
 /** Its job failed for good: the reminder is shown late, once, and nothing shows it again. */
