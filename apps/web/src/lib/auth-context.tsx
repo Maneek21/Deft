@@ -10,7 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
-import { endBrowserPush } from './browser-push';
+import { endBrowserPush, endPushOfPersonBefore } from './browser-push';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
@@ -208,6 +208,7 @@ export async function revokeWebSessionBestEffort(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken }),
       signal: controller.signal,
+      keepalive: true,
     });
   } catch {
     // Local logout has already completed; server revocation is best effort.
@@ -491,6 +492,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /** Stores the session of a sign-in that worked. A browser that refuses to keep it says so in words of its own. */
   const keepSession = (accessToken: string, refreshToken: string) => {
+    endPushOfPersonBefore(accessToken);
     try {
       api.setTokens(accessToken, refreshToken);
     } catch {
@@ -504,6 +506,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
     const generation = authGeneration.current.advance();
+    void endBrowserPush(readStoredAccessToken());
     // Drafts wait: /me says whose they are (fetchMe).
     api.clearTokens({ keepDrafts: true });
     leaveSession();
@@ -572,6 +575,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
+    void endBrowserPush(readStoredAccessToken());
     api.clearTokens();
     leaveSession();
     setLoading(true);

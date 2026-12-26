@@ -3,8 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
 import { Hono } from 'hono';
 import { eq, inArray } from 'drizzle-orm';
-import { orgMembers, webPushSubscriptions, webSessions } from '@deft/db/schema';
-import { accountMailWorld, type Name } from './fixtures/account-mail.js';
+import jwt from 'jsonwebtoken';
+import { orgMembers, users, webPushSubscriptions, webSessions } from '@deft/db/schema';
+import { accountMailWorld, PASSWORD, type Name } from './fixtures/account-mail.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 // What a browser asks when its person logs out, and how it learns whose subscription it holds.
@@ -87,4 +88,58 @@ test('without a session, or without a hash, nothing is ended', { skip }, async (
   await sessions.revokeWebSession(session.refreshToken);
   assert.equal((await end(session.accessToken, here)).status, 401);
   assert.deepEqual(await left('member'), [here]);
+});
+
+// A new password ends every sign-in of the person, so every browser's notifications too.
+const changePassword = (token: string, current: string, next: string) => w.call('PATCH', '/api/auth/password', { as: token, body: { current_password: current, new_password: next } });
+async function resetLink(name: Name, version?: number) {
+  const [user] = await db.select().from(users).where(eq(users.id, w.id[name]));
+  return jwt.sign({ id: w.id[name], org_id: w.orgId, purpose: 'password-reset', password_version: version ?? user!.password_version, jti: randomUUID(), issued_by: 'operator' },
+    process.env.JWT_SECRET!, { expiresIn: '15m' });
+}
+const everywhere = async (name: Name) => [await pushFor(name), await pushFor(name), await pushFor(name, w.otherOrgId)].sort();
+
+for (const how of ['changed in Settings', 'set by a link']) {
+  test(`a password ${how} ends the person’s notifications in every workspace, and nobody else’s`, { skip }, async () => {
+    await everywhere('member');
+    const theirs = await pushFor('admin');
+    const [here, there, other] = [await signIn('member'), await signIn('member', w.otherOrgId), await signIn('admin')];
+    const name = how === 'set by a link' ? 'guest' : 'member';
+    if (name === 'guest') await everywhere('guest');
+    const answer = name === 'member' ? await changePassword(here.accessToken, PASSWORD, 'Another-password-2026!')
+      : await w.call('POST', '/api/auth/reset-password', { body: { token: await resetLink('guest'), password: 'Another-password-2026!' } });
+    assert.equal(answer.status, 200);
+    assert.deepEqual(await left(name), []);
+    assert.deepEqual(await left('admin'), [theirs]);
+    if (name === 'member') for (const session of [here, there]) await assert.rejects(sessions.verifyWebAccess(session.accessToken));
+    else assert.equal((await left('member')).length, 3);
+    await sessions.verifyWebAccess(other.accessToken);
+  });
+}
+
+test('a password that is not changed leaves the notifications as they are', { skip }, async () => {
+  const mine = await everywhere('admin');
+  const { accessToken } = await signIn('admin');
+  assert.equal((await changePassword(accessToken, 'wrong', 'Another-password-2026!')).status, 403);
+  assert.equal((await w.call('POST', '/api/auth/reset-password', { body: { token: await resetLink('admin', 99), password: 'Another-password-2026!' } })).status, 400);
+  await assert.rejects(sessions.changeWebPassword(w.id.admin, 'hash', { expectedPasswordHash: 'an older one' }));
+  assert.deepEqual(await left('admin'), mine);
+  await sessions.verifyWebAccess(accessToken);
+});
+
+test('a new password beside everything else that ends notifications: all of it finishes', { skip }, async () => {
+  const { endOtherSignIns } = await import('../src/lib/sign-ins.js');
+  for (let round = 0; round < 10; round++) {
+    const mine = await everywhere('owner');
+    const { accessToken } = await signIn('owner');
+    const { sid } = jwt.decode(accessToken) as { sid: string };
+    const [user] = await db.select().from(users).where(eq(users.id, w.id.owner));
+    await Promise.all([
+      endOtherSignIns({ id: w.id.owner, org_id: w.orgId, sid }, mine[0]!),
+      sessions.changeWebPassword(w.id.owner, `hash ${round}`, { expectedPasswordHash: user!.password_hash! }),
+      ...mine.map((hash) => end(accessToken, hash)),
+      db.update(webPushSubscriptions).set({ failure_count: 1 }).where(eq(webPushSubscriptions.endpoint_hash, mine[1]!)),
+    ]);
+    assert.deepEqual(await left('owner'), []);
+  }
 });

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { BellRing, Check, Monitor, Send, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { activePushRegistration, currentPushDevice, subscribeBrowserPush } from '@/lib/browser-push';
 import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 
 type PushPreferences = {
@@ -136,18 +136,7 @@ export function BrowserNotificationSettings() {
       setPermission(nextPermission);
       if (nextPermission !== 'granted') throw new Error('Browser permission was not granted');
       const registration = await activePushRegistration(navigator.serviceWorker);
-      const existing = await registration.pushManager.getSubscription();
-      const subscription = existing ?? await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: decodeApplicationKey(publicKey),
-      });
-      const json = subscription.toJSON();
-      const response = await api.post('/api/push/subscribe', {
-        endpoint: subscription.endpoint,
-        keys: json.keys,
-        device_name: browserLabel(),
-      });
-      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not register this browser');
+      await subscribeBrowserPush(registration, decodeApplicationKey(publicKey), browserLabel());
       await savePreferences({ ...preferences, enabled: true });
       await loadStatus();
       setMessage('Browser notifications enabled');

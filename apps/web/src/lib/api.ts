@@ -174,6 +174,11 @@ export function isSameWebSession(first: string | null, second: string | null): b
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
 }
 
+export function isSamePerson(first: string, second: string): boolean {
+  const person = webSessionIdentity(first)?.split(':')[0];
+  return person !== undefined && person === webSessionIdentity(second)?.split(':')[0];
+}
+
 /**
  * Whether what is stored now is no longer the session of `anchor`: both tokens are gone, or one of them is of another
  * session (they are stored one after the other). Without an anchor there is nothing to compare.

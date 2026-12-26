@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { and, eq, inArray, isNull, sql, type Placeholder } from 'drizzle-orm';
-import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
+import { webSessions, users, revokedTokens, orgMembers, webPushSubscriptions } from '@deft/db/schema';
 import { userTwoStep } from '@deft/db/two-step';
 import { webSessionRenewals } from '@deft/db/web-session-renewals';
 import { db } from './db.js';
@@ -272,6 +272,8 @@ export async function changeWebPassword(userId: string, passwordHash: string, au
       throw new WebCredentialsChangedError('Credentials changed');
     }
     await tx.update(users).set({ password_hash: passwordHash, password_version: user.password_version + 1 }).where(eq(users.id, userId));
+    // Every browser of the person is signed out by this, in every workspace: their notifications end too.
+    await tx.delete(webPushSubscriptions).where(eq(webPushSubscriptions.user_id, userId));
     return tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
   });
   emitWebSessionRevocations(sessions.map(session => session.id));

@@ -1,4 +1,4 @@
-import { api, readStoredAccessToken, readStoredRefreshToken } from './api';
+import { api, isSamePerson, readStoredAccessToken, readStoredRefreshToken } from './api';
 import { onSessionEnd, onSessionHeld, sessionHolder } from './session-local-data';
 
 export async function activePushRegistration(serviceWorker: ServiceWorkerContainer, timeoutMs = 15_000) {
@@ -53,15 +53,27 @@ const LOG_OUT_MS = 1200;
 
 let ending: Promise<void> | null = null;
 
+/** The person may close the page right after logging out: what waits for this still leaves with it. */
+const pageHidden = () => new Promise<void>((resolve) => {
+  window.addEventListener('pagehide', () => resolve(), { once: true });
+  document.addEventListener('visibilitychange', () => resolve(), { once: true });
+});
+
 /**
  * Ends the notifications of this browser and closes the ones it shows. With the access token of the person logging
- * out, the server forgets the subscription first. Never fails, and answers within LOG_OUT_MS: what is still under way
- * then goes on by itself.
+ * out, the server forgets the subscription first. Never fails, and answers within LOG_OUT_MS, or at once when the page
+ * is hidden or closed: what is still under way then goes on by itself.
  */
 export function endBrowserPush(accessToken: string | null = null): Promise<void> {
   if (!pushSupported()) return Promise.resolve();
-  ending ??= Promise.race([endHere(accessToken).catch(() => {}), wait(LOG_OUT_MS)]).finally(() => { ending = null; });
+  ending ??= Promise.race([endHere(accessToken).catch(() => {}), wait(LOG_OUT_MS), pageHidden()]).finally(() => { ending = null; });
   return ending;
+}
+
+/** Before `nextAccessToken` is stored over a sign-in: that person's notifications end, unless it is the same person. */
+export function endPushOfPersonBefore(nextAccessToken: string): void {
+  const before = readStoredAccessToken();
+  if (before && !isSamePerson(before, nextAccessToken)) void endBrowserPush(before);
 }
 
 async function endHere(accessToken: string | null): Promise<void> {
@@ -115,5 +127,25 @@ async function keepOnlyPushOf(person: string): Promise<void> {
   } catch {
     // Asked again with the next sign-in check.
     if (checkedFor === person) checkedFor = undefined;
+  }
+}
+
+/** This browser's subscription for the person signed in. The one that somebody else left here is ended, not taken over. */
+async function ownSubscription({ pushManager }: ServiceWorkerRegistration, applicationServerKey: Uint8Array<ArrayBuffer>) {
+  await ending;
+  const left = await pushManager.getSubscription();
+  // When the server does not say whose it is, it stays.
+  if (left && await isSomebodyElses(await endpointHash(left)).catch(() => false)) await endHere(null);
+  return await pushManager.getSubscription() ?? pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+}
+
+/** Turns notifications on in this browser for the person signed in. A conflict is looked into once. */
+export async function subscribeBrowserPush(registration: ServiceWorkerRegistration, key: Uint8Array<ArrayBuffer>, deviceName: string): Promise<void> {
+  for (let again = true; ; again = false) {
+    const subscription = await ownSubscription(registration, key);
+    const response = await api.post('/api/push/subscribe', { endpoint: subscription.endpoint, keys: subscription.toJSON().keys, device_name: deviceName });
+    if (response.ok) return;
+    const refusal = await response.json().catch(() => ({}));
+    if (!again || refusal.code !== 'SUBSCRIPTION_CONFLICT') throw new Error(refusal.error || 'Could not register this browser');
   }
 }
