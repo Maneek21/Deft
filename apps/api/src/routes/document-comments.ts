@@ -79,8 +79,8 @@ documentCommentRoutes.patch('/:cid', async (c) => {
     const user = c.get('user');
     const parsed = updateCommentSchema.safeParse(await jsonBody(c));
     if (!parsed.success) return invalid(c);
-    await updateComment(user.id, user.org_id, documentIdOf(c), c.req.param('cid'), parsed.data);
-    return c.json({ ok: true });
+    const answer = await updateComment(user.id, user.org_id, documentIdOf(c), c.req.param('cid'), parsed.data);
+    return c.json({ ok: true, ...answer });
   } catch (error) {
     return failed(c, error, 'change the comment');
   }

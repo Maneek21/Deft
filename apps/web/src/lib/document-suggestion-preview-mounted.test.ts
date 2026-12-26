@@ -1087,3 +1087,27 @@ test('mounted page (polish2 P1): the document and the panel number the changes t
     await browser.close();
   }
 });
+test('mounted page: the table bar steps aside while suggestions are reviewed, and is back after', async () => {
+  const [css, js, browser] = [await pageStyles(), await pageBundle(), await launchBrowser()];
+  try {
+    for (const phone of [false, true]) {
+      const { context, tab, errors } = await openPage(browser, css, js, '/d/doc1', phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, phone);
+      const bar = tab.getByRole('toolbar', { name: 'Table' });
+      await tab.locator('.ProseMirror').evaluate((element: any) => element.editor.chain().focus('end').insertTable({ rows: 2, cols: 2 }).run());
+      await bar.waitFor();
+      await tab.getByRole('button', { name: 'Review changes' }).click();
+      await tab.locator('.deft-sg-marker').first().waitFor();
+      assert.equal(await bar.count(), 0, 'no table bar in a review');
+      await tab.locator('.ProseMirror table td, .ProseMirror table th').first().click();
+      await tab.waitForTimeout(200);
+      assert.equal(await bar.count(), 0);
+      await tab.getByRole('button', { name: /^Close/ }).first().click();
+      await tab.locator('.deft-sg-marker').first().waitFor({ state: 'detached' });
+      await bar.waitFor();
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

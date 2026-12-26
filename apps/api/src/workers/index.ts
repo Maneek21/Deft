@@ -301,6 +301,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/native-mentions.js');
       return mod.handleNativeMentionDeliver;
     }
+    case 'wiki-page-notices': {
+      const mod = await import('./handlers/wiki-page-notices.js');
+      return mod.handleWikiPageNotices;
+    }
     case 'embed-content': {
       const mod = await import('./handlers/embed-content.js');
       return mod.handleEmbedContent;
@@ -548,6 +552,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
     case 'attention-delivery': {
       const mod = await import('./handlers/attention-delivery.js');
       return mod.handleAttentionDelivery;
+    }
+    case 'attention-wake': {
+      const mod = await import('./handlers/attention-wake.js');
+      return mod.handleAttentionWake;
     }
     case 'message-alerts': {
       const mod = await import('./handlers/message-alerts.js');

@@ -10,8 +10,9 @@
 // 404, as everywhere else. Each check runs in the transaction that writes.
 //
 // A thread whose block is no longer in the document (after a restore, for
-// example) is still listed, marked `orphaned`; the blocks are read from the
-// current state, live edits included.
+// example), or whose words were deleted from it (lib/comment-words.ts), is
+// still listed, marked `orphaned`; both are read from the current state, live
+// edits included.
 //
 // Who is told (owner review (a)): each write queues a `document-notice` job in
 // its own transaction (lib/document-notices.ts), with the people worked out
@@ -47,6 +48,8 @@
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
 import { THREAD_TURN_LIMIT } from './thread-turns.js';
+import { threadsWithoutTheirWords } from './comment-words.js';
+import { nullCharacterRefusal } from './null-character.js';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
@@ -60,7 +63,7 @@ import {
   type SheetCommentAnchor,
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
-import { agentAccessNotice } from './agent-access-hint.js';
+import { agentAccessNotice, agentsThatCannotOpen, type AgentThatCannotOpen } from './agent-access-hint.js';
 import { ownerOfPersonalAccount } from './agent-owner-rule.js';
 import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
@@ -104,6 +107,11 @@ export class CommentRefusal extends Error {
 
 const notFound = () => new CommentRefusal(404, 'NOT_FOUND', 'Document not found');
 const commentNotFound = () => new CommentRefusal(404, 'COMMENT_NOT_FOUND', 'Comment not found');
+/** Refuses a comment that can't be stored (lib/null-character.ts). */
+function requireStorable(value: unknown): void {
+  const refused = nullCharacterRefusal(value);
+  if (refused) throw new CommentRefusal(400, refused.code, refused.error);
+}
 const cannotComment = () => new CommentRefusal(403, 'FORBIDDEN_ROLE', 'You can only view this document');
 
 const idSchema = z.string().trim().min(1).max(200);
@@ -157,6 +165,8 @@ export type CommentReplyView = { id: string; body_json: unknown; author: Person;
 export type CommentView = {
   id: string; block_id: string | null; anchor: DocumentCommentAnchor | null; body_json: unknown; author: Person; agent: Person;
   replies: CommentReplyView[]; resolved_at: Date | null; resolved_by: Person; orphaned: boolean; created_at: Date; updated_at: Date;
+  /** For the writer alone: the agents they asked in this thread that cannot open the document now. */
+  agents_cannot_open?: AgentThatCannotOpen[];
 };
 
 /** The body's plain text, mention tokens included (jsonToText writes a mention node as its token). */
@@ -322,6 +332,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
   const sheet = kind === 'spreadsheet' && threads.some((thread) => thread.block_id !== null || isStoredSheetRangeAnchor(thread.anchor))
     ? await readCurrentSheetAxes(orgId, documentId) : null;
   const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await liveBlockIds(orgId, documentId) : null;
+  const wordless = blocks ? await threadsWithoutTheirWords(orgId, documentId, threads.filter((thread) => thread.block_id && blocks.has(thread.block_id))) : null;
   const repliesOf = new Map<string, CommentReplyView[]>();
   for (const reply of replies) {
     const list = repliesOf.get(reply.comment_id) ?? [];
@@ -329,7 +340,14 @@ export async function listComments(userId: string, orgId: string, documentId: st
       created_at: reply.created_at, updated_at: reply.updated_at });
     repliesOf.set(reply.comment_id, list);
   }
+  // What the reader asked themselves, thread by thread.
+  const asked = new Map(threads.filter((thread) => thread.resolved_at === null).map((thread) => [thread.id, [...new Set(
+    [thread, ...replies.filter((reply) => reply.comment_id === thread.id)]
+      .filter((row) => row.author_user_id === userId && row.agent_user_id === null)
+      .flatMap((row) => mentionedPeople(row.body_text)))]]));
+  const cannotOpen = await agentsThatCannotOpen(orgId, userId, documentId, [...asked.values()].flat());
   return threads.map((thread) => {
+    const unheard = (asked.get(thread.id) ?? []).flatMap((id) => cannotOpen.get(id) ?? []);
     let anchor: DocumentCommentAnchor | null = thread.anchor ?? null;
     let orphaned = false;
     if (kind === 'spreadsheet') {
@@ -344,7 +362,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
         orphaned = !sheet || !parsed || !sheet.rows.includes(parsed.rowId) || !sheet.cols.includes(parsed.colId);
       }
     } else {
-      orphaned = thread.block_id !== null && !(blocks?.has(thread.block_id) ?? false);
+      orphaned = thread.block_id !== null && (!(blocks?.has(thread.block_id) ?? false) || (wordless?.has(thread.id) ?? false));
     }
     return {
       id: thread.id, block_id: thread.block_id, anchor, body_json: thread.body_json,
@@ -352,6 +370,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
       resolved_at: thread.resolved_at, resolved_by: person(thread.resolved_by),
       orphaned,
       created_at: thread.created_at, updated_at: thread.updated_at,
+      ...(unheard.length > 0 ? { agents_cannot_open: unheard } : {}),
     };
   });
 }
@@ -368,6 +387,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
 export async function createComment(userId: string, orgId: string, documentId: string,
   input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null },
   options: { requestKey?: string | null } = {}): Promise<{ id: string; agent_access_notice?: string }> {
+  requireStorable(input);
   await requireRole(db, userId, orgId, documentId, 'comment');
   const resolvedTarget = await resolveBlockOrCellForWrite(orgId, documentId, input.block_id, input.anchor ?? null);
   const id = randomUUID();
@@ -405,6 +425,7 @@ export async function replyToComment(
   userId: string, orgId: string, documentId: string, commentId: string, body: Body,
   options?: { replyId?: string; channelEventId?: string },
 ): Promise<{ id: string; agent_access_notice?: string }> {
+  requireStorable(body);
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
@@ -452,7 +473,8 @@ export async function replyToComment(
 
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
-  input: z.infer<typeof updateCommentSchema>): Promise<void> {
+  input: z.infer<typeof updateCommentSchema>): Promise<{ agent_access_notice?: string }> {
+  requireStorable(input.body_json);
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
   const editResult = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
@@ -475,7 +497,7 @@ export async function updateComment(userId: string, orgId: string, documentId: s
   await tryCommentNotices(editResult.notices);
   if (newText !== null && editResult.notices?.mentioned.length) {
     const anchorMeta = extractDocumentCommentAnchorMetadata(editResult.blockId, editResult.anchor);
-    await tryDispatchMentionedAgentsOnDocumentComment({
+    const cannotOpen = await tryDispatchMentionedAgentsOnDocumentComment({
       orgId,
       documentId,
       commentId,
@@ -487,7 +509,9 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       anchorPosition: anchorMeta.anchorPosition,
       mentionedUserIds: editResult.notices.mentioned,
     });
+    return accessNoticeFor(orgId, userId, editResult.notices, cannotOpen);
   }
+  return {};
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */
@@ -653,6 +677,7 @@ export async function preparePendingComment(i: {
   const parsed = agentCommentSchema.safeParse(i.params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
   const { document_id: documentId, block_id: blockId, cell_ref: cellRef, range, quote, body_markdown: markdown } = parsed.data;
+  requireStorable(parsed.data);
   const executor = i.executor ?? db;
   const people = await agentCommentPeople(executor, i.orgId, i.askerId, i.agentEmployeeId);
   const role = await documentRoleFor(people.authorUserId, i.orgId, documentId, executor);

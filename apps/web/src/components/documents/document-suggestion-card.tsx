@@ -17,7 +17,7 @@
 // which shows the rest; nothing is accepted before all of it was on screen or
 // when the review could not be read.
 
-import { useEffect, useRef, useState, type JSX } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import Link from 'next/link';
 import useSWR, { useSWRConfig } from 'swr';
 import { ExternalLink, FilePen } from 'lucide-react';
@@ -25,7 +25,7 @@ import { api } from '@/lib/api';
 import { HttpError } from '@/lib/drive-actions';
 import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
 import { ACCEPT_ALL, acceptLabel, REJECT, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, WAITING_FOR_REVIEW } from '@/lib/document-copy';
-import { applySuggestionBlocks, suggestionReviewHref, type SuggestionReview } from '@/lib/suggestion-review';
+import { applySuggestionBlocks, pointByPoint, suggestionReviewHref, type SuggestionReview } from '@/lib/suggestion-review';
 import { Callout } from '@/components/controls/callout';
 import { pressedAction, usePassFocusOn } from '@/components/action-receipt';
 import { ApprovalTime, OPENED_GUARD_MS } from '@/components/approval-content-view';
@@ -103,7 +103,9 @@ export function DocumentSuggestionCard({
   const [hiddenError, setHiddenError] = useState<string | null>(null);
 
   const requester = canReview && ids !== null && !refused;
-  const suggestion = requester ? review.data?.suggestion : undefined;
+  const read = review.data?.suggestion;
+  const changes = useMemo(() => (read ? pointByPoint(read) : undefined), [read]);
+  const suggestion = requester ? changes : undefined;
   const blocks = suggestion?.blocks ?? [];
   const selectedIds = blocks.map((block) => block.block_id).filter((id) => !unticked.has(id));
   const selected = new Set(selectedIds);

@@ -36,6 +36,7 @@ import {
   isClearSlate,
   isGuestRole,
   laneWaitingText,
+  splitSubtasks,
   unreadSummary,
   waitingApprovalCount,
   withoutDecided,
@@ -93,7 +94,8 @@ function Hero({
   const { total: totalUnread, spaces } = unreadSummary(unreadKnown
     ? unreadCounts
     : new Map((core?.unread_spaces ?? []).map((space) => [space.space_id, space.unread_count])));
-  const overdueN = core?.overdue.length ?? 0;
+  // My Tasks, which the link opens, does not list subtasks.
+  const late = splitSubtasks(core?.overdue ?? []);
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
   const { count: pendingApprovals, ids, denied: approvalsDenied, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
@@ -166,14 +168,15 @@ function Hero({
                     </Link>{' '}
                   </>
                 )}
-                {overdueN > 0 && (
+                {late.tasks.length > 0 && (
                   <>
-                    {tasksAre(overdueN)}{' '}
+                    {tasksAre(late.tasks.length)}{' '}
                     <span className="whitespace-nowrap">
                       <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.
                     </span>{' '}
                   </>
                 )}
+                {late.subtasks.length > 0 && <>{late.subtasks.length === 1 ? 'One subtask is' : `${late.subtasks.length} subtasks are`}{' '}overdue.{' '}</>}
                 {dueTodayN > 0 && <>{tasksAre(dueTodayN)}{' '}due today.{' '}</>}
                 {inProgressN > 0 && <>{tasksAre(inProgressN)}{' '}in progress.{' '}</>}
                 {totalUnread > 0 && (

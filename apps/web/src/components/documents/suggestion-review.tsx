@@ -26,7 +26,7 @@
 // review is read again and the person is told (carry-forward 2), and while
 // that reload fails nothing of the old revision shows (fix round 1, I5).
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import useSWR, { useSWRConfig } from 'swr';
 import { List, X } from 'lucide-react';
@@ -37,7 +37,7 @@ import { AppBottomSheet } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { acceptLabel, AGENT_EDIT_MODE_LABEL, REJECT, SUGGESTED_CHANGES, type AgentEditMode } from '@/lib/document-copy';
 import {
-  applySuggestionBlocks, handleApplyOutcome, inDisplayOrder, rejectSuggestionReview, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
+  applySuggestionBlocks, handleApplyOutcome, inDisplayOrder, pointByPoint, rejectSuggestionReview, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
   type SuggestionReview,
 } from '@/lib/suggestion-review';
 import { SuggestionChangeList } from './suggestion-change-list';
@@ -121,7 +121,9 @@ function useSuggestionReview({ documentId, suggestionId, scope, unticked, onShow
   }, [refusal, key, mutateCache]);
   // Fix round 1 (I5): the document moved on and the review couldn't be read again: the old revision isn't shown as current.
   const [stale, setStale] = useState(false);
-  const suggestion = refusal || stale ? undefined : review.data?.suggestion;
+  const read = review.data?.suggestion;
+  const changes = useMemo(() => (read ? pointByPoint(read) : undefined), [read]);
+  const suggestion = refusal || stale ? undefined : changes;
   const blocks = suggestion?.blocks ?? [];
   const selected = new Set(blocks.map((block) => block.block_id).filter((id) => !unticked.has(id)));
   const pending = suggestion?.status === 'pending';

@@ -130,7 +130,7 @@ test('reading the whole room names its latest message, a reply too, and is read 
     await setMarker(room, at('123456'), middle);
     const from = Date.now();
     const answer = await read(room, body);
-    assert.deepEqual([answer.status, answer.body], [200, { success: true }], String(body));
+    assert.deepEqual([answer.status, answer.body], [200, { success: true, read_before: '2026-05-01T09:00:00.123Z' }], String(body));
     assertTwo(answer.statements);
     const { at: time, message } = await marker(room);
     assert.equal(message, reply);

@@ -21,6 +21,8 @@ export type ExportOptions = Readonly<{
   uploadsDir: string;
   /** Folder to create; it must not exist or be empty. */
   outDir: string;
+  /** True when that folder is the export itself: it is on disk when this returns. */
+  onDisk?: boolean;
   deftVersion?: string | null;
   /**
    * True when the caller holds the workspace's key. Recorded in the manifest so
@@ -75,7 +77,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
     const workspace = await resolveWorkspace(snapshot, options.workspace);
     const scope = await resolveScope(snapshot, workspace.id, options.scope);
     const ctx: ExportContext = { orgId: workspace.id, scope };
-    const writer = await ArchiveWriter.create(options.outDir);
+    const writer = await ArchiveWriter.create(options.outDir, { onDisk: options.onDisk });
     writer.onRecord = options.onRecord;
     writer.onBytes = options.onBytes;
     try {

@@ -175,13 +175,15 @@ export const webPushPolicy = {
   failureStatus: (attempt: number) => attempt >= PUSH_MAX_ATTEMPTS ? 'failed' as const : 'queued' as const,
 };
 
-type RoomMessageOf = Partial<Pick<AttentionItem, 'dedupe_key' | 'source_id'>>;
+type RoomMessageOf = Partial<Pick<AttentionItem, 'dedupe_key' | 'source_id' | 'kind' | 'metadata'>>;
 
 /**
  * Alerts with one tag take each other's place on the device, without a sound:
- * one per item, but one per message of a room, whose messages share an entry.
+ * one per item, but one per message of a room, whose messages share an entry,
+ * and one per call, with the tag the open page rings under (apps/web call-ring.ts).
  */
 function alertTag(item: Pick<AttentionItem, 'id'> & RoomMessageOf): string {
+  if (item.kind === 'huddle_started' && typeof item.metadata?.huddle_id === 'string') return `huddle-${item.metadata.huddle_id}`;
   return isRoomEntry(item) ? `deft-attention-${item.id}-${item.source_id}` : `deft-attention-${item.id}`;
 }
 

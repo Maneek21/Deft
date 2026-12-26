@@ -40,3 +40,11 @@ test('line 2: "by {name}", or "{Agent} for {Asker}" for an agent version when bo
   assert.equal(versionCredit({ kind: 'agent', created_by: 'u-olive', agent_user_id: 'u-hidden' }, names), '');
   assert.equal(versionCredit({ kind: 'auto', created_by: 'u-hidden', agent_user_id: null }, names), '');
 });
+
+test('an edit through a person\'s own app is credited to the app, not to the person twice', () => {
+  const own = { kind: 'agent' as const, created_by: 'nadia', agent_user_id: 'nadia' };
+  const people = new Map([['nadia', 'Nadia']]);
+  assert.equal(versionCredit({ ...own, app_name: 'Claude' }, people), ' · Claude (AI app) for Nadia');
+  assert.equal(versionCredit({ ...own, app_name: null }, people), ' · AI app for Nadia');
+  assert.equal(versionCredit({ ...own, app_name: 'Claude' }, new Map()), ' · by Claude (AI app)');
+});

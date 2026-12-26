@@ -322,6 +322,20 @@ test('event dialog on a phone, 360 and 390 px: Save changes is whole and stays; 
   }
 });
 
+test('an event that is moved while the server cannot be reached says so in plain words, and is saved on the next try', async () => {
+  const { context, tab } = await mount('edit', EDITED, 1440);
+  let down = true;
+  await tab.route('**/api/events/**', (route: any) => (down ? route.abort('connectionrefused') : route.fulfill({ contentType: 'application/json', body: '{}' })));
+  const save = tab.getByRole('button', { name: 'Save changes' });
+  await save.click();
+  await tab.getByText('The event was not saved. Check your connection and try again.').waitFor();
+  assert.equal(await tab.getByText(/failed to fetch/i).count(), 0);
+  down = false;
+  await save.click();
+  await tab.getByText('The event was not saved.').waitFor({ state: 'detached' });
+  await context.close();
+});
+
 test('day on a laptop: a long one-hour title takes two lines and the count gives way; a short one keeps it', async () => {
   const { context, tab, errors } = await mount('day', HOURS, 1280, '600px');
   for (const [title, lines, counted] of [[LONG, 2, false], ['Lunch', 1, true]] as const) {

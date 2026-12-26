@@ -45,6 +45,7 @@ import {
   EMPTY_DOCUMENT, htmlToJson, jsonToHtml, jsonToMarkdown, jsonToText, markdownToJson, yDocToJson,
 } from '@deft/doc-schema';
 import { readCurrentDocument } from '../collab/server.js';
+import { documentVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { documentRoleFor, visibleDocumentCondition, type DocRole } from './document-access.js';
@@ -330,6 +331,8 @@ export async function searchNoteDocuments(input: NoteDocumentSearch): Promise<No
 
 export type NoteDocumentSearch = {
   orgId: string; userId: string; query?: string; scope?: 'mine' | 'org' | 'all'; limit: number; templates?: boolean;
+  /** Everyone who reads the answer: only what each of them can open is found. */
+  audience?: DeftyAudience;
 };
 
 /** The statement searchNoteDocuments runs. Exported for its planning test. */
@@ -343,6 +346,7 @@ export function noteDocumentsSearchQuery(input: NoteDocumentSearch) {
     .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
     .where(and(
       visibleDocumentCondition(input.userId, input.orgId),
+      documentVisibleToAudienceSql(input.audience, documents.id),
       input.templates === undefined ? undefined : eq(documents.is_template, input.templates),
       input.scope === 'mine' ? eq(documents.created_by, input.userId) : input.scope === 'org' ? eq(drives.kind, 'open') : undefined,
       query ? sql`(${documents.title} ILIKE ${pattern} OR ${documents.content_text} ILIKE ${pattern})` : undefined,

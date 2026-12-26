@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { OwnAgentSchedules } from '@/components/agent-schedules';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { APPROVAL_ACCESS_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { PersonalAgentsCard } from '@/components/personal-agents-card';
@@ -702,13 +703,9 @@ export default function McpAccessPage() {
 
   async function copy(label: string, value: string) {
     setError(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(label);
-      setTimeout(() => setCopied(null), 1500);
-    } catch {
-      setError('Could not copy to the clipboard. Select and copy the text manually.');
-    }
+    if (!(await copyOrShow(value))) return;
+    setCopied(label);
+    setTimeout(() => setCopied(null), 1500);
   }
 
   async function createToken() {

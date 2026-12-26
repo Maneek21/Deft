@@ -30,12 +30,14 @@ import { CHANGED_SINCE, CHANGE_NEW, CHANGE_REMOVED } from '@/lib/document-copy';
 /** The marker of a new block that accepting would put at the end (its proposed neighbour isn't going in, or has gone). */
 export const NEW_PLACED_AT_END = `${CHANGE_NEW} · placed at the end`;
 
-/** What a screen reader hears for each marker. */
-export const suggestedChangeOf = (n: number, m: number) => `Suggested change ${n} of ${m}`;
+/** What a screen reader hears for each marker; `last` when the block holds several changes. */
+export const suggestedChangeOf = (n: number, m: number, last = n) => (last > n ? `Suggested changes ${n} to ${last} of ${m}` : `Suggested change ${n} of ${m}`);
 
 export type SuggestionPreviewModel = {
   /** In review order (the server's changed_block_ids order, as applyProposalToJson iterates). */
-  blocks: Array<{ block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean; previous_block_id?: string | null }>;
+  blocks: Array<{ block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean; previous_block_id?: string | null;
+    /** The review's changes in this block, when they are several: the points of a list. */
+    changes?: string[] }>;
   selected: ReadonlySet<string>;
   /** The change the panel last activated (its number, 1..m): its marker pulses. */
   activeIndex?: number | null;
@@ -182,13 +184,14 @@ export function suggestionDisplayOrder(doc: ProseMirrorNode, model: SuggestionPr
     if (id !== undefined && !order.includes(id)) order.push(id);
   }
   for (const block of model.blocks) if (!order.includes(block.block_id)) order.push(block.block_id);
-  return order;
+  // A list's points stand where the list does, in its own order.
+  return order.flatMap((id) => model.blocks.find((block) => block.block_id === id)?.changes ?? [id]);
 }
 
 const LIST_TYPES = new Set(['bulletList', 'orderedList', 'taskList']);
 
-/** A change's marker: its review index as data-suggestion-index, and `shown`, its number in document order. */
-function markerElement(w: Widget, total: number, pulse: boolean, shown: number): HTMLElement {
+/** A change's marker: its review index as data-suggestion-index, and `shown`, its number in document order, up to `last` for a list. */
+function markerElement(w: Widget, total: number, pulse: boolean, shown: number, last: number): HTMLElement {
   const marker = document.createElement('span');
   marker.className = pulse ? 'deft-sg-marker deft-sg-marker--pulse' : 'deft-sg-marker';
   marker.setAttribute('data-suggestion-index', String(w.index));
@@ -197,12 +200,12 @@ function markerElement(w: Widget, total: number, pulse: boolean, shown: number):
   const n = document.createElement('span');
   n.className = 'deft-sg-n';
   n.setAttribute('aria-hidden', 'true');
-  n.textContent = String(shown);
+  n.textContent = last > shown ? `${shown}–${last}` : String(shown);
   marker.append(n);
   if (w.label) marker.append(document.createTextNode(w.label));
   const sr = document.createElement('span');
   sr.className = 'sr-only';
-  sr.textContent = suggestedChangeOf(shown, total);
+  sr.textContent = suggestedChangeOf(shown, total, last);
   marker.append(sr);
   return marker;
 }
@@ -223,11 +226,14 @@ function proposalElement(w: Widget): HTMLElement {
 function decorationsFor(doc: ProseMirrorNode, model: SuggestionPreviewModel | null): DecorationSet {
   const plan = suggestionPreviewPlan(doc, model);
   if (!model || (plan.nodes.length === 0 && plan.widgets.length === 0)) return DecorationSet.empty;
-  const total = model.blocks.length;
+  const total = model.blocks.reduce((sum, block) => sum + (block.changes?.length ?? 1), 0);
   const active = model.activeIndex ?? null;
   // Polish2 P1: the number shown is the change's place in document order.
   const order = suggestionDisplayOrder(doc, model);
-  const shownOf = (index: number) => order.indexOf(model.blocks[index - 1]?.block_id ?? '') + 1 || index;
+  const shownOf = (index: number) => {
+    const block = model.blocks[index - 1];
+    return order.indexOf(block?.changes?.[0] ?? block?.block_id ?? '') + 1 || index;
+  };
   // The plan's order is the drawing order. Widgets at one position are drawn in order of their `side`, so each gets
   // its own, increasing, side there (all before the position: they are rebuilt on every change, never mapped).
   const seenAt = new Map<number, number>();
@@ -236,9 +242,10 @@ function decorationsFor(doc: ProseMirrorNode, model: SuggestionPreviewModel | nu
     seenAt.set(w.pos, rank + 1);
     const pulse = w.kind === 'marker' && active === w.index;
     const shown = shownOf(w.index);
-    const key = ['sg', w.kind, w.index, shown, total, w.selected ? 1 : 0, w.conflict ? 1 : 0, pulse ? 1 : 0, w.label ?? '', w.nodeType ?? '', w.text]
+    const last = shown + (model.blocks[w.index - 1]?.changes?.length ?? 1) - 1;
+    const key = ['sg', w.kind, w.index, shown, last, total, w.selected ? 1 : 0, w.conflict ? 1 : 0, pulse ? 1 : 0, w.label ?? '', w.nodeType ?? '', w.text]
       .join('\u0000');
-    return Decoration.widget(w.pos, () => (w.kind === 'marker' ? markerElement(w, total, pulse, shown) : proposalElement(w)), {
+    return Decoration.widget(w.pos, () => (w.kind === 'marker' ? markerElement(w, total, pulse, shown, last) : proposalElement(w)), {
       side: -1000 + rank, ignoreSelection: true, key,
     });
   });

@@ -354,6 +354,25 @@ describe('Loop 3 teams API', () => {
     assert.deepEqual([team.name, team.type, team.visibility], ['Renamed Team', 'functional', 'org']);
   });
 
+  test('an open team made private stays open to its members, its lead and admins only', async () => {
+    const created = await authed('/api/teams', ADMIN_ID, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Open Team', handle: `open-${RUN_ID.slice(0, 8)}`, lead_user_id: LEAD_ID, member_ids: [MEMBER_ID] }),
+    });
+    const { id } = await created.json() as { id: string };
+    const seenBy = async (userId: string) => {
+      const listed = await (await authed('/api/teams', userId)).json() as Array<{ id: string }>;
+      return [(await authed(`/api/teams/${id}`, userId)).status, listed.some((team) => team.id === id)];
+    };
+    assert.deepEqual(await seenBy(TARGET_ID), [200, true]);
+    const refused = await authed(`/api/teams/${id}`, MEMBER_ID, { method: 'PATCH', body: JSON.stringify({ visibility: 'private' }) });
+    assert.equal(refused.status, 403);
+    const closed = await authed(`/api/teams/${id}`, LEAD_ID, { method: 'PATCH', body: JSON.stringify({ visibility: 'private' }) });
+    assert.equal(closed.status, 200);
+    assert.deepEqual(await seenBy(TARGET_ID), [404, false]);
+    for (const still of [ADMIN_ID, LEAD_ID, MEMBER_ID]) assert.deepEqual(await seenBy(still), [200, true]);
+  });
+
   test('resource links are org-scoped and idempotent', async () => {
     const crossOrg = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
       method: 'POST',

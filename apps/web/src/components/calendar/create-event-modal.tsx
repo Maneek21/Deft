@@ -164,16 +164,18 @@ export function CreateEventModal({
       };
       const target = eventSaveTarget(editEvent?.id);
       const intentKey = editEvent ? null : await createIntentRef.current.keyFor(body);
-      const res = target.method === 'patch'
-        ? await api.patch(target.path, body)
-        : await api.post('/api/events', body, { headers: { 'Idempotency-Key': intentKey! } });
+      const res = await (target.method === 'patch'
+        ? api.patch(target.path, body)
+        : api.post('/api/events', body, { headers: { 'Idempotency-Key': intentKey! } }))
+        // The browser's own words say nothing to people.
+        .catch(() => { throw new Error(`The event was not ${editEvent ? 'saved' : 'created'}. Check your connection and try again.`); });
 
       if (res.ok) {
         if (intentKey) createIntentRef.current.acknowledgeSuccess(intentKey);
         onCreated?.();
       } else {
-        const data = await res.json();
-        setError(data.error || 'Failed to create event');
+        const data = await res.json().catch(() => null);
+        setError(data?.error || (editEvent ? 'Failed to save event' : 'Failed to create event'));
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Failed to save event');

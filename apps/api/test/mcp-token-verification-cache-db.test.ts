@@ -253,7 +253,7 @@ async function storedRounds(sqlText: ReturnType<typeof sql>): Promise<number> {
 }
 
 async function measureGatewayMiss(raw: string) {
-  const { agentEmployees, mcpTokens } = await import('@deft/db/schema');
+  const { agentEmployees, apiKeys, mcpTokens } = await import('@deft/db/schema');
   const { and, eq, isNotNull, isNull } = await import('drizzle-orm');
   return db.transaction(async tx => {
     // Other suites can change employee rows during bcrypt. Compare independent
@@ -261,8 +261,12 @@ async function measureGatewayMiss(raw: string) {
     const eligible = await tx.select({ id: agentEmployees.id }).from(agentEmployees).leftJoin(mcpTokens, and(
       eq(mcpTokens.org_id, agentEmployees.org_id), eq(mcpTokens.agent_employee_id, agentEmployees.id),
       eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
+    )).leftJoin(apiKeys, and(
+      // An older key that is off in the list of keys is not one to compare with.
+      eq(apiKeys.org_id, agentEmployees.org_id), eq(apiKeys.agent_employee_id, agentEmployees.id),
+      eq(apiKeys.key_hash, agentEmployees.mcp_token_hash), eq(apiKeys.is_active, false),
     )).where(and(isNotNull(agentEmployees.mcp_token_hash), eq(agentEmployees.is_active, true),
-      eq(agentEmployees.is_deleted, false), isNull(mcpTokens.id)));
+      eq(agentEmployees.is_deleted, false), isNull(mcpTokens.id), isNull(apiKeys.id)));
     scannedEmployees = [];
     const start = counters();
     const select = db.select;
@@ -442,6 +446,11 @@ test('gateway path: a deactivated or deleted legacy employee is refused with the
 
 test('unknown bearer (miss path): never cached, costs one compare per eligible employee hash', async () => {
   const mirrored = await createAgent('Mirrored Scout');
+  // An older key, on the agent's row alone, that was switched off in the list of keys.
+  const ended = await createAgent('Ended Scout');
+  await db.execute(sql`INSERT INTO api_keys (id, org_id, agent_employee_id, name, key_hash, key_prefix, permissions, is_active, created_by)
+    SELECT gen_random_uuid()::text, org_id, id, 'Older key', mcp_token_hash, 'deft_older', ARRAY['read:tasks'], false, ${OWNER_ID} FROM agent_employees WHERE id = ${ended.employeeId}`);
+  await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${ORG_ID} AND agent_employee_id = ${ended.employeeId}`);
   const unknown = randomBytes(32).toString('base64url');
   rememberSecretBearer(unknown);
   cache().clear();
@@ -453,6 +462,7 @@ test('unknown bearer (miss path): never cached, costs one compare per eligible e
     assert.equal(cost.prefix, 0, 'no first-class row has this prefix');
     assert.ok(legacy.every(item => scannedEmployees.includes(item.employeeId)));
     assert.ok(!scannedEmployees.includes(mirrored.employeeId));
+    assert.ok(!scannedEmployees.includes(ended.employeeId), 'an older key that is off is not compared');
     assert.equal(cost.compares, cost.prefix + cost.gateway);
     if (i === 0) report(`compares per request, unknown bearer (miss path): ${cost.compares} (unchanged by the cache)`);
   }

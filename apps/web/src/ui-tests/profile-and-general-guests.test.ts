@@ -200,6 +200,14 @@ test('a status typed here is saved; one that is over is not shown', async (t) =>
   assert.deepEqual(page.status(), [null, 'In the field', null]);
 });
 
+test('the marker keeps two whole characters, also those made of several parts', async (t) => {
+  const page = await profile(t);
+  assert.ok(!page.field('Status marker').hasAttribute('maxlength'));
+  page.type('Status marker', '👩‍👩‍👧‍👦🇳🇴🍕');
+  await page.save();
+  assert.deepEqual(page.status(), ['👩‍👩‍👧‍👦🇳🇴', null, null]);
+});
+
 test('a new status replaces the one before as a whole', async (t) => {
   const page = await profile(t, LUNCH);
   page.type('Status text', 'In the field');

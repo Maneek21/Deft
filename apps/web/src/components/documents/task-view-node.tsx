@@ -43,6 +43,8 @@ import { api } from '@/lib/api';
 import { askForAccess } from '@/lib/agent-access';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
+import { onProjectChange } from '@/lib/project-changes';
+import { readProjectList, useProjectList } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
 import {
   TASK_VIEW_REFRESH_EVENTS, TASK_VIEW_REFRESH_MS, createSingleFlightRefetch, rowsForScope, taskViewAssigneeLabel, taskViewRefreshesOn,
@@ -105,10 +107,13 @@ function toggled<T>(list: readonly T[] | undefined, value: T, on: boolean): T[] 
   return on ? [...new Set([...current, value])] : current.filter((item) => item !== value);
 }
 
-function TaskViewSettings({ config, onChange, projects, labels, members }: {
+function TaskViewSettings({ config, onChange, scope, labels, members }: {
   config: DocumentTaskViewConfig; onChange: (next: DocumentTaskViewConfig) => void;
-  projects: Project[]; labels: Label[]; members: Member[];
+  scope: SessionScope; labels: Label[]; members: Member[];
 }) {
+  // The list that the side menu shows. After a change of one, or a lost connection, it is read again once for both.
+  const projects: Project[] = useProjectList(scope).projects ?? [];
+  useEffect(() => onProjectChange(() => { readProjectList(scope).catch(() => {}); }), [scope]);
   const projectOptions: MenuSelectOption<string>[] = [{ value: ANY, label: 'All projects' },
     ...projects.map((project) => ({ value: project.id, label: project.name }))];
   // A project the viewer can't see stays chosen, but is not named.
@@ -294,7 +299,6 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
     setProblemState(text && scope ? { scope, text } : null);
   }, [scope]);
   const [editable, setEditable] = useState(editor.isEditable);
-  const projects = useSWR<Project[]>(editing && scope ? sessionSWRKey(scope, '/api/projects') : null, fetchScopedJson, { revalidateOnFocus: false });
   const labels = useSWR<Label[]>(editing && scope ? sessionSWRKey(scope, '/api/tasks/labels') : null, fetchScopedJson, { revalidateOnFocus: false });
   const memberList = Array.isArray(members.data) ? members.data : [];
   const revalidate = rows.mutate;
@@ -373,7 +377,7 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
         {editing && editable && (
           <div data-print-hide="" className="px-3 pb-3 print:hidden">
             <TaskViewSettings config={config} onChange={onConfig} members={memberList}
-              projects={Array.isArray(projects.data) ? projects.data : []} labels={Array.isArray(labels.data) ? labels.data : []} />
+              scope={scope} labels={Array.isArray(labels.data) ? labels.data : []} />
           </div>
         )}
         {problem && <div className="px-3 pb-2"><Callout tone="warn" onClose={() => setProblem(null)} closeLabel="Dismiss">{problem}</Callout></div>}

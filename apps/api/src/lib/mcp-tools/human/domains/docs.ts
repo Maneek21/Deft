@@ -10,6 +10,7 @@ import {
   documentCreateReference,
   documentCreateReplay,
   editNoteContentAsPerson,
+  noteShownTo,
   humanDocumentComment,
   humanDocumentCreate,
   humanDocumentEdit,
@@ -178,6 +179,7 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
     }
     if (args.is_pinned === true) await setNoteFavorite(ctx, documentId, true);
     const note = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
+    if (note) await noteShownTo(ctx, documentId);
     return textResult({ created: true, note: note ? { ...note, document_id: documentId } : { id: documentId, document_id: documentId },
       document_id: documentId, url: `/d/${documentId}` });
   }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
@@ -208,6 +210,7 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
       if ('outcome' in edited) {
         if (edited.outcome.failed) {
           const reply = edited.outcome.reply;
+          if (reply.code === 'READ_AGAIN') return errorResult('READ_AGAIN: this change replaces the whole note, and you have not read it as it is now. Read it with note_get, then send the change again.');
           return errorResult(typeof reply.error === 'string' ? reply.error : 'The note could not be updated');
         }
         const reply = edited.outcome.reply;

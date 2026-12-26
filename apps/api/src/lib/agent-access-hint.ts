@@ -11,10 +11,11 @@ import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { canActorInvokeEmployee, isOnlyForItsOwner, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isPersonalProgram } from './agent-personal-program.js';
-import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
+import { employeeNotPostingOnlyCondition, isPostMessagesOnly } from './agent-posting-only.js';
 import { eligibleAgentOwner, employeeOwnerSql } from './agent-owner-rule.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { documentRoleFor } from './document-access.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
 import { plainHandles } from './conversation-text.js';
 import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
@@ -94,10 +95,15 @@ export function agentAccessLine(name: string, hint: string): string {
   return hint.startsWith('Answers only ') ? `${name} a${hint.slice(1)}.` : `${name} won’t respond. ${hint}.`;
 }
 
+/** Said to whoever asked an agent about a document that is not shared with it. */
+function cannotOpenLine(name: string): string {
+  return `${name} can’t open this yet. An agent opens a document only when it is shared with the agent itself, even when everyone in the workspace can open it. Share it with ${name}, then ask again.`;
+}
+
 function visibleAgents(viewer: PeopleViewer, agentUserIds: string[]) {
   return db.select({
     id: agentEmployees.id, is_active: agentEmployees.is_active, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
-    heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
+    heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids, disabled_tools: agentEmployees.disabled_tools,
   }).from(agentEmployees).where(and(
     eq(agentEmployees.org_id, viewer.orgId), inArray(agentEmployees.user_id, agentUserIds),
     eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
@@ -145,12 +151,35 @@ export async function agentAccessNotice(
       if (!agent.is_active) return activeUsers.has(agent.user_id) ? [] : [`${agent.name} is paused.`];
       const hint = hints.get(agent.id);
       if (hint !== undefined) return [agentAccessLine(agent.name, hint)];
-      return cannotOpen.includes(agent.user_id) ? [`${agent.name} can’t open this yet. Share it with ${agent.name}, then ask again.`] : [];
+      return cannotOpen.includes(agent.user_id) ? [cannotOpenLine(agent.name)] : [];
     });
     return lines.length > 0 ? lines.join(' ') : null;
   } catch {
     console.error('[agent-access-hint] could not say which agents will not respond');
     return null;
+  }
+}
+
+export type AgentThatCannotOpen = { user_id: string; name: string; message: string };
+
+/**
+ * Which of these agents, asked by `readerId` in a comment on this document, still cannot open it: only agents the
+ * reader may see and use, that are active and answer. By the agent's user.
+ */
+export async function agentsThatCannotOpen(
+  orgId: string, readerId: string, documentId: string, agentUserIds: readonly string[],
+): Promise<Map<string, AgentThatCannotOpen>> {
+  if (agentUserIds.length === 0) return new Map();
+  try {
+    const viewer = await peopleViewer(orgId, readerId);
+    const agents = (await visibleAgents(viewer, [...new Set(agentUserIds)])).filter((agent) => agent.is_active && !isPostMessagesOnly(agent.disabled_tools));
+    const refused = await accessHints(viewer, agents);
+    const roles = await Promise.all(agents.map((agent) => refused.has(agent.id) ? 'refused' : documentRoleFor(agent.user_id, orgId, documentId)));
+    return new Map(agents.flatMap((agent, index) => roles[index] ? []
+      : [[agent.user_id, { user_id: agent.user_id, name: agent.name, message: cannotOpenLine(agent.name) }] as const]));
+  } catch {
+    console.error('[agent-access-hint] could not say which agents cannot open a document');
+    return new Map();
   }
 }
 

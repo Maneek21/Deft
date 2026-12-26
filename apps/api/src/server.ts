@@ -130,6 +130,14 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
     if (shuttingDown) { await stopWorkers({ timeoutMs: 10_000 }); throw Error('Server stopping'); }
   }, { keepRetrying: true, onFailure: (attempt) => console.warn(`[startup] Job workers attempt ${logNumber(attempt)} failed`) });
   if (shuttingDown) return;
+  // Calls that no server holds any more are over (lib/call-notices.ts); the regular pass tries again.
+  if (workersReady && startupPlan.initScheduler) {
+    const { CALL_FORGOTTEN_MS, CALL_SIGN_MS, endForgottenCalls } = await import('./lib/call-notices.js');
+    const end = () => endForgottenCalls().catch(() => console.warn('[startup] Rows of ended calls were not changed'));
+    await end();
+    // Those that ran until a moment ago count as over a little later.
+    setTimeout(() => { if (!shuttingDown) void end(); }, CALL_FORGOTTEN_MS + CALL_SIGN_MS).unref();
+  }
   // Makes downloads of a person's own data (lib/member-exports.ts); a paused start makes none.
   if (workersReady && startupPlan.initScheduler) {
     const { startMemberExports } = await import('./lib/member-exports.js');

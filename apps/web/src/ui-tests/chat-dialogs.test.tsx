@@ -233,14 +233,18 @@ test('170: Forward writes "#" or a lock for a channel, and a direct message by t
       // One other person is left in it: the same name and picture as the direct message above, so the word says which.
       { id: 'g', name: 'Priya Shah, Rahul Mehta, Ada Park', type: 'group_dm', member_ids: ['u-priya', 'u-rahul'] },
       { id: 'f', name: 'Priya Shah, Priya Shah, Lee Moreau', type: 'group_dm', member_ids: ['u-priya', 'u-other', 'u-lee'] },
+      // Somebody who left the workspace, whom the server names: never the reader's own name.
+      { id: 'h', name: 'Priya Shah, Lena Gone', type: 'dm', member_ids: ['u-priya'], past_members: [{ id: 'u-lena', name: 'Lena Gone' }] },
+      { id: 'i', name: 'Priya Shah, Rahul Mehta, Lena Gone', type: 'group_dm', member_ids: ['u-priya', 'u-rahul'], past_members: [{ id: 'u-lena', name: 'Lena Gone' }] },
+      { id: 'j', name: 'Priya Shah', type: 'dm', member_ids: ['u-priya'] },
     ],
   });
   const rows = f.buttons().filter((button) => button.hasAttribute('aria-pressed'));
-  assert.deepEqual(rows.map((row) => [...row.querySelectorAll(':scope > .flex-1')].map((label) => label.textContent).join()), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Priya Shah, Mei Tan', 'Rahul Mehta', 'Priya Shah, Priya Shah, Lee Moreau']);
-  assert.deepEqual(rows.map((row) => /Group$/.test(row.textContent)), [false, false, false, true, false, true, true]);
+  assert.deepEqual(rows.map((row) => [...row.querySelectorAll(':scope > .flex-1')].map((label) => label.textContent).join()), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Priya Shah, Mei Tan', 'Rahul Mehta', 'Priya Shah, Priya Shah, Lee Moreau', 'Lena Gone', 'Rahul Mehta, Lena Gone', 'Priya Shah']);
+  assert.deepEqual(rows.map((row) => /Group$/.test(row.textContent)), [false, false, false, true, false, true, true, false, true, false]);
   assert.equal(f.text().includes('#'), false);
-  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0, 0, 0]);
-  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1, 1, 1]);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1, 1, 1, 1, 2, 1]);
   assert.match(rows[6].textContent, /\+2/);
   rows[2].click();
   await f.until(() => f.dialog().querySelector('[role="alert"]'), 'says it failed');

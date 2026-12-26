@@ -8,6 +8,8 @@ type CardState = {
   push: Record<string, unknown> | null;
   devices: Array<{ id: string; endpoint_hash: string; device_name: string | null; user_agent: string | null; last_used_at: string | null; created_at: string }>;
   currentDeviceId: string | null;
+  /** The server's word on whether new mail can alert this person; left out by an older server. */
+  mailAlerts?: boolean;
 };
 
 const state = (): CardState => (window as unknown as { __card: CardState }).__card;
@@ -16,10 +18,10 @@ const json = (body: unknown, status = 200) => ({ ok: status < 300, status, json:
 
 export const api = {
   get: async (path: string) => (path === '/api/push/status'
-    ? json({ configured: state().configured, public_key: state().configured ? 'c3R1Yi1rZXk' : null, devices: state().devices })
+    ? json({ configured: state().configured, public_key: state().configured ? 'c3R1Yi1rZXk' : null, mail_alerts: state().mailAlerts, devices: state().devices })
     : json({}, 404)),
   post: async () => json({ sent: 1 }),
-  patch: async () => json({}),
+  patch: async (_path: string, body: unknown) => { (window as unknown as { __saved?: unknown }).__saved = body; return json({}); },
   delete: async () => json({}),
 };
 

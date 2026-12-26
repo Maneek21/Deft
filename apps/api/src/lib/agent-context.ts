@@ -45,6 +45,7 @@ import {
 } from '@deft/db/schema';
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
+import { decisionState } from './wiki-low-confidence.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
@@ -67,7 +68,8 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
-import { visibleTaskCondition } from './task-visibility.js';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { toldTaskActivitySql, visibleTaskCondition } from './task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
@@ -104,7 +106,7 @@ import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-s
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  answersAsDefty, deftyConversationAudience, fullWorkspaceViewForAudienceSql, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -261,6 +263,23 @@ async function executeToolCallFor(
     return { ...held, withheldDocuments: withheld, ...(leftOut ? { withheld: true } : {}) };
   };
 
+  // A list of documents, notes or drives. In a shared conversation its rows are the ones every reader can open, chosen
+  // before the limit; the asker's own list is read only for the private notice of what was left out.
+  const holdDocumentList = async (read: (readers?: DeftyAudience) => Promise<{ result: any; citations: Citation[] }>): Promise<ToolCallResponse> => {
+    const own = await read();
+    const ownHeld = await holdDocuments(own);
+    const readers = documentAudience ?? (conversationId ? await deftyConversationAudience(orgId, conversationId, _userId) : null);
+    if (!sharedAudience(readers) || own.result?.error || ownHeld.result?.withheld) return ownHeld;
+    const room = await holdDocuments(await read(readers!));
+    const rows = (result: any): number => (result.documents ?? result.notes ?? result.drives ?? []).length;
+    // A page as long as the asker's own is not short of anything.
+    const short = ownHeld.result.some_left_out === true && rows(room.result) < rows(own.result);
+    return {
+      ...room, result: short ? { ...room.result, some_left_out: true } : room.result,
+      withheldDocuments: ownHeld.withheldDocuments, ...(ownHeld.withheld || room.withheld ? { withheld: true } : {}),
+    };
+  };
+
   const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
   if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
     const {installedToolSchemas,executeInstalledTool}=await import('./app-installed-tool-discovery.js');
@@ -359,6 +378,9 @@ async function executeToolCallFor(
     if (!access.unrestricted) conditions.push(inArray(tasks.project_id, access.projectIds));
     return conditions;
   };
+
+  // What the history of a task tells the asker and everyone who reads the answer.
+  const toldTaskActivity = toldTaskActivitySql([fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)]);
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
@@ -860,7 +882,7 @@ async function executeToolCallFor(
           created_at: taskActivity.created_at,
         })
         .from(taskActivity)
-        .where(eq(taskActivity.task_id, taskId))
+        .where(and(eq(taskActivity.task_id, taskId), toldTaskActivity))
         .orderBy(desc(taskActivity.created_at))
         .limit(5);
 
@@ -1213,6 +1235,7 @@ async function executeToolCallFor(
             eq(tasks.org_id, orgId),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
+            toldTaskActivity,
           ),
         )
         .orderBy(desc(taskActivity.created_at))
@@ -1498,6 +1521,7 @@ async function executeToolCallFor(
             eq(tasks.org_id, orgId),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
+            toldTaskActivity,
             gte(taskActivity.created_at, since),
           ),
         )
@@ -2400,6 +2424,7 @@ async function executeToolCallFor(
           content: read.page.content,
           summary: read.page.summary,
           confidence: read.page.confidence,
+          ...decisionState(read.page),
           version: read.page.version,
           updated_at: read.page.updated_at,
           linked_pages: read.linked_pages,
@@ -2799,10 +2824,12 @@ async function executeToolCallFor(
       if (!query) return { result: { error: 'query is required', code: 'QUERY_REQUIRED' }, citations: [] };
       const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
       const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
-      const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
-      return holdDocuments({
-        result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
+      return holdDocumentList(async (audience) => {
+        const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit, audience });
+        return {
+          result: { notes: rows, count: rows.length },
+          citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
+        };
       });
     }
 
@@ -2823,8 +2850,9 @@ async function executeToolCallFor(
     // Documents (M3): read with the asker's access (lib/agent-document-tools.ts),
     // then held to a shared conversation's audience (lib/document-audience.ts).
     case 'search_documents':
-    case 'read_document':
     case 'list_drive':
+      return holdDocumentList((audience) => runDocumentReadTool(toolName, params, orgId, _userId, audience, deftyReader(_userId, conversationId)));
+    case 'read_document':
       return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId, undefined, deftyReader(_userId, conversationId)));
 
     case 'read_sheet_range':

@@ -4,7 +4,9 @@ import {appConsentDeadline,appConsentExpiryValid} from '../../../../../packages/
 import { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { ResourceRefV2 } from '@deft/shared/resources-v2';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { appApiError } from '@/lib/apps';
 import { PageHeader } from '@/components/page-header';
@@ -69,7 +71,7 @@ function ShareReviewView(identity: Identity) {
   const generation=useRef(0),sourceExpiry=useRef(0),disposed=useRef(false);
   const ref: ResourceRefV2={schema_version:'deft.resource_ref.v2',provider:{kind:'app_runtime',provider_instance_id:identity.registrationId},resource_type:identity.resourceType,resource_id:identity.projectionId};
   const current=(request:number,session:string|null)=>!disposed.current && request===generation.current && !document.hidden
-    && isSameWebSession(session,api.getAccessToken()) && sourceExpiry.current>Date.now();
+    && isSignedInStill(session) && sourceExpiry.current>Date.now();
   useLayoutEffect(()=>{
     disposed.current=false;let timer:ReturnType<typeof setTimeout>|undefined;
     const clear=()=>{generation.current++;sourceExpiry.current=0;setReview(null);setGrant(null);setFields([]);setSelected([]);setBusy(false);};
@@ -150,7 +152,7 @@ function SharedResourceView({grantId}:{grantId:string}) {
   const [reload,setReload]=useState(0);
   const generation=useRef(0),deadline=useRef(0),disposed=useRef(false);
   const current=(request:number,session:string|null)=>!disposed.current&&request===generation.current&&!document.hidden
-    &&deadline.current>Date.now()&&isSameWebSession(session,api.getAccessToken());
+    &&deadline.current>Date.now()&&isSignedInStill(session);
   useLayoutEffect(()=>{
     disposed.current=false;let timer:ReturnType<typeof setTimeout>|undefined;
     const clear=()=>{generation.current++;deadline.current=0;setScope(null);setData(null);setHits([]);setCursor(null);setComplete(null);setLabel('Shared App record');setBusy(false);};
@@ -202,9 +204,10 @@ function SharedResourceView({grantId}:{grantId:string}) {
       if(!current(request,session))throw new Error('Citation unavailable.');return new Blob([`[Shared App record](${r.href})`],{type:'text/plain'});};
     // Safari allows a copy only during the press itself, so the clipboard is asked at once and gets the text when it is there.
     try{const text=reference();text.catch(()=>{});
-      // An older browser has no ClipboardItem and gets the text when it is there.
-      const copy=typeof ClipboardItem==='undefined'?text.then(t=>t.text()).then(t=>navigator.clipboard.writeText(t)):navigator.clipboard.write([new ClipboardItem({'text/plain':text})]);copy.catch(()=>{});await text;await copy;
-      if(current(request,session))setError('Generic reference copied. Every viewer must have current access.');
+      // An older browser cannot do that and gets the text when it is there, as one that refused does, while this record is still open.
+      const later=async()=>{const words=await(await text).text();return current(request,session)&&copyOrShow(words);};
+      const copy=typeof ClipboardItem==='undefined'||!navigator.clipboard?.write?later():navigator.clipboard.write([new ClipboardItem({'text/plain':text})]).then(()=>true,later);copy.catch(()=>{});await text;
+      if(await copy&&current(request,session))setError('Generic reference copied. Every viewer must have current access.');
     }catch(e){if(current(request,session))setError(e instanceof Error?e.message:'Citation unavailable.');}
     finally{if(current(request,session))setBusy(false);}
   };
@@ -229,7 +232,7 @@ function InventoryView({appId}:{appId?:string}) {
   const [items,setItems]=useState<{grant_id:string;label:string;state:string;expires_at:string}[]>([]);
   const [cursor,setCursor]=useState<string|null>(null),[error,setError]=useState<string|null>(null),[busy,setBusy]=useState(true);
   const generation=useRef(0),disposed=useRef(false);
-  const current=(request:number,session:string|null)=>!disposed.current&&request===generation.current&&!document.hidden&&isSameWebSession(session,api.getAccessToken());
+  const current=(request:number,session:string|null)=>!disposed.current&&request===generation.current&&!document.hidden&&isSignedInStill(session);
   const load=async(next:string|null=null)=>{
     const request=++generation.current,session=api.getAccessToken();setBusy(true);setError(null);setItems([]);setCursor(null);
     try{

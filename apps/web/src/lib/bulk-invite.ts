@@ -54,6 +54,7 @@ export type BulkInviteSeatEvaluation = {
 export type BulkInviteRowStatus =
   | 'invited'
   | 'already_member'
+  | 'already_invited'
   | 'seat_limit'
   | 'seat_frozen'
   | 'validation_error'
@@ -92,6 +93,9 @@ export type PendingInviteRef = {
   email: string;
   expires_at: string | null;
   status: 'pending' | 'accepted' | 'expired';
+  role?: string;
+  /** Only the owner can send it again (sent for an open one). */
+  owner_only?: boolean;
 };
 
 // Exact match to Zod v4 `z.string().email()` (`apps/api/src/routes/members.ts`).
@@ -302,6 +306,9 @@ export function classifyInviteError(
       buySeatsUrl: null,
     };
   }
+  if (code === 'ALREADY_INVITED') {
+    return { status: 'already_invited', code, message: serverError ?? 'Already invited, and not here yet.', buySeatsUrl: null };
+  }
   if (code === 'SEAT_LIMIT_REACHED') {
     return {
       status: 'seat_limit',
@@ -483,7 +490,8 @@ export async function runBulkInvite(
           ...classified,
           inviteUrl: null,
           expiresAt: null,
-          pendingInviteId: null,
+          // Only an answer that the address is invited names one, and only to who may send it again.
+          pendingInviteId: typeof response.body?.invite_id === 'string' ? response.body.invite_id : null,
         });
         if (role !== 'guest' && (classified.status === 'seat_limit' || classified.status === 'seat_frozen')) {
           seatStop = {
@@ -514,10 +522,22 @@ export async function runBulkInvite(
   return results;
 }
 
+/**
+ * The newest open invitation to an address, if any, one that ran out too: whoever has one is no member yet, whatever the
+ * plan calls them. `invites` is newest first.
+ */
+export function openInviteTo(email: string, invites: readonly PendingInviteRef[]): PendingInviteRef | undefined {
+  const key = email.trim().toLowerCase();
+  return invites.find((invite) => invite.status !== 'accepted' && invite.email.trim().toLowerCase() === key);
+}
+
 export function reconcileUncertainInvites(
   results: BulkInviteRowResult[],
   invites: PendingInviteRef[],
+  viewerIsOwner = false,
 ): BulkInviteRowResult[] {
+  /** Its id only for who can send it again. */
+  const renewable = (invite: PendingInviteRef) => (viewerIsOwner || !(invite.owner_only ?? invite.role === 'admin') ? invite.id : null);
   const pendingByEmail = new Map<string, PendingInviteRef>();
   for (const invite of invites) {
     if (invite.status !== 'pending') continue;
@@ -528,6 +548,10 @@ export function reconcileUncertainInvites(
   }
 
   return results.map((row) => {
+    const open = row.status === 'already_member' ? openInviteTo(row.email, invites) : undefined;
+    if (open) {
+      return { ...row, status: 'already_invited', code: 'ALREADY_INVITED', message: 'Already invited, and not here yet.', pendingInviteId: renewable(open) };
+    }
     const match = pendingByEmail.get(row.email.trim().toLowerCase());
     if (!match) return row;
 
@@ -543,8 +567,10 @@ export function reconcileUncertainInvites(
       return {
         ...row,
         status: 'created_link_recoverable',
-        message: 'Invite was created and saved in Pending invites. Use Get link to generate a fresh invite URL.',
-        pendingInviteId: match.id,
+        message: renewable(match)
+          ? 'Invite was created and saved in Pending invites. Use Get link to generate a fresh invite URL.'
+          : 'Invite was created and saved in Pending invites. Only the owner can get a fresh link for it.',
+        pendingInviteId: renewable(match),
         expiresAt: match.expires_at,
       };
     }

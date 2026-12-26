@@ -69,7 +69,7 @@ test('callback effect replay uses one exchange; foreign provider state never dis
     const request:{current:Promise<unknown>|null}={current:null};
     const effect=vm.runInNewContext(code,{request,pendingAppConnection,connectionCallback,APP_CONNECTION_PENDING_KEY,
       APP_CONNECTION_UPGRADE_PENDING_KEY:'upgrade',APP_CONNECTION_REPAIR_PENDING_KEY:'repair',URLSearchParams,APP_CONNECTION_SESSION_PENDING_KEY:'generic',directEmailSessionTag:async()=>null,sessionCacheScope:'scope',user:{id:'owner'},org:{id:'org'},
-      query:{current:undefined},requestAnchor:{current:null},getActiveSessionCacheScope:()=> 'scope',isSameWebSession:()=>true,
+      query:{current:undefined},requestAnchor:{current:null},getActiveSessionCacheScope:()=> 'scope',isSignedInStill:()=>true,
       window:{location:{search:`?state=${foreign?'x'.repeat(43):pending.state}&code=synthetic`,pathname:'/apps/connections/callback'},history:{replaceState:()=>undefined}},
       sessionStorage:{getItem:(key:string)=>key===APP_CONNECTION_PENDING_KEY?stored:null,removeItem:()=>{stored=null;}},setResult:(value:{success:boolean})=>{rendered=value;},
       api:{getAccessToken:()=> 'token',fetch:async(path:string,options:{method:string})=>{calls.push(`${options.method} ${path}`);return {ok:true,json:async()=>({state:'connected',account:{health:'connected'}})};}},encodeURIComponent,JSON,Error});

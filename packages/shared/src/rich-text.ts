@@ -542,3 +542,9 @@ export function hasTaskDescription(value: string | null | undefined): boolean {
   if (!value) return false;
   return Boolean(taskDescriptionText(value).trim() || descriptionTags(value.trim())?.some(tag => tag.name === 'img'));
 }
+
+/** Whether a message or note written as HTML shows nothing: no words, and nothing that stands for itself. */
+export function isBlankHtml(html: string): boolean {
+  if (/<(?:img|hr|video|audio|iframe)\b/i.test(html)) return false;
+  return htmlToText(html, { keepTypeArguments: true }).replace(/[\s\u200b-\u200d\u2060\ufeff]/g, '') === '';
+}

@@ -322,6 +322,11 @@ test('Defty preview writes nothing before approval and approved execution is ato
     [orgId, actionId],
   )).rows[0]!);
   assert.deepEqual(committed, { projects: 2, tasks: 3, activities: 3 });
+  const places = await withClient(async (client) => (await client.query<{ title: string; sort_order: number }>(
+    `SELECT title, sort_order FROM tasks WHERE org_id = $1 ORDER BY project_id = $2 DESC, number`,
+    [orgId, existingProjectId],
+  )).rows.map((task) => [task.title, task.sort_order]));
+  assert.deepEqual(places, [['Audit launch plan', 1], ['Prepare launch', 1], ['Ship launch', 2]]);
 
   const replay = await executeAction(
     actionId,
