@@ -8,9 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
+import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
+import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
 import { memberRoutes } from '../src/routes/members.js';
+import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -136,4 +139,19 @@ test('a calendar feed is read only while its person is in the workspace', option
   assert.deepEqual(await due(), [owner]);
   await inviteBack(person);
   assert.deepEqual(await due(), [person, owner].sort());
+});
+
+test('someone invited back has a direct message with Defty again', options, async () => {
+  const person = await ws.person('Moe');
+  await ws.run(sql`UPDATE users SET password_hash = 'set' WHERE id = ${person}`);
+  const deftyDms = async () => (await ws.run(sql`SELECT mine.space_id FROM space_members mine
+    JOIN spaces room ON room.id = mine.space_id AND room.type = 'dm' AND room.org_id = ${ws.orgId}
+    JOIN space_members other ON other.space_id = mine.space_id JOIN users defty ON defty.id = other.user_id AND defty.email = ${DEFTY_EMAIL}
+    WHERE mine.user_id = ${person}`)).rows.length;
+  await ensureDeftyDm(ws.orgId, person);
+  assert.equal(await deftyDms(), 1);
+  await remove(person);
+  assert.equal(await deftyDms(), 0);
+  await inviteBack(person);
+  assert.equal(await deftyDms(), 1);
 });

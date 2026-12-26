@@ -75,6 +75,7 @@ import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
+import { ensureDeftyDm } from '../lib/ensure-defty-membership.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -1739,7 +1740,7 @@ memberRoutes.post('/invite', async (c) => {
         invited_by: currentUser.id,
         expires_at: expiresAtDate ?? undefined,
       });
-      return { userId, inviteToken, expiresAtDate, notice };
+      return { userId, inviteToken, expiresAtDate, notice, signsIn: Boolean(locked?.account?.password_hash) };
     })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
@@ -1759,6 +1760,10 @@ memberRoutes.post('/invite', async (c) => {
     }
     await finishMembershipNotice(added.notice);
     await joinDefaultSpaces(currentUser.org_id, added.userId);
+    // Someone who has a password accepts nothing: their chat with Defty is made now, not in routes/invites.ts.
+    if (added.signsIn && !(await afterCommitStep(() => ensureDeftyDm(currentUser.org_id, added.userId)))) {
+      console.error('[members] making the chat with Defty after an invitation failed');
+    }
 
     // The invitation stands whatever comes of its email.
     const mail = await sendInviteMail({
