@@ -132,6 +132,16 @@ export async function postProactiveAgentComment(params: {
   }
 }
 
+/**
+ * Who hears that a task waits: the person who has it. An agent reads no
+ * reminders, and somebody who has left gets none: then the person who made the
+ * task, else the lead of its project.
+ */
+const personToldSql = sql<string | null>`(SELECT person.id FROM ${orgMembers} seat JOIN ${users} person ON person.id = seat.user_id
+  WHERE seat.org_id = ${tasks.org_id} AND seat.is_active = true AND person.kind = 'human'
+    AND person.id IN (${tasks.assignee_id}, ${tasks.created_by}, ${projects.lead_id})
+  ORDER BY coalesce(person.id = ${tasks.assignee_id}, false) DESC, person.id = ${tasks.created_by} DESC LIMIT 1)`;
+
 export async function handleNudgeCheck(_job: JobData): Promise<void> {
   console.log('[nudge-check] Checking for overdue and stalled tasks');
 
@@ -144,8 +154,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
   const twoDaysFromNow = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000);
   // Memoized, so a person's time zone is read once, not for every task.
   const tzByPerson = new Map<string, string>();
-  const getTz = async (task: { org_id: string; assignee_id: string | null; created_by: string }): Promise<string> => {
-    const userId = task.assignee_id || task.created_by;
+  const getTz = async (task: { org_id: string; told_id: string | null; created_by: string }): Promise<string> => {
+    const userId = task.told_id ?? task.created_by;
     const key = `${task.org_id}:${userId}`;
     let tz = tzByPerson.get(key);
     if (tz === undefined) {
@@ -165,6 +175,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         number: tasks.number,
         status: tasks.status,
         assignee_id: tasks.assignee_id,
+        told_id: personToldSql,
         created_by: tasks.created_by,
         updated_at: tasks.updated_at,
         project_prefix: projects.prefix,
@@ -190,6 +201,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         number: tasks.number,
         status: tasks.status,
         assignee_id: tasks.assignee_id,
+        told_id: personToldSql,
         created_by: tasks.created_by,
         due_date: tasks.due_date,
         project_prefix: projects.prefix,
@@ -267,7 +279,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
-        targetUserId: task.assignee_id || task.created_by,
+        targetUserId: task.told_id,
         nudgeType: 'stalled',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
         message: buildStalledMessage(task.project_prefix, task.number, task.updated_at),
@@ -327,7 +339,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
-        targetUserId: task.assignee_id || task.created_by,
+        targetUserId: task.told_id,
         nudgeType: 'overdue',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
         message: buildOverdueMessage(task.project_prefix, task.number, -daysUntilDue(task.due_date!, await getTz(task), now)),
@@ -343,6 +355,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         number: tasks.number,
         due_date: tasks.due_date,
         assignee_id: tasks.assignee_id,
+        told_id: personToldSql,
         created_by: tasks.created_by,
         project_prefix: projects.prefix,
         org_id: tasks.org_id,
@@ -366,10 +379,12 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
 
     // Process upcoming due date tasks
     for (const task of upcomingTasks) {
+      // It is for whoever does the work, so nobody else hears it.
+      if (task.told_id !== task.assignee_id) continue;
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
-        targetUserId: task.assignee_id || task.created_by,
+        targetUserId: task.told_id,
         nudgeType: 'upcoming_due',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
         message: `${task.project_prefix}-${task.number} is due tomorrow`,
@@ -391,7 +406,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
 interface NudgeParams {
   taskId: string;
   orgId: string;
-  targetUserId: string;
+  targetUserId: string | null;
   nudgeType: 'stalled' | 'overdue' | 'upcoming_due';
   taskIdentifier: string;
   message: string;
@@ -408,6 +423,7 @@ async function nudgedSince(taskId: string, nudgeType: NudgeParams['nudgeType'], 
 
 async function processNudge(params: NudgeParams): Promise<void> {
   const { taskId, orgId, targetUserId, nudgeType, taskIdentifier, message, since } = params;
+  if (!targetUserId) return;
 
   try {
     // Check if a nudge was already sent for this task in the last 24h. What a

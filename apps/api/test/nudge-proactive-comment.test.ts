@@ -252,3 +252,37 @@ test('nudge-check: what an agent was asked does not keep the reminder of a perso
     }
   });
 });
+
+test('nudge-check: a task that waits with an agent, or with somebody who has left, is told to a person', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const leader = uniqueId('lead-nudge-pc');
+    const run = async (task: { assignee: string; creator: string; due: string }) => {
+      await c.query('DELETE FROM agent_nudges WHERE org_id = $1', [f.orgId]);
+      await c.query(`UPDATE tasks SET assignee_id = $2, created_by = $3, due_date = now() + $4::interval WHERE id = $1`, [f.taskId, task.assignee, task.creator, task.due]);
+      await handleNudgeCheck({ data: {} } as any);
+      return (await c.query('SELECT nudge_type, user_id FROM agent_nudges WHERE org_id = $1 ORDER BY 1', [f.orgId])).rows.map((row) => [row.nudge_type, row.user_id]);
+    };
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await c.query(`UPDATE agent_employees SET trigger_subscriptions = '{}'::text[] WHERE id = $1`, [f.employeeId]);
+      await c.query(`INSERT INTO users (id, email, name) VALUES ($1, $1 || '@test.local', $1)`, [leader]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)`, [uniqueId('om'), f.orgId, leader]);
+      await c.query('UPDATE projects SET lead_id = $2 WHERE id = $1', [f.projectId, leader]);
+
+      const past = '-5 days';
+      assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'whoever made it');
+      assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.agentUserId, due: past }), [['overdue', leader], ['stalled', leader]], 'the lead, when an agent made it');
+      assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', leader], ['stalled', leader]], 'whoever has it');
+      await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [leader]);
+      assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'somebody who has left hears nothing');
+      assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: '1 day' }), [['stalled', f.humanUserId]], 'that it is due tomorrow is for whoever does it');
+    } finally {
+      await c.query('UPDATE projects SET lead_id = NULL WHERE id = $1', [f.projectId]);
+      await teardownFixture(c, f);
+      await c.query('DELETE FROM users WHERE id = $1', [leader]);
+    }
+  });
+});
