@@ -167,8 +167,9 @@ function decodeInviteClaims(token: string): InviteClaims | null {
   return decoded as InviteClaims;
 }
 
-function inviteStatus(row: { accepted_at: Date | string | null; expires_at: Date | string | null }) {
-  if (row.accepted_at) return 'accepted';
+function inviteStatus(row: { accepted_at: Date | string | null; expires_at: Date | string | null; has_password: boolean }) {
+  // Someone who has a password already is in at once and only signs in (routes/invites.ts readInvite).
+  if (row.accepted_at || row.has_password) return 'accepted';
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return 'expired';
   return 'pending';
 }
@@ -790,6 +791,7 @@ async function listOrgInvites(orgId: string) {
     expires_at: invites.expires_at,
     created_at: invites.created_at,
     updated_at: invites.updated_at,
+    has_password: sql<boolean>`EXISTS (SELECT 1 FROM users invited WHERE invited.email = ${invites.email} AND invited.password_hash IS NOT NULL)`,
   })
     .from(invites)
     .leftJoin(users, eq(invites.invited_by, users.id))

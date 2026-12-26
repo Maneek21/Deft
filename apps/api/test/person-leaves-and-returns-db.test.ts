@@ -29,6 +29,7 @@ after(async () => {
   if (ws) {
     for (const table of ['scheduled_messages', 'ics_subscriptions', 'invites']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
     await ws.drop();
+    await db.execute(sql`DELETE FROM users WHERE email = 'new@returns.test.invalid'`);
   }
   await closeDb();
 });
@@ -89,4 +90,20 @@ test('a calendar feed is read only while its person is in the workspace', option
   assert.deepEqual(await due(), [owner]);
   await inviteBack(person);
   assert.deepEqual(await due(), [person, owner].sort());
+});
+
+test('someone invited back who still has a password is active at once, with no invite left to revoke', options, async () => {
+  const person = await ws.person('Abe');
+  await ws.run(sql`UPDATE users SET password_hash = 'set' WHERE id = ${person}`);
+  await remove(person);
+  await inviteBack(person);
+  await request('POST', '/members/invite', { email: 'new@returns.test.invalid', role: 'member' });
+
+  const invited = (await request('GET', '/members/invites')).body.invites as Array<{ email: string; status: string }>;
+  assert.equal(invited.find((invite) => invite.email === `${person}@test.invalid`)?.status, 'accepted');
+  assert.equal(invited.find((invite) => invite.email === 'new@returns.test.invalid')?.status, 'pending');
+  const listed = (await request('GET', '/members/directory')).body.members as Array<{ id: string; email: string; lifecycle_status: string }>;
+  assert.equal(listed.find((member) => member.id === person)?.lifecycle_status, 'active');
+  assert.equal(listed.find((member) => member.email === 'new@returns.test.invalid')?.lifecycle_status, 'pending');
+  assert.equal((await request('GET', `/members/${person}/detail`)).body.member.lifecycle_status, 'active');
 });
