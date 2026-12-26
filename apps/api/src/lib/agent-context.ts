@@ -68,7 +68,8 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
-import { visibleTaskCondition } from './task-visibility.js';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { toldTaskActivitySql, visibleTaskCondition } from './task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
@@ -105,7 +106,7 @@ import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-s
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  answersAsDefty, deftyConversationAudience, fullWorkspaceViewForAudienceSql, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -377,6 +378,9 @@ async function executeToolCallFor(
     if (!access.unrestricted) conditions.push(inArray(tasks.project_id, access.projectIds));
     return conditions;
   };
+
+  // What the history of a task tells the asker and everyone who reads the answer.
+  const toldTaskActivity = toldTaskActivitySql([fullWorkspaceViewSql(_userId, sql`${orgId}`), fullWorkspaceViewForAudienceSql(audience)]);
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
@@ -878,7 +882,7 @@ async function executeToolCallFor(
           created_at: taskActivity.created_at,
         })
         .from(taskActivity)
-        .where(eq(taskActivity.task_id, taskId))
+        .where(and(eq(taskActivity.task_id, taskId), toldTaskActivity))
         .orderBy(desc(taskActivity.created_at))
         .limit(5);
 
@@ -1231,6 +1235,7 @@ async function executeToolCallFor(
             eq(tasks.org_id, orgId),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
+            toldTaskActivity,
           ),
         )
         .orderBy(desc(taskActivity.created_at))
@@ -1516,6 +1521,7 @@ async function executeToolCallFor(
             eq(tasks.org_id, orgId),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
+            toldTaskActivity,
             gte(taskActivity.created_at, since),
           ),
         )

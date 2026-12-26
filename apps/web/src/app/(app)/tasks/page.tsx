@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } fro
 import useSWR from 'swr';
 import { useAuth } from '@/lib/auth-context';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref, taskViewPatch } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
@@ -464,7 +465,7 @@ export default function TasksPage() {
         // The side menu may have read the list a moment ago.
         data = await readProjectList(sessionCacheScope, projectsAttempt === 0);
       } catch { /* refused, or no connection: shown as the same error */ }
-      if (!active || !isSameWebSession(session, api.getAccessToken())) return;
+      if (!active || !isSignedInStill(session)) return;
       if (data) {
         keepProjects(sessionCacheScope, data, readIn);
         setProjects(data);
@@ -602,7 +603,7 @@ export default function TasksPage() {
     };
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
-      && isSameWebSession(session, api.getAccessToken());
+      && isSignedInStill(session);
     if (paged) {
       const params = taskTableParams({ mine: false, projectId: board, filters, layout: layoutConfig });
       if (at.cursor) params.set('cursor', at.cursor);
@@ -684,7 +685,7 @@ export default function TasksPage() {
       const began = beginRead();
       const place = taskChangeSent();
       // A whole read that began meanwhile has the changes too.
-      const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
+      const current = () => wholeRead === taskLoadSeqRef.current && isSignedInStill(session);
       const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
       try {
         const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}${personQuery}`);
@@ -868,7 +869,7 @@ export default function TasksPage() {
       let res: Response | null = null;
       try {
         await Promise.all(made.map((change) => change.turn));
-        if (!isSameWebSession(session, api.getAccessToken())) return;
+        if (!isSignedInStill(session)) return;
         res = await (pendingBulkAction.danger
           ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
           : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
@@ -1016,7 +1017,7 @@ export default function TasksPage() {
     const requestedRoute = searchParams.toString();
     const session = api.getAccessToken();
     const current = () => active && isCurrentTaskRoute(requestedRoute, routeRef.current)
-      && isSameWebSession(session, api.getAccessToken());
+      && isSignedInStill(session);
     const selectTask = (task: Task) => {
       if (!current()) return;
       setLinkNotice(null);
@@ -1180,7 +1181,7 @@ export default function TasksPage() {
     let sent = 0;
     const answer = await made.send(async () => {
       if (move) sent = ++moves.current.sent;
-      const res = isSameWebSession(session, api.getAccessToken())
+      const res = isSignedInStill(session)
         ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(replaces === undefined ? { expected_updated_at: own.row.updated_at } : { expected: { title: [replaces] } }) }, { keepalive: true }).catch(() => null)
         : null;
       const body = await res?.json().catch(() => null) as any;

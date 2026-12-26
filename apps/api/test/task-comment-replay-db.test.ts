@@ -127,6 +127,24 @@ test('a comment sent again after the server stopped tells everyone who was not t
   }
 });
 
+test('a comment sent again tells anew for a day only, by the clock of the database', async () => {
+  const hours = (count: number) => sql`now() - make_interval(hours => ${count})`;
+  for (const [age, again] of [[23, true], [25, false], [24 * 400, false]] as const) {
+    const taskId = await makeTask({ assignee_id: agentB }), content = '<p>@Nia Named and @Agent A please look</p>', key = randomUUID();
+    const { body } = await send(taskId, content, key);
+    const all = { notices: await noticesOf(taskId), agents: (await heard(body.id, taskId)).agents.sort() };
+    assert.deepEqual([all.notices.includes(`mention ${named}`), all.agents], [true, [employeeA, employeeB].sort()]);
+    // The notices were read, and their time is over.
+    await db.delete(notifications).where(sql`${notifications.metadata}->>'task_id' = ${taskId}`);
+    await untold(body.id, taskId);
+    await db.update(taskComments).set({ created_at: hours(age) }).where(eq(taskComments.id, body.id));
+    const answer = await send(taskId, content, key);
+    assert.deepEqual([answer.status, answer.body.id, answer.body.content, answer.body.user_name], [201, body.id, content, 'Wren Writer']);
+    assert.equal((await stored(content)).filter((row) => row.id === body.id).length, 1);
+    assert.deepEqual({ notices: await noticesOf(taskId), agents: (await heard(body.id, taskId)).agents.sort() }, again ? all : { notices: [], agents: [] }, `${age} hours old`);
+  }
+});
+
 test('the same words written twice as two comments tell twice', async () => {
   const taskId = await makeTask({ assignee_id: assignee });
   for (let i = 0; i < 2; i += 1) assert.equal((await send(taskId, '<p>Ping</p>', randomUUID())).status, 201);
@@ -200,6 +218,35 @@ test('a comment on a deleted task is not found and writes nothing, new or sent a
     const again = during ? await sendDuring(DELETE_TASK, gone, '<p>In time</p>', key) : await send(gone, '<p>In time</p>', key);
     assert.deepEqual([again.status, again.body.code], [404, 'NOT_FOUND']);
     assert.deepEqual(await written(gone), before);
+  }
+});
+
+test('a comment by someone removed meanwhile, or in a project deleted meanwhile, writes nothing, new or sent again', async () => {
+  const leaver = randomUUID(), otherProject = randomUUID();
+  await db.insert(users).values({ id: leaver, name: 'Lea Leaver', email: `${leaver}@test.local` });
+  await db.insert(orgMembers).values({ org_id: org, user_id: leaver, role: 'member' });
+  await db.insert(projects).values({ id: otherProject, org_id: org, name: 'Goes', prefix: 'GOE', created_by: writer });
+  const remove = `WITH gone AS (UPDATE org_members SET is_active = false WHERE user_id = '${leaver}' RETURNING user_id) UPDATE tasks SET sort_order = sort_order WHERE id = $1`;
+  const deleteProject = `WITH gone AS (UPDATE projects SET is_deleted = true WHERE id = '${otherProject}' RETURNING id) UPDATE tasks SET sort_order = sort_order WHERE id = $1`;
+  try {
+    for (const [change, code, status] of [[remove, 'NOT_FOUND', 404], [deleteProject, 'PROJECT_DELETED', 409]] as const) for (const again of [false, true]) {
+      await db.update(orgMembers).set({ is_active: true }).where(eq(orgMembers.user_id, leaver));
+      await db.update(projects).set({ is_deleted: false }).where(eq(projects.id, otherProject));
+      // Their name on the task alone does not open it to them any more.
+      const taskId = await makeTask({ project_id: otherProject, assignee_id: leaver }), key = randomUUID();
+      if (again) assert.equal((await send(taskId, '<p>In time</p>', key, { user: leaver })).status, 201);
+      const before = await written(taskId);
+      const answer = await sendDuring(change, taskId, '<p>In time</p>', key, leaver);
+      assert.deepEqual([answer.status, answer.body.code], [status, code]);
+      assert.deepEqual(await written(taskId), before);
+    }
+  } finally {
+    await db.delete(nativeCreateRequests).where(eq(nativeCreateRequests.user_id, leaver));
+    for (const table of [notifications, taskComments, taskActivity]) await db.delete(table).where(eq(table.org_id, org));
+    await db.delete(tasks).where(eq(tasks.project_id, otherProject));
+    await db.delete(projects).where(eq(projects.id, otherProject));
+    await db.delete(orgMembers).where(eq(orgMembers.user_id, leaver));
+    await db.delete(users).where(eq(users.id, leaver));
   }
 });
 

@@ -23,6 +23,9 @@ import SkillPage from './src/app/(app)/skills/[slug]/page';
 import { KnowledgePanel } from './src/components/knowledge-panel';
 import KnowledgeGraph from './src/app/(app)/knowledge/graph';
 import { usePathname } from 'next/navigation';
+import { CopyByHand } from './src/components/copy-by-hand';
+import { copyOrShow } from './src/lib/copy-text';
+window.__copy = copyOrShow;
 const at = window.location.pathname;
 // The graph by itself, keeping what it was asked to open: the page would leave the graph at the first press.
 function GraphAlone() {
@@ -35,6 +38,7 @@ window.__deftTestParams = { slug: at.split('/')[2] };
 function SkillRoute() { usePathname(); return <SkillPage/>; }
 createRoot(document.getElementById('root')).render(<div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
   {at === '/graph' ? <GraphAlone/> : at === '/knowledge' ? <KnowledgePage/> : at === '/panel' ? <KnowledgePanel spaceId="s1" onClose={() => {}}/> : at === '/skills' ? <SkillsPage/> : <SkillRoute/>}
+  <CopyByHand/>
 </div>);`;
 
 const SOURCES = [
@@ -2074,4 +2078,34 @@ test('the channel panel: when the server says that a text is missing, its words 
   assert.equal(await field.getAttribute('aria-describedby'), await said.getAttribute('id'));
   assert.ok(await field.evaluate((el: Element) => el === document.activeElement), 'the field has the focus');
   assert.deepEqual(errors, []);
+});
+
+test('a text to copy by hand goes once the open page may not be read any more, and stays while it may', async (t) => {
+  for (const status of [200, 500, 403, 404]) {
+    let letGo = () => {};
+    const wait = new Promise<void>((resolve) => { letGo = resolve; });
+    let refused = false;
+    const { page } = await open(t, '/knowledge?view=pages&slug=page-1', { answers: (method, url) => {
+      if (url.pathname !== '/api/wiki/page-1') return undefined;
+      if (method === 'PATCH') { refused = true; return { status: 409, body: { error: 'x', code: 'PAGE_CHANGED', current_version: 2 } }; }
+      return refused ? { status, body: status === 200 ? DETAIL : { error: 'x' }, wait } : undefined;
+    } });
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByText('Someone else saved this page').waitFor();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.evaluate(() => {
+      document.execCommand = () => false;
+      Object.defineProperty(navigator, 'clipboard', { value: undefined });
+      const button = document.body.appendChild(document.createElement('button'));
+      button.onclick = () => (window as any).__copy('The service keeps one queue.');
+      button.click();
+    });
+    const byHand = page.getByRole('dialog', { name: 'Couldn’t copy' });
+    await byHand.waitFor();
+    letGo();
+    await page.waitForLoadState('networkidle');
+    if (status === 403 || status === 404) await byHand.waitFor({ state: 'detached' });
+    else { await page.waitForTimeout(200); assert.equal(await byHand.count(), 1, String(status)); }
+  }
 });

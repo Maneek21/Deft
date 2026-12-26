@@ -1672,7 +1672,8 @@ memberRoutes.post('/invite', async (c) => {
       // An agent or system account is never invited: it never takes a password.
       if (locked?.account && !canSignIn(locked.account.kind)) return { notAPerson: true as const };
       if (locked?.membership?.is_active) {
-        const open = locked.account && await newestOpenInvite(tx, currentUser.org_id, locked.account);
+        // Whoever can sign in is in, whatever link of theirs is still open.
+        const open = locked.account && !isIn(locked) && await newestOpenInvite(tx, currentUser.org_id, locked.account);
         if (!open || locked.membership.role === 'owner') return { alreadyMember: true as const };
         // Its id only for who may send it again: the same rule as POST /invites/:id/reissue.
         const notTheirs = await authorizeMembershipOperation(tx, {

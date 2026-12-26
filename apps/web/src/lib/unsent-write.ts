@@ -1,3 +1,5 @@
+import { onSessionEnd } from './session-local-data';
+
 /**
  * A change that could not be sent, said aloud when the screen that made it
  * says nothing: the API client (lib/api.ts) notes the error of each POST,
@@ -65,6 +67,16 @@ export function onUncaughtUnsentWrite(page: Pick<Window, 'addEventListener' | 'r
 const MAY_BE_SLOW = /\/(ai|ask|approve|mcp-connections|recap|standup|capture-discussion|sync|refresh-tools|imports?|import-csv|task-imports|exports?|uploads?|stream|preview|search|rows|resolve|reach|backlinks|inventory|login|signup)(?=[/?]|$)/;
 const waiting = new Set<object>();
 const slowListeners = new Set<(waits: boolean) => void>();
+/** The clocks of the changes that have no answer yet. */
+const clocks = new Set<ReturnType<typeof setTimeout>>();
+// They are changes of the person before, and nothing to whoever comes next.
+onSessionEnd(() => {
+  for (const clock of clocks) clearTimeout(clock);
+  clocks.clear();
+  if (waiting.size === 0) return;
+  waiting.clear();
+  for (const listener of [...slowListeners]) listener(false);
+});
 
 /** Hears when a change is without an answer for long (true), and when none is any more (false). */
 export function onSlowWrite(listener: (waits: boolean) => void): () => void {
@@ -77,13 +89,16 @@ export async function watchWrite<T>(path: string, request: Promise<T>): Promise<
   if (MAY_BE_SLOW.test(path)) return request;
   const one = {};
   const timer = setTimeout(() => {
+    clocks.delete(timer);
     waiting.add(one);
     if (waiting.size === 1) for (const listener of [...slowListeners]) listener(true);
   }, SLOW_WRITE_MS);
+  clocks.add(timer);
   try {
     return await request;
   } finally {
     clearTimeout(timer);
+    clocks.delete(timer);
     if (waiting.delete(one) && waiting.size === 0) for (const listener of [...slowListeners]) listener(false);
   }
 }

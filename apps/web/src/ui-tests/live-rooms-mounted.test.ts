@@ -55,7 +55,7 @@ async function open(t: any, { at = '/chat?space=space-a', data = {} as Record<st
       if (bare === '/api/messages/root-1/thread') return { body: { parent: root, replies: [] } };
       return server(method, bare);
     }; }`);
-  // The Tasks page drops an answer that is not for the session that asked, so the token names one.
+  // The Tasks page drops an answer that is not for the session that asked, so the token names one; the frame stores it too, before the page reads.
   await page.evaluate((token: string) => { (window as any).__deftAccessToken = token; }, `x.${Buffer.from(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' })).toString('base64url')}.x`);
   await page.addScriptTag({ content: at.startsWith('/tasks') ? tasks : chat });
   const deliver = (event: string, payload?: unknown) => page.evaluate(([name, value]: [string, unknown]) => (window as any).__deftDeliver(name, value), [event, payload]);

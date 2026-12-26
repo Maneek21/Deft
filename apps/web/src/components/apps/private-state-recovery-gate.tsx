@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { experienceAuthorityResponse, ExperienceAuthorityUnavailable } from '@/lib/app-experience-connection';
-import { api, isSameWebSession, SessionRefreshUnavailableError } from '@/lib/api';
+import { api, SessionRefreshUnavailableError } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { PrivateStateAdoption, PrivateStateAdoptionContext } from './private-state-adoption';
 import type { ExperienceExposureStatus } from '@/lib/app-experience-session';
 import { recoveryDismissalKey, type RecoveryDismissalScope } from '@/lib/private-state-recovery-dismissal';
@@ -22,7 +23,7 @@ export function PrivateStateRecoveryGate({ sessionId, exposure, states, currentT
   const dismissalOwnerToken = useRef<string | null>(null);
   const request = useCallback(async (key: string, operation: 'context' | 'review' | 'activate', body: unknown) => {
     const signal = controller.current?.signal, token = api.getAccessToken(), stamp = generation.current;
-    const live = () => !!token && isSameWebSession(token, api.getAccessToken()) && !document.hidden
+    const live = () => !!token && isSignedInStill(token) && !document.hidden
       && !signal?.aborted && stamp === generation.current && Date.parse(exposure.expires_at) > Date.now();
     if (!live()) throw new Error('Recovery unavailable');
     const response = await api.fetch(`/api/app-experiences/sessions/${encodeURIComponent(sessionId)}/state/${encodeURIComponent(key)}/adoption/${operation}`,
@@ -52,7 +53,7 @@ export function PrivateStateRecoveryGate({ sessionId, exposure, states, currentT
       const insecure = found.length ? secureAddressNeeded('Saved app data needs') : null;
       if (insecure) { setError(insecure); return; }
       const key = found.length ? await recoveryDismissalKey(dismissalScope, currentTarget, found) : '';
-      if (!ownerToken || !isSameWebSession(ownerToken, api.getAccessToken()) || stamp !== generation.current || controller.current?.signal.aborted || document.hidden || Date.parse(exposure.expires_at) <= Date.now()) return;
+      if (!ownerToken || !isSignedInStill(ownerToken) || stamp !== generation.current || controller.current?.signal.aborted || document.hidden || Date.parse(exposure.expires_at) <= Date.now()) return;
       dismissal.current = key;
       dismissalOwnerToken.current = ownerToken;
       let dismissed = false; try { dismissed = !!key && sessionStorage.getItem(key) === '1'; } catch { /* Storage unavailable: show the review. */ }
@@ -82,7 +83,7 @@ export function PrivateStateRecoveryGate({ sessionId, exposure, states, currentT
       request={(operation, body) => request(state.key, operation, body)} onAdopted={() => void load()} />)}
     {!busy && !error && recovery.length > 0 && <div className="px-5 py-4"><p className="text-sm">You can continue without recovery. Previous records stay private to their old version until they expire.</p>
       <button className="deft-btn deft-btn-secondary mt-3" onClick={() => {
-        if (!dismissalOwnerToken.current || !isSameWebSession(dismissalOwnerToken.current, api.getAccessToken()) || suspended || document.hidden || Date.parse(exposure.expires_at) <= Date.now()) return;
+        if (!dismissalOwnerToken.current || !isSignedInStill(dismissalOwnerToken.current) || suspended || document.hidden || Date.parse(exposure.expires_at) <= Date.now()) return;
         try { if (dismissal.current) sessionStorage.setItem(dismissal.current, '1'); } catch { /* Continue still works without storage. */ }
         onContinue();
       }}>Continue without recovery</button></div>}

@@ -17,7 +17,7 @@ const { build } = require('esbuild');
 
 const LINE = "Deft sends an anonymous ping when it's installed and when someone joins";
 const NEXT_STUBS: Record<string, string> = {
-  'next/navigation': 'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} });',
+  'next/navigation': 'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; const query = new URLSearchParams(); export const useSearchParams = () => query; export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} });',
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
   'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
 };

@@ -4,16 +4,20 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { Hono } from 'hono';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { orgMembers, orgs, projects, taskActivity, tasks, users } from '@deft/db/schema';
+import { orgMembers, orgs, projects, spaceMembers, spaces, taskActivity, tasks, users } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { setupSocket } from '../src/socket.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
+import { dashboardRoutes } from '../src/routes/dashboard.js';
+import { executeToolCall } from '../src/lib/agent-context.js';
 import { humanTaskGet } from '../src/lib/mcp-tools/human/domains/tasks.js';
 
+const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 const run = randomUUID().slice(0, 8);
 const org = randomUUID(), otherOrg = randomUUID(), maker = randomUUID(), colleague = randomUUID(), guest = randomUUID();
 const project = randomUUID(), otherProject = randomUUID();
@@ -31,9 +35,12 @@ before(async () => {
   });
   app.route('/tasks', taskRoutes);
   app.route('/projects', projectRoutes);
+  app.route('/dashboard', dashboardRoutes);
 });
 after(async () => {
   for (const table of [taskActivity, tasks, projects, orgMembers]) await db.delete(table).where(inArray(table.org_id, [org, otherOrg]));
+  await db.delete(spaceMembers).where(inArray(spaceMembers.user_id, [maker, colleague, guest]));
+  await db.delete(spaces).where(eq(spaces.org_id, org));
   await db.delete(orgs).where(inArray(orgs.id, [org, otherOrg]));
   await db.delete(users).where(inArray(users.id, [maker, colleague, guest]));
   await closeDb();
@@ -85,6 +92,70 @@ test('a guest is not told that a task was part of another one, on the task page 
   }
 });
 
+test('neither Home nor Defty tells a guest that a task was part of another one, nor anyone where a guest reads the answer', async () => {
+  const parent = await make('Quiet plan');
+  const child = await make(`Buy glue ${run}`, { parent_task_id: parent, assignee_id: guest });
+  const key = `SUB-${(await row(child)).number}`;
+  assert.equal((await app.request(`/tasks/${parent}`, { method: 'DELETE' })).status, 200);
+
+  const home = async (person: string) => {
+    const res = await app.request('/dashboard', { headers: { 'x-test-user': person } });
+    assert.equal(res.status, 200);
+    return (await res.json() as { recent_activity: Array<{ task_id: string; action: string }> }).recent_activity.filter((line) => line.task_id === child).map((line) => line.action);
+  };
+  const room = async (type: 'public' | 'private', people: string[]) => {
+    const id = randomUUID();
+    await db.insert(spaces).values({ id, org_id: org, name: `glue-${id.slice(0, 8)}`, type, created_by: maker });
+    await db.insert(spaceMembers).values(people.map((user_id) => ({ space_id: id, user_id })));
+    return id;
+  };
+  const withGuest = await room('private', [maker, colleague, guest]), members = await room('private', [maker, colleague]);
+  const says = async (tool: string, params: Record<string, unknown>, person: string, conversation?: string) => {
+    const { result } = await executeToolCall(tool, params, org, person, conversation);
+    assert.equal((result as { error?: string }).error, undefined, `${tool}: ${JSON.stringify(result)}`);
+    return JSON.stringify(result).includes('parent_deleted');
+  };
+  assert.deepEqual([await home(guest), await home(colleague)], [[], ['parent_deleted']]);
+  for (const [tool, params] of [['get_task_detail', { task_identifier: key }], ['get_project_progress', { project_name: 'SUB' }]] as const) {
+    assert.deepEqual(
+      [await says(tool, params, guest), await says(tool, params, colleague), await says(tool, params, colleague, members), await says(tool, params, colleague, withGuest)],
+      [false, true, true, false], tool);
+  }
+  assert.equal(await says('get_user_activity', { user_name: `Person ${maker.slice(0, 4)}` }, colleague), true);
+});
+
+test('the open list of a guest reads a task again when its parent was deleted, and is not told why', async () => {
+  const server = createServer();
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const sockets = setupSocket(server, {
+    verifyAccess: async (id: string) => ({ id, org_id: org, email: `${id}@test.local`, sid: id, exp }) as any,
+    requireMembership: async (_org: string, id: string) => ({ role: id === guest ? 'guest' : 'member' }) as any,
+    getSpaceAccess: async () => undefined,
+    recordLastSeen: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const clients: Array<{ close: () => void }> = [];
+  const told = async (id: string) => {
+    const client = connectSocket(`http://127.0.0.1:${(server.address() as { port: number }).port}`, { auth: { token: id }, transports: ['websocket'], reconnection: false });
+    clients.push(client);
+    const ready = new Promise((resolve) => client.once('presence:init', resolve));
+    const heard = new Promise<unknown>((resolve) => client.once('task:bulk_updated', resolve));
+    await ready;
+    return { heard };
+  };
+  try {
+    const parent = await make('Quiet plan too');
+    const child = await make('Buy pins', { parent_task_id: parent, assignee_id: guest });
+    const [forGuest, forMember] = [await told(guest), await told(colleague)];
+    assert.equal((await app.request(`/tasks/${parent}`, { method: 'DELETE' })).status, 200);
+    assert.deepEqual(await forGuest.heard, { task_ids: [child] });
+    assert.deepEqual(await forMember.heard, { task_ids: [child], changed_fields: ['parent_task_id'] });
+  } finally {
+    for (const client of clients) client.close();
+    await new Promise<void>((resolve) => { void sockets.close(() => resolve()); });
+  }
+});
+
 test('several tasks deleted together keep the subtasks that are not among them', async () => {
   const first = await make('First'), second = await make('Second');
   const kept = await make('Kept', { parent_task_id: first });
@@ -114,6 +185,46 @@ test('a subtask of a subtask stays under it when the task above both is deleted'
   assert.deepEqual([await history(middle), await history(lowest)], [['parent_deleted'], []]);
   const shown = await listed();
   assert.deepEqual([top, middle, lowest].map((id) => shown.includes(id)), [false, true, false], 'it is listed in the task it belongs to');
+});
+
+/** Asks to delete `ids` while `changes` are made but not yet saved, and saves them once the asking waits for them. */
+async function deleteDuring(changes: Array<[text: string, id: string]>, ids: string[]) {
+  const other = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  try {
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    await other.query('BEGIN');
+    for (const [text, id] of changes) await other.query(text, [id]);
+    const asking = app.request('/tasks/bulk-delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task_ids: ids }) });
+    for (let waits = false; !waits;) {
+      waits = (await db.execute(sql`select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid))`)).rows.length > 0;
+    }
+    await other.query('COMMIT');
+    const answer = await asking;
+    return { status: answer.status, body: await answer.json() as Record<string, unknown> };
+  } finally {
+    await other.end();
+  }
+}
+const GONE = 'UPDATE tasks SET is_deleted = true WHERE id = $1';
+const CLOSED = `UPDATE tasks SET assignee_id = NULL, metadata = '{"visibility":"restricted"}' WHERE id = $1`;
+
+test('several tasks deleted together: the answer names those that this deleted, and no other', async () => {
+  const theirs = () => make('Of a colleague', { created_by: colleague, assignee_id: maker });
+  const NOT_FOUND = { error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' };
+
+  // One goes by somebody else, the other is closed to this person at the same moment.
+  const gone = await make('Goes'), closed = await theirs();
+  assert.deepEqual(await deleteDuring([[GONE, gone], [CLOSED, closed]], [gone, closed]), { status: 404, body: NOT_FOUND });
+  assert.deepEqual([(await row(closed)).is_deleted, await history(gone), await history(closed)], [false, [], []]);
+
+  const mine = await make('Mine'), closedToo = await theirs();
+  assert.deepEqual(await deleteDuring([[CLOSED, closedToo]], [closedToo, mine]), { status: 200, body: { success: true, deleted: 1, deleted_ids: [mine] } });
+  assert.deepEqual([(await row(mine)).is_deleted, (await row(closedToo)).is_deleted], [true, false]);
+
+  const goneToo = await make('Goes too'), left = await make('Left');
+  assert.deepEqual(await deleteDuring([[GONE, goneToo]], [goneToo, left]), { status: 200, body: { success: true, deleted: 1, deleted_ids: [left] } });
+  assert.deepEqual([await history(goneToo), await history(left)], [[], ['deleted']]);
 });
 
 test('a task deleted twice at the same moment is told once, with its project', async () => {

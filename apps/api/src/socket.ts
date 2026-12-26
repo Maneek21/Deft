@@ -604,14 +604,15 @@ export function getIO(): SocketIOServer | null {
  * Emit an identifier-only task event to the workspace `orgId`: its owners,
  * admins and members get it at once, and a guest only for the tasks they may
  * see (see `routeOrgAudiencePacket`). `linkedTaskId` is for an event about a
- * link: the task at its other end, which a guest has to see too. It is never sent.
+ * link: the task at its other end, which a guest has to see too. It is never sent. `forGuests` is what a guest is
+ * sent instead of `payload`, when that says more than they are told.
  */
-export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload, linkedTaskId?: string): void {
+export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload, linkedTaskId?: string, forGuests?: OrgTaskEventPayload): void {
   try {
-    if (linkedTaskId) {
+    if (linkedTaskId || forGuests) {
       const reduced = orgTaskEventPayload(event, payload);
       io?.to(`org-members:${orgId}`).emit(event, reduced);
-      void sendOrgTaskEventToGuests(orgId, event, reduced, undefined, linkedTaskId).catch(() => {
+      void sendOrgTaskEventToGuests(orgId, event, forGuests ? orgTaskEventPayload(event, forGuests) : reduced, undefined, linkedTaskId).catch(() => {
         // Best-effort, as below.
       });
       return;

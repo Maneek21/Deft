@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { AppRunInspector } from './app-run-inspector';
 import { batchFieldText, readBatchReview, readBatchStatus, visibleBatchItems, type BatchStatus, type BatchReview } from '@/lib/action-batch-review';
 
@@ -26,7 +27,7 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
       const response = await api.fetch(base, { cache: 'no-store' });
       if (!response.ok) throw new Error('Unavailable');
       const value = readBatchStatus(await response.json(), batchId);
-      if (!mounted.current || epoch !== generation.current || !isSameWebSession(token, api.getAccessToken())) throw new Error('Session changed');
+      if (!mounted.current || epoch !== generation.current || !isSignedInStill(token)) throw new Error('Session changed');
       setBatch(value); setUncertain(false);
       if (value.batch.state !== 'pending_approval') { setReview(null); reviewedSession.current = null; }
       return value;
@@ -42,7 +43,7 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
     const clearReview = () => { generation.current++; reviewedSession.current = null;
       if (mounted.current) setReview(null); };
     const timer = setInterval(() => { setNow(Date.now());
-      if (reviewedSession.current && !isSameWebSession(reviewedSession.current, api.getAccessToken())) clearReview(); }, 250);
+      if (reviewedSession.current && !isSignedInStill(reviewedSession.current)) clearReview(); }, 250);
     document.addEventListener('visibilitychange', clearReview);
     window.addEventListener('storage', clearReview);
     return () => { mounted.current = false; clearReview(); clearInterval(timer);
@@ -71,7 +72,7 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
       const response = await api.post(`${base}/review`, {});
       if (!response.ok) throw new Error('Unavailable');
       const value = readBatchReview(await response.json(), batchId);
-      if (mounted.current && epoch === generation.current && !document.hidden && isSameWebSession(token, api.getAccessToken())) {
+      if (mounted.current && epoch === generation.current && !document.hidden && isSignedInStill(token)) {
         reviewedSession.current = api.getAccessToken();
         setNow(Date.now()); setReview(value); setBatch(readBatchStatus(value, batchId)); setLabels({ app: value.app_label, action: value.action_label });
       }
@@ -81,7 +82,7 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
 
   async function decide(action: 'approve' | 'cancel') {
     if (pending.current || document.hidden || uncertain || action === 'approve' && (!review || Date.parse(review.expires_at) <= Date.now()
-      || !isSameWebSession(reviewedSession.current, api.getAccessToken()))) return;
+      || !isSignedInStill(reviewedSession.current))) return;
     pending.current = true; setBusy(true); setNotice('');
     const epoch = ++generation.current;
     const snapshot = review;

@@ -46,7 +46,19 @@ let heldBy: string | undefined;
 
 export function sessionHeldBy(userId: string | undefined): void {
   heldBy = userId;
+  if (userId) for (const listener of holderListeners) listener(userId);
 }
+
+const holderListeners = new Set<(userId: string) => void>();
+
+/** Hear who is signed in on this tab, now if it is known already. Returns how to stop. */
+export function onSessionHeld(listener: (userId: string) => void): () => void {
+  holderListeners.add(listener);
+  if (heldBy) listener(heldBy);
+  return () => { holderListeners.delete(listener); };
+}
+
+export const sessionHolder = (): string | undefined => heldBy;
 
 const listeners = new Set<(held: boolean) => void>();
 

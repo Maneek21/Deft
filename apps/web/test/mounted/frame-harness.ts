@@ -30,7 +30,7 @@ window.__deftKept = (id) => visitRoomHistory('mounted-session', id).kept.length;
 window.__deftKeep = (id) => visitRoomHistory('mounted-session', id).keep([{ id: 'm-' + id, space_id: id }]);
 window.__deftBoards = boards;
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
-localStorage.setItem('deft-access-token', 'mounted-test-token');
+localStorage.setItem('deft-access-token', window.__deftAccessToken ?? 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);
   window.__deftNoAccessNotice = useContext(ChatContext).accessLostSpaceId; // the chat page says so for this room

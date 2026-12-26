@@ -3,7 +3,8 @@
 import {AppRequestNotice} from './app-request-notice';
 import {appConsentDeadline,appConsentExpiryValid} from '../../../../../packages/app-kit/src/consent-lifetime';
 import { useEffect, useRef, useState } from 'react';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { APP_CONNECTION_PENDING_KEY, connectionBegin, type PendingAppConnection } from '@/lib/app-connection-flow';
 import { useAuth } from '@/lib/auth-context';
 import { secureAddressNeeded } from '@/lib/secure-address';
@@ -49,7 +50,7 @@ function GenericConnectionSettings(props:SettingsProps&{ownerId:string;orgId:str
   const flow=useRef<ReturnType<typeof createAppConnectionSessionFlow>|null>(null),alive=useRef(false),operation=useRef(false),generation=useRef(0);
   useEffect(()=>{
     alive.current=true;const ticket=++generation.current,anchor=api.getAccessToken();let active=true;
-    const current=()=>active&&alive.current&&ticket===generation.current&&!document.hidden&&isSameWebSession(anchor,api.getAccessToken());
+    const current=()=>active&&alive.current&&ticket===generation.current&&!document.hidden&&isSignedInStill(anchor);
     const hidden=()=>{if(document.hidden){active=false;flow.current?.dispose();operation.current=false;setWorking(false);setReuseWorking(null);setReuseReview(null);setReusePending(false);props.onBusy(false);}else setReload(n=>n+1);};
     document.addEventListener('visibilitychange',hidden);
     void (async()=>{
@@ -168,7 +169,7 @@ function RetainedConnectionSettings(props:SettingsProps&{excludedTargets?:string
   const [targets,setTargets]=useState<string[]>([]),[selected,setSelected]=useState(props.targetKey??''),[notice,setNotice]=useState('Checking retained accounts…');
   useEffect(()=>{
     const controller=new AbortController(),anchor=api.getAccessToken();let mounted=true;
-    const current=()=>mounted&&!controller.signal.aborted&&!document.hidden&&isSameWebSession(anchor,api.getAccessToken());
+    const current=()=>mounted&&!controller.signal.aborted&&!document.hidden&&isSignedInStill(anchor);
     if(document.hidden||!anchor)return;
     void api.fetch(`/api/app-owner-connections/${encodeURIComponent(props.installationId)}/connections`,{signal:controller.signal,cache:'no-store'}).then(async response=>{
       if(!response.ok)throw Error('Retained account setup is unavailable.');
@@ -216,7 +217,7 @@ function AdminConnectionSettings({ sessionId, targetKey, installationId, experie
     void api.fetch(management, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',cache:'no-store' }).then(async response => {
       if (!response.ok) throw Error(response.status === 503 ? 'Account setup needs server configuration.' : 'Account setup is unavailable.');
       const value = statusView(await response.json());
-      if (current&&!document.hidden&&isSameWebSession(anchor,api.getAccessToken())) { setStatus(value); setNotice(''); }
+      if (current&&!document.hidden&&isSignedInStill(anchor)) { setStatus(value); setNotice(''); }
     }).catch(error => { if (current) { setStatus(null); setNotice(error instanceof Error ? error.message : 'Account setup is unavailable.'); } });
     return () => { current = false; };
   }, [management]);
@@ -226,13 +227,13 @@ function AdminConnectionSettings({ sessionId, targetKey, installationId, experie
     let navigating = false;
     const anchor = api.getAccessToken();
     try {
-      if (!anchor || operation==='begin'&&(!sessionId||!await ensureAuthority()) || document.hidden || !isSameWebSession(anchor, api.getAccessToken())) throw Error('Account setup access ended.');
+      if (!anchor || operation==='begin'&&(!sessionId||!await ensureAuthority()) || document.hidden || !isSignedInStill(anchor)) throw Error('Account setup access ended.');
       const response = await api.fetch(operation==='begin'?`${base}/begin`:management, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: operation === 'begin' ? '{}' : JSON.stringify({ operation: 'disconnect' }),
       });
       if (!response.ok) throw Error('Account setup was not confirmed. Check its status before trying again.');
       const value: unknown = await response.json();
-      if (!mounted.current || document.hidden || !isSameWebSession(anchor, api.getAccessToken())) throw Error('Account setup access ended.');
+      if (!mounted.current || document.hidden || !isSignedInStill(anchor)) throw Error('Account setup access ended.');
       if (operation === 'begin') {
         if(!sessionId)throw Error('Review account access before connecting.');
         const started = connectionBegin(value);
@@ -297,7 +298,7 @@ function OwnerConnectionSettings({ ownerId, orgId, onSetupComplete, ...props }: 
   useEffect(() => {
     if (disabled || document.hidden) return;
     const controller = new AbortController(), ticket = ++generation.current, token = api.getAccessToken(); pending.current?.abort(); pending.current = controller;
-    const current = () => mounted.current && ticket === generation.current && !controller.signal.aborted && !document.hidden && isSameWebSession(token, api.getAccessToken());
+    const current = () => mounted.current && ticket === generation.current && !controller.signal.aborted && !document.hidden && isSignedInStill(token);
     void Promise.resolve().then(async () => {
       if (!current()) return;
       setReview(null); setNotice('Checking account setup…');
@@ -347,7 +348,7 @@ function OwnerConnectionSettings({ ownerId, orgId, onSetupComplete, ...props }: 
   async function operate(action: (signal: AbortSignal, current: () => boolean) => Promise<void>) {
     if (busyRef.current || disabled || document.hidden) return;
     const controller = new AbortController(), ticket = ++generation.current, token = api.getAccessToken(); pending.current?.abort(); pending.current = controller;
-    const current = () => mounted.current && ticket === generation.current && !controller.signal.aborted && !document.hidden && isSameWebSession(token, api.getAccessToken());
+    const current = () => mounted.current && ticket === generation.current && !controller.signal.aborted && !document.hidden && isSignedInStill(token);
     busyOperation.current = controller; busyRef.current = true; setBusy(true); onBusy(true); setNotice('');
     try { if (!token || !current()) throw Error('Account setup access ended.'); await action(controller.signal, current); }
     catch (error) { if (current()) { setReview(null); setPolicies(null); setNotice(error instanceof Error ? error.message : 'Account setup was not confirmed. Reload its status.'); } }

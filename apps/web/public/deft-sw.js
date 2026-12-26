@@ -1,19 +1,29 @@
-// Calls an open page has already rung for (src/lib/call-ring.ts), the last fifty.
+// Calls an open page has already rung for (src/lib/call-ring.ts), the last fifty, and the id of the person they rang for.
 const rang = new Set();
+let rangFor;
 function keepRang(tag) {
   rang.delete(tag);
   rang.add(tag);
   if (rang.size > 50) rang.delete(rang.values().next().value);
 }
+// The next person is rung for anew, and sees no call of the one before.
+function forgetCalls(event) {
+  rang.clear();
+  rangFor = undefined;
+  event.waitUntil(self.registration.getNotifications().then((shown) => {
+    for (const alert of shown) if (alert.tag?.startsWith('huddle-')) alert.close();
+  }).catch(() => {}));
+}
 self.addEventListener('message', (event) => {
-  if (event.data?.type === 'deft-call-rang' && typeof event.data.tag === 'string') keepRang(event.data.tag);
-  // The session of the page has ended: the next person is rung for anew, and sees no call of the one before.
-  if (event.data?.type === 'deft-calls-forget') {
-    rang.clear();
-    event.waitUntil(self.registration.getNotifications().then((shown) => {
-      for (const alert of shown) if (alert.tag?.startsWith('huddle-')) alert.close();
-    }).catch(() => {}));
+  const { type, tag, person } = event.data ?? {};
+  // The session of the page has ended.
+  if (type === 'deft-calls-forget') forgetCalls(event);
+  if (type !== 'deft-calls-for' && type !== 'deft-call-rang') return;
+  if (typeof person === 'string') {
+    if (rangFor && rangFor !== person) forgetCalls(event);
+    rangFor = person;
   }
+  if (type === 'deft-call-rang' && typeof tag === 'string') keepRang(tag);
 });
 
 // The browser may have stopped this worker since the page rang: every open page is asked, for a moment.

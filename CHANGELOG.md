@@ -17,6 +17,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - An approval card says "guests too" when a guest will read what is about to be posted: in a channel or thread, on a task or document, or in a project, and when a new task is for a guest.
 - Shared saved views of a project follow who the project is shared with.
 - The list of agents tells a guest whether an agent is connected.
+- Notices that were read at least 12 months ago, and technical logs older than 12 months (the check-ins of agents and the runs of task rules), are deleted by themselves. Unread notices (unless their Inbox entry was closed more than a year ago), messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay, and so do a few old notices and check-ins that still have a use.
 
 ### Fixed
 
@@ -30,6 +31,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - A connected tool server that does not answer no longer holds up an answer from Defty for a minute or more. Deft gives it 15 seconds, and 30 when you test the connection.
 - **The task board of a big project no longer freezes.** A column draws its first 50 cards and the next ones as you scroll, so opening a task in a project with thousands of them takes a moment, not seconds.
 - The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
+- An Inbox entry closed more than a year ago could come back as new.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
 

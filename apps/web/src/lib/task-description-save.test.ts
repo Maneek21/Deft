@@ -4,8 +4,12 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { taskDescriptionBlocks, taskDescriptionHtml } from '@deft/shared/rich-text';
+import { setActiveSessionCacheScope } from './session-cache';
 import { hasSaved, startTaskChange, taskChangeSent, tasksRead } from './task-saves';
 import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
+
+// Somebody is signed in: without that no change of a task is sent.
+setActiveSessionCacheScope('test');
 
 const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8')
   + readFileSync(new URL('./use-task-description.ts', import.meta.url), 'utf8');

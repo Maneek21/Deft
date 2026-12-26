@@ -702,7 +702,7 @@ export async function executeWorkspacePlanImport(params: {
       const currentProjects = await tx.select({ id: projects.id, name: projects.name, prefix: projects.prefix })
         .from(projects).where(and(eq(projects.org_id, params.orgId), inArray(projects.id, input.projects.map((project) => project.id))));
       if (currentProjects.length !== input.projects.length) throw new Error('Workspace-plan project replay is incomplete');
-      return {
+      const result = {
         replayed: true,
         projects: input.projects.map((project) => ({ id: project.id, name: project.name, prefix: project.prefix, created: project.create_project })),
         tasks: existingTasks.map((task) => ({
@@ -712,6 +712,9 @@ export async function executeWorkspacePlanImport(params: {
           title: task.title,
         })),
       };
+      await tx.update(agentActions).set({ result, executed_at: new Date(), error: null })
+        .where(and(eq(agentActions.id, params.actionId), eq(agentActions.org_id, params.orgId)));
+      return result;
     }
 
     const current = await tx.select({

@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { useAuth } from '@/lib/auth-context';
 import { appApiError } from '@/lib/apps';
 import { runtimeSetupWebDeadline, type RuntimeSetupContext, type RuntimeSetupTarget } from '@/lib/app-runtime-setup';
@@ -35,7 +36,7 @@ export function PrivateSyncClosure({ context, target, actorId }: {
   const begin = () => { pending.current?.abort(); const controller = new AbortController(); pending.current = controller;
     return { id: ++generation.current, token: api.getAccessToken(), controller }; };
   const current = (s: ReturnType<typeof begin>) => s.id === generation.current && !s.controller.signal.aborted && !document.hidden
-    && isSameWebSession(s.token, api.getAccessToken()) && runtimeSetupWebDeadline(api.getAccessToken()) > Date.now();
+    && isSignedInStill(s.token) && runtimeSetupWebDeadline(api.getAccessToken()) > Date.now();
   useEffect(() => { const hide = () => { if (document.hidden) { generation.current++; pending.current?.abort();
     setReview(null); setReceipt(null); setRuns(null); setSelected(null); setBusy(false); } };
     document.addEventListener('visibilitychange', hide); return () => { generation.current++; pending.current?.abort(); document.removeEventListener('visibilitychange', hide); };

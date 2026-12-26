@@ -2841,6 +2841,46 @@ test('where the browser refuses to copy, the text of the lost changes is shown t
   }
 });
 
+test('the text of the lost changes is copied once the server was asked whether the document may still be read, and with no answer', async () => {
+  const browser = await launch();
+  try {
+    for (const answer of [200, 'no answer', 503, 403, 404] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      let down: boolean | { code: number; reason: string } = false;
+      const { tab, errors, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down }, permissions: ['clipboard-read', 'clipboard-write'],
+      });
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText(/You’re offline\./).waitFor();
+      await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+      await tab.keyboard.press('End');
+      await tab.keyboard.type(' Typed offline.');
+      await LEAVE.link!(tab);
+      await tab.getByText('Another page').waitFor();
+      down = { code: 4503, reason: 'paused' };
+      const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+      const copy = said.getByRole('button', { name: 'Copy its text' });
+      await copy.waitFor({ timeout: 40_000 });
+      await tab.evaluate(() => navigator.clipboard.writeText('Before'));
+      const asked: string[] = [];
+      await tab.route(`${ORIGIN}/api/documents/**`, (route: any) => {
+        asked.push(new URL(route.request().url()).pathname);
+        return answer === 'no answer' ? route.abort() : route.fulfill({ status: answer, contentType: 'application/json', body: JSON.stringify(answer === 200 ? { document: DOCUMENT } : { error: 'x', code: 'X' }) });
+      });
+      await copy.click();
+      await said.waitFor({ state: 'detached' });
+      const refused = answer === 403 || answer === 404;
+      assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), refused ? 'Before' : 'Ship the checkout redesign. Typed offline.', String(answer));
+      assert.deepEqual(asked, ['/api/documents/doc1'], `${answer}: asked once`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 for (const kind of ['document', 'spreadsheet'] as const) {
   test(`a ${kind} open while its workspace is paused says once what was not saved, with the text to copy`, async () => {
     const browser = await launch();

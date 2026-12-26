@@ -22,9 +22,9 @@ const other = randomUUID();
 const project = randomUUID();
 let number = 0;
 
-async function person(id: string) {
+async function person(id: string, role = 'member') {
   await c.query(`INSERT INTO users(id,email,name) VALUES($1,$1||'@home-tasks.test','Person')`, [id]);
-  await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)`, [randomUUID(), org, id]);
+  await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,true)`, [randomUUID(), org, id, role]);
 }
 
 async function task(fields: { assignee?: string; status?: string; due?: number; template?: boolean; parent?: string; id?: string } = {}) {
@@ -87,6 +87,31 @@ test('what Home calls overdue is what My Tasks lists as overdue', async () => {
   // My Tasks lists no subtasks, so Home tells them apart and still shows them.
   assert.deepEqual(ids(home.overdue.filter((row: any) => row.is_subtask)), [part]);
   assert.equal(table.total, 2);
+});
+
+test('a subtask is a task of its own to a guest who may not see its parent, on Home and in the list its link opens', async () => {
+  const guest = randomUUID();
+  await person(guest, 'guest');
+  try {
+    const theirs = await task({ assignee: guest });
+    const [alone, part] = [await task({ assignee: guest, due: -1, parent: await task({ assignee: other }) }), await task({ assignee: guest, due: -1, parent: theirs })];
+    const goneParent = await task({ assignee: other });
+    const left = await task({ assignee: guest, due: -1, parent: goneParent });
+    await c.query('UPDATE tasks SET is_deleted=true WHERE id=$1', [goneParent]);
+    const home = await read('/dashboard?tz=UTC', guest);
+    assert.deepEqual(ids(home.overdue.filter((row: any) => !row.is_subtask)), [alone, left].sort());
+    assert.deepEqual(ids(home.overdue.filter((row: any) => row.is_subtask)), [part]);
+    assert.equal(home.my_work.some((row: any) => 'parent_task_id' in row), false);
+    const table = await read('/tasks/table?mine=true&due=overdue&tz=UTC', guest);
+    assert.deepEqual([ids(table.data), table.total], [[alone, left].sort(), 2]);
+    const list = await read('/tasks/my', guest);
+    assert.deepEqual(ids(list), [theirs, alone, left].sort());
+    assert.deepEqual([...list, ...table.data].filter((row: any) => row.parent_task_id !== null), []);
+  } finally {
+    await c.query('DELETE FROM tasks WHERE assignee_id=$1', [guest]);
+    await c.query('DELETE FROM org_members WHERE user_id=$1', [guest]);
+    await c.query('DELETE FROM users WHERE id=$1', [guest]);
+  }
 });
 
 test('My Tasks in review is what Home counts as in review', async () => {
