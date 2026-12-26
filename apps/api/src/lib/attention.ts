@@ -1659,8 +1659,8 @@ export async function transitionAttentionItem(params: {
     .update(attentionItems)
     .set({
       state: params.state,
-      seen_at: marksSeen ? sql`COALESCE(${attentionItems.seen_at}, ${now})` : undefined,
-      // Back from "Later": as new, at the top of its list.
+      // Back from "Later" (the only way to open_unseen here): as new, at the top of its list.
+      seen_at: marksSeen ? sql`COALESCE(${attentionItems.seen_at}, ${now})` : null,
       last_event_at: params.state === 'open_unseen' ? now : undefined,
       acknowledged_at: params.state === 'acknowledged'
         ? sql`COALESCE(${attentionItems.acknowledged_at}, ${now})`
@@ -1671,7 +1671,10 @@ export async function transitionAttentionItem(params: {
       // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
       body: terminal ? draftItemBodySql() : undefined,
       // What a room entry goes back to once the room is read (room-notices.ts): this choice takes its place.
-      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'` : undefined,
+      // Back from "Later" it is unseen from this version on, so no alert of a message from before leaves now.
+      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'`
+        : params.state === 'open_unseen' ? sql`CASE WHEN ${attentionItems.metadata} ? 'unseen_from'
+          THEN ${attentionItems.metadata} || jsonb_build_object('unseen_from', ${attentionItems.version} + 1) ELSE ${attentionItems.metadata} END` : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })

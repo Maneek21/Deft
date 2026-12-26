@@ -106,6 +106,7 @@ test('it comes back at its time, on top and new, once, and open pages are told',
   await run(job);
   assert.deepEqual(await list(), [['old', 'open_unseen'], ['newer', 'open_seen']]);
   assert.equal(await unseen(), 1);
+  assert.equal((await q('SELECT seen_at FROM attention_items WHERE id=$1', [old])).rows[0].seen_at, null);
   assert.equal(returned().length, 1);
   // The job again, and the regular pass: nothing more.
   await run(job);
