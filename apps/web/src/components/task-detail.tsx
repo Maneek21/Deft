@@ -25,7 +25,7 @@ import { isSignedInStill } from '@/lib/session-writer';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
-import { sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
+import { changedMeanwhileText, sendTaskChange, taskRefusalText, type TaskChangeAnswer } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
@@ -1874,7 +1874,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (refusal.code === 'PROJECT_DELETED') return say(refusal.reason, { tone: 'error' });
     const unsaved = value === null ? 'was not cleared' : `“${words(value)}” was not saved`;
     sayUnsaved(id, change, `${name} ${unsaved}. ${refusal.reason}`,
-      (now) => `${name} was ${now === null ? 'cleared' : `changed to “${words(now)}”`} meanwhile, so ${value === null ? 'it ' : ''}${unsaved}.`, refusal, names);
+      (now) => changedMeanwhileText(name, now === null ? null : words(now), value === null ? null : words(value)), refusal, names);
   };
 
   /** What a date picker stands on: the date that is on its way, so that the one still shown can be picked again. */
