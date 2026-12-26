@@ -1606,8 +1606,10 @@ taskRoutes.post('/:id/comments', async (c) => {
       },
       create: async (tx) => {
         await holdOpenTask(tx);
+        // Under the task's row lock, so a comment that waited for a change comes after it.
+        const now = sql`statement_timestamp()`;
         const [inserted] = await tx.insert(taskComments).values({
-          org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content,
+          org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content, created_at: now, updated_at: now,
         }).returning();
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'task_comment', id: inserted!.id }, parsed.data.content);
@@ -1616,6 +1618,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           task_id: taskId,
           user_id: user.id,
           action: 'commented',
+          created_at: now,
         });
         return inserted!;
       },

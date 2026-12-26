@@ -312,3 +312,38 @@ test('the assignee hears of a comment sent again also when it names another agen
   await send(taskId, content, key);
   assert.deepEqual((await heard(body.id, taskId)).agents.sort(), all);
 });
+
+test('a comment that waited for a change of assignee comes after it, and is told to the new one when it is sent again', async () => {
+  for (const to of [assignee, agentB]) {
+    const taskId = await makeTask({ assignee_id: named }), key = randomUUID(), content = '<p>After the change</p>';
+    const earlier = await send(taskId, '<p>Before the change</p>', randomUUID());
+    const other = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await other.connect();
+    let answer: Awaited<ReturnType<typeof send>>;
+    try {
+      const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+      await other.query('BEGIN');
+      await other.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [taskId, to]);
+      const sending = send(taskId, content, key);
+      // Until the comment waits for this change.
+      for (let waits = false; !waits;) {
+        waits = (await db.execute(sql`select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid))`)).rows.length > 0;
+      }
+      await other.query(`INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, old_value, new_value, created_at)
+        VALUES ($1, $2, $3, $4, 'assigned', 'assignee_id', $5, $6, statement_timestamp())`, [randomUUID(), org, taskId, writer, named, to]);
+      await other.query('COMMIT');
+      answer = await sending;
+    } finally {
+      await other.end();
+    }
+    assert.equal(answer.status, 201);
+    await untold(answer.body.id, taskId);
+    assert.equal((await send(taskId, content, key)).status, 201);
+    const again = await heard(answer.body.id, taskId);
+    assert.deepEqual(again, to === agentB ? { agents: [employeeB], people: [agentB] } : { agents: [], people: [assignee] });
+    const later = await send(taskId, '<p>Later</p>', randomUUID());
+    const read = async (part: string) => await (await fetch(`${base}/tasks/${taskId}/${part}`)).json() as Array<{ id: string; action: string }>;
+    assert.deepEqual((await read('comments')).map((row) => row.id), [earlier, answer, later].map(({ body }) => body.id));
+    assert.deepEqual((await read('activity')).map((row) => row.action).reverse(), ['commented', 'assigned', 'commented', 'commented']);
+  }
+});
