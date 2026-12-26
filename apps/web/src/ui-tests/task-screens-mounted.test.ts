@@ -260,7 +260,7 @@ test('a long column draws its first cards, the open task, and the rest as its en
   assert.deepEqual(errors, []);
 });
 
-test('in a long column the card of a closed task keeps the keyboard, and a card dropped there stays in sight', async (t) => {
+test('in a long column the card of a closed task keeps the keyboard, and a card dropped there stays drawn', async (t) => {
   const tasks = [{ ...TASKS[0], sort_order: 1_000_000 }, ...Array.from({ length: 180 }, (_, n) => ({ ...task(n + 11, `Finished ${n + 11}`, 'done'), sort_order: n * 1000 }))];
   const { page, errors } = await open(t, { tasks, keeps: true, at: '/tasks?project=p1&view=board&task=FEST-150' });
   const done = column(page, 'done');
