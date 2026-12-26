@@ -38,7 +38,7 @@ function inOrder(found: NativeProjection[], groups: MentionGroup[], query: strin
     ref: nativeMentionRef('person', group.id), state: 'available', group: 'Groups', handle: group.handle, label: '@' + group.handle, description: group.name,
   }));
   const sections = [section('People'), section('Agents'), listed, section('Tasks'), section('Wikis'), section('Documents')];
-  return [...exactMentionFirst(sections, query, item => (item.handle ? [item.handle, item.description ?? ''] : [item.label ?? ''])).flat(),
+  return [...exactMentionFirst(sections, query, item => (item.handle ? [item.handle, item.description ?? ''] : [item.label ?? '', item.agent_handle ?? ''])).flat(),
     ...found.filter(item => !known.some(name => name === item.group))];
 }
 
@@ -111,7 +111,9 @@ export const NativeMention = Node.create<{
       if (reading && !groups && items.length === 0 && broadcastsFound.length === 0) throw new Error('Could not load references. Try typing again.');
       const whole = (!reading || groups !== null) && answer.every(item => answer.filter(other => other.group === item.group).length < SEARCH_LIMIT);
       if (whole && asked !== null) found = { words: query.toLowerCase(), labels: items.flatMap(item => [item.label ?? '', item.handle ?? '', item.description ?? '']) };
-      for (const item of items) if (['People', 'Agents', 'Groups'].includes(item.group ?? '')) names.add((item.handle ?? item.label ?? '').toLowerCase());
+      for (const item of items) if (['People', 'Agents', 'Groups'].includes(item.group ?? '')) {
+        for (const name of [item.handle ?? item.label, item.agent_handle]) if (name) names.add(name.toLowerCase());
+      }
       for (const broadcast of broadcastsFound) {
         items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
       }

@@ -30,7 +30,7 @@ before(async () => {
       const row = (kind, id, label, group) => ({ ref: { resource_type: kind, resource_id: id }, state: 'available', label, group });
       const everything = [...people.map(([id, name]) => row('person', id, name, 'People')),
         row('task', 't1', 'LAU-1 · Launch checklist', 'Tasks'), row('task', 't2', 'LAU-2 · Recall customers', 'Tasks'),
-        row('document', 'd1', 'Launch blog', 'Documents')];
+        row('document', 'd1', 'Launch blog', 'Documents'), ...(window.agents ?? []).map(([label, agent_handle]) => ({ ...row('person', agent_handle, label, 'Agents'), agent_handle }))];
       api.getAccessToken = () => localStorage.getItem('deft-access-token');
       window.asked = [];
       api.get = async (url) => {
@@ -45,7 +45,7 @@ before(async () => {
           if (slow) { window.late = true; return Response.json({ items: [] }); }
           if (window.fails === 'offline') throw new TypeError('Failed to fetch');
           if (window.fails) return new Response('{}', { status: 500 });
-          return Response.json({ items: everything.filter(item => item.label.toLowerCase().includes(words)) });
+          return Response.json({ items: everything.filter(item => (item.label + ' ' + (item.agent_handle ?? '')).toLowerCase().includes(words)) });
         }
         return Response.json([]);
       };
@@ -308,4 +308,13 @@ test('another answer starts at its first line again', async t => {
   await at.type('nah');
   await at.shows('Jonah Berg', 'Jonah Lind');
   assert.equal(await at.chosen(), 'Jonah Berg');
+});
+
+test('an agent whose handle was typed comes first, before those it is only a part of', async t => {
+  const at = await open(t, { agents: [['Lister', 'lister'], ['Quill', 'list']] });
+  await at.type('@list');
+  await at.shows('Quill', 'Lister', 'Launch checklist');
+  assert.match(await at.chosen(), /Quill/);
+  await at.type(' ');
+  await at.shows();
 });

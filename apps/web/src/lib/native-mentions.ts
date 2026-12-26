@@ -11,6 +11,8 @@ export type NativeProjection = {
   broadcast?: 'here' | 'all';
   /** A mention group: it is written as its handle, which is what tells its members. */
   handle?: string;
+  /** What an agent is called by after an @, besides its name. */
+  agent_handle?: string;
   /** An agent this person may not use: whom to ask. It is shown, and cannot be picked. */
   ask_for_access?: string;
   /** An agent that is not in the room the reference is written in: it can be picked, and will not see it. */
