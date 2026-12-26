@@ -29,7 +29,7 @@ import type { DeftyAudience } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
 import { loadPersonalAgent, PERSONAL_TOOL_REFUSAL, personalToolAllowed, type PersonalAgent } from './personal-access.js';
-import { requestSpaceSql } from './request-space.js';
+import { requestDocumentSql, requestSpaceSql, requestTaskSql } from './request-space.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
@@ -170,11 +170,9 @@ const requestColumns = {
     SELECT source.user_id FROM messages source WHERE source.org_id = ${agentChannelEvents.org_id}
       AND ${agentChannelEvents.source_kind} = 'message' AND source.id = ${agentChannelEvents.source_id}))`,
   message_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'message' THEN ${agentChannelEvents.source_id} END`,
-  // A decision on what a comment asked for names the comment alone, so its document is looked up.
-  document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${agentChannelEvents.payload}->>'document_id'), ''), (
-    SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${agentChannelEvents.source_id} AND comment.org_id = ${agentChannelEvents.org_id}), '') END`,
+  document_id: requestDocumentSql,
   space_id: requestSpaceSql,
-  task_id: sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`,
+  task_id: requestTaskSql,
 };
 
 type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'named_event_id'>;
@@ -215,14 +213,14 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
   ]);
   const requesterIds = [...new Set(requests.flatMap(r => r.actor_user_id ? [r.actor_user_id] : []))];
   const request = requests.length === 1 ? requests[0] : undefined;
-  if (personal) return { ...await personalReads(ctx.org_id, personal, audience), requesterIds, request };
+  if (personal) return { ...await personalReads(ctx.org_id, personal, audience), requesterIds, request, requests };
   if (!audience) return undefined;
   const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full,
     EXISTS (SELECT 1 FROM spaces dm WHERE dm.org_id = ${ctx.org_id} AND dm.id = ${audience.conversationId}
       AND dm.type = 'dm') AS direct`)).rows as Array<{ full: boolean; direct: boolean }>;
   const lookups = view?.full !== true ? 'none'
     : view.direct && ownerId && audience.readerIds.includes(ownerId) && audience.readerIds.every((id) => id === agentUserId || id === ownerId) ? 'all' : 'members';
-  return { audience, lookups, requesterIds, request };
+  return { audience, lookups, requesterIds, request, requests };
 }
 
 /**
@@ -256,7 +254,7 @@ export async function loadActionReads(
     event && !spaceId && event.task_id ? await taskAudience(orgId, event.task_id, personal.userId) : undefined,
   ]);
   const requesterIds = event?.actor_user_id ? [event.actor_user_id] : personal.ownerId ? [personal.ownerId] : [];
-  return { ...await personalReads(orgId, personal, place), requesterIds, request: event };
+  return { ...await personalReads(orgId, personal, place), requesterIds, request: event, requests: event ? [event] : [] };
 }
 
 /**

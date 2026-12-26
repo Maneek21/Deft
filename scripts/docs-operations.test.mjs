@@ -215,3 +215,17 @@ test('the restore rehearsal publishes on this machine only, whatever the saved .
   delete settings.DEFT_IMAGE;
   assert.deepEqual(publishedPorts(readFileSync('.env.example', 'utf8'), settings), ['127.0.0.1:3400', '127.0.0.1:3401', '127.0.0.1:55432']);
 });
+
+test('the demo overlay steps set up the database before the checks', () => {
+  const steps = readFileSync('deploy/demo/README.md', 'utf8');
+  const at = (service) => steps.indexOf(`run --rm ${service}`);
+  assert.ok(at('init') > steps.indexOf('up -d --build') && at('init') < at('doctor'), 'init comes after up and before doctor');
+});
+
+test('the HTTPS guide says that Deft is down while an upgrade prepares the image', () => {
+  const plan = readFileSync('scripts/selfhost-upgrade.ts', 'utf8');
+  assert.ok(plan.indexOf("'Stop app writes'") < plan.indexOf("'Build target app and upgrade tool images'"));
+  const guide = readFileSync('docs/self-hosting-vps-domain-https.md', 'utf8').replace(/\s+/g, ' ');
+  assert.doesNotMatch(guide, /prepares the image before downtime/);
+  assert.match(guide, /stops Deft, takes a complete backup, builds or pulls the image/);
+});

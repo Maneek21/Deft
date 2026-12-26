@@ -1,3 +1,4 @@
+import { cutText } from '../../lib/plain-text.js';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: memory-extract — extracts memorable facts and decisions from classified messages
 // and stores them as wiki pages (LLM Wiki pattern).
@@ -333,7 +334,7 @@ async function executeWikiIngest(
         org_id: orgId,
         operation: 'update',
         page_id: existing.id,
-        details: { source_message_id: messageId, appended_text: result.content!.slice(0, 200) },
+        details: { source_message_id: messageId, appended_text: cutText(result.content!, 200) },
         performed_by: 'system',
       });
 
@@ -575,7 +576,7 @@ Return [] if no updates needed.`;
         org_id: orgId,
         operation: 'cascade_update',
         page_id: page.id,
-        details: { triggered_by: triggerPageSlug, appended_text: update.append_text.slice(0, 200) },
+        details: { triggered_by: triggerPageSlug, appended_text: cutText(update.append_text, 200) },
         performed_by: 'system',
       });
 

@@ -110,3 +110,21 @@ test('link preview bodies are capped at 512 KB', async () => {
   pageBody += ' ';
   assert.equal(await fetchLinkPreview('http://pub.test/page'), null);
 });
+
+test('a preview keeps the start of a page’s texts, and no address too long to be one', async (t) => {
+  const usual = pageBody;
+  t.after(() => { pageBody = usual; });
+  pageBody = `<html><head><title>${'T'.repeat(5_000)}</title><meta property="og:description" content="${'D'.repeat(5_000)}">`
+    + `<meta property="og:image" content="https://pub.test/${'i'.repeat(5_000)}"></head></html>`;
+  const preview = await fetchLinkPreview('http://pub.test/page');
+  assert.equal(preview?.title, 'T'.repeat(300));
+  assert.equal(preview?.description, 'D'.repeat(1_000));
+  assert.equal(preview?.image, null);
+});
+
+test('a page whose texts hold nothing that can be stored has no preview', async (t) => {
+  const usual = pageBody;
+  t.after(() => { pageBody = usual; });
+  pageBody = '<html><head><title>\0\0</title></head></html>';
+  assert.equal(await fetchLinkPreview('http://pub.test/page'), null);
+});
