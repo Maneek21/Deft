@@ -53,6 +53,7 @@ after(async () => {
   if (skip) return;
   await other?.end();
   if (fx) {
+    await fx.client.query('DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE org_id = $1)', [fx.orgId]);
     for (const table of ['job_queue', 'scheduled_messages', 'notifications', 'messages']) await fx.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
     await fx.teardown();
   }
@@ -77,6 +78,20 @@ for (const [name, send, done] of [['a message', post, 201], ['a scheduled messag
     }
   });
 }
+
+test('an edit keeps the text it replaces, also when another edit came in between', { skip, timeout: 60_000 }, async () => {
+  const id = randomUUID();
+  await fx.client.query("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'First.')", [id, fx.orgId, fx.spaces.team, fx.people.member2]);
+  await other.query('BEGIN');
+  await other.query("UPDATE messages SET content = 'Second.', edited_at = now() WHERE id = $1", [id]);
+  const answer = fx.request(fx.people.member2, 'PATCH', `/api/messages/${id}`, { content: 'Third.' });
+  await senderWaits();
+  await other.query('COMMIT');
+  assert.equal((await answer).status, 200);
+  const kept = await fx.client.query('SELECT content FROM message_versions WHERE message_id = $1', [id]);
+  assert.deepEqual(kept.rows.map((row) => row.content), ['Second.']);
+  assert.equal((await fx.client.query('SELECT content FROM messages WHERE id = $1', [id])).rows[0].content, 'Third.');
+});
 
 test('a transaction runs again after a deadlock only, and not for ever', async () => {
   const deadlock = Object.assign(new Error('query failed'), { cause: Object.assign(new Error('deadlock detected'), { code: '40P01' }) });

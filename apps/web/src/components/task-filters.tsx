@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, Save, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
@@ -550,7 +551,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
               <input
                 value={saveViewName}
                 onChange={(e) => setSaveViewName(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleSaveView(); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !isComposingKey(e)) void handleSaveView(); }}
                 placeholder="View name..."
                 aria-label="View name"
                 className="deft-input flex-1 px-2.5 text-[13px]"

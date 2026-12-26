@@ -201,6 +201,8 @@ test('a folded column is a 44 px strip that takes a dropped card and opens with 
   await page.mouse.down();
   await page.mouse.move(from.x + 40, from.y + 30, { steps: 4 });
   await page.mouse.move(to.x + to.width / 2, to.y + 200, { steps: 12 });
+  // On a slow machine the board learns only later what is under the card. The strip shows it with a ring.
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-column="cancelled"][data-folded]')?.style.boxShadow);
   await page.mouse.up();
   await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'cancelled');
   // The drag library swallows every click for 50 ms after a drop, also the one the keyboard makes.

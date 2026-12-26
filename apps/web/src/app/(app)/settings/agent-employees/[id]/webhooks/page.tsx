@@ -19,6 +19,8 @@ import type { AgentContact } from '@/lib/agent-bridge-setup';
 import { useSetupCodeNote } from '@/hooks/use-agent-states';
 import { Copy, Loader2, Plus, Trash2, Webhook, AlertCircle } from 'lucide-react';
 
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+
 type Webhook = {
   id: string;
   agent_employee_id: string;
@@ -157,8 +159,8 @@ export default function WebhooksPage() {
           </div>
           <div className="mt-2 space-y-2 text-xs">
             <KV label="Slug" value={createdSecret.slug} onCopy={() => copy('slug', createdSecret.slug)} />
-            <KV label="POST URL" value={`${typeof window !== 'undefined' ? window.location.origin : ''}${createdSecret.post_url}`}
-              onCopy={() => copy('URL', `${window.location.origin}${createdSecret.post_url}`)} />
+            <KV label="POST URL" value={`${API_URL}${createdSecret.post_url}`}
+              onCopy={() => copy('URL', `${API_URL}${createdSecret.post_url}`)} />
             <KV label="HMAC key" value={createdSecret.hmacKey} onCopy={() => copy('HMAC key', createdSecret.hmacKey)} mono />
           </div>
           <button
