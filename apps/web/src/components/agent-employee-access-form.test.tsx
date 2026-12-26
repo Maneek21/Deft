@@ -115,3 +115,17 @@ test('H2-web-11: the channel list fails loudly when either request fails, so a s
     await assert.rejects(fetchChannelChoices(fetchBad), /channel list/i);
   }
 });
+
+test('the channel list goes on past the 100 public channels one answer holds', async () => {
+  const rooms = Array.from({ length: 230 }, (_, i) => ({ id: `c-${i}`, name: `room-${String(i).padStart(3, '0')}` }));
+  const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const asked: string[] = [];
+  const choices = await fetchChannelChoices(async (path) => {
+    asked.push(path);
+    if (!path.startsWith('/api/spaces/browse')) return ok([]);
+    const offset = Number(new URLSearchParams(path.split('?')[1]).get('offset') ?? 0);
+    return ok({ spaces: rooms.slice(offset, offset + 100) });
+  });
+  assert.equal(choices.length, 230);
+  assert.equal(asked.length, 4);
+});

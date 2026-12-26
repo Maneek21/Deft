@@ -369,6 +369,7 @@ spaceRoutes.get('/unread', async (c) => {
 const browseQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
   include_joined: z.enum(['1', 'true', '0', 'false']).optional(),
 });
 
@@ -384,7 +385,7 @@ spaceRoutes.get('/browse', async (c) => {
     if (!(await canSelfJoinPublicSpaces(user.id, user.org_id))) {
       return c.json({ error: 'Browsing spaces is not available', code: 'FORBIDDEN' }, 403);
     }
-    const { q, limit } = parsed.data;
+    const { q, limit, offset } = parsed.data;
     const includeJoined = parsed.data.include_joined === '1' || parsed.data.include_joined === 'true';
     const isMember = sql<boolean>`(${spaceMembers.id} IS NOT NULL)`;
     const memberCount = sql<number>`(
@@ -413,7 +414,8 @@ spaceRoutes.get('/browse', async (c) => {
       .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, user.id)))
       .where(and(...conditions))
       .orderBy(sql`lower(${spaces.name})`, asc(spaces.id))
-      .limit(limit);
+      .limit(limit)
+      .offset(offset);
 
     return c.json({ spaces: rows });
   } catch (err) {
