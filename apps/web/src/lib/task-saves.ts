@@ -204,12 +204,13 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
     turn,
     /**
      * Sends it in its turn, or at once with `now`. Undefined when it is not sent any more: something later was made of
-     * the same things, or the session has ended.
+     * the same things, or the session has ended. Every step of a status is sent: from the one before the first of them
+     * the last may not be allowed.
      */
     send<T>(request: () => Promise<T>, now = false): Promise<T | undefined> {
       const go = () => {
         begin();
-        if (counts() && !(own.length > 0 && own.every(({ one }) => one.made > made))) return request();
+        if (counts() && (things.includes('status') || !(own.length > 0 && own.every(({ one }) => one.made > made)))) return request();
         failed();
         return Promise.resolve(undefined);
       };
