@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { isSignedInStill } from './session-writer';
+import { onUnsavedAsked } from './unsaved-changes';
 import { onItsWay, type ExpectedValues } from './task-saves';
 
 const SAVE_AFTER_MS = 500;
@@ -113,9 +114,11 @@ export function useTaskTitle(options: Options) {
       one.waiting = null;
       if (isSignedInStill(one.session) && (title !== one.saved || one.sending || onItsWay(one.taskId, 'title'))) void latest.current.save(one.taskId, title, one.from, how(one, true));
     };
+    const stopSaying = onUnsavedAsked(() => (one.waiting !== null || one.failed ? [{ kind: 'task', id: one.taskId }] : []));
     window.addEventListener('pagehide', leave);
     return () => {
       mounted.current = false;
+      stopSaying();
       window.removeEventListener('pagehide', leave);
       if (one.waiting !== null) void send(one);
       else if (!one.sending) sayLeft(one);
