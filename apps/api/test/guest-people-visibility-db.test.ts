@@ -39,6 +39,7 @@ import {
   humanPlatformContext,
   humanResolveMember,
   humanResolveTargets,
+  humanSpaceGet,
   humanTaskGet,
   humanTeamGet,
   humanTeamList,
@@ -628,6 +629,15 @@ test('whether an agent has a key is not for a guest; a deleted agent is answered
   await c.query('UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = $1', [agentEmployee]);
   try {
     assert.deepEqual(await get(guest, `/api/agent-employees/${agentEmployee}`), unknown);
+    for (const page of ['turns', 'turns/none/receipt', 'activity']) {
+      assert.deepEqual(await get(guest, `/api/agent-employees/${agentEmployee}/${page}`), unknown, page);
+    }
+    for (const body of [{ name: 'Mine' }, { trust_level: 'autonomous' }]) {
+      assert.deepEqual(await call(guest, `/api/agent-employees/${agentEmployee}`, { method: 'PATCH', body }), unknown, Object.keys(body)[0]);
+    }
+    for (const viewer of [guest, sharer]) {
+      assert.deepEqual(ids(parse(await humanSpaceGet({ space_id: sharedRoom }, mcp(viewer))).members), sorted(guest, admin, sharer, removed), 'the people of a room, as the room shows them');
+    }
     for (const viewer of [sharer, owner]) assert.equal((await get(viewer, `/api/agent-employees/${agentEmployee}`)).body.is_deleted, true, 'its pages say that it was removed');
   } finally {
     await c.query('UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = $1', [agentEmployee]);

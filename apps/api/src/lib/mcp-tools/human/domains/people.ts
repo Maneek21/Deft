@@ -3,12 +3,13 @@ import { db } from '../../../db.js';
 import { z } from 'zod';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions } from '../../../native-mentions.js';
-import { projects, spaces } from '@deft/db/schema';
+import { projects, spaces, users } from '@deft/db/schema';
 import { visibleTaskCondition } from '../../../task-visibility.js';
 import { finishedDaysAsked, workloadByPerson, workloadDays } from '../../../team-workload.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { getTeamContext, getTeamProfile, listTeamSummaries } from '../../team-context.js';
 import { readableSpaceSql } from '../../../space-membership.js';
+import { visibleLiveMemberForOrg } from '../../../member-visibility.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
 import {
   type HumanToolContext,
@@ -84,11 +85,11 @@ export async function humanSpaceGet(args: { space_id?: string }, ctx: HumanToolC
   const space = ((rows as any).rows ?? [])[0];
   if (!space) return errorResult('space_get: space not found');
   const members = await db.execute(sql`
-    SELECT u.id, u.name, u.email, u.is_agent
+    SELECT ${users.id}, ${users.name}, ${users.email}, ${users.is_agent}
     FROM space_members sm
-    JOIN users u ON u.id = sm.user_id
-    WHERE sm.space_id = ${args.space_id}
-    ORDER BY u.name ASC
+    JOIN ${users} ON ${users.id} = sm.user_id
+    WHERE sm.space_id = ${args.space_id} AND ${visibleLiveMemberForOrg(ctx.org_id)}
+    ORDER BY ${users.name} ASC
     LIMIT 100
   `);
   // A guest reads only spaces they belong to, so everyone listed shares one

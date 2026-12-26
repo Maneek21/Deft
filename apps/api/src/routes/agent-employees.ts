@@ -112,6 +112,7 @@ import {
   isCanonicalDeftyEmployee,
   isReservedDeftyEmployeeSlug,
   isReservedDeftyRuntimeKind,
+  DEFTY_SYSTEM_RUNTIME_KIND,
 } from '../lib/defty-identity.js';
 
 export const agentEmployeeRoutes = new Hono();
@@ -214,6 +215,15 @@ function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
   const without = (source: object, fields: string[]) => Object.fromEntries(Object.entries(source).filter(([field]) => !fields.includes(field)));
   return { ...without(row, [...WORKS_ELSEWHERE, ...WORK_DONE, 'has_key']), ...(profile && { access_profile: without(profile, PROFILE_ELSEWHERE) }) } as T;
 }
+
+/**
+ * On agent_employees: the viewer is told that there is this agent. A guest of one in a room of theirs that is not deleted;
+ * anybody else also that it was removed. Defty's own row always says deleted, which keeps it out of the lists.
+ */
+const agentToldSql = (viewer: PeopleViewer) => and(
+  personVisibleSql(viewer, agentEmployees.user_id),
+  viewer.guest ? or(eq(agentEmployees.is_deleted, false), eq(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND)) : undefined,
+);
 
 // ═══ TEMPLATES ═══
 
@@ -482,7 +492,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
     if (!existing) {
@@ -720,7 +730,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
     if (!employee) {
@@ -780,14 +790,13 @@ agentEmployeeRoutes.get('/:id', async (c) => {
   try {
     const user = c.get('user');
     const id = c.req.param('id');
-    // A guest reaches only agents they share a space with (lib/people-visibility.ts), and no deleted one.
-    // Anybody else gets that one too: its pages say that it was removed.
+    // A deleted agent's pages say that it was removed (agentToldSql).
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const [found] = await db
       .select(employeeReadFields(user))
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), viewer.guest ? eq(agentEmployees.is_deleted, false) : undefined, personVisibleSql(viewer, agentEmployees.user_id)))
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), agentToldSql(viewer)))
       .limit(1);
 
     if (!found) {
@@ -2501,7 +2510,7 @@ async function agentSettingsRefusal(
   if (member?.role === 'owner' || member?.role === 'admin') return null;
   const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
   const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(person.org_id) }).from(agentEmployees).where(and(
-    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
+    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), agentToldSql(viewer),
   )).limit(1);
   if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
   if (!adminOnly && !viewer.guest && agent.ownerId === person.id) return null;
@@ -3305,7 +3314,7 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
 
