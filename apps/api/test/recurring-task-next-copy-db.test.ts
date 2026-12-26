@@ -283,6 +283,14 @@ test('finishing a repeating task while a subtask is added to it does both', asyn
   assert.equal((await copies(source)).length, 1);
 });
 
+test('dropping a repeating task on a place in Done while a subtask is added to it does both', async () => {
+  const last = await repeating('2027-01-05', 'weekly');
+  await c.query("UPDATE tasks SET recurrence=NULL, status='done' WHERE id=$1", [last]);
+  const source = await repeating('2027-01-05', 'weekly');
+  await whileSubtaskIsAdded(source, () => patch(source, { status: 'done', after_task_id: last }));
+  assert.equal((await copies(source)).length, 1);
+});
+
 test('one request that makes a task repeat and finishes it makes the next one, also while a subtask is added', async () => {
   const once = async () => {
     const id = await repeating('2027-01-05', 'weekly');

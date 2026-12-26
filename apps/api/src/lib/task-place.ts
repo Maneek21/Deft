@@ -47,9 +47,11 @@ export async function lockTaskPlaceAfter(tx: Tx, at: {
   const index = cards.findIndex((task) => task.id === after.id);
   if (index < 0) return null;
   const placed = placeTask(cards, index + 1);
+  // As a change of status holds them: finishing a repeating task waits for its project, and whoever holds that may be
+  // adding a subtask to one of these.
   await tx.select({ id: tasks.id }).from(tasks)
     .where(and(eq(tasks.org_id, at.orgId), inArray(tasks.id, [at.taskId, ...placed.moved.map((task) => task.id)])))
-    .orderBy(tasks.id).for('update');
+    .orderBy(tasks.id).for('no key update');
   return placed;
 }
 
