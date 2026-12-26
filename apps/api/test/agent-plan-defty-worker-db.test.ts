@@ -774,6 +774,50 @@ test('a step of a paused plan that was begun keeps its tool and input, and every
   }
 });
 
+test('an edit that waited until the plan ran, went to somebody else or lost its room says no more than that there is no plan', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const title = `Waited for ${suffix}`, room = randomUUID(), message = randomUUID();
+  await client.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'plan-room', 'private', $3)`, [room, orgId, ownerId]);
+  await client.query('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [room, ownerId]);
+  await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please plan')`, [message, orgId, room, ownerId]);
+  const planId = await createApprovedPlan(defty.employeeId, [dependencySteps(title)[0]!]);
+  await handlePlanExecutor(planJob(planId));
+  const steps = [{ ...dependencySteps(title)[0]!, params: { title: 'Changed', project_name: projectName } }];
+  const edit = async () => {
+    const response = await app.request(`/api/agent-plans/${planId}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ steps }) });
+    return [response.status, (await response.json()).code];
+  };
+  const other = new pg.Client({ connectionString: databaseUrl! });
+  await other.connect();
+  try {
+    for (const [change, values, code] of [
+      ['UPDATE agent_plans SET updated_at = now() WHERE id = $1', [planId], [409, 'STEP_STARTED']],
+      [`UPDATE agent_plans SET status = 'executing' WHERE id = $1`, [planId], [404, 'NOT_FOUND']],
+      ['UPDATE agent_plans SET user_id = $2 WHERE id = $1', [planId, inactiveUserId], [404, 'NOT_FOUND']],
+      [`WITH plan AS (UPDATE agent_plans SET updated_at = now() WHERE id = $1 RETURNING id) DELETE FROM space_members WHERE space_id = $2`, [planId, room], [404, 'NOT_FOUND']],
+    ] as Array<[string, string[], [number, string]]>) {
+      await client.query(`UPDATE agent_plans SET status = 'paused', user_id = $2, context = jsonb_build_object('source_message_id', $3::text), steps = $4 WHERE id = $1`,
+        [planId, ownerId, message, JSON.stringify([{ ...dependencySteps(title)[0]!, status: 'running' }])]);
+      await other.query('BEGIN');
+      const { pid } = (await other.query('SELECT pg_backend_pid() AS pid')).rows[0];
+      await other.query(change, values);
+      const answer = edit();
+      for (let i = 0; i < 400; i += 1) {
+        if ((await client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await other.query('COMMIT');
+      assert.deepEqual(await answer, code, change);
+      assert.equal((await client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId])).rows[0].steps[0].params.title, title);
+    }
+  } finally {
+    await other.end();
+    await client.query('DELETE FROM messages WHERE id = $1', [message]);
+    await client.query('DELETE FROM space_members WHERE space_id = $1', [room]);
+    await client.query('DELETE FROM spaces WHERE id = $1', [room]);
+  }
+});
+
 test('a step that ran after its own approval is not run a second time when it needs none', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
   const start = async (label: string) => {
