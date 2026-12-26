@@ -122,7 +122,10 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
     if (!shown) return;
     const at = document.activeElement;
     if (at && at !== document.body && at.getAttribute('href') !== addressAppPath(app.id)) return;
-    frame.current?.contentDocument?.querySelector('iframe')?.focus();
+    const inside = frame.current?.contentDocument?.querySelector('iframe');
+    // From the second time on the holder still has it as its focused element, and focus() alone would do nothing.
+    inside?.blur();
+    inside?.focus();
   }, [shown, app.id, frame]);
 
   const framed = opened && !apart;

@@ -175,6 +175,10 @@ test('the keyboard goes into the app with the press on its row, each time', asyn
   await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
   await row(page).press('Enter');
   await until(() => keysReach(page), 'j', 'and after the second');
+  await page.locator('aside').getByRole('link', { name: 'Tasks', exact: true }).click();
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await row(page).click();
+  await until(() => keysReach(page), 'j', 'and with a mouse, from another row of the menu');
 });
 
 test('an app that is slow does not take the keyboard from what somebody does in Deft meanwhile', async (t) => {
