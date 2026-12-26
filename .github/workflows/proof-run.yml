@@ -1,0 +1,232 @@
+name: Proof Run
+# A full walk through the product as a made-up five-person company, recorded as
+# screenshots and videos with a results.json of asserted checks. Made here and
+# never on a laptop. It runs the published release image with hosted settings
+# behind a local HTTPS proxy, with a stand-in seat statement server, on a
+# disposable database. Made-up people and companies only (scripts/proof/people.mjs).
+#
+# Runs on the evidence branch's own pull request (never merged). Run options are
+# committed in scripts/proof/run.json; change them with a commit. The model key
+# is read by one step, only when run.json says real_ai: true. Artifacts of a
+# public repository can be downloaded by anyone signed in, so every file is
+# checked for this run's secrets before upload (the secret check, scripts/proof/lib/secret-check.mjs).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+concurrency:
+  group: proof-run-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    if: github.head_ref == 'evidence/proof-run-168' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_proof
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BASE: https://localhost:8443
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_proof
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: scripts/proof
+      - name: Run options (scripts/proof/run.json)
+        id: opts
+        run: |
+          set -euo pipefail
+          f=scripts/proof/run.json
+          tag=$(jq -er '.image_tag' "$f"); [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] || { echo "bad image_tag"; exit 1; }
+          scenes=$(jq -r '.scenes // ""' "$f"); [[ "$scenes" =~ ^[a-z0-9_,]*$ ]] || { echo "bad scenes"; exit 1; }
+          seats=$(jq -er '.seats' "$f"); [[ "$seats" =~ ^[0-9]{1,3}$ ]] || { echo "bad seats"; exit 1; }
+          max_usd=$(jq -er '.max_usd' "$f"); [[ "$max_usd" =~ ^[0-9]{1,3}$ ]] || { echo "bad max_usd"; exit 1; }
+          real_ai=$(jq -r 'if .real_ai == true then "true" else "false" end' "$f")
+          { echo "image_tag=$tag"; echo "scenes=$scenes"; echo "seats=$seats"; echo "max_usd=$max_usd"; echo "real_ai=$real_ai"; } >> "$GITHUB_OUTPUT"
+          digest=$(jq -er '.image_digest' "$f"); [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad image_digest"; exit 1; }
+          echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=ghcr.io/maneek21/deft@$digest" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG_REF=ghcr.io/maneek21/deft:$tag" >> "$GITHUB_ENV"
+          echo "options: image $tag, scenes '${scenes:-launch-critical}', seats $seats, real_ai $real_ai, cap US\$$max_usd"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Pull the release image and record its digest
+        run: |
+          set -euo pipefail
+          # PRIVATE holds sessions, keys and tokens and is never uploaded; OUT is the evidence pack.
+          echo "PRIVATE=$RUNNER_TEMP/proof-private" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/proof-out" >> "$GITHUB_ENV"
+          PRIVATE="$RUNNER_TEMP/proof-private"; OUT="$RUNNER_TEMP/proof-out"
+          docker pull "$IMAGE"
+          # The tag must still name the pinned digest.
+          docker pull -q "$IMAGE_TAG_REF" > /dev/null
+          tag_digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG_REF" | sed 's/.*@//')
+          [ "$tag_digest" = "${IMAGE#*@}" ] || { echo "tag $IMAGE_TAG_REF now names $tag_digest, not the pinned digest"; exit 1; }
+          mkdir -p "$PRIVATE" "$OUT"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee "$OUT/image-digest.txt"
+          docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" | tee "$OUT/image-revision.txt" || true
+      - name: Browser and tools for the run
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-fund playwright@1.64.1
+          npx playwright install --with-deps chromium
+      - name: Certificate, secrets and the stand-in seat server
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -addext "basicConstraints=critical,CA:TRUE" \
+            -keyout "$PRIVATE/key.pem" -out "$PRIVATE/cert.pem" 2>/dev/null
+          chmod 644 "$PRIVATE/cert.pem" "$PRIVATE/key.pem"
+          instance="proof-$(openssl rand -hex 4)"
+          seat=$(node lib/seat.mjs init "$PRIVATE/seat-state.json" "$instance" "${{ steps.opts.outputs.seats }}")
+          setup_token=$(openssl rand -hex 24)
+          echo "::add-mask::$setup_token"
+          keyring=$(node -e "const k=()=>require('crypto').randomBytes(32).toString('base64');console.log(JSON.stringify({schema_version:'deft.app_run_keyring.v1',run_encryption:{current:'enc-v1',keys:{'enc-v1':k()}},receipt_signing:{current:'sign-v1',keys:{'sign-v1':k()}},fingerprint:{current:'fp-v1',keys:{'fp-v1':k()}}}))")
+          {
+            echo "NODE_ENV=production"
+            echo "DEFT_HOSTED=true"
+            echo "DEFT_PAUSED_START=false"
+            echo "API_PORT=3001"
+            echo "DATABASE_URL=$DATABASE_URL"
+            for k in NEXT_PUBLIC_APP_URL NEXT_PUBLIC_API_URL NEXT_PUBLIC_WS_URL DEFT_PUBLIC_URL; do echo "$k=$BASE"; done
+            echo "DEFT_INVITE_TRUSTED_PROXIES=127.0.0.1,::1"
+            echo "DEFT_HOSTED_SEATS_URL=https://localhost:9443/seats"
+            echo "DEFT_PDF_VIEWER_ENABLED=true"
+            echo "DEFT_NATIVE_MENTIONS_ENABLED=true"
+            for k in DEFT_APPS_ENABLED DEFT_APP_RUNS_ENABLED DEFT_APP_RUN_APP_ORIGIN_ENABLED DEFT_APP_RUNTIME_CHANNEL_ENABLED \
+              DEFT_APP_V5_RUNTIME_ACTIONS_ENABLED DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED DEFT_APP_ATTACHMENT_BROKER_ENABLED \
+              DEFT_APP_OWNER_CONNECTIONS_ENABLED DEFT_APP_EXPERIENCE_RESOURCE_EXPOSURE_ENABLED DEFT_APP_PRIVATE_STATE_ENABLED; do echo "$k=true"; done
+            for k in DEFT_APP_RESOURCE_SYNC_SCHEDULER_ENABLED DEFT_APP_DEVELOPER_PAIRING_ENABLED DEFT_APP_PUBLIC_INGRESS_ENABLED \
+              DEFT_APP_AUTOMATIONS_ENABLED DEFT_APP_RUN_LEGACY_MCP_CUTOVER_ENABLED DEFT_APP_NATIVE_CALENDAR_ENABLED \
+              DEFT_APP_PRIVATE_SHARING_ENABLED DEFT_APP_PRIVATE_MCP_ENABLED DEFT_APP_PRIVATE_DEFTY_ENABLED; do echo "$k=false"; done
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "JWT_REFRESH_SECRET=$(openssl rand -hex 32)"
+            echo "ENCRYPTION_KEY=$(openssl rand -hex 32)"
+            echo "METRICS_SCRAPE_TOKEN=$(openssl rand -hex 24)"
+            echo "DEFT_CELL_ID=$instance"
+            echo "DEFT_SEAT_PUBLIC_KEYS=$(node -e "console.log(JSON.parse(process.argv[1]).publicKey)" "$seat")"
+            echo "DEFT_SEAT_STATEMENT_URL=https://localhost:9443/statement"
+            echo "DEFT_SEAT_FETCH_TOKEN=$(node -e "console.log(JSON.parse(process.argv[1]).fetchToken)" "$seat")"
+            echo "DEFT_SETUP_TOKEN_SHA256=$(printf '%s' "$setup_token" | sha256sum | cut -d' ' -f1)"
+            echo "DEFT_SETUP_TOKEN_EXPIRES_AT=$(date -u -d '+6 hours' +%Y-%m-%dT%H:%M:%SZ)"
+            echo "DEFT_APP_RUN_KEYRINGS=$keyring"
+            echo "NODE_EXTRA_CA_CERTS=/certs/cert.pem"
+          } > "$PRIVATE/app.env"
+          # Mask every generated secret in the job log as well.
+          grep -E '^[A-Z_]*(SECRET|KEY|TOKEN|KEYRING|SHA256)[A-Z_]*=' "$PRIVATE/app.env" | cut -d= -f2- | while IFS= read -r v; do [ -n "$v" ] && echo "::add-mask::$v"; done
+          echo "$setup_token" > "$PRIVATE/setup-token"
+          nohup node lib/seat.mjs serve "$PRIVATE/seat-state.json" 9443 "$PRIVATE/cert.pem" "$PRIVATE/key.pem" > "$PRIVATE/seat.log" 2>&1 &
+          cat > "$PRIVATE/Caddyfile" <<'CADDY'
+          {
+            auto_https off
+            admin off
+          }
+          https://localhost:8443 {
+            tls /certs/cert.pem /certs/key.pem
+            @machine path /api /api/* /health /health/* /.well-known /.well-known/* /oauth/token /oauth/register /oauth/revoke /mcp /mcp/* /socket.io /socket.io/*
+            handle @machine {
+              reverse_proxy 127.0.0.1:3001 {
+                flush_interval -1
+              }
+            }
+            handle {
+              reverse_proxy 127.0.0.1:3000
+            }
+          }
+          CADDY
+      - name: Fresh schema and platform bundles with the release image
+        run: |
+          set -euo pipefail
+          # Like a normal install: the schema, then the prod-safe seed (system user, bundled skills and task templates).
+          docker run --rm --network host --env-file "$PRIVATE/app.env" -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" \
+            sh -c "pnpm db:assert-fresh && pnpm db:push-full && pnpm db:seed"
+      - name: Start the release image and the HTTPS proxy
+        env:
+          OPENAI_KEY: ${{ steps.opts.outputs.real_ai == 'true' && secrets.AI_EVIDENCE_OPENAI_KEY || '' }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ -n "${OPENAI_KEY}" ]; then extra=(-e OPENAI_API_KEY); export OPENAI_API_KEY="$OPENAI_KEY"; fi
+          docker run -d --name deft --network host --env-file "$PRIVATE/app.env" "${extra[@]}" \
+            -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" > /dev/null
+          docker run -d --name proxy --network host -v "$PRIVATE/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PRIVATE:/certs:ro" caddy:2 > /dev/null
+          for attempt in $(seq 1 150); do
+            if curl -ksf "$BASE/health/ready" >/dev/null && curl -ksf "$BASE/login" >/dev/null; then echo "up after ${attempt}x2s"; exit 0; fi
+            sleep 2
+          done
+          echo "The app did not come up. Last API lines:"; docker logs deft 2>&1 | tail -n 60 | cut -c1-400; exit 1
+      - name: Seed the made-up company
+        working-directory: scripts/proof
+        env:
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+        run: |
+          set -euo pipefail
+          PROOF_SETUP_TOKEN="$(cat "$PRIVATE/setup-token")" node seed.mjs --base "$BASE" --out "$PRIVATE"
+          PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
+          mkdir -p "$OUT/avatars" && cp "$PRIVATE"/avatars/*.png "$PRIVATE"/avatars/*.svg "$OUT/avatars/" 2>/dev/null || true
+          node -e "const s=require(process.argv[1]);console.log(JSON.stringify({seed_errors:s.errors},null,2))" "$PRIVATE/state.json" | tee "$OUT/seed-report.json"
+      - name: Scenes
+        working-directory: scripts/proof
+        env:
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+          PROOF_REAL_AI: ${{ steps.opts.outputs.real_ai == 'true' && '1' || '0' }}
+          PROOF_MAX_USD: ${{ steps.opts.outputs.max_usd }}
+          PROOF_BUILD: ${{ steps.opts.outputs.image_tag }}
+          PROOF_BASE_KIND: hosted-settings
+          PROOF_SEAT_STATE: ${{ env.PRIVATE }}/seat-state.json
+          PROOF_AI_CEILING_USD: '10'
+        timeout-minutes: 50
+        run: node run.mjs --base "$BASE" --out "$OUT" --state "$PRIVATE/state.json" --scenes "${{ steps.opts.outputs.scenes }}"
+      - name: AI usage (model runs only; estimate at list price, not the bill)
+        if: always() && steps.opts.outputs.real_ai == 'true'
+        working-directory: scripts/proof
+        run: node lib/ai-usage.mjs "$OUT/ai-usage.json"
+      - name: Videos to mp4
+        if: always()
+        run: |
+          set -uo pipefail
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
+          for f in "$OUT"/videos/*.webm; do
+            [ -e "$f" ] || continue
+            ffmpeg -loglevel error -y -i "$f" -r 30 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "${f%.webm}.mp4" && rm -f "$f"
+          done
+          rm -rf "$OUT/raw-video"
+      - name: App errors (trimmed lines, no environment)
+        if: always()
+        run: docker logs deft 2>&1 | grep -iE "error|fail|refus" | grep -viE "token|secret|password|authorization|cookie|bearer|env" | tail -n 200 | cut -c1-300 > "$OUT/app-errors.txt" || true
+      - name: Summary text
+        if: always()
+        run: |
+          node -e "const r=require(process.argv[1]).summary;console.log(JSON.stringify(r,null,2))" "$OUT/results.json" 2>/dev/null | head -c 6000 > "$OUT/step-summary.md" || true
+      - name: Secret check (this run's secrets must not appear in anything uploaded)
+        id: secretcheck
+        if: always()
+        working-directory: scripts/proof
+        env:
+          PROOF_MODEL_KEY: ${{ steps.opts.outputs.real_ai == 'true' && secrets.AI_EVIDENCE_OPENAI_KEY || '' }}
+        run: node lib/secret-check.mjs "$PRIVATE" "$OUT"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.secretcheck.outcome == 'success'
+        with:
+          name: proof-run-${{ steps.opts.outputs.image_tag }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/proof-out
+          retention-days: 14
+      - name: Job summary
+        if: always() && steps.secretcheck.outcome == 'success'
+        run: cat "$OUT/step-summary.md" >> "$GITHUB_STEP_SUMMARY" || true
