@@ -14,7 +14,7 @@ const { Window } = createRequire(path.join(web, '../../packages/doc-schema/packa
 let code = '';
 before(async () => { code = await frameScript(); });
 
-type Data = { width?: number; items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
+type Data = { width?: number; items?: unknown[]; unseen?: number; people?: any[]; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
 async function open(t: any, { user = {}, folded = false, width = 1280, ...data }: Data = {}) {
   const window = new Window({ url: `${ORIGIN}/chat?space=space-a`, width, height: 800, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   t.after(() => window.happyDOM.close());
@@ -292,6 +292,170 @@ test('Set your status is a window with named fields; it stays with what was type
   await app.until('it closes', () => !dialog());
   assert.ok(app.aside().textContent.includes('🤒'), 'the emoji is beside the name, without a reload');
   assert.deepEqual({ ...app.window.__deftLastPatch }, { emoji: '🤒', text: 'Out sick', expires_at: null });
+});
+
+const statusWindow = async (app: Awaited<ReturnType<typeof open>>) => {
+  await app.userMenu();
+  app.click(app.menuItem('Set status'));
+  const dialog = () => app.document.querySelector('[role="dialog"][aria-modal="true"]') as any;
+  await app.until('the window', dialog);
+  const field = (name: string) => dialog().querySelector(`input[aria-label="${name}"]`) as any;
+  const type = (name: string, value: string) => {
+    Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field(name), value);
+    field(name).dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  };
+  const ends = () => dialog().querySelector('select') as any;
+  const saved = async () => { app.click(app.named('Save', dialog())); await app.until('it closes', () => !dialog()); return { ...app.window.__deftLastPatch }; };
+  return { dialog, field, type, ends, saved, said: () => ends().options[ends().selectedIndex].textContent };
+};
+
+/** Searches for `words`, which the server answers with `search`; the rows as they read. */
+const searched = async (app: Awaited<ReturnType<typeof open>>, words: string, search: Record<string, unknown[]>) => {
+  app.data.search = search;
+  app.press('k', { ctrlKey: true });
+  const field = () => app.document.querySelector('input[placeholder="Search anything..."]') as any;
+  await app.until('search', field);
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field(), words);
+  field().dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  const rows = () => [...app.document.querySelectorAll('[data-index]')] as any[];
+  await app.until('the results', () => rows().length > 0);
+  return rows;
+};
+const DIRECT = { id: 'dm-2', name: 'Person 01, Priya Shah', type: 'dm', member_ids: ['u-priya', 'u-1'] };
+const GROUP = { id: 'dm-3', name: 'Priya Shah, Person 01, Person 02', type: 'group_dm', member_ids: ['u-priya', 'u-1', 'u-2'] };
+const ROOM = { id: 'space-a', name: 'general', type: 'public' };
+
+test('search shows a direct message under the other people, with the sign of a conversation, and a channel with #', async (t) => {
+  const app = await open(t, { spaces: [ROOM, DIRECT, GROUP] });
+  const message = { id: 'm1', content: 'Bread at nine', user_name: 'Person 01' };
+  const rows = await searched(app, 'person', {
+    spaces: [{ ...DIRECT, label: 'Person 01' }, { ...GROUP, label: 'Person 01, Person 02' }, { ...ROOM, label: null }].map(({ id, name, type, label }) => ({ id, name, type, label })),
+    messages: [{ ...message, space_id: 'dm-2', space_name: DIRECT.name, space_type: 'dm', space_label: 'Person 01' }, { ...message, id: 'm2', space_id: 'space-a', space_name: 'general', space_type: 'public', space_label: null }],
+  });
+  assert.deepEqual(rows().map((row) => row.textContent), ['Person 01', 'Person 01, Person 02', '# general', 'Bread at ninePerson 01', 'Bread at nine#general']);
+  assert.deepEqual(rows().slice(0, 3).map((row) => Boolean(row.querySelector('[role="img"][aria-label="Direct message"]'))), [true, true, false]);
+});
+
+test('search names a direct message this screen does not list as the server does, never with my own name', async (t) => {
+  const app = await open(t, { spaces: [ROOM] });
+  const rows = await searched(app, 'lena', {
+    spaces: [{ id: 'dm-9', name: 'Priya Shah, Lena Gone', type: 'dm', label: 'Lena Gone' }],
+    messages: [{ id: 'm9', content: 'Bread at nine', user_name: 'Lena Gone', space_id: 'dm-8', space_name: 'Priya Shah, Tom Hale', space_type: 'dm', space_label: 'Tom Hale' }],
+  });
+  assert.deepEqual(rows().map((row) => row.textContent), ['Lena Gone', 'Bread at nineTom Hale']);
+  assert.ok(rows()[0].querySelector('[role="img"][aria-label="Direct message"]'));
+});
+
+test('search says who is active or idle, and nothing of anybody else', async (t) => {
+  const app = await open(t);
+  app.window.__deftDeliver('presence:init', [{ user_id: 'u-0', status: 'online' }, { user_id: 'u-1', status: 'idle' }]);
+  const people = [0, 1, 2].map((n) => ({ id: `u-${n}`, name: `Person 0${n}`, email: null }));
+  const rows = await searched(app, 'person', { people });
+  assert.deepEqual(rows().map((row) => row.textContent), ['Person 00Active', 'Person 01Idle', 'Person 02']);
+  app.window.__deftDeliver('presence:update', { user_id: 'u-0', status: 'offline' });
+  await app.until('it follows', () => rows()[0].textContent === 'Person 00');
+});
+
+test('Set your status opens with the present status and its end, and keeps what is not changed', async (t) => {
+  const end = new Date(Date.now() + 20 * 60_000).toISOString();
+  const app = await open(t, { user: { status_emoji: '🏠', status_text: 'Working remotely', status_expires_at: end } });
+  const box = await statusWindow(app);
+  assert.deepEqual([box.field('Status emoji').value, box.field('Status').value, box.ends().value], ['🏠', 'Working remotely', 'present']);
+  box.type('Status', 'Working from the train');
+  assert.deepEqual(await box.saved(), { emoji: '🏠', text: 'Working from the train', expires_at: end });
+  await settle();
+  const again = await statusWindow(app);
+  assert.deepEqual([again.field('Status').value, again.ends().value], ['Working from the train', 'present'], 'the end is known without a reload');
+});
+
+test('lunch says that it ends after 30 minutes, and no other status does', async (t) => {
+  const app = await open(t);
+  const box = await statusWindow(app);
+  assert.equal(box.said(), 'Does not end');
+  const preset = (words: string) => [...box.dialog().querySelectorAll('button')].find((el: any) => el.textContent.includes(words)) as any;
+  assert.match(preset('On lunch').textContent, /30 minutes$/);
+  app.click(preset('On lunch'));
+  await app.until('it says when', () => box.said() === '30 minutes after you save');
+  app.click(preset('On vacation'));
+  await app.until('and that others do not', () => box.said() === 'Does not end');
+  app.click(preset('On lunch'));
+  await app.until('lunch', () => box.said() === '30 minutes after you save');
+  const minutes = (new Date((await box.saved()).expires_at).getTime() - Date.now()) / 60_000;
+  assert.ok(minutes > 29 && minutes <= 30, `${minutes} minutes`);
+});
+
+test('a status goes from the side menu when it ends, without a reload', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 1500).toISOString() } });
+  assert.ok(app.aside().textContent.includes('🍜'));
+  await app.until('it ends', () => !app.aside().textContent.includes('🍜'));
+  // One set in another tab brings its end with it.
+  app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🍕', status_text: 'Pizza', status_expires_at: new Date(Date.now() + 600).toISOString() });
+  await app.until('it shows', () => app.aside().textContent.includes('🍕'));
+  await app.until('it ends too', () => !app.aside().textContent.includes('🍕'));
+});
+
+test('my own row in the list of people loses the status when it ends, and nobody else does', async (t) => {
+  const people = PEOPLE.map((person, at) => (at < 2 ? { ...person, status_emoji: '🍜', status_text: 'Lunch' } : person));
+  const app = await open(t, { people, user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 1500).toISOString() } });
+  const shown = () => (app.window.__deftKnownPeople ?? []).slice(0, 2).map((person: any) => person.status_text);
+  await app.until('the people', () => shown().length === 2);
+  assert.deepEqual([...shown()], ['Lunch', 'Lunch']);
+  await app.until('it ends', () => !app.aside().textContent.includes('🍜'));
+  await app.until('in the list too', () => shown()[0] === null);
+  assert.equal(shown()[1], 'Lunch');
+});
+
+test('an end that cannot be read starts no timer, and the status stays', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: 'soon' } });
+  const start = app.window.setTimeout;
+  const waits: unknown[] = [];
+  app.window.setTimeout = (run: unknown, wait: unknown, ...more: unknown[]) => { waits.push(wait); return start.call(app.window, run, wait, ...more); };
+  await settle();
+  assert.deepEqual(waits.filter((wait) => Number.isNaN(wait)), []);
+  assert.ok(app.aside().textContent.includes('🍜'));
+});
+
+test('a picture and words are shown and saved without the spaces around them', async (t) => {
+  const app = await open(t);
+  const box = await statusWindow(app);
+  box.type('Status emoji', ' 🍜');
+  box.type('Status', '  Back at three ');
+  await settle();
+  assert.deepEqual(await box.saved(), { emoji: '🍜', text: 'Back at three', expires_at: null });
+  const again = await statusWindow(app);
+  assert.deepEqual([again.field('Status emoji').value, again.field('Status').value], ['🍜', 'Back at three']);
+  again.type('Status emoji', ' ');
+  again.type('Status', '  ');
+  await settle();
+  assert.deepEqual(await again.saved(), { emoji: null, text: null, expires_at: null });
+  await settle();
+  await app.userMenu();
+  assert.ok(!app.named('Clear'), 'only spaces are no status');
+});
+
+test('a status without a picture is in the menu, with Clear', async (t) => {
+  const app = await open(t, { user: { status_emoji: null, status_text: 'Back at three' } });
+  await app.userMenu();
+  const words = () => [...app.document.querySelectorAll('span')].some((el: any) => el.textContent === 'Back at three');
+  assert.ok(words());
+  app.click(app.named('Clear'));
+  await app.until('it is cleared', () => !words());
+  await app.userMenu();
+  assert.ok(!words() && !app.named('Clear'));
+});
+
+test('a picture made of several parts stays whole, and no more than two are taken', async (t) => {
+  const app = await open(t);
+  const box = await statusWindow(app);
+  for (const [typed, kept] of [['👩‍💻', '👩‍💻'], ['🇳🇴', '🇳🇴'], ['👩‍👩‍👧‍👦🇳🇴🍕', '👩‍👩‍👧‍👦🇳🇴']] as const) {
+    box.type('Status emoji', typed);
+    await settle();
+    assert.equal(box.field('Status emoji').value, kept);
+    assert.ok(!box.field('Status emoji').hasAttribute('maxlength'));
+  }
+  box.type('Status emoji', '👩‍💻');
+  await settle();
+  assert.equal((await box.saved()).emoji, '👩‍💻');
 });
 
 test('in the bell, the keyboard moves on when its control is switched off or goes away, and Tab and Escape keep working', async (t) => {

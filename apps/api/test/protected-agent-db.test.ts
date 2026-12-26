@@ -174,6 +174,26 @@ test('agents that are or were owner or admin are managed only by the owner', { s
     assert.equal(cases, 2 * 3 * PROTECTED_AGENT_ROUTES.length);
   });
 
+  await t.test('the preview of who may use an agent is for whoever may change it, with the same refusal', async () => {
+    for (const state of ['member', 'admin', 'demoted_admin'] as const) {
+      const target = await agent(state);
+      const path = `/api/agent-employees/${target.employeeId}/access-preset`;
+      const before = await snapshot(target);
+      for (const actor of [admin, owner]) {
+        const preview = await call(actor)('PUT', path, { preset: 'team', dry_run: true });
+        assert.deepEqual(await snapshot(target), before, 'a preview changes nothing');
+        if (actor === owner || state === 'member') {
+          assert.deepEqual([preview.status, preview.json.dry_run], [200, true], `${actor.role} / ${state}`);
+          continue;
+        }
+        const saved = await call(actor)('PUT', path, { preset: 'team' });
+        assert.equal(saved.status, 403);
+        assert.deepEqual(preview, saved, `${actor.role} / ${state}`);
+      }
+    }
+    assert.equal((await call(admin)('PUT', `/api/agent-employees/${randomUUID()}/access-preset`, { preset: 'team', dry_run: true })).status, 404);
+  });
+
   await t.test('org skill config edits manage every installed agent, including paused and former admins', async () => {
     for (const state of ['member', 'admin', 'demoted_admin'] as const) {
       const target = await agent(state);

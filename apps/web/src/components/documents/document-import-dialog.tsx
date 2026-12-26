@@ -12,6 +12,7 @@ import Link from 'next/link';
 import useSWR, { useSWRConfig } from 'swr';
 import { CheckCircle2, Copy, FileUp, Upload } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyText } from '@/lib/copy-text';
 import { driveTreeKey } from '@/lib/drive-actions';
 import { driveLabel, type DriveListItem } from '@/lib/drive-tree';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -123,13 +124,9 @@ function LeftOutList({ report }: { report: DocumentImportReport }) {
   ].filter((part) => part.lines.length > 0);
   if (parts.length === 0) return null;
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(importListText(report));
-      setCopied(true);
-    } catch {
-      setCopied(false);
-      if (list.current) window.getSelection()?.selectAllChildren(list.current);
-    }
+    const done = await copyText(importListText(report));
+    setCopied(done);
+    if (!done && list.current) window.getSelection()?.selectAllChildren(list.current);
   };
   return (
     <section aria-label="Not imported" className="flex flex-col gap-1">

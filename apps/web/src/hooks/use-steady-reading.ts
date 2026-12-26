@@ -34,7 +34,7 @@ export function steadyBy(listTop: number, before: ReadingPlace, row: Row | null)
 }
 
 /** Where the person reads in `scroller` now: its top row and that row's offset. */
-function noteIn(scroller: HTMLElement | null, rowSelector: string, idAttribute: string): ReadingPlace | null {
+export function noteIn(scroller: HTMLElement | null, rowSelector: string, idAttribute: string): ReadingPlace | null {
   if (!scroller || scroller.clientHeight === 0) return null;
   return readingPlace(scroller.getBoundingClientRect().top, scroller.querySelectorAll(rowSelector),
     (row) => (row as unknown as Element).getAttribute(idAttribute));

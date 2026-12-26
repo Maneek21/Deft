@@ -17,7 +17,7 @@ import { eq, and, lt, sql, gte, inArray, isNotNull } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
-import { emitToUser } from '../../socket.js';
+import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
 import { daysUntilDue, dueDay, isOverdue, resolveViewerTimezone } from '../../lib/task-dates.js';
@@ -125,6 +125,7 @@ export async function postProactiveAgentComment(params: {
       user_id: agentUserId,
       content: body,
     });
+    emitOrgTaskEvent(orgId, 'task:updated', { id: taskId, changed_fields: ['comments'] });
   } catch (err) {
     console.error(`[nudge-check] Failed to post proactive comment on task ${logId(taskId)}:`
     );

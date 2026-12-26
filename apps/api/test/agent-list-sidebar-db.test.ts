@@ -15,7 +15,7 @@ const LIST = '/api/agent-employees';
 const VIEWERS = ['owner', 'admin', 'member', 'member2', 'guest'] as const;
 /** What only `?expand=stats` answers. */
 const STATS_ONLY = ['recent_turn_count_24h', 'last_turn_at', 'avg_latency_ms_24h', 'channel_last_error', 'channel_has_error',
-  'installed_skill_count', 'required_workspace_skill_installed'];
+  'installed_skill_count', 'required_workspace_skill_installed', 'has_key'];
 /** What the side menu and the task card read (sidebar.tsx, agent-employee-status.ts, agent-state.ts, task-detail.tsx). */
 const SHOWN = ['id', 'user_id', 'name', 'avatar_url', 'runtime_kind', 'is_active', 'unhealthy', 'unhealthy_reason', 'last_mcp_call_at',
   'last_heartbeat_at', 'channel_last_seen_at', 'channel_status', 'program_status', 'program_access', 'daily_cost_cents',

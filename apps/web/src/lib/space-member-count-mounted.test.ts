@@ -191,3 +191,29 @@ test('an older count never replaces a newer one, and a failed read does not thro
     await browser.close();
   }
 });
+
+test('the message about a channel that was not renamed goes once it is', async () => {
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const { tab, errors, shows } = await openChat(browser);
+    await shows(2, 'on open');
+    await tab.evaluate("const before = window.__deftApiOverride; window.__refuses = true; window.__deftApiOverride = (method, path, full) => method === 'PATCH' && path === '/api/spaces/s1' ? (window.__refuses ? 'network-error' : { body: { success: true } }) : before(method, path, full)");
+    const rename = async () => {
+      await tab.getByTitle('Double-click to rename').first().dblclick();
+      await tab.getByLabel('Channel name').fill('launches');
+      await tab.getByLabel('Channel name').press('Enter');
+    };
+    const said = tab.getByText("Couldn't rename this channel. Try again.");
+    await rename();
+    await said.waitFor();
+    await tab.getByLabel('Channel name').press('Enter');
+    await tab.waitForTimeout(200);
+    assert.equal(await said.count(), 1, 'said once');
+    await tab.evaluate('window.__refuses = false');
+    await tab.getByLabel('Channel name').press('Enter');
+    await said.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

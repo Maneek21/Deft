@@ -13,7 +13,7 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { UNKNOWN_AGENT } from '@/lib/collab-people';
 import { REVIEW_CHANGES } from '@/lib/document-copy';
-import { suggestionBannerText, type SuggestionList } from '@/lib/suggestion-review';
+import { suggestionBannerText, suggestionMaker, type SuggestionList } from '@/lib/suggestion-review';
 
 export function SuggestionBanner({ suggestions, names, onReview }: {
   suggestions: SuggestionList | undefined;
@@ -26,9 +26,10 @@ export function SuggestionBanner({ suggestions, names, onReview }: {
   const mine = suggestions && Array.isArray(suggestions.mine) ? suggestions.mine : [];
   const others = suggestions && Array.isArray(suggestions.others) ? suggestions.others : [];
   if (mine.length > 0) {
-    const agents = new Set(mine.map((s) => s.agent_user_id ?? ''));
-    const agentId = agents.size === 1 ? [...agents][0] || null : null;
-    const agent = agents.size === 1 ? (agentId && names.get(agentId)) || UNKNOWN_AGENT : null;
+    // The asker's own apps share the asker's id, so they are told apart by name.
+    const agents = new Set(mine.map((s) => (s.app_name !== undefined ? `app:${s.app_name ?? ''}` : s.agent_user_id ?? '')));
+    const agentId = agents.size === 1 ? mine[0]!.agent_user_id ?? null : null;
+    const agent = agents.size === 1 ? suggestionMaker(mine[0]!, names) ?? UNKNOWN_AGENT : null;
     const count = mine.reduce((sum, s) => sum + (Number.isFinite(s.block_count) && s.block_count > 0 ? s.block_count : 1), 0);
     return (
       <div role="status" className="deft-agent-note mb-4 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 rounded-xl py-[11px] pl-4 pr-[13px] text-[13px] leading-[18px] text-[var(--on-surface)]">

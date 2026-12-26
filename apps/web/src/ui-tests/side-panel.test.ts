@@ -18,10 +18,9 @@ test('one rule says that a panel fills the screen: the panels and the room behin
       import { createRoot } from 'react-dom/client';
       import { SidePanelPlace } from './src/components/side-panel-place';
       import { KnowledgePanel } from './src/components/knowledge-panel';
-      import { JumpToLatestPill } from './src/components/jump-to-latest-pill';
       function Room() {
         const [lies, setLies] = useState('beside');
-        return <div id="room"><p>{lies}</p><JumpToLatestPill onClick={() => {}} besidePanel={lies === 'over'} />
+        return <div id="room"><p>{lies}</p>
           <SidePanelPlace onLies={setLies} behind={window.behind}><KnowledgePanel spaceId="s1" onClose={() => {}} /></SidePanelPlace></div>;
       }
       createRoot(document.getElementById('root')).render(<Room />);` },
@@ -52,8 +51,8 @@ test('one rule says that a panel fills the screen: the panels and the room behin
     for (let i = 0; i < 100 && JSON.stringify(seen()) !== JSON.stringify([stands, fills]); i++) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(seen(), [stands, fills], `${width}px`);
     assert.equal(window.document.querySelector('[data-side-panel]').hasAttribute('inert'), width === 1280, 'a panel under another one cannot be reached');
-    // "Jump to latest" is centred in what the panel leaves.
-    assert.equal(window.document.querySelector('button').className.includes('md:left-[calc(50%-200px)]'), stands === 'over', `${width}px, the pill`);
+    // With no useful room beside it, a panel takes all of the room.
+    assert.equal(/\bmd:left-0\b/.test(window.document.querySelector('[data-side-panel]').className), stands === 'covers', `${width}px, the width`);
   }
 });
 

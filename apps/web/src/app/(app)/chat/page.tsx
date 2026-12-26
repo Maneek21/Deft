@@ -8,7 +8,7 @@ import { ThreadPanel } from '@/components/thread-panel';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import { PublicSpacePreview } from '@/components/public-space-preview';
 import { chatViewFor } from '@/lib/public-spaces';
-import { NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
+import { leavingRoom, NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
 import { threadParamId } from '@/components/message-link-navigation';
 import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
@@ -52,9 +52,18 @@ export default function ChatPage() {
   // The message the channel was last sent to. A thread that opens or closes over the channel, also with a link to one of
   // its replies, sends it nowhere: what it shows stays. `visit` counts the links, so one followed again goes there again.
   const isReply = !!urlMessageId && !!urlThreadId && urlThreadId !== urlMessageId;
+  // Back from a thread to the link the channel was opened with leaves the channel where it is too.
+  const traversed = useRef(false);
+  useEffect(() => {
+    const onTraverse = () => { traversed.current = true; };
+    window.addEventListener('popstate', onTraverse);
+    return () => window.removeEventListener('popstate', onTraverse);
+  }, []);
+  useEffect(() => { traversed.current = false; }, [searchKey]);
   const [sentTo, setSentTo] = useState({ urlSpaceId, urlThreadId, urlMessageId, messageId: urlMessageId, isReply, visit: 0 });
   if (sentTo.urlSpaceId !== urlSpaceId || sentTo.urlThreadId !== urlThreadId || sentTo.urlMessageId !== urlMessageId) {
-    const stays = sentTo.urlSpaceId === urlSpaceId && (isReply || (!urlMessageId && !!(urlThreadId || sentTo.urlThreadId)));
+    const stays = sentTo.urlSpaceId === urlSpaceId && (isReply || (!urlMessageId && !!(urlThreadId || sentTo.urlThreadId))
+      || (traversed.current && !urlThreadId && !!sentTo.urlThreadId && urlMessageId === sentTo.messageId));
     setSentTo({ urlSpaceId, urlThreadId, urlMessageId, ...(stays ? { messageId: sentTo.messageId, isReply: sentTo.isReply } : { messageId: urlMessageId, isReply }),
       visit: !stays && urlMessageId && urlMessageId !== sentTo.urlMessageId ? sentTo.visit + 1 : sentTo.visit });
   }
@@ -97,8 +106,9 @@ export default function ChatPage() {
   // here re-issues a router.replace mid-transition and races against the
   // in-flight nav from the sidebar click, wedging the router and starving
   // React's event loop until the chat sidebar stops responding to clicks.
+  // Also when both say the same room: that is how the layout learns that the address has caught up with a press.
   useEffect(() => {
-    if (urlSpaceId && urlSpaceId !== activeSpaceId && spaces.some(s => s.id === urlSpaceId)) {
+    if (urlSpaceId && spaces.some(s => s.id === urlSpaceId)) {
       syncActiveSpaceIdFromUrl(urlSpaceId);
     }
   }, [urlSpaceId, activeSpaceId, spaces, syncActiveSpaceIdFromUrl]);
@@ -170,6 +180,8 @@ export default function ChatPage() {
   }, [urlThreadId, urlSpaceId, searchKey, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
 
   const effectiveSpaceId = urlSpaceId || threadMessage?.space_id || activeSpaceId;
+  // The room shown until now, whether or not the address named it, is left once another one, or another page, is open.
+  useEffect(() => (effectiveSpaceId ? () => leavingRoom.end(effectiveSpaceId) : undefined), [effectiveSpaceId]);
   // The screen enters once per channel shown here (motion 170): a deep link, a reload, a preview or Back. A link that
   // names only a message has no channel yet (the lookup above replaces the URL with it), so it plays once, for that one.
   useAnnounceScreen(effectiveSpaceId && !(urlMessageId && !urlSpaceId) ? `/chat#${effectiveSpaceId}` : null);
@@ -194,6 +206,9 @@ export default function ChatPage() {
   if (showsNoAccessNotice(urlSpaceId, accessLostSpaceId)) return <div className="flex h-full items-center justify-center px-4 text-center" role="status" data-testid="space-access-lost" style={{ color: 'var(--muted)' }}>
     {NO_ROOM_ACCESS_MESSAGE}
   </div>;
+
+  // A room this person has just left, until the next one opens: nothing of it, and no preview is asked for.
+  if (urlSpaceId && !activeSpace && leavingRoom.has(urlSpaceId)) return <div className="h-full" />;
 
   if (urlMessageId && !urlSpaceId) return <div className="flex h-full items-center justify-center" role="status" style={{ color: 'var(--muted)' }}>
     {messageLinkUnavailable ? 'This message is unavailable.' : 'Opening message…'}

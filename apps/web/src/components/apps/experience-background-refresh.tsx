@@ -2,7 +2,8 @@
 import {AppRequestNotice} from './app-request-notice';
 import {appConsentDeadline} from '../../../../../packages/app-kit/src/consent-lifetime';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
-import {api,isSameWebSession} from '@/lib/api';
+import {api} from '@/lib/api';
+import {isSignedInStill} from '@/lib/session-writer';
 import {createResourceObservationFlow,type ObservationIdentity} from '@/lib/app-resource-observation';
 import type {AppConnectionTarget} from '@/lib/app-connection-session-flow';
 import {observationIntervalChoices,observationIntervalLabel} from '@/lib/app-experience-settings-display';
@@ -18,7 +19,7 @@ function Workspace({identity,disabled,onBusy,description,diagnostics}:{identity:
  const diagnosticsPanel=useRef<HTMLDetailsElement>(null);
  const flow=useRef<ReturnType<typeof createResourceObservationFlow>|null>(null),generation=useRef(0),operation=useRef(false),notify=useRef(onBusy);notify.current=onBusy;
  useEffect(()=>{const request=++generation.current,controller=new AbortController(),anchor=api.getAccessToken();let active=true;
-  const current=()=>active&&!controller.signal.aborted&&request===generation.current&&!document.hidden&&isSameWebSession(anchor,api.getAccessToken());
+  const current=()=>active&&!controller.signal.aborted&&request===generation.current&&!document.hidden&&isSignedInStill(anchor);
   const key=`deft-background-refresh:${identity.org_id}:${identity.owner_user_id}:${identity.installation_id}:${identity.connection_session_id}`;
   const read=async(path:string,init:RequestInit)=>{if(!current())throw Error('Background refresh session ended');const response=await api.fetch(path,{...init,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(35000)])});if(!current()||!response.ok||!response.body)throw Error('Background refresh status unavailable');
    const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;try{for(;;){const next=await reader.read();if(next.done)break;size+=next.value.length;if(!current()||size>262144)throw Error('Background refresh response unavailable');parts.push(next.value);}const bytes=new Uint8Array(size);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;part.fill(0);}try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)) as unknown;}finally{bytes.fill(0);}}

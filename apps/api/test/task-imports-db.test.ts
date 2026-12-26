@@ -596,3 +596,12 @@ test('a thousand rows, and the limits of a file', async () => {
   const huge = await check(P.member, `Title\n${'x'.repeat(8 * 1024 * 1024)}`);
   assert.deepEqual([huge.status, huge.body.code], [413, 'FILE_TOO_LARGE']);
 });
+
+test('the tasks of a file keep its order after a task whose place is very large', async () => {
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, sort_order) VALUES ($1, $2, $3, 7, 'Older', $4, 16777216)`, [id(), org, project, P.owner]);
+  const checked = await check(P.member, FULL);
+  assert.equal((await send(P.member, FULL, { project_id: project }, checked.body.digest)).status, 201);
+  const rows = await q(`SELECT title, sort_order FROM tasks WHERE project_id = $1 ORDER BY sort_order, number`, [project]);
+  assert.deepEqual(rows.map((row) => row.title), ['Older', 'Plan', 'Draft', 'Ship']);
+  assert.equal(new Set(rows.map((row) => row.sort_order)).size, 4);
+});

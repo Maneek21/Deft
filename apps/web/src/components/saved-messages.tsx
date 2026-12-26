@@ -1,7 +1,10 @@
 'use client';
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useMemo, useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
+import { onSavedReadAgain, readSavedMessages } from '@/lib/saved-messages';
+import { getSocket } from '@/lib/socket';
+import { createCoalescedRefresh } from '@/lib/task-agent-progress';
 import { formatShortDate } from '@/lib/time';
 import { Bookmark, X, Hash, Paperclip } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -32,15 +35,30 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
   const [removeFailed, setRemoveFailed] = useState(false);
   const router = useRouter();
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const res = await api.get('/api/bookmarks').catch(() => null);
-    const saved = res?.ok ? await res.json().catch(() => null) : null;
-    setLoadFailed(!saved);
+  // In the background the shown list stays as it is until the answer is there, also when it fails.
+  const load = useCallback(async (background = false) => {
+    if (!background) setLoading(true);
+    const saved = await readSavedMessages<SavedMessage>();
+    if (saved || !background) setLoadFailed(!saved);
     if (saved) setItems(saved);
-    setLoading(false);
+    if (!background) setLoading(false);
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  // Saved, or taken out of Saved, at the message or in another window.
+  const refresh = useMemo(() => createCoalescedRefresh(() => load(true)), [load]);
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const onChanged = ({ message_id: id, saved }: { message_id: string; saved: boolean }) => {
+      if (!saved) setItems((now) => now.filter((item) => item.message_id !== id));
+      void refresh();
+    };
+    socket.on('bookmark:changed', onChanged);
+    const stop = onSavedReadAgain<SavedMessage>(socket, (saved) => { setLoadFailed(false); setItems(saved); });
+    return () => { socket.off('bookmark:changed', onChanged); stop(); };
+  }, [refresh]);
 
   const handleRemove = async (messageId: string) => {
     const { done } = await tryChatWrite(() => api.delete(`/api/bookmarks/${messageId}`));

@@ -21,7 +21,7 @@
 // means "hidden". This module reads no database itself, so the workspace
 // exporter can use it.
 import { or, sql, eq, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { projectSpaces, projects, spaceMembers, spaces, taskAssignees, taskWatchers, tasks } from '@deft/db/schema';
+import { projectSpaces, projects, spaceMembers, spaces, taskActivity, taskAssignees, taskWatchers, tasks } from '@deft/db/schema';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 
 /** The task columns the rules read, for a query that names `tasks` by an alias. */
@@ -211,6 +211,25 @@ export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
   );
   // Total: a NULL (an unassigned task, a project with no lead) reads as false.
   return sql`COALESCE((${restrictedRule} AND ${guestTaskScopeSql(userId, TABLE_COLUMNS, knownOrgId)}), false)`;
+}
+
+/**
+ * The entries of a task's history a reader is told, for every read that gives them out: a guest hears of no parent
+ * task that is gone. `fullViews` are `fullWorkspaceViewSql` of the person and, in a shared conversation, of everyone
+ * who reads the answer (`fullWorkspaceViewForAudienceSql`). Never NULL when the action is not.
+ */
+export function toldTaskActivitySql(fullViews: readonly SQL[], action: SQLWrapper = taskActivity.action): SQL {
+  return sql`(${action} <> 'parent_deleted' OR (${sql.join([...fullViews], sql` AND `)}))`;
+}
+
+/**
+ * A task that stands alone for `userId`: it has no parent, or, for a guest, none they may see. The same rule as
+ * `withoutHiddenParents` (task-parent-projection.ts), for a list of their own tasks. Never NULL.
+ */
+export function topLevelTaskForSql(userId: string, orgId: string): SQL {
+  return sql`(${tasks.parent_task_id} IS NULL OR (NOT ${fullWorkspaceViewSql(userId, sql`${orgId}`)}
+    AND NOT COALESCE((SELECT ${visibleTaskSql(userId, taskAliasColumns('seen_parent'), orgId)} FROM ${tasks} seen_parent
+      WHERE seen_parent.id = ${tasks.parent_task_id} AND seen_parent.org_id = ${orgId} AND seen_parent.is_deleted = false), false)))`;
 }
 
 /**

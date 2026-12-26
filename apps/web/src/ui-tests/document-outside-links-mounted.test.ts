@@ -292,6 +292,8 @@ test('the live links: copy, update the copy after its preview, turn off; one tha
   await tab.getByRole('heading', { name: 'Turn off this link?' }).waitFor();
   await tab.getByRole('button', { name: 'Turn off', exact: true }).click();
   await tab.getByText('Link turned off.').waitFor();
+  // The list is read again after the message.
+  await rows.nth(1).waitFor({ state: 'detached' });
   assert.equal(await rows.count(), 1);
   await tab.context().close();
 });

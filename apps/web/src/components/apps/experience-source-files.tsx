@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
-import {api,isSameWebSession} from '@/lib/api';
+import {api} from '@/lib/api';
+import {isSignedInStill} from '@/lib/session-writer';
 import {parseSourceView,readSourceBinary,type SourceFile} from '@/lib/app-experience-source-view';
 type Props={sessionId:string;resourceKey:string;recordId:string;exposure:{exposure_id:string;exposure_epoch:number};ensureAuthority:()=>Promise<boolean>;disabled?:boolean};
 const withTimeout=(controller:AbortController)=>AbortSignal.any([controller.signal,AbortSignal.timeout(45_000)]);
@@ -10,7 +11,7 @@ export function ExperienceSourceFiles({sessionId,resourceKey,recordId,exposure,e
  const [omitted,setOmitted]=useState(0);
  const epoch=useRef(0),pending=useRef<AbortController|null>(null),urls=useRef(new Set<string>()),expiry=useRef(Infinity),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const clear=()=>{epoch.current++;pending.current?.abort();clearTimeout(timer.current);for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();setPreview(null);setFiles(null);setOmitted(0);setBusy(false);setRetry(null);};
- const begin=()=>{pending.current?.abort();const controller=new AbortController();pending.current=controller;const generation=++epoch.current,token=api.getAccessToken();return {controller,current:()=>generation===epoch.current&&!controller.signal.aborted&&!document.hidden&&!disabled&&Date.now()<expiry.current&&isSameWebSession(token,api.getAccessToken())};};
+ const begin=()=>{pending.current?.abort();const controller=new AbortController();pending.current=controller;const generation=++epoch.current,token=api.getAccessToken();return {controller,current:()=>generation===epoch.current&&!controller.signal.aborted&&!document.hidden&&!disabled&&Date.now()<expiry.current&&isSignedInStill(token)};};
  const path=`/api/app-experiences/sessions/${encodeURIComponent(sessionId)}/resources/${encodeURIComponent(resourceKey)}/content`;
  const load=async()=>{expiry.current=Infinity;const s=begin();setBusy(true);setNotice('');setPreview(null);setFiles(null);setOmitted(0);setRetry(null);try{if(!await ensureAuthority()||!s.current())return;const r=await api.fetch(path,{method:'POST',signal:withTimeout(s.controller),body:JSON.stringify({operation:'list_files',record_id:recordId})});if(r.status===503){if(s.current()){setNotice('Attachments are busy right now. Try again in a moment.');setRetry(()=>()=>void load());}return;}if(!r.ok)throw Error();const data=parseSourceView(await r.json(),exposure);if(!data.files)throw Error();expiry.current=Date.parse(data.expires_at);if(s.current()){setFiles(data.files);setOmitted(data.omitted_file_count??0);clearTimeout(timer.current);timer.current=setTimeout(()=>{clear();setNotice('Message access expired. Refresh the mailbox to reload attachment details.');},Math.max(0,expiry.current-Date.now()));}}catch(error){if(s.current())setNotice(isTimedOut(error)?'Loading attachments took too long. Try again.':'Attachment details are unavailable. Refresh the mailbox if this message reference has expired, then try again. Large or unsupported message sources cannot be inspected here.');}finally{if(s.current())setBusy(false);}};
  const downloadOriginal=async()=>{const s=begin();setBusy(true);setNotice('');setRetry(null);try{if(!await ensureAuthority()||!s.current())return;

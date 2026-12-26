@@ -23,6 +23,7 @@ import { agentAccessPatchFor } from '@/lib/module-describe';
 import { APP_TEMPLATES, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
 import { checkModuleManifestEdit, saveModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
 import { useAuth } from '@/lib/auth-context';
 import { appApiError, canEnableAppWithoutReview, canStageConnectedUpgrade, isConnectedAppManifest, normalizeAppInspection, type AppInspection, type AppInstallation } from '@/lib/apps';
@@ -309,7 +310,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         </div>}</div>
         {pairing && <section className="deft-soft-card p-4" aria-label="One-time developer pairing">
           <div className="flex items-start justify-between gap-3"><div><h2 className="deft-section-title">One-time Codex pairing</h2><p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Enter this only in the CLI prompt. It expires at {new Date(pairing.expires_at).toLocaleTimeString()} and cannot be replayed.</p></div><button type="button" onClick={() => setPairing(null)} aria-label="Dismiss pairing" className="deft-icon-button shrink-0"><X size={16} aria-hidden /></button></div>
-          <div className="mt-3 flex items-center gap-2"><code className="rounded-lg px-3 py-2 text-base font-semibold tracking-widest" style={{ background: 'var(--surface-container-high)' }}>{pairing.code}</code><button type="button" className="deft-btn deft-btn-secondary" onClick={() => void navigator.clipboard.writeText(pairing.code).then(() => setCopied(true), () => setCopied(false))}>{copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {copied ? 'Copied' : 'Copy'}</button></div>
+          <div className="mt-3 flex items-center gap-2"><code className="rounded-lg px-3 py-2 text-base font-semibold tracking-widest" style={{ background: 'var(--surface-container-high)' }}>{pairing.code}</code><button type="button" className="deft-btn deft-btn-secondary" onClick={() => void copyOrShow(pairing.code).then(setCopied)}>{copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {copied ? 'Copied' : 'Copy'}</button></div>
         </section>}
         {pendingModule && <ModuleUploadReview preview={pendingModule.preview} decision={pendingModule.decision} busy={busy === pendingModule.preview.slug} locked={busy !== null} onCancel={() => { setPendingModule(null); focusUpload(); }} onConfirm={() => void confirmModule()} summary={
           <ManifestSummary

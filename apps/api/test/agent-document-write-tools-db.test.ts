@@ -109,6 +109,7 @@ const { createPlanInputForStorage } = await import('../src/lib/agent-plans.js');
 /** The module itself, for test seams that may not exist yet (RED runs against older code). */
 const writeTools = await import('../src/lib/agent-document-write-tools.js') as Record<string, any>;
 const readTools = await import('../src/lib/agent-document-tools.js');
+const { deftyReader } = await import('../src/lib/document-agent-reads.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -212,8 +213,19 @@ type Call = { id?: string; name: string; input: Record<string, unknown> };
  * iteration), then answers. Returns the tool results the model was given,
  * by tool_use id, and the trigger's id.
  */
+/** Defty read the document earlier in this conversation: an edit that replaces words it never read is refused. */
+async function deftyRead(asker: string, conversationId: string, documentId: unknown): Promise<void> {
+  if (typeof documentId === 'string') await readTools.readDocumentForAgent(fx.orgId, asker, documentId, undefined, deftyReader(asker, conversationId));
+}
+
+const readByCall = new Set<string>();
 async function askDefty(i: { asker: string; spaceId: string; content: string; turns: Call[][]; answer?: string }) {
   const triggerId = await postMessage(i.spaceId, i.asker, i.content);
+  // Not where the test has Defty read it by its own call.
+  for (const { name, input } of i.turns.flat()) {
+    if (name === 'read_document') readByCall.add(String(input.document_id));
+    if (name === 'edit_document' && !readByCall.has(String(input.document_id))) await deftyRead(i.asker, i.spaceId, input.document_id);
+  }
   providerCalls.length = 0;
   const turns = i.turns.map((calls) => calls.map((call) => ({ ...call, id: call.id ?? `toolu_m7_${randomUUID().slice(0, 8)}` })));
   nextResponses = [
@@ -689,6 +701,7 @@ test('fix round 1 (I1): a forged ops_omitted on a real edit stores no operation 
   ];
   const dm = (await ensureDeftyDm(fx.orgId, member))!;
   const triggerId = await postMessage(dm, member, 'Tidy the plan');
+  await deftyRead(member, dm, doc.id);
   const result = await runAgentQuery({
     content: 'Tidy the plan', orgId: fx.orgId, userId: member, orgName: 'M7 org', conversationId: dm, sourceMessageId: triggerId,
     askerMessageText: 'Tidy the plan', spaceContext: { type: 'dm', name: 'dm' }, skipVerification: true, durableNotes: false, maxIterations: 2,
@@ -1954,6 +1967,7 @@ test('confirm C1: an edit holds no connection in a transaction while it decides 
   assert.equal((await editActions(doc.id)).length, 1, 'one action');
   assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'one write');
   // A refusal after the claim settles the claim with it (confirm 2, S-F3): a block that isn't there.
+  await deftyRead(member, dm, doc.id);
   const missing = await writeTools.runDocumentEditCall({
     orgId: fx.orgId, askerId: member, background: false,
     input: { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' },
@@ -2132,6 +2146,7 @@ test('confirm 2 S-F3: a claim is owned and never deleted; a call that lost it wr
 
   // A refusal leaves an executed claim, which a retry replays.
   const missingInput = { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' };
+  await deftyRead(member, dm, doc.id);
   const refused = await once(`toolu_m7_s3d_${run}`, undefined, missingInput);
   assert.equal(refused.reply.code, 'BLOCK_NOT_FOUND', text(refused));
   const refusedRows = (await editActions(doc.id)).filter((row) => row.id !== claim.id);
@@ -2536,4 +2551,84 @@ test('Defty\'s direct edit keeps what a person typed after it read the document,
   const expected = 'Our call with Ada is on Friday. Bring notes';
   assert.equal((await blocks(doc.id))[1]![1], expected);
   await pollUntil(() => colleague.ydoc.getXmlFragment('default').toString().includes(expected), 'the colleague has it');
+});
+
+test('an edit that waits although the asker chose straight in tells the model why; the model asking direct keeps their setting', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  await setMode(member, 'direct');
+  await setTrust('standard');
+  const direct = await twoBlocks(fx.workspaceDriveId, token('straight'), 'Straight plan');
+  const call = { ...edit(direct.id, direct.b, 'Beta, tidied', { mode: 'direct' }), id: `toolu_m7_straight_${run}` };
+  const { results } = await askDefty({ asker: member, spaceId: dm, content: 'Tidy the second paragraph', turns: [[call]] });
+  assert.deepEqual([results.get(call.id)?.content.landing, results.get(call.id)?.content.reason], ['direct', 'mode_direct']);
+  assert.equal(results.get(call.id)?.content.tell_the_person, undefined);
+
+  await setTrust('conservative');
+  const waits = await twoBlocks(fx.workspaceDriveId, token('waits'), 'Waiting plan');
+  const second = { ...edit(waits.id, waits.b, 'Beta, tidied'), id: `toolu_m7_waits_${run}` };
+  const later = await askDefty({ asker: member, spaceId: dm, content: 'Tidy that one too', turns: [[second]] });
+  assert.equal(later.results.get(second.id)?.content.landing, 'suggest');
+  assert.match(later.results.get(second.id)?.content.tell_the_person, /waits as a suggestion .*trust level/);
+});
+
+test('in a direct chat the outcome of a suggested edit stands under its own suggestion once another came after it', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  await setTrust('conservative');
+  const docs = [];
+  for (const label of ['first', 'second']) {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`under${label}`), `Under ${label}`);
+    await askDefty({ asker: member, spaceId: dm, content: `Tidy the ${label} plan`, turns: [[edit(doc.id, doc.b, `Beta ${label}`)]] });
+    const [action] = await editActions(doc.id);
+    docs.push({ doc, action });
+  }
+  const [first, second] = docs as [typeof docs[number], typeof docs[number]];
+  assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${first.action.id}/approve`, {})).status, 200);
+  assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${second.action.id}/reject`, {})).status, 200);
+  const outcome = async (action: { message_id: string }) => (await fx.client.query(
+    "SELECT content, parent_id FROM messages WHERE org_id = $1 AND metadata->>'approval_confirmation_for_message_id' = $2", [fx.orgId, action.message_id])).rows[0];
+  assert.deepEqual(await outcome(first.action), {
+    content: `Done - Applied the suggested edit. [Open it](/d/${first.doc.id})`, parent_id: first.action.message_id,
+  });
+  const rejected = await outcome(second.action);
+  assert.match(rejected.content, /rejected 1 proposed action/);
+  assert.equal(rejected.parent_id, null, 'nothing came after the second suggestion but its own outcome');
+});
+
+test('a spreadsheet that could never be made is told to the model, and no card is stored', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const call: Call = { id: `toolu_m7_nul_${run}`, name: 'create_document', input: { title: 'Plan', markdown: `One${String.fromCharCode(0)}two` } };
+  const { results } = await askDefty({ asker: member, spaceId: dm, content: 'Create a plan document', turns: [[call]] });
+  assert.equal(results.get(call.id!)?.isError, true);
+  assert.match(results.get(call.id!)?.content.error, /U\+0000/);
+  const { rows } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND tool_use_id = $2', [fx.orgId, call.id]);
+  assert.deepEqual(rows, []);
+});
+
+test('Defty replaces or deletes nothing in a document it has not read in this chat; what only adds goes in', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('deftyunread'), 'Unread plan');
+  readByCall.add(doc.id);
+  const as = await blocks(doc.id);
+  const ask = async (op: Record<string, unknown>) => {
+    const call = { ...edit(doc.id, doc.b, '', { ops: [op] }), id: `toolu_m7_unread_${randomUUID().slice(0, 8)}` };
+    return (await askDefty({ asker: member, spaceId: dm, content: 'Tidy the unread plan', turns: [[call]] })).results.get(call.id)!;
+  };
+  for (const op of [{ op: 'replace', block_id: doc.b, markdown: 'Beta' }, { op: 'delete', block_id: doc.b }]) {
+    const refused = await ask(op);
+    assert.equal(refused.isError, true, op.op);
+    assert.equal(refused.content.code, 'READ_AGAIN', JSON.stringify(refused.content));
+    assert.match(refused.content.error, /Read the document again/);
+    assert.deepEqual(await blocks(doc.id), as, `${op.op}: nothing changed`);
+    assert.deepEqual(await suggestionsOf(doc.id), [], `${op.op}: nothing waits`);
+  }
+  assert.equal((await ask({ op: 'append', markdown: 'A last line' })).content.landing, 'direct');
+  await deftyRead(member, dm, doc.id);
+  assert.equal((await ask({ op: 'replace', block_id: doc.b, markdown: 'Beta' })).content.landing, 'direct');
+  assert.deepEqual((await blocks(doc.id)).map(([, body]) => body), ['Alpha intro', 'Beta', 'A last line']);
 });

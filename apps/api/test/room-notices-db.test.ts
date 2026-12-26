@@ -943,6 +943,59 @@ test('"Later" whose time has passed closes when the room is read', { skip }, asy
   assert.equal((await entry(ben)).state, 'resolved');
 });
 
+/** "Later" on Ben's entry for a moment, what happens `meanwhile`, and its return by the job of its own. */
+async function putOff(meanwhile: () => Promise<unknown> = async () => {}) {
+  await act(ben, 'snooze', { until: until(150) });
+  const { rows: [job] } = await q("SELECT data FROM job_queue WHERE org_id=$1 AND name='attention-wake' ORDER BY created_at DESC LIMIT 1", [org]);
+  await meanwhile();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  emitted.length = 0;
+  const { handleAttentionWake } = await import('../src/workers/handlers/attention-wake.js');
+  await handleAttentionWake({ name: 'attention-wake', data: job.data, attempts: 1 } as never);
+}
+const reasonsNow = async () => (await sendAlerts()).map((result: any) => result.reason ?? 'sent');
+
+test('back from "Later" an entry is new again, also when its message was read meanwhile; no earlier alert leaves', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  await putOff(() => read(ben));
+  const back = await entry(ben);
+  assert.deepEqual([back.source_id, back.state, back.seen_at, back.metadata.unseen_from], [one, 'open_unseen', null, back.version]);
+  assert.deepEqual((await call(ben, 'GET', '/api/attention?lane=updates')).counts.updates, { count: 1, unseen: 1 });
+  assert.equal(heard('attention:updated', ben).length, 1);
+  assert.deepEqual(await reasonsNow(), ['superseded']);
+  // The next message alerts as ever, and a read closes it.
+  const two = await tell(ada, 'two');
+  assert.deepEqual([(await entry(ben)).source_id, await reasonsNow()], [two, ['sent']]);
+  await read(ben);
+  assert.equal((await entry(ben)).state, 'resolved');
+});
+
+test('back from "Later" unread: its alert from before does not leave', { skip }, async () => {
+  await tell(ada, 'one');
+  await putOff();
+  assert.deepEqual([(await entry(ben)).seen_at, await reasonsNow(), pushes], [null, ['superseded'], []]);
+});
+
+test('a newer message during "Later" has the entry already: the return changes nothing, and only that message alerts', { skip }, async () => {
+  await tell(ada, 'one');
+  let two = '', before: any;
+  await putOff(async () => { two = await tell(ada, 'two'); before = await entry(ben); });
+  assert.deepEqual(await entry(ben), before);
+  assert.deepEqual([before.source_id, before.state], [two, 'open_unseen']);
+  assert.equal(heard('attention:updated', ben).length, 0);
+  assert.deepEqual([await reasonsNow(), pushes.map((push) => push.body)], [['superseded', 'sent'], ['two']]);
+});
+
+test('whoever left the room during "Later" hears nothing of its return', { skip }, async () => {
+  await tell(ada, 'one');
+  await putOff(() => q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, ben]));
+  assert.deepEqual(emitted.filter((one) => one.user === ben), []);
+  const listed = await call(ben, 'GET', '/api/attention?lane=updates');
+  assert.deepEqual([listed.items, listed.counts.updates], [[], { count: 0, unseen: 0 }]);
+  await reasonsNow();
+  assert.deepEqual(pushes, []);
+});
+
 test('"Own this" or "Later" pressed again takes the place of the one before, and clearing closes for good', { skip }, async () => {
   await tell(ada, 'one');
   await act(ben, 'acknowledge');

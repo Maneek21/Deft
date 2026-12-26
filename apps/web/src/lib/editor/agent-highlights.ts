@@ -23,11 +23,12 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type * as Y from 'yjs';
+import { ownAppName } from '@/lib/collab-people';
 
 export const AGENT_HIGHLIGHT_MAP = 'deft_meta';
 export const AGENT_HIGHLIGHT_KEY = 'agent_highlights';
 
-export type AgentHighlight = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string };
+export type AgentHighlight = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string; appName?: string };
 
 /** The name a viewer may see for a user id. */
 export type HighlightNameFor = (userId: unknown) => string;
@@ -58,11 +59,13 @@ export function nextHighlightExpiry(highlights: readonly AgentHighlight[]): numb
 }
 
 /**
- * "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. With more than one
+ * "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. A person's own app
+ * edits as that person, so the same id twice reads "Claude (AI app) · for Sam". With more than one
  * edit labelled on the same block (polish2 D2), the count follows: "Scribe · for Olive Owner · 3 edits".
  */
-export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId'>, nameFor: HighlightNameFor, edits = 1): string {
-  const label = `${nameFor(h.agentUserId)} · for ${nameFor(h.askerUserId)}`;
+export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId' | 'appName'>, nameFor: HighlightNameFor, edits = 1): string {
+  const maker = h.agentUserId === h.askerUserId ? ownAppName(h.appName) : nameFor(h.agentUserId);
+  const label = `${maker} · for ${nameFor(h.askerUserId)}`;
   return edits > 1 ? `${label} · ${edits} edits` : label;
 }
 

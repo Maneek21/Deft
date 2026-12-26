@@ -21,4 +21,12 @@ export function isDoNotDisturb(
   return statusText === DO_NOT_DISTURB_STATUS && (expiresAt === null || expiresAt.getTime() > now);
 }
 
+type Status = { status_emoji: string | null; status_text: string | null; status_expires_at: Date | null };
+
+/** `person` without a status whose end time has passed. It can stay stored until someone reads the member list. */
+export function withoutEndedStatus<T extends Status>(person: T, now = Date.now()): T {
+  if (person.status_expires_at === null || person.status_expires_at.getTime() > now) return person;
+  return { ...person, status_emoji: null, status_text: null, status_expires_at: null };
+}
+
 export const INBOX_THROUGH_DO_NOT_DISTURB = { respectDnd: false } as const;

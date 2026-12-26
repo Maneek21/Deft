@@ -3,36 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { hasTaskDescription, taskDescriptionBlocks, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
-import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from './session-writer';
+import { copyFromMessage } from '@/lib/copy-text';
 import { hasUnsavedDescription } from './task-detail-updates';
+import { startTaskChange } from './task-saves';
 import { taskDescriptionPreview } from './editor/task-description';
 import {
   combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
   type DescriptionSaveResult, type SavedDescription,
 } from './task-description-save';
 
-async function copyDescription(html: string) {
-  const text = taskDescriptionText(html) || html;
-  if (navigator.clipboard?.writeText) {
-    try { return await navigator.clipboard.writeText(text); } catch { /* Try a selected text field below. */ }
-  }
-  // Clipboard access can be missing on a self-hosted site over HTTP.
-  const previous = document.activeElement;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.readOnly = true;
-  field.className = 'pointer-events-none fixed left-0 top-0 opacity-0';
-  document.body.appendChild(field);
-  try {
-    field.select();
-    if (document.execCommand('copy')) return;
-  } catch { /* The browser may block both ways of copying. */ }
-  finally {
-    field.remove();
-    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
-  }
-  throw new Error('Your browser blocked copying. Allow copying and try again.');
-}
+const copyDescription = (html: string) => copyFromMessage(taskDescriptionText(html) || html);
 
 const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
 
@@ -72,7 +54,7 @@ function compareVersions(a: string, b: string) {
 }
 
 function sameWriter(writing: ReturnType<typeof descriptionState>) {
-  return isSameWebSession(writing.session, api.getAccessToken()) && isSameWebSession(writing.session, readStoredAccessToken());
+  return isSignedInStill(writing.session);
 }
 
 type Options = {
@@ -130,7 +112,9 @@ export function useTaskDescription(options: Options) {
     const canSend = () => !writing.refusal && !writing.other && sameWriter(writing);
     if (descriptionDraftKey) pendingWrites.set(descriptionDraftKey, writing);
     writing.saving++;
-    const operation = writing.queue.then(async () => {
+    // In its turn among the changes of this task. It names no thing, so a later one does not take its place.
+    const own = startTaskChange(taskId, []);
+    const operation = writing.queue.then(() => own.send(async () => {
       if (!canSend()) return;
       writing.view?.setSaveNotice('Saving description…');
       const base = writing.base;
@@ -141,6 +125,8 @@ export function useTaskDescription(options: Options) {
           return api.patch(`/api/tasks/${taskId}`, body);
         }, base, html);
       }
+      // With the panel closed nobody else tells the list.
+      if (saved?.kind === 'saved') own.saved(writing.view ? undefined : { row: saved.task });
       if (!canSend()) return;
       if (saved?.kind === 'changed') {
         cancelDescriptionSave(writing);
@@ -158,7 +144,7 @@ export function useTaskDescription(options: Options) {
         writing.view?.setSaveNotice('Description saved');
       }
       if (saved) writing.view?.onSaved(saved.task);
-    }).catch(error => {
+    })).catch(error => {
       if (!sameWriter(writing) || writing.refusal) return;
       if (error instanceof DescriptionRefused) {
         writing.refusal = error.message;
@@ -175,7 +161,7 @@ export function useTaskDescription(options: Options) {
             tone: 'error',
             action: hasTaskDescription(copy) ? { label: 'Copy description', run: async () => {
               if (!sameWriter(writing)) throw new Error('Sign in again to copy your description.');
-              await copyDescription(copy);
+              return copyDescription(copy);
             } } : undefined,
           });
         }
@@ -185,6 +171,7 @@ export function useTaskDescription(options: Options) {
       else if (writing.revision === revision) writing.view.setSaveNotice('Description not saved. Try again before leaving.');
       throw error;
     }).finally(() => {
+      own.failed();
       writing.saving--;
       if (!writing.saving && descriptionDraftKey && pendingWrites.get(descriptionDraftKey) === writing) {
         pendingWrites.delete(descriptionDraftKey);

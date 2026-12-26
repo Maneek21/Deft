@@ -95,7 +95,7 @@ function Harness() {
       <input className="deft-input" aria-label="A field" />
     </section>
     <section aria-label="Labels" style={{ marginTop: 24 }}>
-      <LabelPicker taskId="t1" onLabelsChange={() => {}} appliedLabels={[{ id: 'l1', name: 'UX', color: '#3B82F6' }, { id: 'l2', name: 'Launch', color: '#EC4899' }, { id: 'l3', name: 'QA', color: '#10B981' }]} />
+      <LabelPicker taskId="t1" appliedLabels={[{ id: 'l1', name: 'UX', color: '#3B82F6' }, { id: 'l2', name: 'Launch', color: '#EC4899' }, { id: 'l3', name: 'QA', color: '#10B981' }]} />
     </section>
     <section aria-label="Tags" style={{ marginTop: 24 }}>
       <TagPicker entityType="task" entityId="t1" onTagsChange={() => {}} appliedTags={[{ id: 'g1', name: 'ops', color: '#F59E0B' }, { id: 'g2', name: 'venue', color: '#6366F1' }]} />

@@ -196,6 +196,7 @@ export function retryableApprovalMessage(result: unknown): string | null {
   const body = objectValue(result);
   if (body?.status !== 'pending' || body.retryable !== true) return null;
   const reason = typeof body.error === 'string' && body.error.trim() ? ` Reason: ${body.error.trim()}` : '';
+  if (body.approve_again === false) return `This did not complete, and approving it again will not change that. You can dismiss it.${reason}`;
   return `This did not complete. It is still waiting for approval, so you can approve it again.${reason}`;
 }
 

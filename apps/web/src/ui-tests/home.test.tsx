@@ -146,6 +146,9 @@ test('the sentence starts with what needs the person, then what is overdue, then
 });
 
 test('the sentence names only what is there, never a nought', () => {
+  const part = { ...task('p'), is_subtask: true };
+  assert.equal(sentence({ data: core({ overdue: [task('a'), part] }) }).words, 'One task is overdue. One subtask is overdue.');
+  assert.doesNotMatch(sentence({ data: core({ overdue: [part] }) }).lede, /dueDate=overdue/, 'the list it would open holds no subtasks');
   const data = core({ overdue: [task('a'), task('b')], due_today: [task('c')], in_progress: [task('d'), task('e'), task('f')] });
   assert.equal(sentence({ data, queue: waiting(1) }).words, 'One thing needs you. 2 tasks are overdue. One task is due today. 3 tasks are in progress.');
   assert.equal(sentence({ data: core({ due_today: [task('a'), task('b')] }) }).words, '2 tasks are due today.');

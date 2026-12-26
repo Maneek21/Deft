@@ -88,7 +88,7 @@ export async function runCommand(options: CommandOptions): Promise<string> {
     singleWorkspaceDatabase: options.singleWorkspaceDatabase === true, databaseSchema: options.databaseSchema,
     deftVersion: await deftVersion(), workspaceKeySupplied: Boolean(options.workspaceKeyFile) };
   if (options.folder) {
-    await exportWorkspace({ ...common, outDir: options.out });
+    await exportWorkspace({ ...common, outDir: options.out, onDisk: true });
     return options.out;
   }
   if (!options.out.endsWith('.tar')) throw new UsageError('--out must name a .tar file (or add --folder to write a folder).');

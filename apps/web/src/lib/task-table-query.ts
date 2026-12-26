@@ -30,3 +30,9 @@ export function taskTableParams({ mine, personId = null, projectId, filters, lay
   params.set('tz', getUserTimezone());
   return params;
 }
+
+/** The order of a table that stands under each project: its groups come first in it, as the server groups by project. */
+export function sortInProjects({ sort, groupBy }: Pick<TaskViewConfigV1, 'sort' | 'groupBy'>): TaskViewConfigV1['sort'] {
+  if (!groupBy || groupBy.field === 'project') return sort;
+  return [{ ...groupBy, nulls: groupBy.direction === 'desc' ? 'first' : 'last' }, ...sort.filter((clause) => clause.field !== groupBy.field)];
+}

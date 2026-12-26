@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, sql, type SQL } from 'drizzle-orm';
+import { eq, and, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
@@ -25,13 +25,17 @@ import { executeToolCall } from './agent-context.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction } from './agent-approval.js';
 import {
   executeActionDirect,
+  isModuleTaskLinkWriteAction,
   isModuleWriteAction,
   preflightPlanActionInput,
 } from './agent-actions.js';
+import { APPROVAL_INTERRUPTED_ERROR, isInterruptedApproval } from './agent-action-execution-lease.js';
+import { isModuleRecordBulkCreateAction } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
+import { isTerminalRefusalResult } from './wiki-proposal-target.js';
 import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, storableRef, type OmittedText } from './document-audience.js';
 import { noProjectForNewTask } from './mcp-tools/employee-project-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
@@ -789,6 +793,49 @@ async function executeReviewedPlanDependency(params: {
   }
 }
 
+type PlanStepRun = typeof agentActions.$inferSelect;
+const runDone = (run: PlanStepRun) => Boolean(run.executed_at && !run.error);
+const runRefusedForGood = (run: PlanStepRun) => Boolean(run.executed_at && run.error
+  && (isTerminalRefusalResult(run.result) || run.error === CONNECTED_TOOL_UNAVAILABLE_ERROR));
+
+/**
+ * The steps of a plan that were approved or begun and keep that outcome (earlierRun, executeReviewedPlanDependency):
+ * done, refused for good, or not known. With another tool or input they would never run. One that failed may be mended.
+ */
+export async function startedPlanSteps(executor: Pick<typeof db, 'select'>, orgId: string, userId: string, planId: string): Promise<Set<string>> {
+  const runs = await executor.select().from(agentActions).where(and(
+    eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.plan_id, planId),
+    eq(agentActions.source, 'plan'), eq(agentActions.approval_status, 'approved'),
+  ));
+  return new Set(runs.filter((run) => run.plan_step_id && (runDone(run) || runRefusedForGood(run)
+    || (!run.executed_at && !run.error) || run.error === APPROVAL_INTERRUPTED_ERROR || isInterruptedApproval(run))).map((run) => run.plan_step_id!));
+}
+
+/**
+ * What the earlier runs of this step came to, with or without an approval of its own, when it needs none now: a step
+ * that was done is not done again, and one that ended in a final refusal keeps that answer. Null when there was none,
+ * when it was approved and has not begun, or when it failed and may be tried again. App records keep their own
+ * idempotency key (executeActionDirect).
+ */
+async function earlierRun(orgId: string, userId: string, planId: string, step: PlanStep): Promise<PlanWriteResult | null> {
+  if (isModuleWriteAction(step.tool) || isModuleTaskLinkWriteAction(step.tool) || isModuleRecordBulkCreateAction(step.tool)) return null;
+  const runs = await db.select().from(agentActions).where(and(
+    eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
+    eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), eq(agentActions.approval_status, 'approved'),
+  ));
+  const done = runs.find(runDone);
+  if (done) return { actionId: done.id, success: true, result: done.result };
+  // Only a run that needed no approval begins as its row is written. An approval marks the row when it begins the step,
+  // and until it ends the row can hold the text it waited with as its error.
+  const outcomeUnknown = runs.some((run) => run.error === APPROVAL_INTERRUPTED_ERROR || isInterruptedApproval(run)
+    || (!run.executed_at && !run.error && run.runtime_request_key === null));
+  if (!outcomeUnknown) {
+    const refused = runs.find(runRefusedForGood);
+    return refused ? { actionId: refused.id, success: false, result: refused.result, error: refused.error! } : null;
+  }
+  throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
+}
+
 export async function executePlan(
   planId: string,
   orgId: string,
@@ -1314,12 +1361,13 @@ async function executePlanUnlocked(
           const noProject = ownAction ? null : await noProjectForNewTask(orgId, userId, plan.agent_employee_id);
           if (noProject) throw new PlanApprovalBoundaryError(noProject);
         }
+        const runsDirectly = !priorDecision && (autoExec || (!isDependency && !destructiveStep));
         const execResult = priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
             error: priorDecision.error ?? 'Action requires human approval', approvalTier: priorDecision.tier }
-          : !priorDecision && (autoExec || (!isDependency && !destructiveStep))
-          ? await executeActionDirect(
+          : runsDirectly
+          ? await earlierRun(orgId, userId, planId, step) ?? await executeActionDirect(
             step.tool,
             resolvedParams,
             orgId,
@@ -1343,6 +1391,12 @@ async function executePlanUnlocked(
             agentEmployeeId: plan.agent_employee_id,
             approvalTier: tier,
           });
+
+        // A failure is kept with its action, so that trying the step again is told apart from a step whose outcome is not known.
+        if (runsDirectly && !execResult.success && !execResult.requiresApproval) {
+          await db.update(agentActions).set({ error: execResult.error ?? 'Action execution failed' })
+            .where(and(eq(agentActions.id, execResult.actionId), eq(agentActions.org_id, orgId), isNull(agentActions.error), isNull(agentActions.executed_at)));
+        }
 
         if (execResult.success) {
           completeStep(step, resolvedParams, execResult.result);

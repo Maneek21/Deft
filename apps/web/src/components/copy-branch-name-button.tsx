@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Check, GitBranch, X } from 'lucide-react';
+import { copyText } from '@/lib/copy-text';
 import { taskBranchName } from '@deft/shared/task-refs';
 
 type CopyState = 'idle' | 'copied' | 'failed';
@@ -44,6 +45,12 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
     return () => { latest.current += 1; clearTimer(); };
   }, [name]);
 
+  // Also selected, to copy by hand.
+  const shown = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (state === 'failed' && shown.current) window.getSelection()?.selectAllChildren(shown.current);
+  }, [state]);
+
   if (!name) return null;
 
   const show = (copy: number, next: Exclude<CopyState, 'idle'>) => {
@@ -59,13 +66,7 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
   const copy = () => {
     latest.current += 1;
     const mine = latest.current;
-    let write: Promise<void>;
-    try {
-      write = navigator.clipboard.writeText(name);
-    } catch (error) {
-      write = Promise.reject(error); // no clipboard here (an insecure page, an old browser)
-    }
-    void write.then(() => show(mine, 'copied'), () => show(mine, 'failed'));
+    void copyText(name).then((copied) => show(mine, copied ? 'copied' : 'failed'));
   };
 
   return (
@@ -96,7 +97,7 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
       >
         <span role="status" aria-live="polite" className="min-w-0 flex-1">
           {state === 'copied' && 'Branch name copied'}
-          {state === 'failed' && <>Couldn&apos;t copy. Branch name: <span className="select-all break-all font-mono">{name}</span></>}
+          {state === 'failed' && <>Couldn&apos;t copy. Branch name: <span ref={shown} className="select-all break-all font-mono">{name}</span></>}
         </span>
         {state === 'failed' && (
           <button

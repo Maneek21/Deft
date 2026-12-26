@@ -14,7 +14,7 @@ test('Disconnect uses exact retained owner target without requesting expired Exp
    sessionId:'expired-session',installationId:'app',experienceKey:'main',base:'/api/app-experiences/sessions/expired-session/connections',
    management:'/api/app-owner-connections/app/connections/personal/manage',
    api:{getAccessToken:()=> 'same-web-session',fetch:async(path:string,options:{body:string})=>{calls.push(path);assert.equal(options.body,'{"operation":"disconnect"}');return{ok:true,json:async()=>({state:'revoked'})};}},
-   ensureAuthority:async()=>{authorityChecks++;return false;},isSameWebSession:(a:string,b:string)=>a===b,
+   ensureAuthority:async()=>{authorityChecks++;return false;},isSignedInStill:(session:string)=>session==='same-web-session',
    setWorking:()=>{},onBusy:()=>{},setNotice:(v:string)=>notices.push(v),setStatus:()=>{},statusView:(v:unknown)=>v,Error,JSON,
   });
   await handler(operation);
@@ -27,7 +27,7 @@ test('Disconnect cannot publish a held result after the web session changes',asy
  let token='original',statuses=0;const notices:string[]=[];
  const handler=vm.runInNewContext(code,{working:false,disabled:false,document:{hidden:false},mounted:{current:true},
   management:'/retained/personal/manage',api:{getAccessToken:()=>token,fetch:async()=>{token='replacement';return{ok:true,json:async()=>({state:'revoked'})};}},
-  ensureAuthority:async()=>{throw Error('Cleanup must not request read authority');},isSameWebSession:(a:string,b:string)=>a===b,
+  ensureAuthority:async()=>{throw Error('Cleanup must not request read authority');},isSignedInStill:(session:string)=>session===token,
   setWorking:()=>{},onBusy:()=>{},setNotice:(v:string)=>notices.push(v),setStatus:()=>{statuses++;},statusView:(v:unknown)=>v,Error,JSON,
  });
  await handler('disconnect');assert.equal(statuses,0);assert.equal(notices.at(-1),'Account setup access ended.');

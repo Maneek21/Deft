@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import pg from 'pg';
 import { attentionItems, notifications } from '@deft/db/schema';
 import {
@@ -34,6 +34,7 @@ import {
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import * as reference from './fixtures/query-planning-reference.js';
 import { signOffNoticeVisibleSql } from '../src/lib/task-sign-off-sql.js';
+import { taskAliasColumns, visibleTaskSql } from '../src/lib/task-visibility.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const skip = !safeTestDatabaseUrl();
@@ -248,6 +249,7 @@ async function seedNotices(): Promise<void> {
     [people.member, 'system', { document_id: documents[0] }], [people.member, 'system', { document_id: documents[2] }],
     [people.member, 'system', { drive_id: workspaceDriveId }], [people.member, 'system', { drive_id: privateDrive }],
     [people.member, 'task_updated', { sign_off_id: signOffs[0] }], [people.member, 'task_updated', { sign_off_id: signOffs[1] }],
+    [people.member, 'mention', { task_id: tasks[0] }], [people.member, 'mention', { task_id: trash }], [people.member, 'mention', { task_id: randomUUID() }],
     [people.guest, 'system', { task_id: tasks[0] }], [people.guest, 'system', { task_id: tasks[4] }],
     [people.owner, 'system', { type: 'manager_pulse', redCount: 1 }], [people.owner, 'system', { digest_full: 'The week' }],
     [people.guest, 'system', { type: 'manager_pulse', redCount: 1 }], [people.member, 'system', { digest_full: 'The week' }],
@@ -264,17 +266,25 @@ async function seedNotices(): Promise<void> {
 const leadersOnly = (reader: Parameters<typeof noticeRule170>[0], names: Parameters<typeof noticeRule170>[1], orgId: Parameters<typeof noticeRule170>[2]) => sql`(
   (${names}->>'type' IS DISTINCT FROM 'manager_pulse' AND ${names}->>'type' IS DISTINCT FROM 'burnout_alert' AND ${names}->>'digest_full' IS NULL)
   OR (SELECT lead.role::text FROM org_members lead WHERE lead.org_id = ${orgId} AND lead.user_id = ${reader} AND lead.is_active) IN ('owner', 'admin'))`;
-/** The whole rule: release 170's, and since 172 the check of a sign-off that a notice names, and who a notice for leaders is shown to. */
+/** A plain "@Name" in a task: only while the task is there and the reader, a member now, may see it. */
+const mentionInTask = (reader: Parameters<typeof noticeRule170>[0], names: Parameters<typeof noticeRule170>[1], orgId: Parameters<typeof noticeRule170>[2], type: SQL) => sql`(
+  ${type}::text <> 'mention' OR ${names}->>'task_id' IS NULL
+  OR (EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = ${orgId} AND m.user_id = ${reader} AND m.is_active)
+    AND EXISTS (SELECT 1 FROM tasks named JOIN projects home ON home.id = named.project_id WHERE named.id = ${names}->>'task_id' AND named.org_id = ${orgId}
+      AND NOT named.is_deleted AND NOT home.is_deleted AND ${visibleTaskSql(reader, taskAliasColumns('named'))})))`;
+/** The whole rule: release 170's, and since 172 the check of a sign-off that a notice names, that of a mention in a task, and who a notice for leaders is shown to. */
 const wholeNoticeRule: typeof noticeRule170 = (reader, names, orgId, ...rest) => {
   const signOff = sql`(${names}->>'sign_off_id')`;
-  return sql`(${noticeRule170(reader, names, orgId, ...rest)} AND (${signOff} IS NULL OR ${signOffNoticeVisibleSql(reader, signOff, orgId)}) AND ${leadersOnly(reader, names, orgId)})`;
+  return sql`(${noticeRule170(reader, names, orgId, ...rest)} AND (${signOff} IS NULL OR ${signOffNoticeVisibleSql(reader, signOff, orgId)}) AND ${leadersOnly(reader, names, orgId)}
+    AND ${mentionInTask(reader, names, orgId, rest[1] ?? sql`${notifications.type}`)})`;
 };
 /** The same for an item that came from a notice. */
 const wholeAttentionRule: typeof attentionRule170 = (reader, scope) => {
   const signOff = sql`(${attentionItems.metadata}->>'sign_off_id')`;
   return sql<boolean>`(${attentionRule170(reader, scope)} AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR ${signOff} IS NULL
     OR ${signOffNoticeVisibleSql(reader, signOff, sql`${attentionItems.org_id}`)})
-    AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR ${leadersOnly(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`)}))`;
+    AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR (${leadersOnly(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`)}
+      AND ${mentionInTask(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.kind}`)})))`;
 };
 const recipient = sql`${notifications.user_id}`, metadata = sql`${notifications.metadata}`, org = sql`${notifications.org_id}`;
 const shownBy = async (rule: ReturnType<typeof wholeNoticeRule>, ids: readonly string[]) => new Set(

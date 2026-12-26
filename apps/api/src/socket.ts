@@ -8,6 +8,7 @@ import { publicSpaceVisibleSql } from './lib/space-visibility.js';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
 import * as huddle from './huddle-rooms.js';
 import { requireActiveOrgMembership } from './lib/org-membership.js';
+import { CALL_SIGN_MS, callEnded, callJoined, signOfCalls } from './lib/call-notices.js';
 import { createNotificationIfAllowed } from './lib/notification-policy.js';
 import { PAUSED_ERROR, isPausedStart } from './lib/paused-start.js';
 import {
@@ -183,6 +184,15 @@ export function revokeRealtimeAccess(
   }
 }
 
+/** The call is over: open pages drop it, and its Inbox rows become missed calls (lib/call-notices.ts). */
+function endHuddle(room: huddle.HuddleRoom, reason?: HuddleEvictionScope['reason']): void {
+  huddle.destroyRoom(room.id);
+  const ended = { huddle_id: room.id, space_id: room.space_id, ...(reason ? { reason } : {}) };
+  io?.to(`space:${room.space_id}`).emit('huddle:ended', ended);
+  emitToRoomReaders(room.org_id, room.space_id, 'huddle:ended', ended);
+  void callEnded({ orgId: room.org_id, spaceId: room.space_id, huddleId: room.id });
+}
+
 export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope): Promise<number> {
   // This must happen before the first await and before the room scan. A stale
   // async authorization either mutates before this scan (and is evicted) or
@@ -229,10 +239,7 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
 
       const participants = huddle.getParticipantList(roomId);
       if (participants.length === 0) {
-        huddle.destroyRoom(roomId);
-        const ended = { huddle_id: roomId, space_id: room.space_id, reason: scope.reason };
-        io?.to(`space:${room.space_id}`).emit('huddle:ended', ended);
-        emitToRoomReaders(room.org_id, room.space_id, 'huddle:ended', ended);
+        endHuddle(room, scope.reason);
       } else {
         io?.to(`space:${room.space_id}`).emit('huddle:updated', {
           huddle_id: roomId,
@@ -596,10 +603,20 @@ export function getIO(): SocketIOServer | null {
 /**
  * Emit an identifier-only task event to the workspace `orgId`: its owners,
  * admins and members get it at once, and a guest only for the tasks they may
- * see (see `routeOrgAudiencePacket`).
+ * see (see `routeOrgAudiencePacket`). `linkedTaskId` is for an event about a
+ * link: the task at its other end, which a guest has to see too. It is never sent. `forGuests` is what a guest is
+ * sent instead of `payload`, when that says more than they are told.
  */
-export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload): void {
+export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload, linkedTaskId?: string, forGuests?: OrgTaskEventPayload): void {
   try {
+    if (linkedTaskId || forGuests) {
+      const reduced = orgTaskEventPayload(event, payload);
+      io?.to(`org-members:${orgId}`).emit(event, reduced);
+      void sendOrgTaskEventToGuests(orgId, event, forGuests ? orgTaskEventPayload(event, forGuests) : reduced, undefined, linkedTaskId).catch(() => {
+        // Best-effort, as below.
+      });
+      return;
+    }
     io?.to(`org:${orgId}`).emit(event, orgTaskEventPayload(event, payload));
   } catch {
     // Realtime delivery is best-effort; clients also reload on navigation.
@@ -792,18 +809,19 @@ function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions)
   return [reduced, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
 }
 
-/** The task event to each connected guest of `orgId` who may see its task(s), in one batched query. */
+/** The task event to each connected guest of `orgId` who may see its task(s), and `linkedTaskId` if given, in one batched query. */
 async function sendOrgTaskEventToGuests(
   orgId: string,
   event: string,
   payload: GuestRoutedPayload,
   except?: Set<string>,
+  linkedTaskId?: string,
 ): Promise<void> {
   const server = io;
   if (!server) return;
   const single = typeof payload.id === 'string' ? payload.id : typeof payload.task_id === 'string' ? payload.task_id : undefined;
   const listed = Array.isArray(payload.task_ids) ? payload.task_ids.filter((id): id is string => typeof id === 'string') : undefined;
-  const taskIds = [...new Set([single, ...(listed ?? [])].filter((id): id is string => typeof id === 'string'))];
+  const taskIds = [...new Set([single, linkedTaskId, ...(listed ?? [])].filter((id): id is string => typeof id === 'string'))];
   if (taskIds.length === 0) return;
 
   const { guestSockets } = collectConnectedOrgSockets(orgId, except);
@@ -838,6 +856,7 @@ async function sendOrgTaskEventToGuests(
     const visible = visibleByGuest.get(guestId);
     if (!visible || visible.size === 0) continue;
     if (single && !visible.has(single)) continue;
+    if (linkedTaskId && !visible.has(linkedTaskId)) continue;
     let shown: GuestRoutedPayload = payload;
     if (listed) {
       const ids = listed.filter((id) => visible.has(id));
@@ -945,6 +964,9 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
   const disconnectSession = (sid: string) => io?.in(`web-session:${sid}`).disconnectSockets(true);
   webSessionEvents.on('revoked', disconnectSession);
   server.once('close', () => webSessionEvents.off('revoked', disconnectSession));
+  const callSigns = setInterval(() => void signOfCalls(), CALL_SIGN_MS);
+  callSigns.unref();
+  server.once('close', () => clearInterval(callSigns));
   io.use(async (socket, next) => {
     // Even connecting broadcasts presence to other people. A restored cell
     // accepts HTTP reads, but opens no realtime session while paused.
@@ -1305,9 +1327,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       if (room) {
         if (huddle.getParticipantList(room.id).length === 0) {
           // Room is empty (grace period) — destroy it and create fresh
-          huddle.destroyRoom(room.id);
-          io!.to(`space:${room.space_id}`).emit('huddle:ended', { huddle_id: room.id, space_id: room.space_id });
-          emitToRoomReaders(room.org_id, room.space_id, 'huddle:ended', { huddle_id: room.id, space_id: room.space_id });
+          endHuddle(room);
         } else {
           // Room has active participants — join it
           socket.emit('huddle:exists', { huddle_id: room.id });
@@ -1380,6 +1400,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
               created_by: user.id,
               participants,
             });
+            // In the call already: nothing rings for them.
+            if (room.joined.has(recipientId)) continue;
             const notification = await createNotificationIfAllowed({
               org_id: user.org_id,
               user_id: recipientId,
@@ -1394,6 +1416,13 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
               isMention: false,
               respectDnd: true,
             }).catch(() => null);
+            // They joined the call, or it ended, while their row was being made.
+            const call = { orgId: user.org_id, spaceId: data.space_id, huddleId: id };
+            if (room.joined.has(recipientId)) {
+              await callJoined({ ...call, userId: recipientId });
+              continue;
+            }
+            if (huddle.getRoom(id) !== room) await callEnded(call);
             if (!isRealtimeAccessGenerationCurrent(fanoutGeneration) || huddle.getRoom(id) !== room) return;
             if (!notification) continue;
 
@@ -1518,6 +1547,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         emitHuddleError('huddle:join', 'ROOM_NOT_FOUND', 'Huddle no longer exists');
         return;
       }
+      void callJoined({ orgId: user.org_id, spaceId: room.space_id, huddleId: room.id, userId: user.id });
       const participants = huddle.getParticipantList(data.huddle_id);
       socket.to(`huddle:${data.huddle_id}`).emit('huddle:user_joined', {
         huddle_id: data.huddle_id,
@@ -1555,14 +1585,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       socket.leave(`huddle:${data.huddle_id}`);
       if (empty && room) {
         // Start 30s grace period before destroying
-        huddle.setGraceTimer(data.huddle_id, () => {
-          const orgId = room.org_id;
-          const spaceId = room.space_id;
-          const hid = data.huddle_id;
-          huddle.destroyRoom(hid);
-          io!.to(`space:${spaceId}`).emit('huddle:ended', { huddle_id: hid, space_id: spaceId });
-          emitToRoomReaders(orgId, spaceId, 'huddle:ended', { huddle_id: hid, space_id: spaceId });
-        });
+        huddle.setGraceTimer(data.huddle_id, () => endHuddle(room));
       }
       socket.to(`huddle:${data.huddle_id}`).emit('huddle:user_left', {
         huddle_id: data.huddle_id,
@@ -1677,14 +1700,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
             participants: huddle.getParticipantList(roomId),
           });
           if (empty) {
-            huddle.setGraceTimer(roomId, () => {
-              const orgId = room.org_id;
-              const spaceId = room.space_id;
-              const hid = roomId;
-              huddle.destroyRoom(hid);
-              io!.to(`space:${spaceId}`).emit('huddle:ended', { huddle_id: hid, space_id: spaceId });
-              emitToRoomReaders(orgId, spaceId, 'huddle:ended', { huddle_id: hid, space_id: spaceId });
-            });
+            huddle.setGraceTimer(roomId, () => endHuddle(room));
           }
         }
       }

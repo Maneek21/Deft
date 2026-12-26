@@ -15,6 +15,7 @@ import { decrypt } from '../lib/encryption.js';
 import { logId } from '../lib/log-metadata.js';
 import { startTaskRules } from '../lib/task-rules.js';
 import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
+import { emitOrgTaskEvent } from '../socket.js';
 
 // Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
 // The parser is shared with the task page's "Copy branch name"
@@ -110,6 +111,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         number: tasks.number,
         status: tasks.status,
         prefix: projects.prefix,
+        project_id: tasks.project_id,
         created_by: tasks.created_by,
         metadata: tasks.metadata,
         recurrence: tasks.recurrence,
@@ -168,10 +170,12 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       if (!closed) continue;
 
       result.closed_task_ids.push(task.id);
+      emitOrgTaskEvent(input.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: ['status', 'comments'] });
       try {
         // The account above only signs the change. GitHub does not say who in the
         // workspace merged it, so it counts for the person whose connection it is.
-        await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
+        const next = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
+        if (next?.nextTaskId) emitOrgTaskEvent(input.org_id, 'task:created', { id: next.nextTaskId, project_id: task.project_id });
       } catch {
         // This task stays closed, and the pull request's other tasks still close.
         console.error('[github-sync] could not make the next repeating task', logId(task.id));

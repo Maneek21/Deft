@@ -6,9 +6,10 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
+import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, users } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
-import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
+import { taskAliasColumns, toldTaskActivitySql, visibleTaskSql } from '../../../task-visibility.js';
+import { fullWorkspaceViewSql } from '../../../people-visibility-sql.js';
 import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
 import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
@@ -31,9 +32,11 @@ import {
 } from '../../../dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql, withoutTaskAssignmentMetadata } from '../../../task-assignment-revision.js';
 import { getProjectResolvedConfig } from '../../../project-resolved-config.js';
-import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
+import { spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../../../task-recurrence-service.js';
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
-import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { emitVisibleNotification } from '../../../notification-delivery.js';
+import { createNotificationIfAllowed } from '../../../notification-policy.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { personalAccountRefusal } from '../../../agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
@@ -131,17 +134,18 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     ORDER BY c.created_at DESC
     LIMIT 10
   `);
+  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const activity = await db.execute(sql`
     SELECT a.id, a.user_id, u.name AS user_name, u.email AS user_email, a.action, a.field, a.old_value, a.new_value, a.created_at
     FROM task_activity a
     LEFT JOIN users u ON u.id = a.user_id
     WHERE a.org_id = ${ctx.org_id}
       AND a.task_id = ${args.task_id}
+      AND ${toldTaskActivitySql([fullWorkspaceViewSql(ctx.user_id, sql`${ctx.org_id}`)], sql`a.action`)}
     ORDER BY a.created_at DESC
     LIMIT 10
   `);
   // A guest sees no email address but their own (lib/people-visibility.ts).
-  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const withUserEmail = (row: Record<string, unknown>) => ({
     ...row,
     user_email: emailFor(viewer, row.user_id as string | null, (row.user_email as string | null) ?? null),
@@ -342,6 +346,37 @@ async function dispatchAssignment(params: Parameters<typeof dispatchAgentEmploye
   return notice ? { agent_dispatch_notice: notice } : {};
 }
 
+/** What a task made by hand sends: it appears on open boards, and whoever it is for is told. The tasks stand either way. */
+async function announceNewTasks(created: CreatedTaskSummary[], prefix: string | null, ctx: HumanToolContext) {
+  try {
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    for (const task of created) emitOrgTaskEvent(ctx.org_id, 'task:created', { id: task.id, project_id: task.project_id });
+    const assigned = created.filter((task) => task.assignee_id && task.assignee_id !== ctx.user_id);
+    if (assigned.length === 0) return;
+    const [creator] = await db.select({ name: users.name }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
+    for (const task of assigned) {
+      const key = `${prefix}-${task.number}`;
+      try {
+        const notification = await createNotificationIfAllowed({
+          org_id: ctx.org_id,
+          user_id: task.assignee_id!,
+          type: 'task_assigned',
+          title: `${await noticeSenderName(ctx.org_id, { id: ctx.user_id, name: creator?.name }, task.assignee_id!)} assigned you ${key}`,
+          body: task.title,
+          link: `/tasks?task=${key}`,
+          metadata: { task_id: task.id },
+        }, { channel: 'tasks' });
+        if (notification) await emitVisibleNotification(notification);
+      } catch {
+        // The people of the other tasks are still told.
+        console.error('[human task_create] Failed to tell an assignee of a new task:');
+      }
+    }
+  } catch {
+    console.error('[human task_create] Failed to announce the new tasks:');
+  }
+}
+
 export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
@@ -402,6 +437,7 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
       const msg = err instanceof Error ? err.message : String(err);
       return errorResult(msg);
     }
+    await announceNewTasks(bundle.allTasks, project.prefix, ctx);
     const forSender = async ({ assignment_revision_id, ...task }: CreatedTaskSummary) => {
       if (!task.assignee_id) return task;
       const notice = await dispatchAssignment({
@@ -501,6 +537,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     let previousTitle: string = existingTask.title;
     let previousDescription: string | null = existingTask.description ?? null;
     let nextAssignmentRevisionId: string | null = null;
+    let nextTask: SpawnNextRecurringTaskResult | undefined;
     let wroteTaskUpdate = false;
     const invalidTransitionPayload: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let task: typeof tasks.$inferSelect | undefined;
@@ -511,7 +548,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
         const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-          ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
           : await lockQuery;
         if (!locked || locked.is_deleted) return { task: undefined, wrote: false };
         previousStatus = locked.status;
@@ -559,6 +597,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
         if (!updated) return { task: undefined, wrote: false };
+        // Finishing a repeating task and making the next one: both, or neither.
+        if (statusChanged) nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: committedNextStatus, actorUserId: ctx.user_id }, tx);
         await startTaskRules(tx, {
           orgId: ctx.org_id, actorUserId: ctx.user_id,
           changes: [
@@ -587,6 +627,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
       }));
     }
     if (!task) return errorResult('task_update: task not found');
+    if (nextTask?.nextTaskId) {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:created', { id: nextTask.nextTaskId, project_id: task.project_id });
+    }
     if (!wroteTaskUpdate) return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
     const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
     if (statusChanged && committedNextStatus) {
@@ -622,12 +666,11 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         : (await activityInsert, []);
       statusActivityId = insertedRows.find((row) => row?.action === 'status_changed')?.id ?? null;
     }
-    if (statusChanged && committedNextStatus) {
-      await spawnNextRecurringTaskIfNeeded({
-        task,
-        nextStatus: committedNextStatus,
-        actorUserId: ctx.user_id,
-      });
+    // One event for the whole change; a new text has its own, below.
+    const changedFields = activityEntries.map(({ field }) => field).filter((field) => field !== 'description');
+    if (changedFields.length > 0) {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: changedFields });
     }
     const notice = assigneeChanged && task.assignee_id
       ? await dispatchAssignment({
@@ -692,13 +735,15 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       | { kind: 'unchanged'; task: typeof tasks.$inferSelect }
       | { kind: 'invalid_transition'; current_status: string; allowed_next_statuses: string[] }
       | { kind: 'updated'; task: typeof tasks.$inferSelect; previousStatus: string };
+    let nextTask: SpawnNextRecurringTaskResult | undefined;
     const txOutcome: TransitionTxOutcome = await db.transaction(async (tx): Promise<TransitionTxOutcome> => {
       const lockQuery = tx
         .select()
         .from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
       const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-        ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+        // As in task_update above.
+        ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
         : await lockQuery;
       if (!locked || locked.is_deleted) return { kind: 'not_found' };
       if (locked.status === status) return { kind: 'unchanged', task: locked };
@@ -715,6 +760,8 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) return { kind: 'not_found' };
+      // Finishing a repeating task and making the next one: both, or neither.
+      nextTask = await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: status, actorUserId: ctx.user_id }, tx);
       await startTaskRules(tx, {
         orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
       });
@@ -734,6 +781,10 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       return textResult({ ...(await withoutHiddenParent(txOutcome.task, ctx.org_id, ctx.user_id)), unchanged: true, task_key: null });
     }
     const task = txOutcome.task;
+    if (nextTask?.nextTaskId) {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:created', { id: nextTask.nextTaskId, project_id: task.project_id });
+    }
     const previousStatus = txOutcome.previousStatus;
     const [project] = await db.select({ prefix: projects.prefix }).from(projects).where(eq(projects.id, task.project_id)).limit(1);
     const transitionActivityInsert = db.insert(taskActivity).values({
@@ -749,11 +800,8 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       ? await (transitionActivityInsert as { returning: (cols: unknown) => Promise<Array<{ id?: string }>> }).returning({ id: taskActivity.id })
       : (await transitionActivityInsert, []);
     const transitionActivityId = insertedTransitionActivity[0]?.id ?? null;
-    await spawnNextRecurringTaskIfNeeded({
-      task,
-      nextStatus: status,
-      actorUserId: ctx.user_id,
-    });
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: ['status'] });
     await publishTaskChannelEventForAssignee({
       orgId: ctx.org_id,
       task,
@@ -803,6 +851,8 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
       return inserted;
     });
     await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: taskId, user_id: ctx.user_id, action: 'commented' });
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: taskId, project_id: task.project_id, changed_fields: ['comments'] });
     const mentionedAgentUserIds = await extractMentionedAgentUserIds({
       orgId: ctx.org_id,
       content,

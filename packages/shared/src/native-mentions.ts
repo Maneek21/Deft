@@ -35,6 +35,11 @@ export function nativeMentionKey(ref: NativeMentionRef): string {
   return `${ref.resource_type}:${ref.resource_id}`;
 }
 
+/** Why a mention group cannot take this handle, or null: @here and @all are everyone in a channel already. */
+export function groupHandleRefusal(handle: string): string | null {
+  return handle === 'here' || handle === 'all' ? '@here and @all already tell everyone in a channel. Choose another handle.' : null;
+}
+
 /** Markdown stores only identity; labels are live, authorized projections. */
 export function nativeMentionToken(ref: NativeMentionRef): string {
   NativeMentionRefSchema.parse(ref);

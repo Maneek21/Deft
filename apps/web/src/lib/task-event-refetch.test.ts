@@ -92,3 +92,10 @@ test('a burst that never pauses still reloads once the maximum wait has passed',
   assert.ok(runs >= 1, 'the reload is not postponed for ever');
   refetch.cancel();
 });
+
+test('no list reads again for a new comment', () => {
+  const comment = { id: 'shown', project_id: 'project-a', changed_fields: ['comments'] };
+  assert.equal(taskEventConcernsList(comment, scope()), false);
+  assert.equal(taskOnlyMoved(comment), true);
+  assert.equal(taskEventConcernsList({ ...comment, changed_fields: ['comments', 'status'] }, scope()), true);
+});

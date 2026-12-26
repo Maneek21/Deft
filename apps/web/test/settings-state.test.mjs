@@ -82,7 +82,7 @@ async function pendingAction(t, action, { agentOwner = false } = {}) {
     },
   };
   const { default: MembersPage } = component('app/(app)/settings/members/page.tsx', {
-    '@/lib/api': { api },
+    '@/lib/api': { api }, '@/lib/copy-text': {},
     '@/components/confirm-dialog': agentOwner ? component('components/confirm-dialog.tsx', {
       './overlay-primitives': {
         AppDialog: ({ open, title, description, children, footer }) => open

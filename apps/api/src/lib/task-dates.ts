@@ -223,6 +223,9 @@ export function dueDay(due: Date): string {
 /** The calendar date a task is due, in SQL. Null when it has no due date. */
 export const dueDaySql: SQL = sql`(${tasks.due_date})::date`;
 
+/** A finished or cancelled task is not overdue. */
+export const openTaskSql: SQL = sql`${tasks.status} NOT IN ('done', 'cancelled')`;
+
 /** isOverdue in SQL: the due day is before `today` (calendarDayInZone). */
 export function overdueSql(today: string): SQL {
   return sql`${dueDaySql} < ${today}::date`;

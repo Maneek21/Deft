@@ -15,6 +15,7 @@ import { eq, and, gte, sql, desc } from 'drizzle-orm';
 import { velocityCalculator, workloadAnalyzer } from './team-analytics.js';
 import { calendarDayInZone, getOrgTimezone, overdueSql } from '../lib/task-dates.js';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
+import { decisionState } from '../lib/wiki-low-confidence.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export async function generateWeeklyDigest(
@@ -84,6 +85,8 @@ export async function generateWeeklyDigest(
   const weekDecisions = await db
     .select({
       decision_text: wikiPages.title,
+      type: wikiPages.type,
+      tags: wikiPages.tags,
       decided_by_name: users.name,
     })
     .from(wikiPages)
@@ -192,6 +195,7 @@ export async function generateWeeklyDigest(
     decisions: weekDecisions.map((d) => ({
       decision: d.decision_text,
       by: d.decided_by_name,
+      ...decisionState(d),
     })),
     blockers: {
       open: openBlockers,
@@ -275,7 +279,7 @@ function generateFallbackDigest(data: any): string {
   if (data.decisions.length > 0) {
     lines.push('### Decisions');
     for (const d of data.decisions.slice(0, 5)) {
-      lines.push(`- ${d.decision} (by ${d.by ?? 'agent'})`);
+      lines.push(`- ${d.decision} (by ${d.by ?? 'agent'}${d.is_reversed ? ', reversed' : ''})`);
     }
     lines.push('');
   }

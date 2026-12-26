@@ -352,6 +352,8 @@ async function agentToFollow(params: PublishTaskCommentMentionsParams): Promise<
       .where(and(
         eq(taskComments.org_id, params.orgId), eq(taskComments.task_id, params.task.id),
         eq(taskComments.is_deleted, false), ne(taskComments.id, params.commentId), ne(users.email, DEFTY_EMAIL),
+        // Not the ones written after it: a comment sent again continues with the same agent.
+        sql`NOT EXISTS (SELECT 1 FROM task_comments this WHERE this.id = ${params.commentId} AND this.created_at < ${taskComments.created_at})`,
       ))
       .orderBy(desc(taskComments.created_at), desc(taskComments.id))
       .limit(THREAD_TURN_LIMIT);

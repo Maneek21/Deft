@@ -19,7 +19,7 @@ import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { useSetPageContext } from '@/components/app-header-context';
-import { ChatContext } from '@/lib/chat-context';
+import { ChatContext, useChatContext } from '@/lib/chat-context';
 import { visitRoomHistory } from '@/lib/room-history-cache';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
 import * as boards from '@/lib/task-board-memory';
@@ -30,16 +30,19 @@ window.__deftKept = (id) => visitRoomHistory('mounted-session', id).kept.length;
 window.__deftKeep = (id) => visitRoomHistory('mounted-session', id).keep([{ id: 'm-' + id, space_id: id }]);
 window.__deftBoards = boards;
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
-localStorage.setItem('deft-access-token', 'mounted-test-token');
+localStorage.setItem('deft-access-token', window.__deftAccessToken ?? 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);
   window.__deftNoAccessNotice = useContext(ChatContext).accessLostSpaceId; // the chat page says so for this room
+  window.__deftKnownPeople = useChatContext().orgMembers;
   useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
   return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }
 const root = createRoot(document.getElementById('root'));
-const show = (until) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page, { until }))));
+const show = (until, elsewhere) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, elsewhere ? null : createElement(Page, { until }))));
 show();
+// Another page in place of this one, and this one again.
+window.__deftElsewhere = (elsewhere) => show(undefined, elsewhere);
 // As Next.js changes pages: React renders the next one, and the last one stays on screen until the promise is kept.
 window.__deftNextPage = (until) => startTransition(() => show(until));`;
 

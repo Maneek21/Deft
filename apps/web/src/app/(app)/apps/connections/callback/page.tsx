@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { api, isSameWebSession } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from '@/lib/session-writer';
 import { useAuth } from '@/lib/auth-context';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { APP_CONNECTION_PENDING_KEY, pendingAppConnection, connectionCallback } from '@/lib/app-connection-flow';
@@ -26,7 +27,7 @@ export default function AppConnectionCallbackPage() {
       const search = query.current;
       const scope=sessionCacheScope,token=api.getAccessToken();
       requestAnchor.current={scope,token};
-      const sameSession=()=>scope===getActiveSessionCacheScope()&&isSameWebSession(token,api.getAccessToken());
+      const sameSession=()=>scope===getActiveSessionCacheScope()&&isSignedInStill(token);
       request.current = (async () => {
         let href = '/settings/apps';
         let callbackSessionId: string | null = null;
@@ -101,7 +102,7 @@ export default function AppConnectionCallbackPage() {
     }
     // Strict-mode replays subscribe to the same promise; the code is never
     // exchanged twice because an effect or response was interrupted.
-    void request.current.then(value => { if (current&&requestAnchor.current?.scope===getActiveSessionCacheScope()&&isSameWebSession(requestAnchor.current.token,api.getAccessToken())) setResult(value); });
+    void request.current.then(value => { if (current&&requestAnchor.current?.scope===getActiveSessionCacheScope()&&isSignedInStill(requestAnchor.current.token)) setResult(value); });
     return () => { current = false; };
   }, [sessionCacheScope,user,org]);
   return <main className="mx-auto w-full max-w-xl p-6 sm:p-10">

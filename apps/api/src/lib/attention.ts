@@ -2,7 +2,7 @@ import { withoutUnverifiableReplyText } from './reply-notification-text.js';
 import { withoutHiddenRequesters } from './access-request-notice-people.js';
 import { withoutUnreadablePreps } from './meeting-prep-access.js';
 import { withMentionNames } from './mention-preview-text.js';
-import { and, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte, ne, sql, type SQL } from 'drizzle-orm';
 import {
   agentActionApprovers,
   agentActions,
@@ -22,6 +22,7 @@ import { againAfterDeadlock } from './deadlock.js';
 import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { isRoomEntry } from './room-notice-ids.js';
+import { enqueue, QUEUE_NAMES } from './queues.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import {
   EVERY_NOTICE, nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving, noticeShapeColumns, noticeShapeOf, type NoticeShape,
@@ -597,6 +598,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
   let sourceType: AttentionSourceType = 'notification';
   let sourceId = notification.id;
   let dedupeKey = explicitDedupe ?? `notification:${notification.id}`;
+  let body = notification.body;
 
   // Widened: the document kinds exist only through upgrade SQL (lib/notification-types.ts).
   switch (notification.type as AnyNotificationType) {
@@ -605,6 +607,12 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceType = 'message';
       sourceId = messageId ?? notification.id;
       dedupeKey = explicitDedupe ?? `mention:${sourceId}`;
+      // In a task or a comment on one: the notice's own rule asks for the task (native-mention-visibility.ts). The entry
+      // says who and where, as that of a name picked from the list, and none of the words.
+      if (!messageId && taskId) {
+        sourceType = 'notification';
+        body = null;
+      }
       break;
     case 'message':
       lane = metadata.action_required === true || metadata.is_direct_message !== false ? 'needs_you' : 'updates';
@@ -752,7 +760,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
     sourceId,
     sourceEventId: `notification:${notification.id}`,
     title: notification.title,
-    body: notification.body,
+    body,
     link: notification.link,
     metadata: { ...metadata, legacy_notification_id: notification.id },
     occurredAt: notification.created_at,
@@ -1594,6 +1602,13 @@ export function _forgetBadgeBackfillsForTest(): number {
   return size;
 }
 
+/** The return of a postponed item, by a job of its own; the regular pass (attention-maintenance.ts) finds one whose job is missing. */
+async function enqueueWake(executor: Pick<typeof db, 'execute'>, item: { id: string; org_id: string; user_id: string }, until: Date) {
+  await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, 'attention-wake',
+    { orgId: item.org_id, userId: item.user_id, itemId: item.id, until: until.toISOString() },
+    { executor, delay: until.getTime() - Date.now(), maxAttempts: 5, dedupeKey: `attention-wake:${item.id}:${until.toISOString()}` });
+}
+
 export async function transitionAttentionItem(params: {
   orgId: string;
   userId: string;
@@ -1608,6 +1623,8 @@ export async function transitionAttentionItem(params: {
   expectedVersion?: number;
   /** Nothing changes while the item shows this event. */
   exceptSourceEventId?: string;
+  /** Nothing changes unless the item was postponed to this time or an earlier one. */
+  dueBy?: Date;
 }) {
   const now = new Date();
   const allowedFrom: Record<AttentionState, AttentionState[]> = {
@@ -1633,7 +1650,9 @@ export async function transitionAttentionItem(params: {
     .update(attentionItems)
     .set({
       state: params.state,
-      seen_at: marksSeen ? sql`COALESCE(${attentionItems.seen_at}, ${now})` : undefined,
+      // Back from "Later" (the only way to open_unseen here): as new, at the top of its list.
+      seen_at: marksSeen ? sql`COALESCE(${attentionItems.seen_at}, ${now})` : null,
+      last_event_at: params.state === 'open_unseen' ? now : undefined,
       acknowledged_at: params.state === 'acknowledged'
         ? sql`COALESCE(${attentionItems.acknowledged_at}, ${now})`
         : undefined,
@@ -1643,7 +1662,10 @@ export async function transitionAttentionItem(params: {
       // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
       body: terminal ? draftItemBodySql() : undefined,
       // What a room entry goes back to once the room is read (room-notices.ts): this choice takes its place.
-      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'` : undefined,
+      // Back from "Later" it is unseen from this version on, so no alert of a message from before leaves now.
+      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'`
+        : params.state === 'open_unseen' ? sql`CASE WHEN ${attentionItems.metadata} ? 'unseen_from'
+          THEN ${attentionItems.metadata} || jsonb_build_object('unseen_from', ${attentionItems.version} + 1) ELSE ${attentionItems.metadata} END` : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })
@@ -1655,19 +1677,22 @@ export async function transitionAttentionItem(params: {
       params.expectedVersion === undefined ? undefined : eq(attentionItems.version, params.expectedVersion),
       params.exceptSourceEventId === undefined ? undefined
         : sql`${attentionItems.source_event_id} IS DISTINCT FROM ${params.exceptSourceEventId}`,
+      params.dueBy === undefined ? undefined : lte(attentionItems.snoozed_until, params.dueBy),
     ))
     .returning();
   // A closed room entry's notice counts as read, in the same commit: the next message makes it unread again (room-notices.ts).
-  const settle = async (executor: Pick<typeof db, 'update'>, viewerSourceTypes: AttentionSourceScope, lockedIds?: string[]) => {
+  // A postponed item's return is queued in the same commit, for the time asked for.
+  const settle = async (executor: Pick<typeof db, 'update' | 'execute'>, viewerSourceTypes: AttentionSourceScope, lockedIds?: string[]) => {
     const changed = await change(executor, viewerSourceTypes, lockedIds);
     const noticeId = changed[0] && isRoomEntry(changed[0]) ? changed[0].metadata.legacy_notification_id : null;
     if (terminal && typeof noticeId === 'string') await executor.update(notifications).set({ is_read: true })
       .where(and(eq(notifications.id, noticeId), eq(notifications.org_id, params.orgId), eq(notifications.user_id, params.userId)));
+    if (changed[0]?.state === 'snoozed' && params.snoozedUntil) await enqueueWake(executor, changed[0], params.snoozedUntil);
     return changed;
   };
   const [item] = params.viewerId
     ? await writeAttentionWithSourceTypes(itemWhere, (tx, sourceTypes, lockedIds) => settle(tx, sourceTypes, lockedIds), [])
-    : terminal ? await db.transaction((tx) => settle(tx, 'all')) : await change(db, 'all');
+    : terminal || params.state === 'snoozed' ? await db.transaction((tx) => settle(tx, 'all')) : await change(db, 'all');
   if (!item) return null;
   await db.insert(attentionEvents).values({
     org_id: params.orgId,
