@@ -456,5 +456,10 @@ test('a member sees whose personal agent it is, without counts or a trust level 
     const admin = await mount(browser, page, 'admin', {}, answer({ ...sent, trust_level: 'conservative', daily_action_count: 0, max_daily_actions: 50, management: { owner_only: false, can_manage: true } }));
     await admin.tab.getByText('0 of 50 actions today').waitFor();
     await admin.tab.getByText('Conservative').waitFor();
+    // An agent of the workspace, as a guest gets it: without how much it does, so nothing is said of that.
+    const { program_status: _status, personal_agent: _mark, viewer_can_use: _use, ...shared } = sent;
+    const guest = await mount(browser, page, 'guest', {}, answer({ ...shared, name: 'Rota helper', runtime_kind: 'custom', max_daily_actions: 50 }));
+    await guest.tab.getByText('Rota helper', { exact: true }).first().waitFor();
+    assert.equal(await guest.tab.getByText(/actions today/).count(), 0);
   } finally { await browser.close(); }
 });

@@ -49,7 +49,7 @@ type AgentEmployee = {
   is_byoa: boolean;
   trust_level: string;
   max_daily_actions: number;
-  daily_action_count: number;
+  daily_action_count?: number;
   avatar_url: string | null;
   created_at: string;
   last_heartbeat_at: string | null;
@@ -409,7 +409,8 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    {(membersOwn ? typeof emp.max_daily_actions === 'number' : emp.viewer_can_use !== false) && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {/* Left out by the server for somebody who may not see how much it does. */}
+                    {typeof emp.daily_action_count === 'number' && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>}
                     {membersOwn && canOpenDeveloper && (

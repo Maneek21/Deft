@@ -595,8 +595,14 @@ test('a guest gets an agent without where else it works and for whom, and no tem
       assert.equal(forGuest.name, 'Agatha Agent', path);
       for (const what of elsewhere) assert.ok(!JSON.stringify(forGuest).includes(what), `${path}: ${what}`);
       for (const count of ['invoke_summary', 'resource_summary']) assert.equal(count in (forGuest.access_profile ?? {}), false, `${path}: ${count}`);
+      // How much it does, and when: mostly for others. Whether it is connected is shown.
+      for (const field of ['daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'last_work_outcome_at', 'updated_at', 'last_turn_at', 'recent_turn_count_24h', 'avg_latency_ms_24h']) {
+        assert.equal(field in forGuest, false, `${path}: ${field}`);
+      }
+      assert.ok('last_mcp_call_at' in forGuest, path);
       const forMember = await seen(sharer);
       assert.deepEqual(forMember.space_ids, [sharedRoom, privateRoom], path);
+      assert.equal(forMember.daily_action_count, 0, path);
       assert.ok(forMember.access_profile, path);
     }
     const templates = async (viewer: string) => (await get(viewer, '/api/agent-employees/templates')).body as Array<{ name: string }>;
