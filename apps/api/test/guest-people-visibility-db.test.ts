@@ -609,6 +609,24 @@ test('a guest gets an agent without where else it works and for whom, and no tem
   }
 });
 
+test('whether an agent has a key is not for a guest; a deleted agent is answered like an unknown id', async () => {
+  const row = async (viewer: string) => (await get(viewer, '/api/agent-employees?expand=stats')).body.find((one: any) => one.id === agentEmployee);
+  const [forGuest, forMember] = [await row(guest), await row(sharer)];
+  assert.equal(forMember.has_key, false);
+  assert.ok('trust_level' in forGuest, 'the guest may use this agent');
+  assert.equal('has_key' in forGuest, false);
+
+  const unknown = await get(guest, `/api/agent-employees/${randomUUID()}`);
+  assert.equal(unknown.status, 404);
+  assert.equal((await get(guest, `/api/agent-employees/${agentEmployee}`)).status, 200);
+  await c.query('UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = $1', [agentEmployee]);
+  try {
+    for (const viewer of [guest, sharer, owner]) assert.deepEqual(await get(viewer, `/api/agent-employees/${agentEmployee}`), unknown);
+  } finally {
+    await c.query('UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = $1', [agentEmployee]);
+  }
+});
+
 test('an agent comes with the name of the person who owns it, for whoever may see that person', async () => {
   const ownerSeenBy = async (viewer: string, path: string) => {
     const { body } = await get(viewer, path);

@@ -12,6 +12,7 @@ import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js
 import { decisionState, lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
 import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiCitationSinceReadersSql, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import {
   guardedOriginMessageIdSql,
   guardedPersonFieldSql,
@@ -546,7 +547,8 @@ wikiRoutes.get('/log', async (c) => {
             ELSE ${guardedPersonFieldSql(viewer, wikiOpsLog.performed_by)}
           END`
         : wikiOpsLog.performed_by,
-      performed_by_name: guardedPersonFieldSql(viewer, wikiOpsLog.performed_by, users.name),
+      // A guest is told the name of an agent of their room only while it works.
+      performed_by_name: guardedPersonFieldSql(viewer, wikiOpsLog.performed_by, viewer.guest ? sql`CASE WHEN ${visibleLiveMemberForOrg(user.org_id)} THEN ${users.name} END` : users.name),
       performed_by_kind: guardedPersonFieldSql(viewer, wikiOpsLog.performed_by, users.kind),
       created_at: wikiOpsLog.created_at,
       page_title: wikiPages.title,
