@@ -1159,8 +1159,8 @@ function assertNoTwoTexts(d: Y.Doc, message?: string): void {
 
 test('a mention or line break that everybody had, taken out while somebody replaces the block: what stood behind it is there once', () => {
   const steps: Array<[string, ((ben: Y.Doc) => Uint8Array) | null, string]> = [
-    ['takes it out', null, 'heading#a(Hello* world!)'],
-    ['and types behind it', (ben) => change(ben, () => run(ben, 'a').insert(11, ' dear')), 'heading#a(Hello* world dear!)'],
+    ['takes it out', null, 'heading#a(Hello<> world!)'],
+    ['and types behind it', (ben) => change(ben, () => run(ben, 'a').insert(11, ' dear')), 'heading#a(Hello<> world dear!)'],
     ['and deletes the words', (ben) => change(ben, () => run(ben, 'a').delete(5, 6)), 'heading#a(Hello!)'],
   ];
   for (const sign of [mention('u-1'), { type: 'hardBreak' }]) {
@@ -1182,7 +1182,7 @@ test('a mention or line break that everybody had, taken out while somebody repla
         const got = doc.shown().split(' | ')[0]!;
         // Without the words it is at the end, where it may go, and nothing says on which side of it "!" was typed.
         if (what === 'and deletes the words') assert.equal(got.replace(name, ''), expected, how);
-        else assert.equal(got, expected.replace('*', name), how);
+        else assert.equal(got, expected.split('<>').join(name), how);
         assertNoTwoTexts(doc.server, how);
       }
     }
@@ -1385,5 +1385,63 @@ test('two people who add the same words at the same time, one of them behind a m
     all.push(atEnd(ana, 'a', (last) => last.insert(last.length, ' ok')));
     doc.take(Y.mergeUpdates(all), ana);
     assert.equal(doc.shown(), `heading#a(Hello${node === 'break' ? ' ' : ''} world ok ok) | paragraph#z(end)`, node);
+  }
+});
+
+test('a block that becomes a heading by "# " typed before it is a copy of it: what others do in it meanwhile is there once', () => {
+  const steps: Array<[string, (ben: Y.Doc) => Uint8Array, string]> = [
+    ['types', (ben) => change(ben, () => run(ben, 'a').insert(5, ' big')), 'Hello big world'],
+    ['deletes', (ben) => change(ben, () => run(ben, 'a').delete(5, 6)), 'Hello'],
+    ['puts a mention in', (ben) => putInto(ben, 'a', 5, 'mention'), 'Hello world'],
+    ['puts one in and types', (ben) => putInto(ben, 'a', 5, 'mention', ' big'), 'Hello big world'],
+  ];
+  for (const [what, act, expected] of steps) {
+    for (const at of [0, 1, 2]) {
+      const doc = open([p('a', 'Hello world'), p('z', 'end')]);
+      const [ana, ben] = doc.docs;
+      const sent: Array<[Uint8Array, Y.Doc]> = [
+        [change(ana, () => run(ana, 'a').insert(0, '#')), ana],
+        [change(ana, () => {
+          const made = new Y.XmlElement('heading');
+          made.setAttribute('id', 'a');
+          made.insert(0, [new Y.XmlText(run(ana, 'a').toString().slice(1))]);
+          ana.getXmlFragment('default').delete(0, 1);
+          ana.getXmlFragment('default').insert(0, [made]);
+        }), ana],
+      ];
+      sent.splice(at, 0, [act(ben), ben]);
+      for (const [update, page] of sent) doc.take(update, page);
+      assert.equal(doc.shown(), `heading#a(${expected}) | paragraph#z(end)`, `Ben ${what}, as number ${at}`);
+    }
+  }
+});
+
+test('a mention put beside another one, for which the editor changes the one there is and writes it again: nobody is there twice, and the block was copied', () => {
+  for (const at of [0, 1, 2]) {
+    const doc = open([p('a', 'one', mention('u-1'), ' two'), p('z', 'end')], 3);
+    const [ana, ben, cy] = doc.docs;
+    const sent: Array<[Uint8Array, Y.Doc]> = [[atEnd(cy, 'a', (last) => last.delete(1, 3)), cy], [replace(ana, 'a', 'heading'), ana]];
+    sent.splice(at, 0, [change(ben, () => {
+      (found(ben, 'a').get(1) as Y.XmlElement).setAttribute('id', 'u-2');
+      found(ben, 'a').insert(2, [tagOf('u-1')]);
+    }), ben]);
+    for (const [update, page] of sent) doc.take(update, page);
+    assert.equal(doc.shown(), 'heading#a(one@u-1 ) | paragraph#z(end)', `Ben as number ${at}`);
+  }
+});
+
+test('words that the editor writes anew into a text that somebody else has just emptied stay when the block is replaced', () => {
+  for (const at of [0, 1, 2]) {
+    const doc = open([p('a', 'one', mention('u-1'), ' two'), p('z', 'end')]);
+    const [ana, ben] = doc.docs;
+    const sent: Array<[Uint8Array, Y.Doc]> = [
+      // A text without letters is taken away.
+      [change(ana, () => found(ana, 'a').delete(0, 1)), ana],
+      [replace(ana, 'a', 'heading'), ana],
+    ];
+    // It writes " two" into the text of "one".
+    sent.splice(at, 0, [takeOut(ben, 'a'), ben]);
+    for (const [update, page] of sent) doc.take(update, page);
+    assert.equal(doc.shown(), 'heading#a( two) | paragraph#z(end)', `Ben as number ${at}`);
   }
 });
