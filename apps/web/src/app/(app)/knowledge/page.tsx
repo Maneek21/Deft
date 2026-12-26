@@ -40,6 +40,7 @@ import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } 
 import { addressWithoutPage, graphKeyOf, scopeOfAddress, stepsBackToList, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { useLeaveQuestion } from '@/lib/use-leave-question';
+import { dropCopyByHand } from '@/lib/copy-text';
 
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
@@ -361,6 +362,7 @@ function NewerVersionDialog({ slug, saving, onLoaded, onClose, onSaveMine }: {
     slug,
     request: (at, signal) => api.fetch(`/api/wiki/${encodeURIComponent(at)}`, { method: 'GET', signal }),
     publish: (next) => {
+      if (next.status === 'not_found') dropCopyByHand();
       setSnapshot(next);
       if (next.status === 'ready') loaded.current(next.detail.version);
     },
@@ -838,7 +840,11 @@ export default function KnowledgePage() {
     const request = loadWikiDetail<WikiPageDetail>({
       slug: selectedSlug,
       request: (slug, signal) => api.fetch(`/api/wiki/${encodeURIComponent(slug)}`, { method: 'GET', signal }),
-      publish: setDetailSnapshot,
+      publish: (next) => {
+        // Not theirs to read any more: what was copied from it goes too.
+        if (next.status === 'not_found') dropCopyByHand();
+        setDetailSnapshot(next);
+      },
     });
     return request.dispose;
   }, [selectedSlug, detailReloadToken]);
