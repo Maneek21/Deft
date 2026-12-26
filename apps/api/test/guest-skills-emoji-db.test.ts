@@ -1,6 +1,6 @@
 // The skills and custom emoji a guest is given by name (lib/guest-names.ts):
-// built-in skills, and those the workspace wrote when an agent in one of their
-// rooms has them. By name or id another one answers like one that does not
+// built-in skills, and none the workspace wrote, also when an agent in one of
+// their rooms has it. By name or id such a one answers like one that does not
 // exist. Custom emoji belong to no room, so the list is empty for a guest.
 // Owners, admins and members get everything, as before.
 import { after, before, test } from 'node:test';
@@ -86,9 +86,9 @@ const listed = async (person: string, query = '') => {
   return (Object.keys(S) as Skill[]).filter((key) => body.some((row: { id: string }) => row.id === S[key])).sort();
 };
 
-test('a guest is given the built-in skills and those of the agents in their rooms', { skip }, async () => {
-  assert.deepEqual(await listed(guest), ['a', 'both', 'builtIn']);
-  assert.deepEqual([await listed(guest, '?source=org'), await listed(guest, '?source=bundled')], [['a', 'both'], ['builtIn']]);
+test('a guest is given the built-in skills only, also when an agent in their rooms has others', { skip }, async () => {
+  assert.deepEqual(await listed(guest), ['builtIn']);
+  assert.deepEqual([await listed(guest, '?source=org'), await listed(guest, '?source=bundled')], [[], ['builtIn']]);
   for (const person of [owner, admin, member]) assert.deepEqual(await listed(person), ['a', 'b', 'both', 'builtIn', 'nobody', 'shadow'], person);
 });
 
@@ -96,10 +96,11 @@ test('another skill answers a guest like one that does not exist, by address and
   for (const end of ['', '/stats']) {
     const missing = await get(guest, `/api/skills/gse-none-${run}${end}`);
     assert.equal(missing.status, 404);
-    for (const key of ['b', 'nobody', 'elsewhere'] as const) {
+    for (const key of ['a', 'both', 'b', 'nobody', 'elsewhere', 'shadow'] as const) {
+      if (key === 'shadow') { assert.deepEqual(await get(guest, `/api/skills/${S[key]}${end}`), missing, `${key} ${end}`); continue; }
       for (const by of [slug(key), S[key]]) assert.deepEqual(await get(guest, `/api/skills/${by}${end}`), missing, `${key} ${end}`);
     }
-    for (const key of ['a', 'both', 'builtIn'] as const) assert.equal((await get(guest, `/api/skills/${slug(key)}${end}`)).status, 200, key);
+    assert.equal((await get(guest, `/api/skills/${slug('builtIn')}${end}`)).status, 200);
     for (const key of ['a', 'b', 'nobody'] as const) assert.equal((await get(member, `/api/skills/${slug(key)}${end}`)).status, 200, key);
   }
   // A workspace skill with a built-in one's address: the guest gets the built-in one.
@@ -108,12 +109,16 @@ test('another skill answers a guest like one that does not exist, by address and
 
 test('how many agents have a skill counts those of this workspace, for a guest those they see', { skip }, async () => {
   const count = async (person: string, key: Skill) => (await get(person, `/api/skills/${S[key]}/stats`)).body.installed_on_agents;
-  assert.deepEqual([await count(guest, 'both'), await count(guest, 'builtIn')], [1, 1]);
+  assert.equal(await count(guest, 'builtIn'), 1);
   assert.deepEqual([await count(member, 'both'), await count(member, 'builtIn'), await count(member, 'nobody')], [2, 2, 0]);
   await c.query('UPDATE agent_employees SET is_deleted = true WHERE id = $1', [employee.a]);
   try {
     assert.deepEqual([await count(guest, 'builtIn'), await count(member, 'both')], [0, 1], 'a deleted agent is not counted');
   } finally { await c.query('UPDATE agent_employees SET is_deleted = false WHERE id = $1', [employee.a]); }
+  await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [roomA, A.a]);
+  try {
+    assert.equal(await count(guest, 'builtIn'), 0, 'nor one that left the guest\'s room');
+  } finally { await c.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [id(), roomA, A.a]); }
 });
 
 test('custom emoji are listed for everyone but a guest', { skip }, async () => {
@@ -122,15 +127,4 @@ test('custom emoji are listed for everyone but a guest', { skip }, async () => {
   // Nor does deleting one by its number say that there is one.
   const { rows: [{ id: party }] } = await c.query('SELECT id FROM custom_emoji WHERE org_id = $1', [org]);
   assert.deepEqual(await get(guest, `/api/emoji/${party}`, 'DELETE'), await get(guest, `/api/emoji/${id()}`, 'DELETE'));
-});
-
-test('when the agent leaves the room, or is deleted, its skill goes', { skip }, async () => {
-  const without = ['builtIn'];
-  await c.query('UPDATE agent_employees SET is_deleted = true WHERE id = $1', [employee.a]);
-  assert.deepEqual(await listed(guest), without);
-  await c.query('UPDATE agent_employees SET is_deleted = false WHERE id = $1', [employee.a]);
-  assert.deepEqual(await listed(guest), ['a', 'both', 'builtIn']);
-  await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [roomA, A.a]);
-  assert.deepEqual(await listed(guest), without);
-  assert.equal((await get(guest, `/api/skills/${slug('a')}`)).status, 404);
 });

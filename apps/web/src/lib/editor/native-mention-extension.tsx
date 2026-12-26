@@ -9,7 +9,7 @@ import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { nativeMentionsAvailable, readMentionGroups, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
-import { broadcastMentionOptions, exactMentionFirst, fitsMentionQuery, isWrittenOut, matchingMentionGroups, mentionWordsAtEnd, type MentionGroup } from '@/lib/mention-suggestions';
+import { broadcastMentionOptions, exactMentionFirst, fitsMentionQuery, isWholeBroadcast, isWrittenOut, matchingMentionGroups, mentionWordsAtEnd, type MentionGroup } from '@/lib/mention-suggestions';
 import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
@@ -87,42 +87,46 @@ export const NativeMention = Node.create<{
     const forget = () => { asked = null; nothingFits = null; groupsRead = null; found = null; names.clear(); lastAnswered = lastAsked; };
     // Where the @ stands that all of this is about; null when it is gone.
     let place: number | null = null;
+    // The @ whose list Escape closed, and its words: it stays closed until that @ is gone or another is written.
+    let closed: { at: number | null; words: string } | null = null;
     const goesOn = (query: string) => {
       const words = query.toLowerCase();
       return asked !== null && (words.startsWith(asked) || asked.startsWith(words))
         && !(nothingFits !== null && words.startsWith(nothingFits)) && !isWrittenOut(words, names)
         && !(found && words.startsWith(found.words) && !found.labels.some(label => fitsMentionQuery(label, words)));
     };
+    /** @here and @all, where the chat offers them for these words. */
+    const channelLines = (words: string) => (this.options.surface === 'chat' ? broadcastMentionOptions(words, { directMessage: this.options.broadcasts === false }) : [])
+      .map((broadcast): NativeProjection => ({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast }));
     /** What fits, or null when the answer no longer counts. */
     const lookUp = async (query: string): Promise<NativeProjection[] | null> => {
       const turn = ++lastAsked;
-      const chat = this.options.surface === 'chat';
-      const broadcasts = (words: string) => (chat ? broadcastMentionOptions(words, { directMessage: this.options.broadcasts === false }) : []);
-      for (const name of broadcasts('')) names.add(name);
-      const reading = chat ? (groupsRead ??= readMentionGroups()) : null;
+      for (const { broadcast } of channelLines('')) names.add(broadcast!);
+      const reading = this.options.surface === 'chat' ? (groupsRead ??= readMentionGroups()) : null;
       const [answer, groups] = await Promise.all([searchNativeReferences(query, this.options.spaceId?.()), reading]);
       if (turn <= lastAnswered) return null;
       lastAnswered = turn;
       if (reading && !groups && groupsRead === reading) groupsRead = null;
       const fitting = /\s/.test(query) ? answer.filter(item => fitsMentionQuery(item.label ?? '', query)) : answer;
       const items = inOrder(fitting, matchingMentionGroups(groups ?? [], query), query);
-      const broadcastsFound = broadcasts(query);
+      const lines = channelLines(query);
       // Without the groups, nothing found does not mean that nothing fits.
-      if (reading && !groups && items.length === 0 && broadcastsFound.length === 0) throw new Error('Could not load references. Try typing again.');
+      if (reading && !groups && items.length === 0 && lines.length === 0) throw new Error('Could not load references. Try typing again.');
       const whole = (!reading || groups !== null) && answer.every(item => answer.filter(other => other.group === item.group).length < SEARCH_LIMIT);
       if (whole && asked !== null) found = { words: query.toLowerCase(), labels: items.flatMap(item => [item.label ?? '', item.handle ?? '', item.description ?? '']) };
       for (const item of items) if (['People', 'Agents', 'Groups'].includes(item.group ?? '')) {
         for (const name of [item.handle ?? item.label, item.agent_handle]) if (name) names.add(name.toLowerCase());
       }
-      for (const broadcast of broadcastsFound) {
-        items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
-      }
-      return items;
+      return isWholeBroadcast(query) ? [...lines, ...items] : [...items, ...lines];
     };
     return [new Plugin({
       state: {
         init: () => null,
         apply: transaction => {
+          if (closed && transaction.docChanged) {
+            const at = closed.at === null ? null : transaction.mapping.mapResult(closed.at, 1);
+            closed = at && { ...closed, at: at.deletedAfter ? null : at.pos };
+          }
           if (place !== null && transaction.docChanged) {
             const at = transaction.mapping.mapResult(place, 1);
             place = at.deletedAfter ? null : at.pos;
@@ -138,7 +142,10 @@ export const NativeMention = Node.create<{
         // Another @ starts afresh. The same words where the text was only put in again are the same @.
         if (!match || (match.range.from !== place && !(place === null && match.query.toLowerCase() === asked))) forget();
         place = match?.range.from ?? null;
-        return match;
+        if (!match || !closed) return match;
+        const words = match.query.toLowerCase();
+        closed = place === closed.at || (closed.at === null && words === closed.words) ? { at: place, words } : null;
+        return closed ? null : match;
       },
       allow: ({ state, range }) => nativeMentionsAvailable() && this.editor.isEditable
         && !this.editor.isActive('code') && !this.editor.isActive('codeBlock')
@@ -153,9 +160,9 @@ export const NativeMention = Node.create<{
         } catch (error) {
           // It says so, and the next letter looks again: only an answer can say that nothing fits.
           if (!signal.aborted) searchError = error instanceof Error ? error.message : 'Could not load references';
-          return [];
+          return channelLines(query);
         }
-        if (!items) return [];
+        if (!items) return channelLines(query);
         // After a space the list ends with the last thing that fits, also when more was typed meanwhile: Enter is the editor's again.
         if (/\s/.test(words) && items.length === 0 && asked?.startsWith(words)) {
           if (nothingFits === null || !words.startsWith(nothingFits)) nothingFits = words;
@@ -181,7 +188,7 @@ export const NativeMention = Node.create<{
         let sizeObserver: ResizeObserver | null = null;
         let rowObserver: MutationObserver | null = null;
         const popupProps = ({ items, command, query, loading }: SuggestionProps<NativeProjection, NativeProjection>): NativeMentionPopupProps => ({
-          items, command, loading, error: loading ? undefined : searchError,
+          items, command, words: query, loading, error: loading ? undefined : searchError,
           query: this.options.surface === 'chat' ? query : undefined, onTakesKeys: onMenuStateChange,
           // An error after a space, in the middle of a sentence perhaps: Enter is the editor's.
           letsKeysGo: !loading && !!searchError && /\s/.test(query),
@@ -210,7 +217,13 @@ export const NativeMention = Node.create<{
             if (props.clientRect) popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
           },
           onKeyDown: ({ event }) => {
-            if (event.key === 'Escape') { event.stopPropagation(); forget(); exitSuggestion(this.editor.view, pluginKey); return true; }
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              if (place !== null) closed = { at: place, words: pluginKey.getState(this.editor.state)?.query?.toLowerCase() ?? '' };
+              forget();
+              exitSuggestion(this.editor.view, pluginKey);
+              return true;
+            }
             return renderer?.ref?.onKeyDown(event) ?? event.key === 'Enter';
           },
           onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); rowObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },

@@ -22,7 +22,10 @@ before(async () => {
       import { RichComposer } from '@/components/rich-composer';
       import { AuthContext } from '@/lib/auth-context';
       import { ChatContext } from '@/lib/chat-context';
+      import { NativeMentionTextarea } from '@/components/native-mention-textarea';
+      import { useState } from 'react';
       import { api } from '@/lib/api';
+      import { chatDraftKey, keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
       import { nativeMentionsAvailable } from '@/lib/native-mentions';
 
       localStorage.setItem('deft-access-token', 'x.' + btoa(JSON.stringify({ id: 'me', org_id: 'o', sid: 's' })) + '.x');
@@ -36,7 +39,8 @@ before(async () => {
       api.get = async (url) => {
         if (url.endsWith('/capabilities')) return Response.json({ enabled: window.native });
         if (url === '/api/groups') return window.groups ? Response.json(window.groups) : new Response('{}', { status: 500 });
-        if (url === '/api/members') return Response.json(people.map(([id, name]) => ({ id, name, kind: 'human' })));
+        if (url === '/api/members') return Response.json(people.map(([id, name]) => ({ id, name, kind: 'human' }))
+          .concat((window.agents ?? []).map(([name, agent_slug]) => ({ id: agent_slug, name, kind: 'agent', agent_slug }))));
         if (url.startsWith('/api/native-mentions/search?')) {
           const words = new URL(url, 'http://words.test').searchParams.get('q').toLowerCase();
           window.asked.push(words);
@@ -53,15 +57,25 @@ before(async () => {
       const orgMembers = people.map(([id, name]) => ({ id, name, kind: 'human' }));
       nativeMentionsAvailable();
       window.addEventListener('deft-native-mention-capability', () => { window.ready = true; });
-      createRoot(document.getElementById('root')).render(
+      const who = { orgId: 'o', userId: 'me' };
+      if (window.draft) keepOnlyChatDraftsFor(who);
+      window.emptied = 0;
+      const Page = () => {
+        const [turn, setTurn] = useState(0);
+        const [words, setWords] = useState('');
+        window.again = () => setTurn(turn + 1);
+        return (
         <AuthContext.Provider value={{user: {id: 'me', role: 'member'}}}>
           <ChatContext.Provider value={{orgMembers, orgMembersLoaded: true}}>
             <div style={{paddingTop: 420}}>
-              <RichComposer spaceId="room" placeholder="Message #general" draftKey={null}
-                pendingFiles={[]} onSend={async (_, text) => { window.sent = text; }} />
+              {window.field && <NativeMentionTextarea aria-label="Field" value={words} onChange={event => setWords(event.target.value)} />}
+              <RichComposer key={turn} spaceId="room" placeholder="Message #general" draftKey={window.draft ? chatDraftKey(who, 'room') : null}
+                onEmptied={() => { window.emptied += 1; }} pendingFiles={[]} onSend={async (_, text) => { window.sent = text; }} />
             </div>
           </ChatContext.Provider>
-        </AuthContext.Provider>);` },
+        </AuthContext.Provider>);
+      };
+      createRoot(document.getElementById('root')).render(<Page />);` },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: {} };' }, define: { 'process.env.NODE_ENV': '"test"' },
     alias: { '@': path.join(web, 'src'), 'lucide-react': require.resolve('lucide-react') },
@@ -134,7 +148,7 @@ for (const native of [true, false]) {
     await at.page.waitForFunction(() => (window as any).sent === '@Jonah B is in');
   });
 
-  test(`${which} puts an exact handle or name first, offers groups, and keeps @all last`, async t => {
+  test(`${which} puts an exact handle or name first, offers groups, and puts @all first once it is written out`, async t => {
     const at = await open(t, { native });
     await at.type('@launch');
     if (native) await at.shows('@launch', '@launch-crew', 'Mara Launcher', 'Launch checklist', 'Launch blog');
@@ -154,7 +168,129 @@ for (const native of [true, false]) {
     await jo.shows('Jo', 'Jonah Berg', 'Jonah Lind');
     const all = await open(t, { native });
     await all.type('@all');
-    if (native) await all.shows('Recall customers', '@all'); else await all.shows('@all');
+    if (native) await all.shows('@all', 'Recall customers'); else await all.shows('@all');
+  });
+
+  test(`${which} has a written @all above Allan and an agent whose handle begins with it, and below them until then`, async t => {
+    const at = await open(t, { native, people: [['allan', 'Allan Reyes']], agents: [['Quill', 'all-hands']] });
+    const tasks = native ? ['Recall customers'] : [];
+    await at.type('@al');
+    await at.shows('Allan Reyes', 'Quill', ...tasks, '@all');
+    assert.match(await at.chosen(), /Allan Reyes/);
+    await at.type('l');
+    await at.shows('@all', 'Allan Reyes', 'Quill', ...tasks);
+    assert.match(await at.chosen(), /@all/);
+    await at.press('Enter');
+    await at.shows();
+    assert.match(await at.text(), /^@all$/);
+    await at.type('@all');
+    await at.shows('@all', 'Allan Reyes', 'Quill', ...tasks);
+    await at.press('ArrowDown');
+    assert.match(await at.chosen(), /Allan Reyes/);
+    await at.press('ArrowDown');
+    assert.match(await at.chosen(), /Quill/);
+    await at.press('ArrowUp');
+    await at.press('Enter');
+    await at.shows();
+    assert.match(await at.text(), /^@all\s+@?Allan Reyes$/);
+    assert.equal(await at.sent(), undefined);
+  });
+
+  test(`${which} has a person whose name is written out first, and the channel lines last`, async t => {
+    const at = await open(t, { native, people: [['allan', 'Allan Reyes'], ['al', 'Al']] });
+    await at.type('@al');
+    await at.shows('Al', 'Allan Reyes', ...(native ? ['Recall customers'] : []), '@all');
+    assert.match(await at.chosen(), /Al$/);
+    await at.press('Enter');
+    await at.shows();
+    await at.page.waitForFunction(() => /^@?Al$/.test((document.querySelector('.deft-composer-editor') as HTMLElement).innerText.trim()));
+  });
+
+  test(`${which} opens with its channel lines for a second @ after Escape`, async t => {
+    const at = await open(t, { native });
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.shows();
+    await at.type(' and @here');
+    await at.shows('@here');
+    await at.press('Enter');
+    await at.shows();
+    assert.equal(await at.text(), '@Jonah and @here');
+  });
+
+  test(`${which} stays closed after Escape for letters typed and taken away, until that @ is gone or another is written`, async t => {
+    const at = await open(t, { native });
+    const closed = async () => { await at.page.waitForTimeout(120); await at.shows(); };
+    await at.type('hi @Jona');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.shows();
+    await at.type('h');
+    await closed();
+    for (let left = 5; left; left -= 1) { await at.press('Backspace'); await closed(); }
+    await at.type('Jonah');
+    await closed();
+    if (native) {
+      // Text put in before it moves it, and the cursor may go and come back.
+      await at.press('Home');
+      await at.type('oh ');
+      await at.press('End');
+      // The same text put in again is the same @.
+      await at.page.locator('.deft-composer-editor').evaluate((element: any) => element.editor.commands.setContent(element.editor.getJSON()));
+      await at.press('End');
+      await closed();
+    }
+    await at.type(' B');
+    await closed();
+    await at.press('Backspace');
+    await at.press('Backspace');
+    await closed();
+    await at.press('Backspace');
+    await closed();
+    for (let left = 5; left; left -= 1) await at.press('Backspace');
+    assert.equal(await at.text(), native ? 'oh hi' : 'hi');
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.type(' or @Jo');
+    await at.shows('Jo', 'Jonah Berg', 'Jonah Lind');
+    await at.press('ArrowDown');
+    await at.press('Enter');
+    await at.shows();
+    assert.match(await at.text(), /hi @Jonah or/);
+  });
+
+  test(`${which} leaves Enter alone with nothing to pick`, async t => {
+    const at = await open(t, { native });
+    await at.type('ask @nobody');
+    if (native) await at.page.getByText('No matching references').waitFor(); else await at.shows();
+    await at.press('Enter');
+    await at.page.waitForFunction(() => (window as any).sent === 'ask @nobody');
+  });
+
+  test(`${which} is closed: the draft is kept, and a text taken out is told once`, async t => {
+    const at = await open(t, { native, draft: true });
+    const emptied = () => at.page.evaluate(() => (window as any).emptied);
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.type(' is in');
+    await at.page.evaluate(() => (window as any).again());
+    await at.page.waitForFunction(() => document.querySelector('.deft-composer-editor')?.textContent === '@Jonah is in');
+    await at.page.locator('.deft-composer-editor').click();
+    assert.equal(await emptied(), 0);
+    await at.press('Control+a');
+    await at.press('Backspace');
+    assert.equal(await emptied(), 1);
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.press('Enter');
+    await at.page.waitForFunction(() => (window as any).sent === '@Jonah');
+    assert.equal(await emptied(), 1, 'what is sent is not taken out');
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
   });
 
   test(`${which} rests after a handle or name that is written out: Enter sends it`, async t => {
@@ -230,6 +366,29 @@ test('a lookup that failed says so, leaves Enter alone, and the next letter look
     await at.press('Enter');
     await at.page.waitForFunction(() => (window as any).sent === '@Jonah Lin');
   }
+});
+
+test('a lookup that failed still offers @here and @all, where they stand otherwise', async t => {
+  const at = await open(t, { fails: 'refused' });
+  await at.type('@al');
+  await at.shows('@all');
+  await at.page.getByRole('listbox').getByRole('alert').waitFor();
+  await at.press('Enter');
+  await at.shows();
+  assert.equal(await at.text(), '@all');
+});
+
+test('the @ list of a plain text field starts at its first line again for other words', async t => {
+  const at = await open(t, { field: true });
+  await at.page.getByLabel('Field').click();
+  await at.type('@jona');
+  await at.shows('Jonah Berg', 'Jonah Lind');
+  await at.press('ArrowDown');
+  assert.equal(await at.chosen(), 'Jonah Lind');
+  await at.type('h');
+  await at.page.waitForTimeout(150);
+  await at.shows('Jonah Berg', 'Jonah Lind');
+  assert.equal(await at.chosen(), 'Jonah Berg');
 });
 
 test('an older answer changes nothing after a newer one, after Escape, or for the next @', async t => {

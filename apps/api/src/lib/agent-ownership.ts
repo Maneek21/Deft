@@ -9,7 +9,7 @@
  * An agent whose owner left before this rule keeps running; the agents list
  * and its access page say that its owner has left.
  */
-import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import {
   agentCertificationChallenges, agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
   agentMemory, taskAssignees, tasks, taskWatchers, teamMembers, teams, wikiPages,
@@ -67,6 +67,50 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
 }
 
 /**
+ * The agents whose own row holds a key this person made, with its hash. An
+ * older key is known as theirs only by its `api_keys` row, whatever that row's
+ * switch says. No key of theirs is added while their account is locked.
+ */
+export function agentsHoldingKeysOf(tx: AgentManagementTx, orgId: string, memberId: string) {
+  return tx.select({ id: agentEmployees.id, hash: agentEmployees.mcp_token_hash }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+    or(
+      exists(tx.select({ id: apiKeys.id }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId),
+        eq(apiKeys.agent_employee_id, agentEmployees.id), eq(apiKeys.key_hash, agentEmployees.mcp_token_hash)))),
+      exists(tx.select({ id: mcpTokens.id }).from(mcpTokens).where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId),
+        eq(mcpTokens.agent_employee_id, agentEmployees.id), eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash)))),
+    ),
+  ));
+}
+
+/**
+ * Ends every agent key this person made, whoever owns the agent: MCP keys, the
+ * same key on an agent's own row, channel keys, webhooks, and the agent keys in
+ * the list. The agents themselves stay as they are. `held` is what
+ * `agentsHoldingKeysOf` found; run it with the agents' rows locked.
+ */
+export async function endAgentKeysMadeByInTx(
+  tx: AgentManagementTx,
+  { orgId, memberId, at, held }: { orgId: string; memberId: string; at: Date; held: Awaited<ReturnType<typeof agentsHoldingKeysOf>> },
+): Promise<void> {
+  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
+    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
+  // The same keys on the agents' own rows, unless one was replaced meanwhile.
+  for (const { id, hash } of held) {
+    await recordOlderKeysEndedInTx(tx, { orgId, employeeIds: [id], at, keyHash: hash! });
+    await tx.update(agentEmployees).set({ mcp_token_hash: null })
+      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, id), eq(agentEmployees.mcp_token_hash, hash!)));
+  }
+  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
+    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
+  await tx.update(agentWebhooks).set({ enabled: false, updated_at: at })
+    .where(and(eq(agentWebhooks.org_id, orgId), eq(agentWebhooks.created_by, memberId), eq(agentWebhooks.enabled, true)));
+  // Their other API keys end only on removal (routes/members.ts).
+  await tx.update(apiKeys).set({ is_active: false, updated_at: at })
+    .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
+}
+
+/**
  * Part of ending a person's access (`endWorkspaceAccess`, routes/members.ts),
  * in its transaction. Recheck account access in the transaction and
  * refresh the paused employees' waiting questions after commit.
@@ -77,18 +121,10 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
   // Include agents the departing member asked, even if someone else owns them.
   // Take all accounts, memberships and employees in the same order as a sweep.
   const accounts = [...new Set(agents.map((agent) => agent.user_id))].filter((id) => id !== memberId);
-  await lockAffectedAgentsInTx(tx, { orgId, askerId: memberId });
-  // The keys they made for other people's agents.
-  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
-    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
-  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
-    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
-
-  await tx.update(agentWebhooks).set({ enabled: false, updated_at: at })
-    .where(and(eq(agentWebhooks.org_id, orgId), eq(agentWebhooks.created_by, memberId), eq(agentWebhooks.enabled, true)));
-  // On removal all their API keys end. A guest loses only their agent keys.
-  if (guest) await tx.update(apiKeys).set({ is_active: false, updated_at: at })
-    .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
+  const stopping = new Set(agents.map((agent) => agent.id));
+  const held = (await agentsHoldingKeysOf(tx, orgId, memberId)).filter((agent) => !stopping.has(agent.id));
+  await lockAffectedAgentsInTx(tx, { orgId, askerId: memberId, alsoEmployeeIds: held.map((agent) => agent.id) });
+  await endAgentKeysMadeByInTx(tx, { orgId, memberId, at, held });
   const pausedEmployeeIds = agents.map(agent => agent.id);
   await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
   await lockSchedulesInTx(tx, orgId, { ownerId: memberId, employeeIds: [...pausedEmployeeIds, ...agents.filter(agent => agent.user_id === memberId).map(agent => agent.id)] });
@@ -129,7 +165,7 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
       inArray(mcpTokens.agent_employee_id, theirs),
       and(eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id)),
     ))),
-    db.select({ total }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.is_active, true), keyIsOnSql, or(
+    db.select({ total: sql<number>`count(distinct ${apiKeys.key_hash})::int` }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), keyIsOnSql, or(
       eq(apiKeys.created_by, memberId), inArray(apiKeys.agent_employee_id, theirs),
     ), sql`not exists (select 1 from ${mcpTokens} where ${mcpTokens.org_id} = ${apiKeys.org_id}
       and ${mcpTokens.token_hash} = ${apiKeys.key_hash} and ${mcpTokens.revoked_at} is null)`)),

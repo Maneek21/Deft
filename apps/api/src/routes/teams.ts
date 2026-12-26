@@ -28,7 +28,7 @@ import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
-import { linkedAgentOrFeedNamedSql, teamNamedSql } from '../lib/guest-names.js';
+import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../lib/guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
@@ -170,6 +170,15 @@ function withVisibleTeamPeople<T extends { lead_user_id: string | null; created_
     lead_user_id: canSeePerson(visiblePeople, team.lead_user_id) ? team.lead_user_id : null,
     created_by: canSeePerson(visiblePeople, team.created_by) ? team.created_by : null,
   };
+}
+
+/** One team as the viewer gets it: also without the id of its room when a guest is not in there (teamRoomSql). */
+async function teamForViewer(team: TeamRow, viewer: PeopleViewer): Promise<TeamRow> {
+  const shown = withVisibleTeamPeople(team, await visiblePersonIds(viewer));
+  if (!viewer.guest || !team.default_space_id) return shown;
+  const [seat] = await db.select({ id: spaceMembers.id }).from(spaceMembers)
+    .where(and(eq(spaceMembers.space_id, team.default_space_id), eq(spaceMembers.user_id, viewer.userId))).limit(1);
+  return seat ? shown : { ...shown, default_space_id: null };
 }
 
 /** Any row with its creator's id kept only when the viewer may see them. */
@@ -680,7 +689,7 @@ teamRoutes.get('/', async (c) => {
       avatar_url: teams.avatar_url,
       color: teams.color,
       lead_user_id: teams.lead_user_id,
-      default_space_id: teams.default_space_id,
+      default_space_id: teamRoomSql(viewer),
       is_archived: teams.is_archived,
       created_by: teams.created_by,
       created_at: teams.created_at,
@@ -842,7 +851,7 @@ teamRoutes.get('/:id', async (c) => {
   const decoratedResources = (await decorateResourcesForUser(user.org_id, user.id, resources)).map((resource) => withVisibleMaker(resource, visiblePeople));
 
   return c.json({
-    team: withVisibleTeamPeople(visible.team, visiblePeople),
+    team: await teamForViewer(visible.team, viewer),
     lead,
     members: members.filter((member) => canSeePerson(visiblePeople, member.user_id)).map((member) => ({
       ...member,
@@ -939,7 +948,7 @@ teamRoutes.patch('/:id', async (c) => {
       });
   }
 
-  return c.json(updated && withVisibleTeamPeople(updated, await visiblePersonIds(manager.viewer)));
+  return c.json(updated && await teamForViewer(updated, manager.viewer));
 });
 
 teamRoutes.post('/:id/archive', async (c) => {
@@ -948,7 +957,7 @@ teamRoutes.post('/:id/archive', async (c) => {
   if ('response' in manager) return manager.response;
 
   const updated = await updateTeam(user.org_id, manager.team.id, { is_archived: true, updated_at: new Date() });
-  return c.json(updated && withVisibleTeamPeople(updated, await visiblePersonIds(manager.viewer)));
+  return c.json(updated && await teamForViewer(updated, manager.viewer));
 });
 
 teamRoutes.post('/:id/members', async (c) => {
