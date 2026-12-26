@@ -87,7 +87,8 @@ import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 import { storableAppName } from './person-app-name.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
-import { applySheetOpsToSnapshot, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
+import { applySheetOpsToSnapshot, INVALID_SHEET_OPS_COPY, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
+import { nullCharacterRefusal } from './null-character.js';
 import { readCurrentSheet } from './sheets.js';
 import { sheetsEnabled } from './sheets-flag.js';
 
@@ -114,6 +115,8 @@ export const EMPLOYEE_EDIT_REFUSAL = 'This agent edits documents through its own
 
 /** An edit whose `read_id` is unknown, too old, or of another document. */
 const READ_NOT_KEPT_COPY = 'The read this edit names is no longer kept. Read the document again, then send the edit with the new read_id.';
+/** An edit that replaces or deletes, with no read of the document to compare it with. */
+const NOT_READ_COPY = 'This edit does not say which version of the document it was made from, so people\'s newer words could be lost. Read the document again, then send the edit with the read_id you get.';
 
 /** The most operations one edit may carry. */
 const MAX_EDIT_OPS = 200;
@@ -215,6 +218,21 @@ export function parseEditDocumentInput(input: unknown): EditDocumentCall | null 
   if (!documentId || !summary || !ops) return null;
   const readId = typeof input.read_id === 'string' && input.read_id.trim() ? input.read_id.trim() : null;
   return { documentId, ops, summary, mode: input.mode, readId };
+}
+
+/** Why the arguments of a write_sheet_cells / sheet_write_cells call are refused: the short reason where there is one. */
+export function sheetCellsRefusal(input: unknown): { error: string; code: string } {
+  try {
+    if (isRecord(input) && Array.isArray(input.ops)) parseSheetEditOps(input.ops);
+  } catch (error) {
+    if (error instanceof SheetEditRefused && error.message !== INVALID_SHEET_OPS_COPY) {
+      return { error: error.message, code: error.code === 'SHEET_LIMIT_EXCEEDED' ? error.code : 'VALIDATION_ERROR' };
+    }
+  }
+  return {
+    error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
+    code: 'VALIDATION_ERROR',
+  };
 }
 
 /** The model's write_sheet_cells / sheet_write_cells arguments, checked: null when malformed. */
@@ -464,9 +482,9 @@ export async function decideDocumentEdit(i: {
   const content = await liveDocumentJson(i.orgId, call.documentId);
   if (!content) return { kind: 'refuse', reply: { error: 'This document can\'t be edited right now', code: 'INVALID_CONTENT' } };
   const read = withAgentRead({
-    reader: i.reader ?? deftyReader(i.askerId, null), orgId: i.orgId, documentId: call.documentId, readId: call.readId, ops: call.ops, current: content,
+    reader: i.reader ?? deftyReader(i.askerId, null), orgId: i.orgId, documentId: call.documentId, readId: call.readId, ops: call.ops,
   });
-  if (!read) return { kind: 'refuse', reply: { error: READ_NOT_KEPT_COPY, code: 'READ_AGAIN' } };
+  if (!read) return { kind: 'refuse', reply: { error: call.readId === null ? NOT_READ_COPY : READ_NOT_KEPT_COPY, code: 'READ_AGAIN' } };
   const preview = applyOpsToJson(content, read.ops);
   if (preview.missingBlockIds.length > 0) {
     return { kind: 'refuse', reply: {
@@ -492,15 +510,7 @@ export async function decideSheetEdit(i: {
 }): Promise<SheetEditDecision> {
   if (i.background) return refusal('unprompted') as SheetEditDecision;
   const call = parseWriteSheetCellsInput(i.input);
-  if (!call) {
-    return {
-      kind: 'refuse',
-      reply: {
-        error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
-        code: 'VALIDATION_ERROR',
-      },
-    };
-  }
+  if (!call) return { kind: 'refuse', reply: sheetCellsRefusal(i.input) };
   const notFound: SheetEditDecision = { kind: 'refuse', reply: { error: 'Spreadsheet not found', code: 'DOCUMENT_NOT_FOUND' } };
   if (i.agentUserId) {
     const agentRole = await documentRoleFor(i.agentUserId, i.orgId, call.documentId);
@@ -562,6 +572,14 @@ export async function decideSheetEdit(i: {
   };
 }
 
+/** Why an edit waits as a suggestion although the person's setting may say otherwise. */
+const SUGGESTED_BECAUSE: Readonly<Record<string, string>> = {
+  conservative_trust: 'because this workspace\'s trust level lets no agent change a document by itself',
+  drive_suggest_only: 'because this drive takes suggestions only from agents',
+  guest_can_open: 'because a guest can open this document',
+  others_open: 'because someone else has the document open now',
+};
+
 /** What the model is told where an edit landed: the brief's outcome, with the document named (held to the room's audience by the runner). */
 export function documentEditReply(
   decision: Extract<DocumentEditDecision, { kind: 'direct' | 'suggest' }> | Extract<SheetEditDecision, { kind: 'direct' | 'suggest' }>,
@@ -573,6 +591,8 @@ export function documentEditReply(
     url: `/d/${decision.call.documentId}`,
     landing: decision.landing.landing,
     reason: decision.landing.reason,
+    ...(decision.landing.landing === 'suggest' && Object.hasOwn(SUGGESTED_BECAUSE, decision.landing.reason)
+      ? { tell_the_person: `This waits as a suggestion for them to review, ${SUGGESTED_BECAUSE[decision.landing.reason]}.` } : {}),
     ...(decision.landing.landing === 'direct' && actionId ? { undo: { action_id: actionId } } : {}),
   };
 }
@@ -1447,6 +1467,19 @@ export function directDocumentEditRefs(
 // create_document's executor (lib/agent-actions.ts)
 
 type CreateOutcome = { success: true; result: { document_id: string; url: string } } | { success: false; result: { terminal_refusal: true } | null; error: string };
+
+/**
+ * Why create_document's params can't be used, asked before the request is stored
+ * (it may wait for approval, and U+0000 can't be stored at all). Null when
+ * nothing here speaks against them.
+ */
+export function createDocumentParamsRefusal(params: Record<string, any>): { error: string; code: string } | null {
+  if (params.kind === 'spreadsheet') {
+    const built = buildInitialSpreadsheetFromToolParams(params);
+    if (!built.ok) return { error: built.error, code: built.code };
+  }
+  return nullCharacterRefusal(params);
+}
 
 const optionalId = (value: unknown): string | undefined | null =>
   value === undefined || value === null || value === '' ? undefined : typeof value === 'string' ? value : null;

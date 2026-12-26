@@ -4,13 +4,14 @@
 // A read is kept for its reader: a person's MCP client, an agent employee, or
 // Defty in one conversation. The tools return its id (`read_id`), and an edit
 // that names it is compared with that read. One that doesn't is compared with
-// the reader's last read of the document, and with the document as the call
-// arrived when there is none. After a direct edit the read holds what the
+// the reader's last read of the document. With neither, nobody can tell what
+// people wrote meanwhile, so an edit that replaces or deletes is refused; one
+// that only adds is not. After a direct edit the read holds what the
 // agent wrote, never the words people added to it, so its next edit is
 // compared rightly too.
 //
 // Kept in this process only (the app runs as one), oldest dropped first. A
-// `read_id` no longer kept refuses the edit: the agent reads again.
+// read no longer kept refuses the edit: the agent reads again.
 import { randomUUID } from 'node:crypto';
 import { topLevelBlocks } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
@@ -63,20 +64,19 @@ export function rememberDocumentRead(reader: string, orgId: string, documentId: 
 
 /**
  * The operations with each block as the agent read it: in the read `readId`
- * names, else the reader's last one, else `current`, the document as the call
- * arrived. Null when `readId` names no read of this document that is kept for
- * this reader. `wrote` updates that read once the edit is in.
+ * names, else the reader's last one. Null when `readId` names no read of this
+ * document that is kept for this reader, or when it names none, none is kept
+ * and an operation replaces or deletes a block. `wrote` updates that read once the edit is in.
  */
-export function withAgentRead(i: { reader: string; orgId: string; documentId: string; readId: string | null; ops: DocumentEditOp[]; current: JSONContent }):
+export function withAgentRead(i: { reader: string; orgId: string; documentId: string; readId: string | null; ops: DocumentEditOp[] }):
   { ops: DocumentEditOp[]; wrote: (agentBlocks: ReadonlyMap<string, JSONContent>) => void } | null {
   const key = keyOf(i.reader, i.orgId, i.documentId);
   const readId = i.readId ?? lastRead.get(key);
   const read = readId === undefined ? undefined : reads.get(readId);
   if (i.readId !== null && read?.key !== key) return null;
-  const current = read ? null : new Map(topLevelBlocks(i.current).map((block) => [block.id, block.node]));
+  if (!read && i.ops.some((op) => op.op === 'replace' || op.op === 'delete')) return null;
   const blockRead = (id: string): JSONContent | null => {
-    if (current) return current.get(id) ?? null;
-    const text = read!.blocks.get(id);
+    const text = read?.blocks.get(id);
     return text === undefined ? null : JSON.parse(text) as JSONContent;
   };
   return {

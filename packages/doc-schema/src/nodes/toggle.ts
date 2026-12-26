@@ -12,6 +12,12 @@ export const Toggle = Details.configure({
   HTMLAttributes: { class: 'deft-toggle' },
   persist: true,
   openClassName: 'deft-toggle-open',
+  renderToggleButton: ({ element, isOpen }) => {
+    element.setAttribute('aria-label', isOpen ? 'Close toggle' : 'Open toggle');
+    element.setAttribute('aria-expanded', String(isOpen));
+    // Enter and Space on the button are its own; the editor would take them for its text.
+    element.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); };
+  },
 });
 
 export const ToggleSummary = DetailsSummary.configure({

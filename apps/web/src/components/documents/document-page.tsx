@@ -69,7 +69,8 @@ import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
 import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
-import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
+import { READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
+import { dropDocumentSession, openDocumentSession, type DocumentSession as Session } from '@/lib/collab-session';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import { liveContentOf } from '@/lib/document-live-content';
@@ -87,7 +88,7 @@ import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
-import { suggestionMaker, suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
+import { markerIndexOf, suggestionMaker, suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
   documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentKnowledgeKey, documentMentionedInKey, documentSheetKey,
   documentSuggestionsKey, driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
@@ -149,20 +150,20 @@ export function collabNotice(status: CollabStatus, everLive: boolean, editable: 
     case 'read_only': return 'This workspace is paused.';
     case 'offline':
       if (!everLive) return 'Can’t connect right now. This is a read-only copy; trying again.';
-      return editable ? 'You’re offline. Keep this page open until you reconnect, or your latest changes will be lost.' : 'You’re offline.';
+      return editable ? 'You’re offline. Keep this tab open until you reconnect, or your latest changes will be lost.' : 'You’re offline.';
     case 'connecting': return everLive ? 'Reconnecting…' : null;
     default: return null;
   }
 }
 
-type Session = ReturnType<typeof createDocumentProvider>;
 type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean };
 
 /**
  * One live connection for the document while `documentId` is set. A too-large
- * refusal throws the Y.Doc away and opens a fresh one from the server.
+ * refusal throws the Y.Doc away and opens a fresh one from the server. With a
+ * change the server hasn't confirmed, the connection outlives the page (lib/collab-session.ts).
  */
-function useCollab(documentId: string | null, onStatus: (status: CollabStatus) => void) {
+function useCollab(scope: string | null, documentId: string | null, onStatus: (status: CollabStatus) => void) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
@@ -172,7 +173,8 @@ function useCollab(documentId: string | null, onStatus: (status: CollabStatus) =
   useEffect(() => {
     if (!documentId) return;
     let session: Session | null = null;
-    session = createDocumentProvider({
+    session = openDocumentSession({
+      scope,
       documentId,
       onStatus: (status) => {
         onStatusRef.current(status);
@@ -186,16 +188,16 @@ function useCollab(documentId: string | null, onStatus: (status: CollabStatus) =
           ...prev,
           status,
           everLive: prev.everLive || status === 'live',
-          readOnlyScope: status === 'live' ? prev.session.provider.authorizedScope === 'readonly' : prev.readOnlyScope,
+          readOnlyScope: prev.session.readOnlyScope,
         } : prev));
       },
     });
-    setCollab({ session, status: 'connecting', everLive: false, readOnlyScope: false });
+    setCollab({ session, status: session.status, everLive: session.everLive, readOnlyScope: session.readOnlyScope });
     return () => {
-      session?.destroy();
+      session?.release();
       setCollab(null);
     };
-  }, [documentId, generation]);
+  }, [scope, documentId, generation]);
 
   return { collab, tooLarge, dismissTooLarge: () => setTooLarge(false) };
 }
@@ -248,7 +250,11 @@ const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
-function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
+function TitleField({ title, editable, onSave, onEnter }: {
+  title: string; editable: boolean; onSave: (next: string) => void;
+  /** Enter: on to the text, which saves the title as it loses the cursor. False when the text can't take it. */
+  onEnter?: () => boolean;
+}) {
   const className = `deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere] ${PAPER_TITLE}`;
   const field = useRef<HTMLTextAreaElement>(null);
   /** The field's height follows its wrapped text. */
@@ -303,7 +309,8 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
-          event.currentTarget.blur();
+          // Straight from field to field: on a phone the keyboard stays.
+          if (!onEnter?.()) event.currentTarget.blur();
         }}
         // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
         className={`deft-control resize-none overflow-hidden print:hidden ${className}`}
@@ -440,7 +447,12 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     if (contentKey) void mutateCache(contentKey, undefined, { revalidate: false });
     if (sheetKey) void mutateCache(sheetKey, undefined, { revalidate: false });
   }, [docKey, contentKey, sheetKey, mutateCache]);
-  const onReadError = useCallback((error: unknown) => { if (isNoAccess(error)) loseAccess(); }, [loseAccess]);
+  const onReadError = useCallback((error: unknown) => {
+    if (!isNoAccess(error)) return;
+    // First, so that the connection ends as one without access, and nothing of the text is offered to copy.
+    dropDocumentSession(scope, documentId);
+    loseAccess();
+  }, [loseAccess, scope, documentId]);
   const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
     // While live editing is off the page shows the stored JSON: read it again on the retry interval.
     refreshInterval: (latest) => (latest?.document.live === false ? READ_ONLY_RETRY_MS : 0),
@@ -456,29 +468,10 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // A reconnect may follow a role change: read the document (and the role) again.
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
-  const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
-  // Changes the server hasn't confirmed are only in this page, so it asks before it is closed or reloaded. The status
-  // can't tell (it still says live for half a minute after the connection is gone), and neither can the provider's
-  // count alone: every new connection starts it at one, changes or not.
-  const writing = collab?.everLive && !collab.readOnlyScope ? collab.session : null;
-  useEffect(() => {
-    if (!writing) return;
-    const { provider, ydoc } = writing;
-    let unconfirmed = false;
-    const changed = (_update: Uint8Array, origin: unknown) => { if (origin !== provider) unconfirmed = true; };
-    const counted = ({ number }: { number: number }) => { if (number === 0) unconfirmed = false; };
-    const ask = (event: BeforeUnloadEvent) => {
-      if (unconfirmed) { event.preventDefault(); event.returnValue = ''; }
-    };
-    ydoc.on('update', changed);
-    provider.on('unsyncedChanges', counted);
-    window.addEventListener('beforeunload', ask);
-    return () => {
-      ydoc.off('update', changed);
-      provider.off('unsyncedChanges', counted);
-      window.removeEventListener('beforeunload', ask);
-    };
-  }, [writing]);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(scope, live ? documentId : null, onStatus);
+  useEffect(() => { if (lostAccess) dropDocumentSession(scope, documentId); }, [lostAccess, scope, documentId]);
+  // What is said when changes are lost after the page has closed names the document.
+  useEffect(() => { if (collab && document) collab.session.title = document.title; }, [collab, document]);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null; kind?: string | null; avatar_url?: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).
@@ -584,7 +577,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }), []);
   const pulseTimer = useRef<number | null>(null);
   const activeRef = useRef<number | null>(null);
-  useEffect(() => { activeRef.current = activeIndex; });
+  const shownBlocksRef = useRef<SuggestionReview['blocks']>([]);
+  useEffect(() => { activeRef.current = activeIndex; shownBlocksRef.current = shownReview?.blocks ?? []; });
   useEffect(() => () => { if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current); }, []);
   /** A row was activated (its change's number, 1..m): its block scrolls into view and its marker pulses for 1.2 s. */
   const activate = useCallback((index: number) => {
@@ -601,7 +595,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       pulse();
     }
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.document.querySelector(`[data-suggestion-index="${index}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+    window.document.querySelector(`[data-suggestion-index="${markerIndexOf(shownBlocksRef.current, index)}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
   }, []);
   const selectedIds = useMemo(() => new Set((shownReview?.blocks ?? []).map((block) => block.block_id).filter((id) => !unticked.has(id))),
     [shownReview, unticked]);
@@ -878,7 +872,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // "Edited" line names the agent without a reload.
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
-        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} reviewing={!!reviewing} onAgentEdit={() => { void revalidate(); }}
         onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
         onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
         authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors}
@@ -989,7 +983,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
                 {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               </div>
               <div ref={setTitleElement}>
-                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }}
+                  onEnter={() => {
+                    if (!liveEditor || liveEditor.isDestroyed || !liveEditor.isEditable) return false;
+                    liveEditor.commands.focus('start');
+                    // Not only at the next frame, as the command does: the next key is for the text.
+                    liveEditor.view.focus();
+                    return true;
+                  }} />
               </div>
               <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
                 <DocumentKnowledgeDot pages={knowledgePages} />

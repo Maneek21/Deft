@@ -71,6 +71,7 @@ import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
 import { NotificationToasts } from '@/components/notification-toasts';
 import { Toasts, useToast } from '@/components/toast';
+import { LostChangesNotice } from '@/components/documents/lost-changes-notice';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -957,6 +958,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
             )}
             <Toasts key={user.id} />
+            <LostChangesNotice />
             <NotificationToasts
               stack={notificationToasts}
               onOpen={openNotificationToast}

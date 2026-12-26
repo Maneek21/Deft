@@ -59,18 +59,21 @@ export function buildMentionPickerModel(params: {
   groups?: MentionGroup[];
   peopleOnly?: boolean;
   noBroadcast?: boolean;
+  /** Left out of the list: Defty, where a mention of it is answered by nothing. */
+  withoutUserId?: string | null;
 }): MentionPickerModel {
   const query = params.query.trimStart().replace(/^@+/, '').toLowerCase();
   const peopleOnly = Boolean(params.peopleOnly);
   const noBroadcast = Boolean(params.noBroadcast);
 
+  const members = params.members.filter((m) => m.id !== (params.withoutUserId ?? undefined));
   const namesOf = (m: MentionMember) => [m.name, ...(m.agent_slug ? [m.agent_slug] : []), ...normalizedMemberAliases(m)];
   const groupNames = (group: MentionGroup) => [group.handle, group.name];
   const broadcasts = peopleOnly ? [] : broadcastMentionOptions('', { directMessage: noBroadcast });
   const writtenOut = isWrittenOut(query, [
-    ...params.members.flatMap(namesOf), ...(peopleOnly ? [] : params.groups ?? []).map((group) => group.handle), ...broadcasts,
+    ...members.flatMap(namesOf), ...(peopleOnly ? [] : params.groups ?? []).map((group) => group.handle), ...broadcasts,
   ]);
-  const filtered = writtenOut ? [] : params.members.filter((m) => namesOf(m).some((name) => fitsMentionQuery(name, query)));
+  const filtered = writtenOut ? [] : members.filter((m) => namesOf(m).some((name) => fitsMentionQuery(name, query)));
 
   // Partition by kind: humans first, agents second (incl. Defty + connected agents), groups, special last.
   const people = filtered.filter((m) => m.kind !== 'agent');
@@ -135,7 +138,7 @@ type Props = {
   onOptionCountChange?: (count: number) => void;
   /**
    * People only (a document comment, 6b final review I2): no groups and no @here or @all, which mean
-   * nothing there. The people are the same list either way.
+   * nothing there, nor Defty, which answers no comment on a document. The people are the same list otherwise.
    */
   peopleOnly?: boolean;
   /** A direct message or group DM (M2): no @here or @all; people and groups as usual. */
@@ -300,6 +303,7 @@ export function MentionAutocomplete({
     groups,
     peopleOnly,
     noBroadcast,
+    withoutUserId: peopleOnly ? deftyUserId : null,
   });
   const unboundAiHandle = members ? suggestedHandle : null;
   const select = useCallback((selection: MentionSelection) => {

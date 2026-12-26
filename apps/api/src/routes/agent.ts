@@ -242,6 +242,15 @@ async function maybePostApprovalConfirmation(params: {
     const content = approvedActions.length === 0
       ? `Done - rejected ${rejectedCountSummary}.${rejectedDetails}`
       : [approvedSummary, rejectedSummary].filter(Boolean).join('\n');
+    // In a direct conversation an edit's outcome goes under its own suggestion once anything was said after it: at the
+    // end it would stand below another suggestion, and read as that one's.
+    const [saidSince] = direct && siblingActions.every((row) => row.action === 'edit_document')
+      ? await tx.select({ id: messages.id }).from(messages).where(and(
+          eq(messages.org_id, params.orgId), eq(messages.space_id, approvalMessage.space_id), eq(messages.is_deleted, false),
+          isNull(messages.parent_id), isConversationMessageSql(messages.metadata), sql`${messages.metadata}->>'kind' IS DISTINCT FROM 'tool_result'`,
+          sql`${messages.created_at} > (SELECT proposal.created_at FROM messages proposal WHERE proposal.id = ${approvalMessage.id} AND proposal.org_id = ${params.orgId})`,
+        )).limit(1)
+      : [];
     const proposingEmployeeId = siblingActions.find((row) => row.agent_employee_id)?.agent_employee_id;
     const [proposingEmployee] = proposingEmployeeId
       ? await tx
@@ -270,7 +279,7 @@ async function maybePostApprovalConfirmation(params: {
         space_id: approvalMessage.space_id,
         user_id: confirmationAuthorId,
         content,
-        parent_id: approvalMessage.parent_id ?? (direct ? null : approvalMessage.id),
+        parent_id: approvalMessage.parent_id ?? (direct && !saidSince ? null : approvalMessage.id),
         metadata: {
           is_agent_reply: true,
           subtype: 'approval_confirmation',

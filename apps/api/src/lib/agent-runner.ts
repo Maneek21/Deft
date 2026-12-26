@@ -40,7 +40,7 @@ import {
 import { executeAction, executeActionDirect, isModuleWriteAction } from './agent-actions.js';
 import { draftToolInputForStorage, isDraftTextAction } from './document-draft-params.js';
 import { citationForStorage, documentToolCallForStorage, holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
-import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
+import { CREATE_DOCUMENT_ACTION, createDocumentParamsRefusal, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
@@ -77,7 +77,8 @@ Rules:
 - Before proposing a write action that names a person (assignee, mentioned user) or project, verify they exist using the appropriate search tool. If the named entity doesn't exist in this workspace, ASK the user to clarify rather than confidently proposing a write against a fabricated name. Never invent a project name to attach a task to — if the user has not named a project, use the single project linked to this space, otherwise the single active accessible project. If several remain, ask which project and name up to five candidates. If the user explicitly says "no project", set project_name to "" (empty string). NEVER default to "General", "Inbox", "Default", or any other invented project name; there is no implicit default project. Same rule for assignee_name when unassigned.
 - For registered write actions (including tasks, messages, wiki, notes, reminders, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Notifications, under Needs you. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
 - When a request asks for several changes, call one write tool for each of them. Say plainly which one you could not propose, and why.
-- After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit.
+- After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit. When the result has tell_the_person, say that too.
+- When a document can't be found or opened, say once "I can't find it, or I'm not allowed to open it." Never name it or guess what it holds, and don't ask again for a link you were already given.
 - You are responding in a chat thread. Keep your reply as a single cohesive message.
 - Use compact markdown lists when helpful; headings require a requested summary or report.
 - Do NOT narrate your tool usage. Do NOT say "I'll search for..." or "Let me look up..." — just use the tools silently and present your findings directly.
@@ -1053,6 +1054,12 @@ export async function runAgentQuery(params: {
         const referenceError = await validateNativeAgentMentionWrite(tool.name, tool.input as Record<string, unknown>, orgId, userId, params.agentEmployeeId);
         if (referenceError) {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ error: referenceError }) });
+          continue;
+        }
+        // Before it waits for approval: a sheet that could never be made, or text that can't be stored.
+        const unusable = tool.name === CREATE_DOCUMENT_ACTION ? createDocumentParamsRefusal(tool.input as Record<string, unknown>) : null;
+        if (unusable) {
+          toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(unusable) });
           continue;
         }
         if (tool.name === DOCUMENT_EDIT_ACTION || tool.name === WRITE_SHEET_CELLS_ACTION) {

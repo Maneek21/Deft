@@ -171,6 +171,12 @@ test('owners and admins can choose a personal connection or connect a workspace 
     peopleOnly: true,
   });
   assert.equal(peopleOnlyModel.unboundAiHandle, null);
+
+  // A comment on a document offers no Defty, which answers none; the agents that do answer stay.
+  const defty = MEMBERS.find((member) => member.name === 'Defty')!;
+  const names = (withoutUserId: string | null) => buildMentionPickerModel({ query: '', members: MEMBERS, peopleOnly: true, withoutUserId }).allOptions.map((option) => option.name);
+  assert.ok(names(null).includes('Defty'));
+  assert.deepEqual(names(defty.id), names(null).filter((name) => name !== 'Defty'));
 });
 
 for (const role of ['member', 'guest']) {

@@ -32,6 +32,8 @@ const providerCalls: string[] = [];
 let nextResponses: Array<{ content: any[]; stop_reason: string }> = [];
 
 const actualLlm = await import('../src/lib/agent-llm.js');
+const { readDocumentForAgent } = await import('../src/lib/agent-document-tools.js');
+const { deftyReader } = await import('../src/lib/document-agent-reads.js');
 mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExports: {
   ...actualLlm,
   createAgentMessage: async (params: { messages: unknown }) => {
@@ -169,6 +171,10 @@ async function askDefty(i: { asker: string; spaceId: string; content: string; ca
   await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
     [triggerId, fx.orgId, i.spaceId, i.asker, i.content]);
   providerCalls.length = 0;
+  // Read earlier in the conversation: an edit that replaces words nobody read is refused.
+  for (const { name, input } of i.calls) {
+    if (name === 'edit_document') await readDocumentForAgent(fx.orgId, i.asker, String(input.document_id), undefined, deftyReader(i.asker, i.spaceId));
+  }
   nextResponses = [
     { content: i.calls.map((call) => ({ type: 'tool_use', id: call.id, name: call.name, input: call.input })), stop_reason: 'tool_use' },
     { content: [{ type: 'text', text: i.answer ?? 'Here is what I found.' }], stop_reason: 'end_turn' },

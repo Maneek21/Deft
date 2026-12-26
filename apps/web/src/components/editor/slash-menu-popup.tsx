@@ -14,26 +14,24 @@ export type SlashMenuRef = {
 };
 
 export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenuPopup(
-  { items, command },
+  { items: found, command },
   ref,
 ) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  useEffect(() => setSelectedIndex(0), [items]);
+  useEffect(() => setSelectedIndex(0), [found]);
 
   useEffect(() => {
     itemRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' });
   }, [selectedIndex]);
 
-  // Group items by group field for visual sectioning
-  const grouped = useMemo(() => {
+  // Sectioned by group. What a key or a press picks is counted in this same order.
+  const { grouped, items } = useMemo(() => {
     const groups: Record<string, SlashCommand[]> = {};
-    for (const item of items) {
-      (groups[item.group] ||= []).push(item);
-    }
-    return groups;
-  }, [items]);
+    for (const item of found) (groups[item.group] ||= []).push(item);
+    return { grouped: groups, items: Object.values(groups).flat() };
+  }, [found]);
 
   const selectItem = (index: number) => {
     const item = items[index];

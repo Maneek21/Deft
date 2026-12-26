@@ -524,12 +524,18 @@ async function editImagesInTx(tx: Tx, i: { orgId: string; documentId: string; as
 function editInDoc(doc: Y.Doc, i: {
   actionId: string; agentUserId: string; askerId: string; appName?: string | null; summary: string; ops: DocumentEditOp[]; selectedBlockIds?: string[];
   fromProposal?: JSONContent;
+  /** AgentEditWriteOptions' `unchangedBlocks`. */
+  unchangedBlocks?: ReadonlyMap<string, JSONContent>;
   /** The images the edit may show (editImagesInTx); every other image in a changed block becomes the placeholder. */
   keepImages?: ReadonlySet<string>;
   /** Given the blocks as the agent wrote them (applyOpsToJson's `agentBlocks`), for a direct edit. */
   onAgentBlocks?: (blocks: ReadonlyMap<string, JSONContent>) => void;
 }): EditDetails {
   const current = contentOf(doc);
+  if (i.unchangedBlocks?.size) {
+    const now = new Map(topLevelBlocks(current).map((block) => [block.id, blockHash(block.node)]));
+    for (const [id, was] of i.unchangedBlocks) if (now.get(id) !== blockHash(was)) throw new DocumentWriteRefused('REVISION_CHANGED');
+  }
   // An accepted suggestion applies its reviewed result block by block; a direct edit runs the operations.
   let result: ReturnType<typeof applyProposalToJson>;
   if (i.fromProposal) {
@@ -609,6 +615,8 @@ export type AgentEditWriteOptions = {
   expectedRevision?: number;
   /** The reviewed result to apply block by block for `selectedBlockIds` (applyProposalToJson) instead of running the operations. */
   fromProposal?: JSONContent;
+  /** Blocks that must still be this in the document as it is at the write, by id; otherwise REVISION_CHANGED. */
+  unchangedBlocks?: ReadonlyMap<string, JSONContent>;
   /** The caller's work in the write's transaction, after the agent version: it commits or rolls back with the edit. */
   inTransaction?: (tx: Tx, applied: { versionId: string; changedBlockIds: string[] }) => Promise<void>;
   /**
@@ -639,7 +647,7 @@ export type AgentEditWriteOptions = {
  * DocumentEditRefused (BLOCK_NOT_FOUND, or CHANGED_SINCE_READ for operations
  * that carry what the agent read) or the writer's DocumentWriteRefused
  * (FORBIDDEN, TOO_LARGE, BUSY, INVALID_CONTENT, and REVISION_CHANGED with
- * `opts.expectedRevision`), having written nothing.
+ * `opts.expectedRevision` or `opts.unchangedBlocks`), having written nothing.
  */
 export async function applyDocumentEditDirect(i: { orgId: string; documentId: string; agentUserId: string; askerId: string;
   actionId: string; ops: DocumentEditOp[]; summary: string; selectedBlockIds?: string[];
@@ -676,7 +684,7 @@ opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds:
       mutate: (doc) => {
         outcome.details = editInDoc(doc, {
           actionId: i.actionId, agentUserId: i.agentUserId, askerId: i.askerId, appName: i.appName, summary, ops: i.ops, selectedBlockIds: i.selectedBlockIds,
-          fromProposal: opts.fromProposal, keepImages: outcome.keepImages, onAgentBlocks: (blocks) => { outcome.agentBlocks = blocks; },
+          fromProposal: opts.fromProposal, unchangedBlocks: opts.unchangedBlocks, keepImages: outcome.keepImages, onAgentBlocks: (blocks) => { outcome.agentBlocks = blocks; },
         });
       },
       // The credit commits with the content, or neither does.

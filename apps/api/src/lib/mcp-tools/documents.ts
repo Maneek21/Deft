@@ -69,14 +69,14 @@ import { agentActions, agentChannelEvents, agentEmployees, messages, taskComment
 import { documentCommentReplies, documentComments } from '@deft/db/documents';
 import { db } from '../db.js';
 import { stoppedAgentMessage } from '../agent-tool-policy.js';
-import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
+import { ASKER_INACTIVE_ERROR, readDocumentForAgent, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
 import { canHoldDocumentAccess } from '../document-access.js';
 import { employeeReader, personReader } from '../document-agent-reads.js';
 import { jsonToMarkdown } from '@deft/doc-schema';
 import {
   CREATE_DOCUMENT_ACTION, DocumentWriteStopped, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
-  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall,
+  mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall, sheetCellsRefusal, createDocumentParamsRefusal,
   lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
 import { noteContentJson } from '../legacy-notes.js';
@@ -305,6 +305,11 @@ const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${c
 /** The person's client, as a reader of documents (lib/document-agent-reads.ts). */
 const readerOf = (ctx: HumanToolContext) => personReader(ctx.user_id, clientOf(ctx));
 
+/** The caller was just answered with the note: that counts as reading it (lib/document-agent-reads.ts). */
+export async function noteShownTo(ctx: HumanToolContext, documentId: string): Promise<void> {
+  await readDocumentForAgent(ctx.org_id, ctx.user_id, documentId, undefined, readerOf(ctx));
+}
+
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {
   const record = isRecord(args) ? args : {};
@@ -333,11 +338,6 @@ export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): P
 
 export const SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'sheet_write_cells needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
 
-const invalidSheetEdit = () => failure({
-  error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
-  code: 'VALIDATION_ERROR',
-});
-
 /** sheet_write_cells for a person: same landing, idempotency_key, and Undo/Suggest rules as document_edit. */
 export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
   const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.sheet_write_cells);
@@ -345,7 +345,7 @@ export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext)
   const idempotencyKey = idempotencyKeyOf(args);
   if (!idempotencyKey) return failure({ error: SHEET_EDIT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
   const key = mcpSheetEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
-  if (!key) return invalidSheetEdit();
+  if (!key) return failure(sheetCellsRefusal(args));
   const outcome = await runMcpSheetEditCall({
     orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)),
     executeDirect: executeActionDirect, executeExisting: executeAction,
@@ -551,6 +551,8 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
     if (prior) return createReplay(prior, ctx.room?.audience);
   }
   if (actor.stopped) return errorResult(actor.stopped);
+  const unusable = createDocumentParamsRefusal(params);
+  if (unusable) return failure(unusable);
   let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
   try {
     outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
@@ -1104,7 +1106,7 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
 export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): Promise<ToolResult> {
   const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES.sheet_write_cells);
   if (!isActor(actor)) return actor;
-  if (!parseWriteSheetCellsInput(args)) return invalidSheetEdit();
+  if (!parseWriteSheetCellsInput(args)) return failure(sheetCellsRefusal(args));
   const record = isRecord(args) ? args : {};
   const item = await resolveAuthorizingWorkItem(ctx, record.work_item_id);
   if (item === 'unprompted') return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
@@ -1118,7 +1120,7 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
   path.replayOnly = actor.stopped;
   const idempotencyKey = idempotencyKeyOf(args);
   const key = mcpSheetEditRequestKey(ctx.org_id, ['employee', ctx.employee_id, item.id, ...(idempotencyKey ? [`key:${idempotencyKey}`] : [])], args);
-  if (!key) return invalidSheetEdit();
+  if (!key) return failure(sheetCellsRefusal(args));
   const outcome = await runMcpSheetEditCall({
     orgId: ctx.org_id, askerId: item.askerId, input: args, askerMessageText: item.askerMessageText, key, path,
     executeDirect: executeActionDirect, executeExisting: executeAction,

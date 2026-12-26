@@ -36,7 +36,7 @@ import { commentHighlightsKey, commentHighlightsPlugin, setCommentHighlights } f
 import type { CommentDraft, CommentHighlight } from '@/lib/document-comments';
 import { fillReadOnlyLater } from '@/lib/document-read-only-fill';
 import type { BlockAuthor } from '@/lib/document-authorship';
-import { AuthorshipHover, CommentButton } from './document-editor-overlays';
+import { AuthorshipHover, CommentButton, TableBar } from './document-editor-overlays';
 import { InlineLinkPopover, readLinkPopoverState, type InlineLinkState } from './inline-link-popover';
 import { EmbedForm, EmbedOfferBar } from './embed-overlays';
 import type { EmbedOffer } from '@/lib/editor/document-embeds';
@@ -130,7 +130,7 @@ async function uploadRefusal(res: Response): Promise<string> {
  * else "A collaborator".
  */
 export function DocumentEditor({
-  documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor,
+  documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, reviewing = false, onAgentEdit, onEditor,
   comments, activeComment = null, onOpenComment, onComment, authors, authorsReadAt, onAuthorsStale,
   onNavigateDocument, onSubpageCreated,
 }: {
@@ -145,6 +145,8 @@ export function DocumentEditor({
   onNotice: (text: string) => void;
   /** A suggested edit under review, drawn in place (DOCS-UI U5): decorations only, never a change to the document. */
   suggestionPreview?: SuggestionPreviewModel | null;
+  /** A review of suggested edits is open: the table bar steps aside. */
+  reviewing?: boolean;
   /** Called after an agent's edit changes the document's highlight list: the page reads its "Edited" line again. */
   onAgentEdit?: () => void;
   /** The editor once it exists (a test seam; harmless in production). */
@@ -274,6 +276,19 @@ export function DocumentEditor({
   useEffect(() => {
     if (editor) onEditorRef.current?.(editor);
   }, [editor]);
+  // A blank document takes the first words at once: the cursor is on the page, unless the person already writes elsewhere.
+  // Not on a touch screen, where the keyboard would open over the page by itself.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!editor || !editable || opened.current) return;
+    // After the Yjs binding has drawn the document.
+    const ready = setTimeout(() => {
+      opened.current = true;
+      const elsewhere = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]');
+      if (!editor.isDestroyed && editor.isEmpty && !elsewhere && !window.matchMedia('(pointer: coarse)').matches) editor.commands.focus('start');
+    }, 0);
+    return () => clearTimeout(ready);
+  }, [editor, editable]);
   // The suggestion under review, drawn in place (a meta transaction: no document change, not in the undo history).
   useEffect(() => {
     setSuggestionPreview(editor, suggestionPreview ?? null);
@@ -298,6 +313,7 @@ export function DocumentEditor({
   return (
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
+      {editor && editable && !reviewing && <TableBar editor={editor} />}
       <EditorContent editor={editor} />
       {editor && editable && embedOffer && <EmbedOfferBar editor={editor} offer={embedOffer} onClose={closeEmbedOffer} />}
       {editor && editable && embedForm && <EmbedForm editor={editor} onClose={closeEmbedForm} onNotice={reportNotice} />}

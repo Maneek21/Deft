@@ -105,6 +105,7 @@ import { workingDocumentLinkIds } from './document-outside-rule.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { ensurePersonalDrive, PrincipalCannotHoldAccessError } from './drives.js';
+import { nullCharacterRefusal } from './null-character.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, 'select'>;
@@ -121,6 +122,11 @@ export class DocumentRefusal extends Error {
 const notFound = (what: 'Document' | 'Drive' | 'Folder' = 'Document') => new DocumentRefusal(404, 'NOT_FOUND', `${what} not found`);
 const forbidden = (message: string) => new DocumentRefusal(403, 'FORBIDDEN_ROLE', message);
 const invalid = (message: string) => new DocumentRefusal(400, 'VALIDATION_ERROR', message);
+/** Refuses a title that can't be stored (lib/null-character.ts). */
+function requireStorableTitle(title: string | null | undefined): void {
+  const refused = nullCharacterRefusal(title);
+  if (refused) throw invalid(refused.error);
+}
 const wrongKind = (message: string) => new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', message);
 const sheetsDisabled = () => new DocumentRefusal(404, 'FEATURE_DISABLED', 'Spreadsheets are not enabled');
 const folderNotInDrive = () => new DocumentRefusal(400, 'FOLDER_NOT_IN_DRIVE', 'That folder isn’t in this drive');
@@ -422,6 +428,7 @@ export async function createDocument(input: CreateDocumentInput): Promise<Docume
  */
 export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Promise<{ document: DocumentRow; finish: () => Promise<void> }> {
   if (input.folderId && input.parentDocumentId) throw invalid('A document is in a folder or under a page, not both');
+  requireStorableTitle(input.title);
   const kind: DocumentKind = input.kind ?? 'document';
   if (kind === 'spreadsheet') {
     if (!sheetsEnabled()) throw sheetsDisabled();
@@ -660,6 +667,7 @@ export async function updateDocument(input: { orgId: string; userId: string; doc
   document: DocumentRow; view: ViewerDocument;
 }> {
   const { orgId, userId, patch } = input;
+  requireStorableTitle(patch.title);
   const outcome = await db.transaction(async (tx) => {
     let document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
     if (document.kind === 'spreadsheet' && patch.isTemplate === true) {

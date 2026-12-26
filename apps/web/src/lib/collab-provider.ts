@@ -7,7 +7,7 @@
 // plus /api/collab (that origin is already in the page's connect-src).
 //
 // Token: the signed-in session's access token, refreshed first when it is
-// about to run out; a token sync sends a fresh one every 10 minutes, since the
+// about to run out; without one nothing is sent; a token sync sends a fresh one every 10 minutes, since the
 // server closes the socket when the token it holds expires.
 //
 // What each close means (F7's COLLAB_CLOSE, mirrored below):
@@ -30,7 +30,7 @@
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
-import { api, hasWebSessionChanged, refreshAccessToken } from './api';
+import { hasWebSessionChanged, readStoredAccessToken, refreshAccessToken } from './api';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
 export const COLLAB_CLOSE = {
@@ -121,10 +121,11 @@ export type DocumentProviderSeams = {
 };
 
 export function createDocumentProvider(i: { documentId: string; onStatus: (s: CollabStatus) => void; seams?: DocumentProviderSeams }): {
-  provider: HocuspocusProvider; ydoc: Y.Doc; destroy(): void;
+  provider: HocuspocusProvider; ydoc: Y.Doc; openedBy(): string | null; retry(): void; destroy(): void;
 } {
   const seams = i.seams ?? {};
-  const currentToken = seams.getAccessToken ?? (() => api.getAccessToken());
+  // The browser's own, as every request reads it: another tab may have signed out.
+  const currentToken = seams.getAccessToken ?? readStoredAccessToken;
   const refresh = seams.refreshAccessToken ?? refreshAccessToken;
   const readOnlyRetryMs = seams.readOnlyRetryMs ?? READ_ONLY_RETRY_MS;
   const tokenSyncMs = seams.tokenSyncMs ?? TOKEN_SYNC_MS;
@@ -145,14 +146,18 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
 
   /** A token of the session the document was opened by. */
   let openedBy = currentToken();
-  /** Another session's token is never sent: the document stops here, and that session opens its own. */
-  const own = (candidate: string | null): string => {
-    if (candidate && hasWebSessionChanged(openedBy, candidate, null)) {
-      stop();
-      return '';
+  /**
+   * Another session's token is never sent, and nothing is without one: the document stops here, and the next session
+   * opens its own. Opened before any token was there, it looks for one again. A promise that stays open sends nothing.
+   */
+  const own = (candidate: string | null): string | Promise<never> => {
+    if (candidate && !hasWebSessionChanged(openedBy, candidate, null)) {
+      openedBy ??= candidate;
+      return candidate;
     }
-    openedBy ??= candidate;
-    return candidate ?? '';
+    stop();
+    if (!openedBy) retryLater();
+    return new Promise<never>(() => {});
   };
 
   const token = async (): Promise<string> => {
@@ -227,6 +232,12 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   return {
     provider,
     ydoc,
+    /** A token of the session the document belongs to; null until it had one. */
+    openedBy: () => openedBy,
+    /** Connects now, instead of at the next try. */
+    retry() {
+      if (!destroyed) void socket.connect();
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;

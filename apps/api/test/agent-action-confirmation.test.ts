@@ -93,3 +93,11 @@ test('in a person\'s own chat a Knowledge page is said by its title', () => {
   assert.equal(summarizeFailedAction({ action: 'wiki_write', params: { title: 'Watering guide' }, error: 'x' }, { ownChat: true }), 'Wiki write "Watering guide" did not complete.');
   assert.equal(summarizeConfirmedAction({ action: 'create_document', params: { title: 'Plan' }, result: { document_id: 'd' } }, { ownChat: true }), 'Created a document. [Open it](/d/d)');
 });
+
+test('an applied document edit links to its document, and names nothing in it', () => {
+  const params = { document_id: 'doc-1', summary: 'Shorten the intro' };
+  assert.equal(summarizeConfirmedAction({ action: 'edit_document', params, result: { document_id: 'doc-1', status: 'accepted' } }),
+    'Applied the suggested edit. [Open it](/d/doc-1)');
+  assert.equal(summarizeConfirmedAction({ action: 'edit_document', params, result: { status: 'partially_accepted' } }),
+    'Applied part of the suggested edit. [Open it](/d/doc-1)');
+});
