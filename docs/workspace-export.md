@@ -185,7 +185,8 @@ after switching them off.
   custom emoji, and what a connected App keeps for itself.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
-  note it was moved from, once the document is deleted.
+  note it was moved from, once the document is deleted. A deleted project is
+  still named when a task in the export belongs to it.
 - Hours people wrote down on tasks. An owner or admin can download them from the
   **Hours** page.
 - Sign-offs of tasks: the requests, the answers and their comments.

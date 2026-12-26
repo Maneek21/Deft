@@ -134,13 +134,13 @@ test('text that only looks like a voice message stays as it was written, and odd
   const clip = (await client.query('SELECT segments, summary, space_id FROM clips WHERE id = $1', [a.clips.general])).rows[0];
   try {
     await client.query(`UPDATE messages SET content = 'Deft writes [[clip:example:ready]] for ' || content WHERE id = $1`, [id]);
-    await client.query(`UPDATE clips SET segments = '[{"start":{"private":1},"end":2,"text":"a","speaker":"b","private":3}]', space_id = $2,
-      summary = '{"tldr":"short","decisions":"none","actions":["one",{"private":4},2],"private":5}' WHERE id = $1`, [a.clips.general, a.spaces.privateOthers]);
+    await client.query(`UPDATE clips SET segments = '[{"start":{"private":1},"end":2,"text":"a","speaker":{"private":6},"private":3}]', space_id = $2,
+      summary = '{"tldr":{"private":7},"decisions":"none","actions":["one",{"private":4},2],"private":5}' WHERE id = $1`, [a.clips.general, a.spaces.privateOthers]);
     const own = await runExport({ scope: member(a.member) });
     assert.ok((await own.read(`conversations/${a.spaces.general}.html`)).includes('Deft writes [[clip:example:ready]] for </div>'));
     const row = own.voice('general')!;
-    assert.deepEqual(row.segments, [{ start: null, end: 2, text: 'a', speaker: 'b' }]);
-    assert.deepEqual(row.summary, { tldr: 'short', decisions: [], actions: ['one'], blockers: [] });
+    assert.deepEqual(row.segments, [{ start: null, end: 2, text: 'a', speaker: null }]);
+    assert.deepEqual(row.summary, { tldr: null, decisions: [], actions: ['one'], blockers: [] });
     assert.equal(row.space_id, null, 'a room they are not in');
   } finally {
     await client.query('UPDATE messages SET content = $2 WHERE id = $1', [id, before]);

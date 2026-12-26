@@ -28,7 +28,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { boundedTextIdSchema, storableJson } from '../lib/input-text.js';
+import { boundedTextIdSchema, storableJsonText } from '../lib/input-text.js';
 import crypto from 'node:crypto';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -282,11 +282,12 @@ publicAgentWebhookRoutes.post(
 
     let json: { value: unknown } | null = null;
     try {
-      if (rawBody) json = { value: JSON.parse(rawBody) };
+      if (rawBody) json = { value: JSON.parse(storableJsonText(rawBody)) };
     } catch {
       // Not JSON.
     }
-    const payload = json ? storableJson(json.value) : rawBody ? storableJson(rawBody) : {};
+    // The database holds no NUL.
+    const payload = json ? json.value : rawBody ? rawBody.replaceAll('\u0000', '') : {};
 
     // What a schedule's run is given, read before the transaction below holds the webhook, and only for a schedule that is on.
     let read: OutsideData | null | undefined;
@@ -301,36 +302,39 @@ publicAgentWebhookRoutes.post(
       .where(and(
         eq(agentEmployees.id, hook.agent_employee_id),
         eq(agentEmployees.org_id, hook.org_id),
+        eq(agentEmployees.is_deleted, false),
         employeeNotPostingOnlyCondition(),
         acceptsTriggerSql({ kind: 'webhook', webhookSlug: slug }),
       ))
       .limit(1);
-    // A paused employee, or one at its limit for the day, gets the call later. When no more can wait, the sender is told
-    // so and can send it again.
-    const room = !wakeable || (wakeable.is_active && wakeable.used < wakeable.limit)
-      || await webhookCallCanWait(hook.org_id, hook.agent_employee_id, wakeable.limit);
     // Serialize acceptance with disabling the hook. A takeover either
     // sees the queued delivery and closes it, or this request sees it off.
     const accepted = await db.transaction(async tx => {
-      const [live] = await tx.update(agentWebhooks)
-        .set({ last_fired_at: new Date(), fire_count: sql`${agentWebhooks.fire_count} + 1` })
+      const [live] = await tx.select({ id: agentWebhooks.id }).from(agentWebhooks)
         .where(and(eq(agentWebhooks.id, hook.id), eq(agentWebhooks.org_id, hook.org_id), eq(agentWebhooks.enabled, true)))
-        .returning({ id: agentWebhooks.id });
+        .for('no key update');
       if (!live) return 'off';
       // A webhook that a schedule uses posts that schedule's prompt instead (lib/agent-schedules.ts).
-      if (await queueWebhookRuns(tx, hook, outside)) return 'yes';
-      if (!room) return 'full';
-      if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
-        employee_id: hook.agent_employee_id,
-        org_id: hook.org_id,
-        trigger_kind: 'webhook',
-        context: {
-          webhook_slug: slug,
-          webhook_label: hook.label,
-          payload,
-        },
-        goal: `An external webhook "${hook.label ?? slug}" just fired. Process the payload using your webhook playbook.`,
-      }, { executor: tx });
+      if (!await queueWebhookRuns(tx, hook, outside) && wakeable) {
+        // A paused employee, or one at its limit for the day, gets the call later. When no more can wait, the sender is
+        // told so and can send it again.
+        if (!(wakeable.is_active && wakeable.used < wakeable.limit)
+          && !await webhookCallCanWait(tx, hook.org_id, hook.agent_employee_id, wakeable.limit)) return 'full';
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
+          employee_id: hook.agent_employee_id,
+          org_id: hook.org_id,
+          trigger_kind: 'webhook',
+          context: {
+            webhook_slug: slug,
+            webhook_label: hook.label,
+            payload,
+          },
+          goal: `An external webhook "${hook.label ?? slug}" just fired. Process the payload using your webhook playbook.`,
+        }, { executor: tx });
+      }
+      await tx.update(agentWebhooks)
+        .set({ last_fired_at: new Date(), fire_count: sql`${agentWebhooks.fire_count} + 1` })
+        .where(eq(agentWebhooks.id, hook.id));
       return 'yes';
     });
     if (accepted === 'off') return c.json({ error: 'Webhook disabled', code: 'DISABLED' }, 410);

@@ -101,8 +101,8 @@ const zipName = (id: string) => `${id}.zip`;
 export const PLAIN_WORDS: Readonly<Record<string, string>> = {
   'Mail and mail attachments: not included by this command; the mail/ folder is reserved for them.':
     'Mail and mail attachments.',
-  'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from).':
-    'Anything that was deleted.',
+  'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from). A deleted project is still named when a task in the export belongs to it.':
+    'Anything that was deleted. A deleted project is still named when a task in the download belongs to it.',
   'Scheduled messages that have not been sent, and reminders.':
     'Scheduled messages that have not been sent, and reminders.',
   'Hours written down on tasks, sign-offs of tasks (the requests, the answers and their comments), and updates on how a project is doing.':

@@ -149,11 +149,12 @@ test('W2-a6-Y: the default policy still answers a provider failure with the retr
   assert.match(response.text, /did not return a usable response/);
 });
 
+const tool = (annotations: Record<string, boolean>, isWrite = true) => ({
+  name: 'mcp__books__send_invoice', description: 'Send', inputSchema: { type: 'object', properties: {} }, connectionId: 'conn',
+  annotations, isWrite, approvalTierMapped: isWrite ? 'full' : 'auto',
+});
+
 test('a call the live tool list says deletes or overwrites is proposed with that mark', async () => {
-  const tool = (annotations: Record<string, boolean>, isWrite = true) => ({
-    name: 'mcp__books__send_invoice', description: 'Send', inputSchema: { type: 'object', properties: {} }, connectionId: 'conn',
-    annotations, isWrite, approvalTierMapped: isWrite ? 'full' : 'auto',
-  });
   for (const [label, lists, held] of [
     ['from the start of the turn', [[tool({ destructiveHint: true })]], true],
     ['since the turn began', [[tool({ readOnlyHint: true }, false)], [tool({ destructiveHint: true }, false)]], true],
@@ -191,12 +192,14 @@ test('a call that stopped at the length limit is not carried out; the ones befor
   assert.equal(counters.execute - before, 1);
 });
 
-test('a call cut off in the last round is told to the reader and is not shown as made', async () => {
+test('a call that was not carried out in the last round is told to the reader and is not shown as made', async () => {
   const before = counters.execute;
-  nextResponses = [{ content: [{ type: 'text', text: 'Making the task now.' }, { type: 'tool_use', id: 'half', name: 'create_task', input: {} }], stop_reason: 'max_tokens' }];
-  const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', maxIterations: 1 });
-  assert.equal(response.text, `Making the task now.\n\n${actualLlm.ANSWER_CUT_OFF}`);
-  assert.deepEqual(response.assistantBlocks?.map((block: any) => block.type), ['text', 'text']);
+  for (const end of [{ stop_reason: 'max_tokens' }, { stop_reason: 'tool_use', unreadable_calls: ['half'] }]) {
+    nextResponses = [{ content: [{ type: 'text', text: 'Making the task now.' }, { type: 'tool_use', id: 'half', name: 'create_task', input: {} }], ...end }];
+    const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', maxIterations: 1 });
+    assert.equal(response.text, 'Making the task now.\n\nMy last step could not be carried out. Ask me to try it again.');
+    assert.deepEqual(response.assistantBlocks?.map((block: any) => block.type), ['text', 'text']);
+  }
   assert.equal(counters.execute, before);
 });
 
@@ -217,6 +220,12 @@ test('in a conversation Defty follows, an answer cut off before it said anything
     nextResponses = [{ content: said ? [{ type: 'text', text: said }] : [], stop_reason: 'max_tokens' }];
     assert.equal((await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', followed: true } as any)).text, answered, said);
   }
+  // Something waits for a yes, so the turn is not kept quiet.
+  connectedTools = [[tool({ destructiveHint: true })]];
+  nextResponses = [toolUse('mcp__books__send_invoice', { to: 'a' }), { content: [], stop_reason: 'max_tokens' }];
+  const held = await runAgentQuery({ ...standupLikeCall, content: 'Send the invoice to the client', agentEmployeeId: randomUUID(), followed: true } as any);
+  assert.equal(held.pendingActions.length, 1);
+  assert.equal(held.text, actualLlm.ANSWER_CUT_OFF);
 });
 
 test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async (t) => {

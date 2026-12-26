@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { db } from './db.js';
+import type { DbTransaction } from './db.js';
 import { QUEUE_NAMES } from './queues.js';
 
 /** At most this many webhook calls wait for one employee, and never more than its limit for a day. */
@@ -13,12 +13,14 @@ export const waitingNotes = (employeeId: string) => ({
 
 /**
  * Whether one more webhook call can wait for an employee that is paused or at its limit. It is asked before a call is
- * accepted: what was accepted is not sent again. A call accepted a moment ago has no note yet, so the workspace's
- * calls without one count too. The payloads are not read.
+ * accepted, in the transaction that queues it: what was accepted is not sent again. Calls for one employee are counted
+ * one after the other, whichever of its webhooks they use. A call accepted a moment ago has no note yet, so the
+ * workspace's calls without one count too. The payloads are not read.
  */
-export async function webhookCallCanWait(orgId: string, employeeId: string, maxDailyActions: number): Promise<boolean> {
+export async function webhookCallCanWait(tx: DbTransaction, orgId: string, employeeId: string, maxDailyActions: number): Promise<boolean> {
   const { paused, limited } = waitingNotes(employeeId);
-  const { rows } = await db.execute<{ waiting: number }>(sql`SELECT count(*)::int AS waiting FROM job_queue
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`webhook-calls:${employeeId}`}, 0))`);
+  const { rows } = await tx.execute<{ waiting: number }>(sql`SELECT count(*)::int AS waiting FROM job_queue
     WHERE status IN ('pending', 'running') AND queue = ${QUEUE_NAMES.AGENT_JOBS} AND name = 'employee-trigger'
       AND org_id = ${orgId} AND (error IS NULL OR error IN (${paused}, ${limited}))`);
   return rows[0]!.waiting < Math.min(MAX_WAITING_WEBHOOK_CALLS, maxDailyActions);

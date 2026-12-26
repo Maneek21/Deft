@@ -57,6 +57,11 @@ test('a call whose details cannot be read is named, and not taken for one withou
     assert.deepEqual(result.unreadable_calls, [ids[0], ids[3]], provider);
     assert.deepEqual(result.content.map((block) => (block as { input: unknown }).input), [{}, { title: 'Book' }, {}, {}]);
   }
+  // Ollama sends them already read.
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ message: { tool_calls: [[], { title: 'Book' }, null].map((given) => ({ function: { name: 'create_task', arguments: given } })) } }));
+  const result = await createAgentMessage({ ...params, resolved: { provider: 'ollama', model: 'some-model', apiKey: null, baseUrl: 'https://models.example.test' } as any });
+  assert.deepEqual(result.unreadable_calls, ['call_0']);
+  assert.deepEqual(result.content.map((block) => (block as { input: unknown }).input), [{}, { title: 'Book' }, {}]);
 });
 
 test('Responses adapter rejects a completed response without usable text or tool calls', async (t) => {

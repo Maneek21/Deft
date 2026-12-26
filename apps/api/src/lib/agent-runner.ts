@@ -814,9 +814,10 @@ export async function runAgentQuery(params: {
   // plain-text and Phase 4's <AgentMessageBlocks/> can't show tool chips
   // or the model+tokens footer.
   let lastResponseContent: Anthropic.ContentBlock[] | null = null;
-  let answerCutOff = false;
-  /** The call of the newest answer whose end is missing: it was not carried out. */
-  let lastCallCutOff: string | null = null;
+  /** What the reader is told below the answer, when it is not all there. */
+  let endNote: string | null = null;
+  /** The calls of the newest answer that were not carried out because part of them is missing. */
+  let callsNotMade: string[] = [];
   let totalTokensIn = 0;
   let totalTokensOut = 0;
 
@@ -915,11 +916,12 @@ export async function runAgentQuery(params: {
     const cutOff = response.stop_reason === 'max_tokens';
     const lastBlock = response.content.at(-1);
     const cutOffCall = cutOff && lastBlock?.type === 'tool_use' ? lastBlock.id : null;
-    lastCallCutOff = cutOffCall;
+    callsNotMade = [...response.unreadable_calls ?? [], ...cutOffCall ? [cutOffCall] : []];
 
     // Declining an implicit turn makes no workspace claim that needs grounding. An answer cut off before it said
-    // anything else is no reply either: nobody asked for one.
-    if (params.followed && toolUseBlocks.length === 0 && (newText === 'NO_REPLY' || (cutOff && 'NO_REPLY'.startsWith(newText)))) {
+    // anything else is no reply either, unless something was done or waits for a yes: nobody asked for one.
+    const nothingDone = pendingActions.length === 0 && executedActions.every((action) => action.readOnly);
+    if (params.followed && toolUseBlocks.length === 0 && (newText === 'NO_REPLY' || (cutOff && nothingDone && 'NO_REPLY'.startsWith(newText)))) {
       finalText = 'NO_REPLY';
       emitTaskProgress(iterations - 1, 'No reply needed', 'completed');
       break;
@@ -975,7 +977,7 @@ export async function runAgentQuery(params: {
       }
       // This is the final response — use this text
       finalText = newText;
-      answerCutOff = cutOff && !noTools;
+      if (cutOff && !noTools) endNote = ANSWER_CUT_OFF;
       emitTaskProgress(iterations - 1, 'Wrapping up and posting results', 'completed');
       break;
     }
@@ -1458,14 +1460,14 @@ export async function runAgentQuery(params: {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 
-  // The rounds ended on a call that was cut off, so nobody was told and nothing was done about it.
-  if (!finalText && lastCallCutOff) {
-    answerCutOff = true;
-    lastResponseContent = lastResponseContent?.filter((block) => block.type !== 'tool_use' || block.id !== lastCallCutOff) ?? null;
+  // The rounds ended on a call that was not carried out, so the model could not say so.
+  if (!finalText && callsNotMade.length > 0) {
+    endNote = 'My last step could not be carried out. Ask me to try it again.';
+    lastResponseContent = lastResponseContent?.filter((block) => block.type !== 'tool_use' || !callsNotMade.includes(block.id)) ?? null;
   }
-  if (answerCutOff && !sharedRefusalReply) {
-    verifiedText = [verifiedText, ANSWER_CUT_OFF].filter(Boolean).join('\n\n');
-    lastResponseContent = [...lastResponseContent ?? [], { type: 'text', text: ANSWER_CUT_OFF, citations: null }];
+  if (endNote && !sharedRefusalReply) {
+    verifiedText = [verifiedText, endNote].filter(Boolean).join('\n\n');
+    lastResponseContent = [...lastResponseContent ?? [], { type: 'text', text: endNote, citations: null }];
   }
 
   return {

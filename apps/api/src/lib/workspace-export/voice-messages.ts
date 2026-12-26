@@ -48,7 +48,8 @@ const asList = (value: SQL) => sql`(CASE WHEN jsonb_typeof(${value}) = 'array' T
 /** The texts of such a list. */
 const texts = (value: SQL) => sql`(SELECT coalesce(jsonb_agg(entry ORDER BY place), '[]') FROM jsonb_array_elements(${asList(value)}) WITH ORDINALITY AS listed(entry, place)
   WHERE jsonb_typeof(entry) = 'string')`;
-const number = (value: SQL) => sql`CASE WHEN jsonb_typeof(${value}) = 'number' THEN ${value} END`;
+/** The value when it is of that kind, or nothing. */
+const only = (kind: 'number' | 'string', value: SQL) => sql`CASE WHEN jsonb_typeof(${value}) = ${kind} THEN ${value} END`;
 
 function voiceMessagesQuery(ctx: ExportContext): SQL {
   return sql`SELECT clips.id, clips.message_id,
@@ -62,9 +63,10 @@ function voiceMessagesQuery(ctx: ExportContext): SQL {
       ${workspaceAuthor(ctx, col('clips.created_by'))} AS user_id, clips.duration_s, clips.mime_type, clips.file_size AS size_bytes,
       clips.file_key AS storage_key, clips.transcript,
       -- Only the parts Deft writes (workers/handlers/clip-process.ts), never the stored JSON as it is.
-      (SELECT jsonb_agg(jsonb_build_object('start', ${number(sql`part->'start'`)}, 'end', ${number(sql`part->'end'`)}, 'text', part->>'text', 'speaker', part->>'speaker') ORDER BY place)
+      (SELECT jsonb_agg(jsonb_build_object('start', ${only('number', sql`part->'start'`)}, 'end', ${only('number', sql`part->'end'`)},
+          'text', ${only('string', sql`part->'text'`)}, 'speaker', ${only('string', sql`part->'speaker'`)}) ORDER BY place)
         FROM jsonb_array_elements(${asList(col('clips.segments'))}) WITH ORDINALITY AS timed(part, place)) AS segments,
-      CASE WHEN jsonb_typeof(clips.summary) = 'object' THEN jsonb_build_object('tldr', clips.summary->>'tldr', 'decisions', ${texts(sql`clips.summary->'decisions'`)},
+      CASE WHEN jsonb_typeof(clips.summary) = 'object' THEN jsonb_build_object('tldr', ${only('string', sql`clips.summary->'tldr'`)}, 'decisions', ${texts(sql`clips.summary->'decisions'`)},
         'actions', ${texts(sql`clips.summary->'actions'`)}, 'blockers', ${texts(sql`clips.summary->'blockers'`)}) END AS summary,
       clips.created_at,
       EXISTS (SELECT 1 FROM clips other WHERE lower(other.file_key) = lower(clips.file_key) AND other.org_id <> ${ctx.orgId}) AS storage_shared

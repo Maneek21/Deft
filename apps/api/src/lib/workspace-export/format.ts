@@ -67,7 +67,7 @@ export type ExportManifest = Readonly<{
 /** Content kinds this exporter deliberately does not write. Shown in the manifest and README. */
 export const NOT_INCLUDED: readonly string[] = [
   'Mail and mail attachments: not included by this command; the mail/ folder is reserved for them.',
-  'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from).',
+  'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from). A deleted project is still named when a task in the export belongs to it.',
   'Scheduled messages that have not been sent, and reminders.',
   'Hours written down on tasks, sign-offs of tasks (the requests, the answers and their comments), and updates on how a project is doing.',
   'Answers to events (going, maybe, declined) and their meeting links.',

@@ -544,7 +544,7 @@ function fromOpenAIMessage(message: any): ReadMessage {
   if (message?.content) blocks.push({ type: 'text', text: message.content });
   for (const tc of message?.tool_calls ?? []) {
     const id = tc.id || `call_${blocks.length}`;
-    const input = parsedArguments(tc.function?.arguments || '{}');
+    const input = readableArguments(tc.function?.arguments);
     if (!input) unreadable.push(id);
     blocks.push({ type: 'tool_use', id, name: tc.function?.name, input: input ?? {} });
   }
@@ -583,8 +583,7 @@ function fromOllamaMessage(message: any): ReadMessage {
   if (message?.content) blocks.push({ type: 'text', text: message.content });
   (message?.tool_calls ?? []).forEach((tc: any, i: number) => {
     // Ollama returns arguments as an object (not a JSON string) and gives no id.
-    const args = tc.function?.arguments;
-    const input = typeof args === 'string' ? parsedArguments(args || '{}') : args ?? {};
+    const input = readableArguments(tc.function?.arguments);
     if (!input) unreadable.push(`call_${i}`);
     blocks.push({ type: 'tool_use', id: `call_${i}`, name: tc.function?.name, input: input ?? {} });
   });
@@ -592,10 +591,10 @@ function fromOllamaMessage(message: any): ReadMessage {
   return { content: blocks as Anthropic.ContentBlock[], ...(unreadable.length > 0 ? { unreadable_calls: unreadable } : {}) };
 }
 
-/** The details of a call, or null when they are not an object, as when their end is missing. */
-function parsedArguments(text: string): Record<string, unknown> | null {
+/** The details of a call, as text or already read, or null when they are not an object, as when their end is missing. None at all is an empty object. */
+function readableArguments(given: unknown): Record<string, unknown> | null {
   try {
-    const value: unknown = JSON.parse(text);
+    const value: unknown = typeof given === 'string' ? JSON.parse(given || '{}') : given ?? {};
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch {
     return null;

@@ -173,7 +173,7 @@ test('a signed body that is not JSON reaches the agent as text', async () => {
   for (const [sent, given] of [['status=paid&order=41', 'status=paid&order=41'], ['{"a":\u0000', '{"a":'], ['', {}], ['[1,2]', [1, 2]],
     // JSON may name signs that the database cannot store. The rest of the call arrives.
     [String.raw`{"na\u0000me":"A\u0000da \ud83d","list":["\udc00x",{"smile":"\ud83d\ude00"},null,1.5,true],"path":"C:\\u0000"}`,
-      { name: 'Ada \ufffd', list: ['\ufffdx', { smile: '\u{1f600}' }, null, 1.5, true], path: String.raw`C:\u0000` }]] as const) {
+      { 'na\ufffdme': 'A\ufffdda \ufffd', list: ['\ufffdx', { smile: '\u{1f600}' }, null, 1.5, true], path: String.raw`C:\u0000` }]] as const) {
     await db.execute(sql`DELETE FROM job_queue WHERE name = 'employee-trigger' AND data->'context'->>'webhook_slug' = ${slug}`);
     const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
       method: 'POST', headers: { 'x-deft-webhook-signature': sign(sent, body.hmac_key) }, body: sent,
@@ -215,6 +215,18 @@ test('when no more calls can wait for a paused agent or one at its limit, the se
     await agent({ daily_action_count: 0 });
     assert.equal((await call(5)).status, 200);
     assert.deepEqual(await waiting(), [1, 2, 5]);
+    const [counted] = await db.select({ fires: agentWebhooks.fire_count }).from(agentWebhooks).where(eq(agentWebhooks.slug, slug));
+    assert.equal(counted!.fires, 3, 'a refused call is not counted');
+
+    // Two webhooks of one agent, called at the same moment, share its places.
+    await db.execute(sql`DELETE FROM job_queue WHERE name = 'employee-trigger' AND org_id = ${testOrgId}`);
+    await agent({ is_active: false });
+    const second = (await createHook('second')).body;
+    const both = await Promise.all([body, second, body, second, body, second].map(async (hook) => {
+      const res = await publicApp.request(`/api/agent-webhooks/${hook.webhook.slug}`, { method: 'POST', headers: { 'x-deft-webhook-signature': sign('{}', hook.hmac_key) }, body: '{}' });
+      return res.status;
+    }));
+    assert.deepEqual(both.sort(), [200, 200, 429, 429, 429, 429]);
   } finally {
     await agent({ is_active: true, daily_action_count: 0, max_daily_actions: before!.limit });
   }
