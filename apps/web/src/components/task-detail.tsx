@@ -1,5 +1,6 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { isComposingKey } from '@/lib/composing-key';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
@@ -1885,6 +1886,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 onChange={(e) => handleTitleChange(e.target.value)}
                 onBlur={() => setEditingTitle(false)}
                 onKeyDown={(e) => {
+                  if (isComposingKey(e)) return;
                   if (e.key === 'Escape') {
                     e.stopPropagation(); // Prevent panel close
                     setEditingTitle(false);
@@ -2562,6 +2564,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                     value={newSubtaskTitle}
                     onChange={(e) => setNewSubtaskTitle(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isComposingKey(e)) return;
                       if (e.key === 'Enter') handleAddSubtask();
                       if (e.key === 'Escape') {
                         e.stopPropagation();

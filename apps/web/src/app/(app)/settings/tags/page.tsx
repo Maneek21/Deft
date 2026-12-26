@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { isComposingKey } from '@/lib/composing-key';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
@@ -179,7 +180,7 @@ export default function TagsPage() {
               <div className="hidden w-5 h-5 rounded-full flex-shrink-0 sm:block" style={{ background: newColor }} />
               <input autoFocus value={newName}
                 onChange={e => setNewName(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') setCreating(false); }}
+                onKeyDown={e => { if (isComposingKey(e)) return; if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') setCreating(false); }}
                 placeholder="Tag name (e.g. launch, q3-planning)"
                 aria-label="Tag name"
                 className="deft-input col-span-2 min-w-0 w-full flex-1" />
