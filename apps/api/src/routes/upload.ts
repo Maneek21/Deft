@@ -29,7 +29,7 @@ import { readUploadForm, streamOf, UploadFormTooLargeError, type FormFile } from
 import { discardUnrecordedFile } from '../lib/drive-files.js';
 import { isDiskFullError, storageFullError, WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { unattachedFileSql } from '../lib/task-attachments.js';
-import { fileAddedToSignedTask } from '../lib/task-sign-offs.js';
+import { fileAddedToTask } from '../lib/task-sign-offs.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
@@ -280,7 +280,7 @@ uploadRoutes.post(
       throw error;
     }
 
-    if (taskId) await fileAddedToSignedTask(user.org_id, taskId).catch(() => console.warn('[upload] open screens were not told of a new task file'));
+    if (taskId) await fileAddedToTask(user.org_id, taskId).catch(() => console.warn('[upload] open screens were not told of a new task file'));
     return c.json({
       id: inserted!.id,
       name: inserted!.filename,

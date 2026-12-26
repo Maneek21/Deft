@@ -280,7 +280,11 @@ test('a member who has not joined reads the same content a member of the space r
   const list = await call(ids.member, 'GET', `/api/messages/${S.pub}`);
   assert.deepEqual(list.json.messages.map((message: any) => message.id), [M.pub]);
   assert.equal(list.json.messages[0].reply_count, 1);
-  assert.deepEqual(list.json, (await call(ids.creator, 'GET', `/api/messages/${S.pub}`)).json);
+  const own = (await call(ids.creator, 'GET', `/api/messages/${S.pub}`)).json;
+  // What is unread is each person's own: the creator wrote the reply.
+  assert.deepEqual([list.json, own].map((read) => read.messages[0].has_unread_thread_replies), [true, false]);
+  own.messages[0].has_unread_thread_replies = true;
+  assert.deepEqual(list.json, own);
 
   const thread = await call(ids.member, 'GET', `/api/messages/${M.pub}/thread`);
   assert.equal(thread.json.parent.id, M.pub);

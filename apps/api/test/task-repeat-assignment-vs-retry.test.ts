@@ -34,7 +34,7 @@ function humanTaskToolSource(
   return [
     sourceFor(path, 'function validTaskStatus'),
     sourceFor(path, `export async function ${tool}`),
-  ].join('\n');
+  ].join('\n').replaceAll("await import('../../../../socket.js')", '({ emitOrgTaskEvent: () => {} })');
 }
 
 function extractPersistedRevisionFromPatch(metadataPatch: unknown): string | null {
@@ -950,6 +950,7 @@ describe('repeat task assignment vs job retry', () => {
         jobOrgId: (j: any) => j.data.org_id,
         logId: (v: unknown) => v,
         logNumber: (v: unknown) => v,
+        emitOrgTaskEvent: noop,
         unrestrictedTaskCondition: () => orm.sql.raw('true'),
         visibleTaskSql: () => orm.sql.raw('true'),
         visibleTaskCondition: () => orm.sql.raw('true'),
@@ -1055,7 +1056,7 @@ describe('repeat task assignment vs job retry', () => {
         personalWorkAllowedSql,
         writableTaskCondition,
         ...schema, ...revTools, ...orm, db: mockDb,
-        jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v,
+        jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v, emitOrgTaskEvent: noop,
         unrestrictedTaskCondition: () => orm.sql.raw('true'), visibleTaskSql: () => orm.sql.raw('true'),
         enqueue: noop, QUEUE_NAMES: {},
         isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',

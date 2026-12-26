@@ -361,7 +361,7 @@ export default function TasksPage() {
     success: string;
   } | null>(null);
   // The list the app around this page reads too, so it is asked for once.
-  const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
+  const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false, revalidateOnReconnect: false });
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);

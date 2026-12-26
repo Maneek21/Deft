@@ -2335,6 +2335,14 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
+        if (statusChanged) {
+          getIO()?.to(`org:${orgId}`).emit('task:updated', {
+            id: taskId,
+            project_id: updatedTaskRow.project_id,
+            changed_fields: ['status'],
+          });
+        }
+
         // Post system message in linked spaces only when status actually changed
         if (statusChanged) {
           try {
@@ -2788,7 +2796,7 @@ export async function executeAction(
         if (io) {
           io.to(`org:${orgId}`).emit('task:updated', {
             id: taskId,
-            comment_added: { id: comment!.id, content, user_id: userId },
+            changed_fields: ['comments'],
           });
         }
 

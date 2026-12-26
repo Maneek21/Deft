@@ -276,9 +276,11 @@ export async function takeBackSignOff(actor: SignOffActor, taskId: string, signO
   await published(actor, task, signOffId, 'sign_off_taken_back', null);
 }
 
-/** A file came onto the task: where a sign-off is shown, open screens read it again. */
-export async function fileAddedToSignedTask(orgId: string, taskId: string): Promise<void> {
-  const [task] = await db.select({ project_id: tasks.project_id }).from(tasks)
-    .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), sql`EXISTS (SELECT 1 FROM task_sign_offs s WHERE s.org_id = ${orgId} AND s.task_id = ${taskId})`)).limit(1);
-  if (task) emitOrgTaskEvent(orgId, 'task:updated', { id: taskId, project_id: task.project_id, changed_fields: ['attachments', 'sign_off'] });
+/** A file came onto the task: open screens read its files again, and its sign-off where one is shown. */
+export async function fileAddedToTask(orgId: string, taskId: string): Promise<void> {
+  const [task] = await db.select({
+    project_id: tasks.project_id,
+    signed: sql<boolean>`EXISTS (SELECT 1 FROM task_sign_offs s WHERE s.org_id = ${orgId} AND s.task_id = ${taskId})`,
+  }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId))).limit(1);
+  if (task) emitOrgTaskEvent(orgId, 'task:updated', { id: taskId, project_id: task.project_id, changed_fields: ['attachments', ...(task.signed ? ['sign_off'] : [])] });
 }

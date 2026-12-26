@@ -979,6 +979,15 @@ export async function executeTaskUpdate(
 
     if (!row) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
 
+    // One event for the whole change, the comment included; a new text has its own.
+    const { id: changedId, project_id: changedProjectId } = row;
+    const announce = async () => {
+      const fields = activityEntries.map(({ field }) => (field === 'comment' ? 'comments' : field)).filter((field) => field !== 'description');
+      if (fields.length === 0) return;
+      const { emitOrgTaskEvent } = await import('../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: changedId, project_id: changedProjectId, changed_fields: fields });
+    };
+
     const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
     if (comment) {
       const commentId = opts?.commentId ?? crypto.randomUUID();
@@ -988,7 +997,10 @@ export async function executeTaskUpdate(
           and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
         returning id`);
       const commentRow = inserted.rows[0];
-      if (!commentRow) return errorResult('task_update: source is no longer accessible');
+      if (!commentRow) {
+        await announce();
+        return errorResult('task_update: source is no longer accessible');
+      }
       createdCommentId = commentRow?.id ?? null;
       activityEntries.push({
         action: 'commented',
@@ -1013,19 +1025,8 @@ export async function executeTaskUpdate(
         })),
       );
     }
+    await announce();
 
-    if (updatedRow && statusActuallyChanged && committedNextStatus) {
-      try {
-        const { emitOrgTaskEvent } = await import('../../socket.js');
-        emitOrgTaskEvent(ctx.org_id, 'task:updated', {
-          id: row.id,
-          project_id: row.project_id,
-          changed_fields: Object.keys(update).filter((field) => field !== 'updated_at'),
-        });
-      } catch {
-        // Socket broadcast is best-effort in tests and headless workers.
-      }
-    }
     if (updatedRow && typeof update.description === 'string') {
       const { emitOrgTaskEvent } = await import('../../socket.js');
       emitOrgTaskEvent(ctx.org_id, 'task:description_changed', { id: updatedRow.id, project_id: updatedRow.project_id });
@@ -1138,6 +1139,48 @@ export type MessagePostArgs = {
   source_message_id?: string | null;
 };
 
+type MessageAuthor = { name: string | null; avatar_url: string | null };
+async function messageAuthor(userId: string): Promise<MessageAuthor | undefined> {
+  const [author] = await db
+    .select({ name: users.name, avatar_url: users.avatar_url })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return author;
+}
+
+/** Shows a message an employee just posted: whole, with who wrote it, and its thread's new counts. Never rolls back the write. */
+async function announceEmployeeMessage(row: typeof messages.$inferSelect, author: MessageAuthor | undefined, ctx: ToolContext): Promise<void> {
+  try {
+    const { getIO } = await import('../../socket.js');
+    const io = getIO();
+    if (!io) return;
+    await emitCurrentMessageToSpaceViewers(io, row.space_id, 'message:new', {
+      ...row,
+      user_name: author?.name ?? ctx.employee_slug,
+      user_avatar: author?.avatar_url ?? null,
+      reactions: [],
+      reply_count: 0,
+      latest_reply_at: null,
+    });
+    if (!row.parent_id) return;
+    const [replyStats] = await db
+      .select({
+        count: sql<number>`count(*)::int`,
+        latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      })
+      .from(messages)
+      .where(and(eq(messages.org_id, row.org_id), eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+    io.to(`space:${row.space_id}`).emit('thread:updated', {
+      parent_id: row.parent_id,
+      reply_count: replyStats?.count ?? 1,
+      latest_reply_at: replyStats?.latest ?? row.created_at,
+    });
+  } catch {
+    // Best effort: Socket.io might not be initialized in tests.
+  }
+}
+
 /** Inner executor for message_post. No trust-gating. */
 export async function executeMessagePost(
   args: MessagePostArgs,
@@ -1193,16 +1236,7 @@ export async function executeMessagePost(
     }
     const [row] = await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
 
-    // Best-effort broadcast. Socket.io might not be initialized in tests.
-    try {
-      const { getIO } = await import('../../socket.js');
-      const io = getIO();
-      if (io) {
-        await emitCurrentMessageToSpaceViewers(io, args.space_id, 'message:new', row);
-      }
-    } catch {
-      // swallow — broadcast must not roll back the write.
-    }
+    if (row) await announceEmployeeMessage(row, await messageAuthor(shadowUserId).catch(() => undefined), ctx);
 
     invalidatePlatformContextCacheFor(ctx.employee_id);
 
@@ -1536,44 +1570,8 @@ export async function executeSendMessage(opts: {
     if (insertedRows.length === 0) return errorResult('send_message: source or destination is no longer accessible');
     const [row] = await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
 
-    const [author] = await db
-      .select({ name: users.name, avatar_url: users.avatar_url })
-      .from(users)
-      .where(eq(users.id, shadowUserId))
-      .limit(1);
-    const messageWithUser = {
-      ...row,
-      user_name: author?.name ?? ctx.employee_slug,
-      user_avatar: author?.avatar_url ?? null,
-      reactions: [],
-      reply_count: 0,
-      latest_reply_at: null,
-    };
-
-    // Best-effort broadcast. Socket.io might not be initialized in tests.
-    try {
-      const { getIO } = await import('../../socket.js');
-      const io = getIO();
-      if (io && row) {
-        await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', messageWithUser);
-        if (parentId) {
-          const [replyStats] = await db
-            .select({
-              count: sql<number>`count(*)::int`,
-              latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-            })
-            .from(messages)
-            .where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
-          io.to(`space:${spaceId}`).emit('thread:updated', {
-            parent_id: parentId,
-            reply_count: replyStats?.count ?? 1,
-            latest_reply_at: replyStats?.latest ?? row.created_at,
-          });
-        }
-      }
-    } catch {
-      // swallow — broadcast must not roll back the write.
-    }
+    const author = await messageAuthor(shadowUserId);
+    if (row) await announceEmployeeMessage(row, author, ctx);
 
     invalidatePlatformContextCacheFor(ctx.employee_id);
 

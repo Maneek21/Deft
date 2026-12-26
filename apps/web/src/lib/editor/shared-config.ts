@@ -9,7 +9,8 @@ type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
 export type EditorConfigOptions = {
   surface: EditorSurface;
-  placeholder?: string;
+  /** A function is asked each time the empty box is drawn. */
+  placeholder?: string | (() => string);
   /** Override heading levels — default [1, 2, 3] */
   headingLevels?: HeadingLevel[];
   /** Disable specific StarterKit features, or the "/" menu. */

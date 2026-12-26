@@ -967,6 +967,107 @@ test('task comments show plain instructions literally and retain editor formatti
   assert.deepEqual(await comment('marks').locator('s, u').allTextContents(), ['Before', 'Now']);
 });
 
+const deliverUpdate = (page: any, ...changed_fields: string[]) => page.evaluate((fields: string[]) =>
+  (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: fields }), changed_fields);
+
+test('a comment and a file somebody else adds appear in the open task, and what is being typed stays', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await panel.getByText('No comments yet').waitFor();
+  await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+  await page.keyboard.type('Half a thought');
+  const lists = await sent(page, 'GET', '/api/projects/p1/tasks');
+  await page.evaluate(() => { (window as any).__deftTestData.answers['GET /api/tasks/t4/comments'] = [{ id: 'c1', content: '<p>The proof is here</p>', user_id: 'u-mei', user_name: 'Mei Lin Zhang', user_avatar: null, user_kind: 'human', created_at: '2026-12-01T10:00:00.000Z' }]; });
+  await deliverUpdate(page, 'comments');
+  await panel.getByText('The proof is here').waitFor();
+  await panel.getByRole('tab', { name: 'Comments 1' }).waitFor();
+  assert.equal((await panel.getByRole('textbox', { name: 'Add a comment' }).textContent())!.trim(), 'Half a thought');
+  await page.waitForTimeout(600);
+  assert.equal(await sent(page, 'GET', '/api/projects/p1/tasks'), lists, 'no list shows a comment, so none reads again');
+
+  // A burst is read once more after the read under way, and a later answer that fails keeps what is shown.
+  const before = await sent(page, 'GET', '/api/tasks/t4/comments');
+  await hold(page, 'GET /api/tasks/t4/comments');
+  for (let i = 0; i < 5; i += 1) await deliverUpdate(page, 'comments');
+  await letGo(page);
+  await page.waitForTimeout(300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4/comments') - before, 2);
+  await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4/comments']; });
+  await deliverUpdate(page, 'comments');
+  await page.waitForTimeout(300);
+  assert.equal(await panel.getByText('The proof is here').count(), 1);
+  assert.equal(await panel.getByText('Comments could not be loaded.').count(), 0);
+  await works(page);
+
+  await panel.getByRole('tab', { name: /^Files|^Attachments/ }).click();
+  await page.evaluate(() => { (window as any).__deftTestData.answers['GET /api/tasks/t4/attachments'] = [{ id: 'f1', filename: 'proof.pdf', mime_type: 'application/pdf', size_bytes: 2048, created_at: '2026-12-01T10:00:00.000Z', can_remove: false }]; });
+  await deliverUpdate(page, 'attachments');
+  await panel.getByText('proof.pdf').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('files stay on screen while they are read again, a burst is read twice at most, and a comment does not read the task', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', answers: { 'GET /api/tasks/t4/attachments': [{ id: 'f1', filename: 'proof.pdf', mime_type: 'application/pdf', size_bytes: 2048, created_at: '2026-12-01T10:00:00.000Z', can_remove: false }] } });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Attachments/ }).click();
+  const file = panel.getByRole('tabpanel').getByText('proof.pdf');
+  await file.waitFor();
+  const before = await sent(page, 'GET', '/api/tasks/t4/attachments');
+  await hold(page, 'GET /api/tasks/t4/attachments');
+  for (let i = 0; i < 5; i += 1) await deliverUpdate(page, 'attachments');
+  await page.waitForTimeout(100);
+  assert.equal(await file.count(), 1);
+  await letGo(page);
+  await page.waitForTimeout(500);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4/attachments') - before, 2);
+  await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4/attachments']; });
+  await deliverUpdate(page, 'attachments');
+  await page.waitForTimeout(300);
+  assert.equal(await file.count(), 1, 'a read that fails takes nothing away');
+  await works(page);
+  const whole = await sent(page, 'GET', '/api/tasks/t4');
+  await deliverUpdate(page, 'comments');
+  await page.waitForTimeout(300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4'), whole);
+  await deliverUpdate(page, 'comments', 'status');
+  await page.waitForTimeout(300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4'), whole + 1);
+});
+
+test('comments and files added while the connection was lost are read once when it is back', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await panel.getByText('No comments yet').waitFor();
+  const reads = async () => [await sent(page, 'GET', '/api/tasks/t4/comments'), await sent(page, 'GET', '/api/tasks/t4/attachments')];
+  const before = await reads();
+  await page.evaluate(() => { const deliver = (window as any).__deftDeliver; deliver('disconnect', 'transport close'); deliver('connect'); deliver('presence:init', []); deliver('presence:init', []); });
+  await page.waitForTimeout(3_600);
+  assert.deepEqual(await reads(), before.map((count) => count + 1));
+});
+
+test("an agent's comment is drawn as its messages are: formatted, and asking no other site for a picture", async (t) => {
+  const says = (id: string, content: string, user_kind: string) => ({ id, content, user_id: `u-${user_kind}`, user_name: user_kind === 'agent' ? 'Build helper' : 'Mei Lin Zhang', user_avatar: null, user_kind, created_at: '2026-12-01T09:00:00.000Z' });
+  const words = 'The **press** is free.\n\n- Monday\n- Tuesday\n\n![plan](https://pictures.example/plan.png)\n\nSee FEST-3';
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', answers: {
+    'GET /api/tasks/t4/comments': [says('bot', words, 'agent'), says('html', '<p>Already <strong>set</strong></p>', 'agent'), says('person', 'I typed **stars**', 'human')],
+  } });
+  const asked: string[] = [];
+  page.on('request', (request: any) => asked.push(request.url()));
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  const comment = (id: string) => panel.locator(`#task-comment-${id}`);
+  assert.equal(await comment('bot').locator('strong').textContent(), 'press');
+  assert.deepEqual(await comment('bot').locator('li').allTextContents(), ['Monday', 'Tuesday']);
+  assert.equal(await comment('bot').getByRole('link', { name: 'FEST-3' }).getAttribute('href'), '/tasks?task=FEST-3');
+  assert.equal(await comment('bot').locator('.message-content img').count(), 0);
+  assert.equal(await comment('html').locator('strong').textContent(), 'set');
+  assert.equal(await comment('person').getByText('I typed **stars**').count(), 1, 'what a person typed stays as typed');
+  assert.deepEqual(asked.filter((url) => url.includes('pictures.example')), []);
+  assert.deepEqual(errors, []);
+});
+
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
 async function refusedComment(t: any, options: Options, says: string) {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', ...options });
