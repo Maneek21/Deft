@@ -163,6 +163,10 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
 
 export function agentConnectionStatus(emp: AgentEmployeeHealth, now = Date.now()) {
   if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
+  if (accessModeOf(emp.disabled_tools) === 'post_only') {
+    const [label, tone] = PROGRAM_LABELS.posting_only;
+    return { label, tone };
+  }
   const contact = latestAgentContact(emp);
   if (emp.channel_status === 'disconnected') {
     return {

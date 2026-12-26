@@ -1833,3 +1833,24 @@ test('mention groups: a save closes its own form only, and the focus goes back a
   await page.until('the other', () => labelled(page, 'Name')?.value === 'Second crew');
   assert.notEqual(focused(), page.button('Edit Press desk'), 'a form that was only replaced takes no focus');
 });
+
+test('Connect an agent: the superintendent is a role to choose, and a role chosen by hand stays when the program changes', async () => {
+  const templates = [{ id: 'b1', saved: false, role: 'qa_engineer', name: 'QA', system_prompt: '', expertise_description: 'Built-in words' },
+    { id: 's1', saved: true, trust_level: 'standard', role: 'custom', name: 'Release checker', system_prompt: '', expertise_description: 'Checks every release' }];
+  const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
+    api: (method, at) => at === '/api/agent-employees/templates' ? { body: templates } : method === 'POST' ? { status: 400, body: { error: 'Stop here' } } : undefined,
+  });
+  await page.until('the templates', () => page.all('select').some((select) => select.textContent.includes('Release checker')));
+  const role: any = await page.until('the roles', () => page.all('select').find((select) => select.textContent.includes('QA Engineer')));
+  assert.ok(role.textContent.includes('Superintendent'));
+  enter(page, role, 'qa_engineer');
+  await page.until('its words', () => page.all('input, textarea').some((input) => input.value === 'Built-in words'));
+  await page.click(/Custom Agent/);
+  await page.click(/^(?:Connect|Create)(?! an agent$).*/);
+  await page.until('the request', () => page.calls.some((call) => call.method === 'POST'));
+  const sent = page.calls.find((call) => call.method === 'POST')!.body as Record<string, string>;
+  assert.deepEqual([sent.role, sent.expertise_description], ['qa_engineer', 'Built-in words']);
+  assert.notEqual(sent.runtime_kind, 'claude_code');
+  enter(page, role, 'superintendent');
+  await page.until('it is chosen', () => role.value === 'superintendent');
+});

@@ -28,6 +28,7 @@ const ROLES = [
   { value: 'customer_success', label: 'Customer Success' },
   { value: 'community_manager', label: 'Community Manager' },
   { value: 'cfo', label: 'CFO' },
+  { value: 'superintendent', label: 'Superintendent' },
   { value: 'custom', label: 'Custom' },
 ];
 
@@ -106,6 +107,8 @@ function CreateAgentForm() {
   const [advancedRuntimesOpen, setAdvancedRuntimesOpen] = useState(false);
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
+  // Chosen by hand: another program does not undo it.
+  const [roleByHand, setRoleByHand] = useState(false);
   const [jobTitle, setJobTitle] = useState('');
   const [wakeMode, setWakeMode] = useState<'manual' | 'polling' | 'webhook' | 'external_chat'>('polling');
   const fieldId = useId();
@@ -167,6 +170,7 @@ function CreateAgentForm() {
   const chooseTemplate = (id: string) => {
     const template = savedTemplates.find((saved) => saved.id === id);
     setTemplateId(id);
+    setRoleByHand(false);
     fillIn(getRuntimeById(selectedRuntimeId), template);
     setTrustLevel(template?.trust_level ?? 'conservative');
   };
@@ -175,11 +179,15 @@ function CreateAgentForm() {
     setName(runtime.defaultName);
     setJobTitle(runtime.defaultJobTitle);
     setWakeMode(runtime.defaultWakeMode);
-    fillIn(runtime, savedTemplates.find((saved) => saved.id === templateId));
+    if (!roleByHand) return fillIn(runtime, savedTemplates.find((saved) => saved.id === templateId));
+    // Only the words of the program before give way.
+    const before = getRuntimeById(selectedRuntimeId).defaultExpertise;
+    setExpertiseDescription((current) => (current === before ? runtime.defaultExpertise : current));
   };
 
   const handleRoleChange = (newRole: string) => {
     setRole(newRole);
+    setRoleByHand(true);
     const template = templates.find((t) => t.role === newRole);
     if (template) {
       setExpertiseDescription(template.expertise_description || '');

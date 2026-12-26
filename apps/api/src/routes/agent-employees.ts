@@ -800,6 +800,7 @@ const AGENT_EMPLOYEE_ROLES = [
   'customer_success',
   'community_manager',
   'cfo',
+  'superintendent',
   'custom',
 ] as const;
 
