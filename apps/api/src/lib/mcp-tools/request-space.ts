@@ -63,7 +63,7 @@ export async function requestPlaces(
 export async function textRoom(
   executor: Pick<typeof db, 'execute'>, orgId: string, places: readonly RequestPlace[], pageRoom: string | null,
 ): Promise<string | null> {
-  const asked = new Map(places.flatMap(({ space_id: room, document_id: document = null, task_id: task = null }) => {
+  const asked = new Map(places.flatMap(({ space_id: room = null, document_id: document = null, task_id: task = null }) => {
     const from = room ?? (document !== null ? document || 'document' : task);
     return from === null ? [] : [[from, { room, document, task }] as const];
   }));
