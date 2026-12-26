@@ -119,6 +119,16 @@ test('a guest nothing names: an empty answer', { skip }, async () => {
   assert.deepEqual((await asked(maker, guest2)).body, { tasks: [], task_count: 0, projects: [], project_count: 0, hidden: false });
 });
 
+test('a task of a deleted project, which the guest can still open, is neither listed nor kept quiet', { skip }, async () => {
+  await c.query(`INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [T.projectDeleted, guest2]);
+  try {
+    assert.ok((await opens(guest2)).includes('projectDeleted'));
+    assert.deepEqual((await asked(maker, guest2)).body, { tasks: [], task_count: 0, projects: [], project_count: 0, hidden: true });
+  } finally {
+    await c.query('DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2', [T.projectDeleted, guest2]);
+  }
+});
+
 test('someone who is no guest: an empty answer, whatever names them', { skip }, async () => {
   assert.deepEqual((await asked(maker, member)).body, { tasks: [], task_count: 0, projects: [], project_count: 0, hidden: false });
 });

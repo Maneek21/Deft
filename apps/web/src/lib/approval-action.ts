@@ -27,6 +27,8 @@ export type ApprovalFacts = {
   requested_by_viewer?: boolean;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */
   target?: ApprovalTarget | null;
+  /** The guests a change to a Knowledge page concerns: of which room, and whether they read it afterwards. */
+  guest_readers?: { room_name: string | null; reads: boolean };
   /** When its notification was last new: its place in Notifications and the bell. */
   listed_at?: string;
   /** That notification's own id: the server orders by it where the times are equal. */
