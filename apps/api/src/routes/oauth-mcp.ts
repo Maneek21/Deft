@@ -252,7 +252,7 @@ oauthPublicRoutes.post('/register', async (c) => {
         ? { application_type: parsed.data.application_type }
         : {}),
       ...(parsed.data.scope?.trim()
-        ? { scope: named(normalizeScopes(parsed.data.scope)).join(' ') }
+        ? { scope: named(normalizeScopes(parsed.data.scope)).join(' ') || undefined }
         : {}),
     }, 201);
   } catch (err) {

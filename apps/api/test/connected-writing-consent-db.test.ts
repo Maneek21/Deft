@@ -87,9 +87,11 @@ test('on a hosted install no public answer names it', { skip }, async () => {
   try {
     const { scopes_supported: listed } = (await json('/.well-known/oauth-authorization-server')).body;
     assert.ok(!listed.includes('ask:defty') && listed.includes('read:tasks') && listed.includes('offline_access'));
-    const { status, body } = await post('/oauth/register', { client_name: 'Letters', redirect_uris: [CALLBACK], scope: 'ask:defty offline_access' });
-    clients.push(body.client_id);
-    assert.deepEqual([status, body.scope], [201, 'offline_access']);
+    for (const [scope, told] of [['ask:defty offline_access', 'offline_access'], ['ask:defty', undefined]] as const) {
+      const { status, body } = await post('/oauth/register', { client_name: 'Letters', redirect_uris: [CALLBACK], scope });
+      clients.push(body.client_id);
+      assert.deepEqual([status, body.scope], [201, told]);
+    }
   } finally {
     delete process.env.DEFT_HOSTED;
   }
