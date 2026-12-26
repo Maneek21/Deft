@@ -1373,3 +1373,17 @@ test('words written anew around a mention are there once also when the server st
     }
   }
 });
+
+test('two people who add the same words at the same time, one of them behind a mention, both have them', () => {
+  for (const node of ['mention', 'break'] as const) {
+    const doc = open([p('a', 'Hello world'), p('z', 'end')]);
+    const [ana, ben] = doc.docs;
+    doc.take(putInto(ben, 'a', 5, node), ben);
+    doc.take(atEnd(ben, 'a', (last) => last.insert(last.length, ' ok')), ben);
+    const all: Uint8Array[] = [];
+    all.push(replace(ana, 'a', 'heading'));
+    all.push(atEnd(ana, 'a', (last) => last.insert(last.length, ' ok')));
+    doc.take(Y.mergeUpdates(all), ana);
+    assert.equal(doc.shown(), `heading#a(Hello${node === 'break' ? ' ' : ''} world ok ok) | paragraph#z(end)`, node);
+  }
+});
