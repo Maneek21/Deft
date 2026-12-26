@@ -256,10 +256,13 @@ export function TableBar({ editor }: { editor: Editor }) {
           setPlace(null);
           return;
         }
+        const from = Math.max(0, area?.left ?? 0) + 8;
+        // On a narrow page its buttons go on in a second row.
+        bar.current.style.maxWidth = `${right - from - 8}px`;
         const { offsetWidth: width, offsetHeight: height } = bar.current;
         setPlace({
           top: Math.max(8, Math.min(table.bottom + 6, below - height - 8)),
-          left: Math.max(8, Math.min(table.left, right - width - 8)),
+          left: Math.max(from, Math.min(table.left, right - width - 8)),
         });
       });
     };
@@ -267,7 +270,12 @@ export function TableBar({ editor }: { editor: Editor }) {
     editor.on('transaction', read);
     window.addEventListener('scroll', read, true);
     window.addEventListener('resize', read);
+    // A side panel changes the text area's size, not the window's.
+    const text = bar.current?.closest('main');
+    const size = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read);
+    if (text) size?.observe(text);
     return () => {
+      size?.disconnect();
       cancelAnimationFrame(frame);
       editor.off('transaction', read);
       window.removeEventListener('scroll', read, true);

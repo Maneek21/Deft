@@ -3033,6 +3033,32 @@ test('the table bar stays inside the text beside an open panel and above what st
   }
 });
 
+test('the table bar stays between the edges of a narrow page when History opens beside it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1040, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: tableDoc() }, ready: 'Cell 1' });
+    // As in the app: a side menu stands left of the page.
+    await tab.addStyleTag({ content: '#root { display: flex; height: 100vh; padding-left: 260px }' });
+    await tab.getByText('Cell 2', { exact: true }).scrollIntoViewIfNeeded();
+    await tab.getByText('Cell 2', { exact: true }).click();
+    const bar = tab.getByRole('toolbar', { name: 'Table' });
+    await bar.waitFor();
+    for (const pressed of ['opened', 'closed', 'opened again']) {
+      await tab.getByRole('button', { name: 'History' }).click();
+      const panel = tab.getByRole('complementary', { name: 'Document panel' });
+      await panel.waitFor({ state: pressed === 'closed' ? 'detached' : 'visible' });
+      // Nothing scrolls and nothing is typed: only the text area has another size.
+      await tab.waitForTimeout(300);
+      const [box, area] = [(await bar.boundingBox())!, (await tab.locator('main').boundingBox())!];
+      assert.ok(box.x >= area.x && box.x + box.width <= area.x + area.width, `${pressed}: ${JSON.stringify({ box, area })}`);
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('the last row or column takes the table with it, and its bar, and the text stays', async () => {
   const browser = await launch();
   try {
