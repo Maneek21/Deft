@@ -3,7 +3,7 @@ import { statusLabel } from './task-status-labels';
 export type TaskChangeAnswer =
   | { ok: true; data: any }
   /** `error`: the server's own words. `unchanged`: the server holds these values already, as after a change whose answer was lost. */
-  | { ok: false; status: number; code: string; reason: string; error?: string; unchanged?: boolean; /** What the changed fields hold now, when somebody else changed them (`FIELD_CHANGED`). */ current?: Record<string, unknown> };
+  | { ok: false; status: number; code: string; reason: string; error?: string; unchanged?: boolean; /** The same person changed all of it later, and that was answered first. */ outdated?: boolean; /** What the changed fields hold now, when somebody else changed them (`FIELD_CHANGED`). */ current?: Record<string, unknown> };
 
 const TRY_AGAIN = 'The server could not do it. Try again.';
 
@@ -41,6 +41,6 @@ export async function sendTaskChange(request: () => Promise<Response>): Promise<
   }
   const body = await response.json().catch(() => null) as { code?: unknown; error?: unknown; current?: unknown } | null;
   const code = typeof body?.code === 'string' ? body.code : '';
-  return { ok: false, status: response.status, code, reason: taskRefusalText(response.status, body), ...(typeof body?.error === 'string' && { error: body.error }), ...(code === 'NO_CHANGE' && { unchanged: true }),
+  return { ok: false, status: response.status, code, reason: taskRefusalText(response.status, body), ...(typeof body?.error === 'string' && { error: body.error }), ...(code === 'NO_CHANGE' && { unchanged: true }), ...(code === 'CHANGED_LATER' && { outdated: true }),
     ...(code === 'FIELD_CHANGED' && { current: (body?.current ?? {}) as Record<string, unknown> }) };
 }
