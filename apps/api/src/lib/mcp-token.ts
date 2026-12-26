@@ -353,7 +353,7 @@ const onAgentRow = sql`exists (select 1 from ${agentEmployees} where ${agentEmpl
 export const isAgentKeySql = sql<boolean>`(exists (${keyToken}) or ${onAgentRow})`;
 /** Whether the key is on. An agent's key is on until it ends; as at sign-in, its token decides before the agent's row. */
 export const keyIsOnSql = sql<boolean>`case when ${isAgentKeySql}
-  then exists (${liveKeyToken}) or (not exists (${keyToken}) and ${onAgentRow}) else ${apiKeys.is_active} end`;
+  then exists (${liveKeyToken}) or (not exists (${keyToken}) and ${onAgentRow} and ${apiKeys.is_active}) else ${apiKeys.is_active} end`;
 
 /**
  * Generate a raw token, bcrypt-hash it, and write the hash into the
@@ -479,6 +479,12 @@ async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): 
       eq(mcpTokens.org_id, agentEmployees.org_id),
       eq(mcpTokens.agent_employee_id, agentEmployees.id),
       eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash),
+    ))),
+    // An older key that was switched off in the list of keys has ended.
+    notExists(db.select({ id: apiKeys.id }).from(apiKeys).where(and(
+      eq(apiKeys.org_id, agentEmployees.org_id),
+      eq(apiKeys.key_hash, agentEmployees.mcp_token_hash),
+      eq(apiKeys.is_active, false),
     ))),
   );
   const cacheKey = verifiedBearerKey(bearer);

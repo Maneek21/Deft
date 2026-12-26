@@ -179,6 +179,20 @@ test('an older key that has ended is still listed as a key of its agent, and is 
   }
 });
 
+test('an older key that is off in the list signs nobody in, also when it was checked a moment ago', async () => {
+  const agent = await ws.agent('Plover', maya), other = await ws.agent('Dunlin', maya);
+  const key = await olderKey(agent), otherKey = await olderKey(other);
+  assert.deepEqual([await use(key.raw), await use(key.raw), await use(otherKey.raw)], [200, 200, 200]);
+  await db.execute(sql`UPDATE api_keys SET is_active = false WHERE id = ${key.id}`);
+  assert.deepEqual([await use(key.raw), await use(otherKey.raw)], [401, 200]);
+  mcpTokenVerificationCacheForTests.clear();
+  assert.deepEqual([await use(key.raw), await use(otherKey.raw)], [401, 200]);
+  assert.deepEqual([(await shown(key.id))!.is_active, (await shown(otherKey.id))!.is_active], [false, true]);
+  const again = await as(maya, 'PUT', `/api/api-keys/${key.id}`, { is_active: true });
+  assert.deepEqual([again.status, again.body], [409, ENDED]);
+  assert.equal(await use((await newKey(maya, agent)).raw), 200, 'a new key works');
+});
+
 test('a removal counts the key that is on, and not an older one it replaced', async () => {
   const lena = await ws.person('Lena', 'admin');
   const agent = await ws.agent('Swift', lena);
@@ -383,23 +397,20 @@ const endingKeys = async (person: string) => {
 
 for (const [how, leave] of Object.entries(departures)) {
   test(`${how}: an older key they made for somebody else's agent ends, and the agent stays on`, async () => {
-    for (const switched of [true, false]) {
-      const lena = await ws.person('Lena', 'admin');
-      const agent = await connectedAgent(`Plover ${how} ${switched}`, maya);
-      const key = await olderKey(agent, lena);
-      await db.execute(sql`UPDATE api_keys SET is_active = ${switched} WHERE id = ${key.id}`);
-      assert.equal((await rowsOf(sql`SELECT 1 FROM mcp_tokens WHERE agent_employee_id = ${agent.id}`)).length, 0);
-      mcpTokenVerificationCacheForTests.clear();
-      assert.deepEqual([await use(key.raw), await use(key.raw)], [200, 200]);
-      assert.ok(mcpTokenVerificationCacheForTests.stats().hits > 0, 'the check is remembered');
-      assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
-      const counted = await endingKeys(lena);
-      await ok(leave(lena));
-      assert.equal(await use(key.raw), 401);
-      assert.deepEqual([(await shown(key.id))!.is_active, (await shown(key.id))!.agent_key], [false, true]);
-      assert.deepEqual(await pageOf(agent), { on: true, has: false, masked: null });
-      assert.equal(counted, 1, 'counted once');
-    }
+    const lena = await ws.person('Lena', 'admin');
+    const agent = await connectedAgent(`Plover ${how}`, maya);
+    const key = await olderKey(agent, lena);
+    assert.equal((await rowsOf(sql`SELECT 1 FROM mcp_tokens WHERE agent_employee_id = ${agent.id}`)).length, 0);
+    mcpTokenVerificationCacheForTests.clear();
+    assert.deepEqual([await use(key.raw), await use(key.raw)], [200, 200]);
+    assert.ok(mcpTokenVerificationCacheForTests.stats().hits > 0, 'the check is remembered');
+    assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
+    const counted = await endingKeys(lena);
+    await ok(leave(lena));
+    assert.equal(await use(key.raw), 401);
+    assert.deepEqual([(await shown(key.id))!.is_active, (await shown(key.id))!.agent_key], [false, true]);
+    assert.deepEqual(await pageOf(agent), { on: true, has: false, masked: null });
+    assert.equal(counted, 1, 'counted once');
   });
 
   test(`${how}: a key they made for somebody else's agent ends, and its page shows none`, async () => {
