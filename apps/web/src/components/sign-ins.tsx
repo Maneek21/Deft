@@ -95,9 +95,9 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
       : await (app && what.push !== undefined ? withThisAppPush(app, appPushAccount(user, org), endOthers) : endOthers(what.push));
     // Already over: it leaves the list, which is what was asked for.
     if (answer.ok || answer.code === 'NOT_FOUND') {
-      if (answer.ok && 'signIn' in what) setDone('Signed out there.');
-      // The question said that the notifications there stop.
-      else if (answer.ok) setDone(`Signed out everywhere else.${what.push !== undefined && named === undefined ? ` ${everyPushStays}` : ''}`);
+      // The question said that the notifications everywhere else stop.
+      if (answer.ok) setDone('signIn' in what ? 'Signed out there.'
+        : `Signed out everywhere else.${what.push !== undefined && named === undefined ? ` ${everyPushStays}` : ''}`);
       // Gone at once, also when the list cannot be loaded again.
       setSignIns((list) => list && { ...list, rows: list.rows.filter((row) => ('signIn' in what ? row.id !== what.signIn.id : row.current)) });
       void load();

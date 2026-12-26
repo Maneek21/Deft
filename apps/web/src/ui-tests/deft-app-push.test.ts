@@ -706,7 +706,7 @@ test('what names this phone\'s row to the server is sent while no renewal can ch
   const answer = withThisAppPush(app, 'ana:org', async (push) => { named.push(push); await ended; return 'done'; });
   app.tokenChanged();
   await f.changed();
-  assert.deepEqual(named, [sha(before)]);
+  assert.deepEqual([...named], [sha(before)]);
   assert.deepEqual(f.server.rows.map((row) => row.endpoint), [before], 'the renewal waits');
   await f.run(end);
   assert.equal(await answer, 'done');
