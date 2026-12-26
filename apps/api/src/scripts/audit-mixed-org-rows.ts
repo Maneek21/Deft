@@ -484,6 +484,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['work_intents', 'dismissed_by'],
   ['workflow_rules', 'created_by'],
   ['workflow_rule_settings', 'saved_by'],
+  ['address_apps', 'created_by'],
   // rows with org_id NULL (bundled, marketplace, first-party) are excluded by the check itself
   ['skills', 'created_by'],
   ['task_templates', 'created_by'],

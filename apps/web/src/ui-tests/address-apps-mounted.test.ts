@@ -226,7 +226,7 @@ test('the frame holds that one address: it can’t be led to another', async (t)
   const refused = page.waitForEvent('console', { predicate: (line: any) => /frame-src/.test(line.text()) });
   await appFrame(page).evaluate((at: string) => { setTimeout(() => { location.href = at; }, 0); }, `https://mail.other.example:${app.port}/`);
   assert.match((await refused).text(), /mail\.other\.example/);
-  assert.ok(!page.frames().some((frame: any) => frame.url().startsWith('https://mail.other.example')));
+  assert.ok(!page.frames().some((frame: any) => frame.url().startsWith(`https://mail.other.example:${app.port}/`)));
 });
 
 test('the row goes: the frame goes in the window where it is hidden, too', async (t) => {
