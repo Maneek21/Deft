@@ -83,6 +83,7 @@ import {
   rememberRecent,
   type NotificationToast,
 } from '@/lib/notification-toast';
+import { appPushAccount, appPushRings, keepAppPushCurrent } from '@/lib/deft-app';
 import { ownRoomKey, rememberOwnRoom } from '@/lib/first-reads';
 import { ShownReceipts } from '@/lib/shown-receipts';
 import { PausedBannerHost } from '@/components/paused-banner';
@@ -250,6 +251,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     onboardingGate.current?.setAccount(onboardingAccount);
   }, [onboardingAccount]);
+
+  // In the phone app: the server hears when this phone's push address changes (lib/deft-app.ts).
+  const pushAccount = appPushAccount(user, org);
+  useEffect(() => keepAppPushCurrent(pushAccount), [pushAccount]);
+  const phoneRings = useCallback(() => appPushRings(pushAccount), [pushAccount]);
 
   // Redirect users with incomplete onboarding to /welcome. Owners who
   // bootstrap a workspace go through /setup; everyone else (invited members)
@@ -963,6 +969,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 rings={huddleState.pendingRings}
                 spaces={spaces}
                 busy={huddleState.busy}
+                phoneRings={phoneRings}
                 onJoin={huddleState.joinHuddleBySpace}
                 onDismiss={huddleState.dismissRing}
               />

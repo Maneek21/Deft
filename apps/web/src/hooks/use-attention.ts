@@ -169,9 +169,9 @@ export function useAttention(options: {
     return value;
   }, [mutate, sessionCacheScope]);
 
-  const markAllSeen = useCallback(async (lane?: AttentionLane) => {
+  const markAllSeen = useCallback(async (lane?: AttentionLane, signal?: AbortSignal) => {
     if (!sessionCacheScope || getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
-    const response = await api.post('/api/attention/mark-all-seen', { lane });
+    const response = await api.post('/api/attention/mark-all-seen', { lane }, { signal });
     if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
     if (!response.ok) throw new Error('Could not mark attention items seen');
     await mutate();
