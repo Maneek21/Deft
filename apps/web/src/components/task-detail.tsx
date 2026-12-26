@@ -17,7 +17,7 @@ import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
 import { hasTaskDescription, isRichText, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { stripHtml } from '@/lib/strip-html';
-import { taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
@@ -919,6 +919,9 @@ function TaskWorkRecordHandoffSection({
   );
 }
 
+/** Files that come within this time of each other are read together. */
+const FILES_TOGETHER_MS = 250;
+
 /** A person's comment reads as they typed it; an agent writes Markdown, as in chat. */
 function CommentText({ content, byAgent }: { content: string; byAgent: boolean }) {
   const text = <div className="deft-editor text-[14px]"><NativeMentionContent mode="task-description" html={taskDescriptionHtml(content)} /></div>;
@@ -1303,18 +1306,19 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     setActivity([]);
   }, [taskId]);
 
-  // In the background a part that is shown stays as it is until the answer is there, also when it fails.
-  const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void, background = false) => {
+  // In the background a part that is shown stays as it is until the answer is there, also when it fails. A read that a
+  // later one has replaced changes nothing.
+  const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void, background = false, isLatest: () => boolean = () => true) => {
     const settle = (state: 'loading' | 'ready' | 'error') => setSections((current) => (background && current[section] === 'ready' ? current : { ...current, [section]: state }));
     settle('loading');
     try {
       const res = await api.get(`/api/tasks/${taskId}/${section}`);
       const data = res.ok ? await res.json() : null;
-      if (activeTaskId.current !== taskId) return;
+      if (activeTaskId.current !== taskId || !isLatest()) return;
       if (res.ok) apply(data);
       settle(res.ok ? 'ready' : 'error');
     } catch {
-      if (activeTaskId.current === taskId) settle('error');
+      if (activeTaskId.current === taskId && isLatest()) settle('error');
     }
   }, [taskId]);
 
@@ -1413,28 +1417,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [loadTaskTags]);
 
   // Load attachments
-  const readAttachments = useCallback((background: boolean) => {
+  const loadAttachments = useCallback((background = true) => {
     const read = { arrived: new Set<string>() };
     attachmentRead.current = read;
     return readSection('attachments', (rows: TaskAttachment[]) => {
-      if (attachmentRead.current !== read) return;
       const left = rows.filter((row) => !removedFiles.current.has(row.id));
       // A file that arrived while the list was read is not lost from it.
       setAttachments((current) => [...left, ...current.filter((file) => read.arrived.has(file.id) && !left.some((row) => row.id === file.id))]);
-    }, background);
+    }, background, () => attachmentRead.current === read);
   }, [readSection]);
-  // One read at a time, and one more for all that came meanwhile. After the task's first one the shown files stay.
-  const loadAttachments = useMemo(() => {
-    let first = true;
-    return createCoalescedRefresh(() => {
-      const background = !first;
-      first = false;
-      return readAttachments(background);
-    });
-  }, [readAttachments]);
 
   useEffect(() => {
-    void loadAttachments();
+    void loadAttachments(false);
   }, [loadAttachments]);
 
   /** The file leaves the list only once the server has removed it. */
@@ -1504,9 +1498,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
     if (!token) return;
     const socket = getSocket(token);
+    // Read at once, and once more for all the files that come right behind the first.
+    const filesAgain = createCoalescedRefetch(() => { if (!access.current.refused) void loadAttachments(); }, FILES_TOGETHER_MS);
+    let filesAt = -Infinity;
+    const filesChanged = () => {
+      const now = Date.now();
+      if (now - filesAt < FILES_TOGETHER_MS) filesAgain.schedule();
+      else void loadAttachments();
+      filesAt = now;
+    };
     const onUpdated = (payload: { id: string; changed_fields?: string[] }) => {
       if (payload.id !== taskId || access.current.refused) return;
-      if (payload.changed_fields?.includes('attachments')) void loadAttachments();
+      if (payload.changed_fields?.includes('attachments')) filesChanged();
       if (payload.changed_fields?.includes('comments')) void refreshComments();
     };
     socket.on('task:updated', onUpdated);
@@ -1516,6 +1519,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       void refreshComments();
     });
     return () => {
+      filesAgain.cancel();
       socket.off('task:updated', onUpdated);
       stop();
     };
