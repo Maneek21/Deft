@@ -577,6 +577,20 @@ describe('Loop 0 identity hardening', () => {
     assert.equal(payload.id, MEMBER_ID);
   });
 
+  test('somebody who has not accepted their invitation gets no recovery link', async () => {
+    const kept = await withClient(async (c) => (await c.query(`SELECT password_hash, email_verified FROM users WHERE id = $1`, [MEMBER_ID])).rows[0]);
+    await withClient((c) => c.query(`UPDATE users SET password_hash = NULL, email_verified = false WHERE id = $1`, [MEMBER_ID]));
+    try {
+      const res = await authed(`/api/members/${MEMBER_ID}/recovery-url`, ADMIN_ID, { method: 'POST' });
+      assert.equal(res.status, 409);
+      const body = await res.json() as Record<string, unknown>;
+      assert.equal(body.code, 'INVITE_NOT_ACCEPTED');
+      assert.equal('recovery_url' in body, false);
+    } finally {
+      await withClient((c) => c.query(`UPDATE users SET password_hash = $2, email_verified = $3 WHERE id = $1`, [MEMBER_ID, kept.password_hash, kept.email_verified]));
+    }
+  });
+
   test('task writes reject inactive or cross-org assignees', async () => {
     const inactiveRes = await authed('/api/tasks', ADMIN_ID, {
       method: 'POST',

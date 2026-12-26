@@ -1996,6 +1996,9 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
       if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership?.is_active) return { failure: 'NOT_FOUND' as const };
       const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: memberId });
       if (refusal) return { failure: 'GUARD' as const, error: refusal };
+      // Somebody who was invited and has not accepted: a password set by this link would use the invitation up and
+      // leave them unable to sign in, since only accepting it confirms their address.
+      if (!locked.account.password_hash && !locked.account.email_verified) return { failure: 'INVITE_NOT_ACCEPTED' as const };
       return {
         token: jwt.sign(
           // issued_by: redemption checks again that someone who is or was an
@@ -2008,6 +2011,9 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
     });
     if ('failure' in made) {
       if (made.failure === 'NOT_FOUND') return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
+      if (made.failure === 'INVITE_NOT_ACCEPTED') {
+        return c.json({ error: 'This person has not accepted their invitation yet. Make a fresh invite link for them instead.', code: 'INVITE_NOT_ACCEPTED' }, 409);
+      }
       return c.json({ error: made.error, code: 'FORBIDDEN' }, 403);
     }
     const resetToken = made.token;
