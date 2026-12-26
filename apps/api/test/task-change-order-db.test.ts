@@ -133,6 +133,40 @@ test('of a change of several fields only what is outdated is left out', async ()
   assert.equal(late.body.title, 'Trim');
 });
 
+test('the answer names what was sent and held already, and only that', async () => {
+  // Somebody else chose the same meanwhile.
+  assert.equal((await patch(jonas, { assignee_id: jonas, metadata: { paper: 'Matt' } })).status, 200);
+  const late = (body: object, at: number) => patch(mara, { ...body, ...order(at) });
+  const assignee = await late({ assignee_id: jonas, expected: { assignee_id: [mara] } }, 1);
+  assert.deepEqual([assignee.status, assignee.body.assignee_id, assignee.body.unchanged_fields], [200, jonas, ['assignee_id']]);
+  const paper = await late({ metadata: { paper: 'Matt' }, expected: { metadata: { paper: ['Coated'] } } }, 1);
+  assert.deepEqual([paper.status, paper.body.metadata.paper, paper.body.unchanged_fields], [200, 'Matt', ['metadata.paper']]);
+  const both = await late({ priority: 'p0', title: 'Trim', metadata: { paper: 'Matt', inks: 4 } }, 2);
+  assert.deepEqual([both.status, both.body.priority, both.body.unchanged_fields], [200, 'p0', ['title', 'metadata.paper']]);
+  for (const [field, other] of [['assignee_id', { assignee_id: mara }], ['paper', { metadata: { paper: 'Coated' } }]] as const) {
+    const written = await late(other, 3);
+    assert.deepEqual([written.status, 'unchanged_fields' in written.body], [200, false], field);
+  }
+});
+
+test('the answer also names what was left out because it was changed later', async () => {
+  await patch(mara, { title: 'Trim', ...order(5) });
+  assert.equal((await patch(jonas, { title: 'Bind' })).status, 200);
+  const late = await patch(mara, { title: 'Fold', priority: 'p0', ...order(4) });
+  assert.deepEqual([late.status, late.body.title, late.body.priority, late.body.unchanged_fields], [200, 'Bind', 'p0', ['title']]);
+});
+
+test('the assignee, the project and a field sent again are answered as ever', async () => {
+  const again = await patch(mara, { assignee_id: mara });
+  assert.deepEqual([again.status, again.body.assignee_id, 'unchanged_fields' in again.body], [200, mara, false]);
+  const paper = await patch(mara, { metadata: { paper: 'Coated' } });
+  assert.deepEqual([paper.status, 'unchanged_fields' in paper.body], [200, false]);
+  for (const extra of [{}, order(1)]) {
+    const same = await patch(mara, { project_id: project, ...extra });
+    assert.deepEqual([same.status, same.body.code], [400, 'NO_CHANGE']);
+  }
+});
+
 test('a change without its place in the order works as ever, and so does one of another person, browser or task', async () => {
   await patch(mara, { status: 'todo', expected: { status: ['todo'] }, ...order(9) });
   const another = randomUUID();

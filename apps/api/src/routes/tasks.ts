@@ -73,7 +73,7 @@ import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../l
 import { bulkUpdateTasks, BulkTaskUpdateError, orderedBulkTaskUpdateSchema } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { changeOrderSchema, orderedThings, taskChangeOrder, withoutThings } from '../lib/task-change-order.js';
-import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, unexpectedTaskValues } from '../lib/task-expected.js';
+import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, heldThings, unexpectedTaskValues } from '../lib/task-expected.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
@@ -2570,6 +2570,8 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
     let assigneeRefused = false;
     let noChange = false;
     let overtaken = false;
+    /** What was sent and not written: something later was chosen, or the task held it already. */
+    let unchangedFields = [...outdated];
     let endTurn: (() => void) | undefined;
     let movedOn: PlacedTask[] = [];
     let movedOnSeen: PlacedTask[] = [];
@@ -2653,6 +2655,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
         if (unexpectedNow) return null;
       }
       if (expected || order) {
+        unchangedFields = [...outdated, ...heldThings(lockedTask, orderedThings(parsed.data), parsed.data)];
         // Of the same change sent twice at once, one is written.
         for (const field of alreadyHeldFields(lockedTask, compared, parsed.data)) {
           if (field === 'status' || field === 'assignee_id') continue; // Below.
@@ -2938,6 +2941,7 @@ taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
       ...(movedOnSeen.length > 0 ? { moved: movedOnSeen } : {}),
+      ...(unchangedFields.length > 0 ? { unchanged_fields: unchangedFields } : {}),
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
