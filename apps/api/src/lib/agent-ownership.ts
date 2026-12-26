@@ -71,7 +71,7 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
  * older key is known as theirs only by its `api_keys` row, whatever that row's
  * switch says. No key of theirs is added while their account is locked.
  */
-function agentsHoldingKeysOf(tx: AgentManagementTx, orgId: string, memberId: string) {
+export function agentsHoldingKeysOf(tx: AgentManagementTx, orgId: string, memberId: string) {
   return tx.select({ id: agentEmployees.id, hash: agentEmployees.mcp_token_hash }).from(agentEmployees).where(and(
     eq(agentEmployees.org_id, orgId), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
     or(
@@ -81,6 +81,33 @@ function agentsHoldingKeysOf(tx: AgentManagementTx, orgId: string, memberId: str
         eq(mcpTokens.agent_employee_id, agentEmployees.id), eq(mcpTokens.token_hash, agentEmployees.mcp_token_hash)))),
     ),
   ));
+}
+
+/**
+ * Ends every agent key this person made, whoever owns the agent: MCP keys, the
+ * same key on an agent's own row, channel keys, webhooks, and the agent keys in
+ * the list. The agents themselves stay as they are. `held` is what
+ * `agentsHoldingKeysOf` found; run it with the agents' rows locked.
+ */
+export async function endAgentKeysMadeByInTx(
+  tx: AgentManagementTx,
+  { orgId, memberId, at, held }: { orgId: string; memberId: string; at: Date; held: Awaited<ReturnType<typeof agentsHoldingKeysOf>> },
+): Promise<void> {
+  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
+    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
+  // The same keys on the agents' own rows, unless one was replaced meanwhile.
+  for (const { id, hash } of held) {
+    await recordOlderKeysEndedInTx(tx, { orgId, employeeIds: [id], at, keyHash: hash! });
+    await tx.update(agentEmployees).set({ mcp_token_hash: null })
+      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, id), eq(agentEmployees.mcp_token_hash, hash!)));
+  }
+  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
+    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
+  await tx.update(agentWebhooks).set({ enabled: false, updated_at: at })
+    .where(and(eq(agentWebhooks.org_id, orgId), eq(agentWebhooks.created_by, memberId), eq(agentWebhooks.enabled, true)));
+  // Their other API keys end only on removal (routes/members.ts).
+  await tx.update(apiKeys).set({ is_active: false, updated_at: at })
+    .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
 }
 
 /**
@@ -97,23 +124,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
   const stopping = new Set(agents.map((agent) => agent.id));
   const held = (await agentsHoldingKeysOf(tx, orgId, memberId)).filter((agent) => !stopping.has(agent.id));
   await lockAffectedAgentsInTx(tx, { orgId, askerId: memberId, alsoEmployeeIds: held.map((agent) => agent.id) });
-  // The keys they made for other people's agents.
-  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
-    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
-  // The same keys on the agents' own rows, unless one was replaced meanwhile.
-  for (const { id, hash } of held) {
-    await recordOlderKeysEndedInTx(tx, { orgId, employeeIds: [id], at, keyHash: hash! });
-    await tx.update(agentEmployees).set({ mcp_token_hash: null })
-      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, id), eq(agentEmployees.mcp_token_hash, hash!)));
-  }
-  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
-    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
-
-  await tx.update(agentWebhooks).set({ enabled: false, updated_at: at })
-    .where(and(eq(agentWebhooks.org_id, orgId), eq(agentWebhooks.created_by, memberId), eq(agentWebhooks.enabled, true)));
-  // On removal all their API keys end. A guest loses only their agent keys.
-  if (guest) await tx.update(apiKeys).set({ is_active: false, updated_at: at })
-    .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
+  await endAgentKeysMadeByInTx(tx, { orgId, memberId, at, held });
   const pausedEmployeeIds = agents.map(agent => agent.id);
   await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
   await lockSchedulesInTx(tx, orgId, { ownerId: memberId, employeeIds: [...pausedEmployeeIds, ...agents.filter(agent => agent.user_id === memberId).map(agent => agent.id)] });
