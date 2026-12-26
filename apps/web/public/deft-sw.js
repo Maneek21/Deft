@@ -9,19 +9,26 @@ self.addEventListener('message', (event) => {
   if (event.data?.type === 'deft-call-rang' && typeof event.data.tag === 'string') keepRang(event.data.tag);
 });
 
-// The browser may have stopped this worker since the page rang: the page in front is asked, for a moment.
+// The browser may have stopped this worker since the page rang: every open page is asked, for a moment.
 async function hasRung(tag) {
   if (rang.has(tag)) return true;
   if (typeof tag !== 'string' || !tag.startsWith('huddle-')) return false;
   try {
-    const page = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).find((client) => client.focused);
-    if (!page) return false;
+    const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (!pages.length) return false;
+    const ports = [];
     const answer = await new Promise((resolve) => {
-      const { port1, port2 } = new MessageChannel();
-      port1.onmessage = (event) => { port1.close(); resolve(event.data === true); };
-      setTimeout(() => { port1.close(); resolve(false); }, 500);
-      page.postMessage({ type: 'deft-call-rang?', tag }, [port2]);
+      let waiting = pages.length;
+      const no = () => { waiting -= 1; if (!waiting) resolve(false); };
+      setTimeout(() => resolve(false), 500);
+      for (const page of pages) {
+        const { port1, port2 } = new MessageChannel();
+        ports.push(port1);
+        port1.onmessage = (event) => { if (event.data === true) resolve(true); else no(); };
+        try { page.postMessage({ type: 'deft-call-rang?', tag }, [port2]); } catch { no(); }
+      }
     });
+    for (const port of ports) port.close();
     if (answer) keepRang(tag);
     return answer;
   } catch {

@@ -484,6 +484,26 @@ for (const soon of [true, false]) {
   });
 }
 
+test('the page opened again in a tab nobody looks at: what comes then stays new', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(3), deduping: 2_000 });
+  const to = (path: string) => page.evaluate((href: string) => { window.history.pushState({}, '', href); window.dispatchEvent(new PopStateEvent('popstate')); }, path);
+  await row(page, 'n3').waitFor();
+  await to('/elsewhere');
+  await page.getByText('Page /elsewhere').waitFor();
+  // A hidden tab draws no frames.
+  await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+  await to('/inbox');
+  await row(page, 'n3').waitFor({ state: 'attached' });
+  await page.waitForTimeout(2_000);
+  server.rows = [{ ...listOf(1, { state: 'open_unseen' })[0]!, id: 'back', title: 'BCN-30 was given to you' }, ...server.rows];
+  server.unseen = 1;
+  await readAgain(page);
+  await row(page, 'back').getByText('New', { exact: true }).waitFor({ state: 'attached' });
+  await page.waitForTimeout(200);
+  assert.deepEqual(server.posted, []);
+  assert.deepEqual(server.errors, []);
+});
+
 test('"These were not marked as seen" stands on its own tab, and goes when a retry works', async (t) => {
   let broken = true;
   const { page } = await open(t, { width: 1280, height: 800, unseen: 3, fails: (p) => broken && p.endsWith('/mark-all-seen') });

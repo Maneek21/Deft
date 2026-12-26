@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.171.4`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
+This page covers `v0.3.0-preview.171.5`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.171.4 adds two small database upgrades: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app. The schema head is `0.3.0-preview.171.4`.
+- Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app. The schema head is `0.3.0-preview.171.4`.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
 - Supported release-to-release upgrades use `pnpm db:upgrade` and begin at the `v0.2.0-preview.1` schema baseline.
@@ -68,8 +68,10 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 ## Guests, chat and tasks
 
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
-- Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
-- Guests see only the built-in task templates, not the workspace's own. A label a template needs that the workspace lacks is left out when a guest applies it. Descriptions in a template are plain text.
+- A guest can open a company Knowledge page only when it came from one of their rooms and Deft added no text to it from a room they are not in. Deft can't tell where pasted text came from. Pages that left a room before 171.5 stay as they are; if you invite guests, check which of those they can open.
+- Guests see Deft's built-in skills, not the skills your team wrote.
+- Guests cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- Guests see only the built-in task templates, not the workspace's own. A label a template needs is left out when a guest applies it and the workspace lacks it, or uses it only where the guest can't see it. Descriptions in a template are plain text.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - **Import Excel** in a spreadsheet reads the first visible tab of an `.xlsx` file of up to 10 MB and replaces the sheet, for anyone who can edit it. The window shows the first rows and what is left out before anything changes, and **History** keeps the sheet from before. Only values are imported: a formula gives its last saved result, a merged area its value in the first cell. Percentages become plain numbers, times become text, and a currency a sheet does not have becomes a plain number. A column of digits kept as text, and whole numbers of 13 digits or more without a currency or thousands separators, stay text. A tab with more than 5,000 rows, 50 columns or 40,000 filled cells is refused, as are `.xls`, `.xlsb` and password-protected files.
 - **Export Excel** writes the current results of a spreadsheet, not its formulas, to one tab. Dates before March 1900 are written as text. Anyone who can open the spreadsheet can export it.
@@ -123,7 +125,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 ## Product boundaries
 
 - Web application only; no native desktop or mobile app.
-- No offline-first mode. If the connection drops while you write in a document or spreadsheet, keep the page open until you reconnect; closing it first loses your latest changes.
+- No offline-first mode. If the connection drops while you write in a document or spreadsheet, stay on that page until you reconnect; leaving or closing it first can lose your latest changes.
 - Huddles are browser-based and connect people directly. On strict office or hotel networks a call may need a relay, which an operator sets with the two `CLOUDFLARE_TURN_*` settings in `.env`. Huddles are not a substitute for a dedicated large-group meeting platform.
 - Cameras and screen sharing work in huddles of up to four people. One person at a time can share a screen, a window or a tab; when a fifth person joins, sharing stops and cameras go off. Sharing needs a computer: phones can watch only. The sound of the computer is not sent, and nothing is recorded. While someone shares, their screen takes the place of their camera.
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.

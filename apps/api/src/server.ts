@@ -18,7 +18,7 @@ import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
 import { stopPasswordHashing } from './lib/password-hashing.js';
-import { applyUpstreamKeepAlive } from './lib/upstream-keep-alive.js';
+import { applyUpstreamKeepAlive, closeUpstreamServer } from './lib/upstream-keep-alive.js';
 
 // Hosted cells that send error events: an uncaught error is recorded and one
 // last batch sent before the process exits (it waits at most 2.5 seconds).
@@ -196,9 +196,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   // The database closes only after that.
   const collabStopped = getCollabServer().destroy({ retryUntil: Date.now() + 12_000 });
   const socketClosed = getIO()?.close() ?? Promise.resolve();
-  const httpClosed = new Promise<void>((resolve) => {
-    httpServer.close(() => resolve());
-  });
+  const httpClosed = closeUpstreamServer(httpServer);
   const forceHttpClose = setTimeout(() => {
     httpServer.closeAllConnections?.();
   }, 10_000);

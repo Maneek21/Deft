@@ -31,6 +31,7 @@ import { toPlainText } from './plain-text.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { guestReadersOfWaiting } from './wiki-guest-readers.js';
 
 /** `card`: decided on the card. `open`: read in full first. `confirm`: read in full, then confirmed. */
 export type ApprovalReviewLevel = 'card' | 'open' | 'confirm';
@@ -66,6 +67,11 @@ export type ApprovalReviewFacts = {
   requested_by_name: string | null;
   /** True when this reader is the person who asked, by the same rule. */
   requested_by_viewer: boolean;
+  /**
+   * Only on a waiting change to a page of the whole workspace that guests of one room read, or will read: that room,
+   * null when this reader may not open it, and whether its guests still read the page once the change is made.
+   */
+  guest_readers?: { room_name: string | null; reads: boolean };
   /**
    * Only on a decision about something outside Deft: whether this reader may
    * confirm what the agent reported, by the rule of its verify route
@@ -398,6 +404,12 @@ export async function approvalReviewFacts(
     row.action === 'comment_on_document' ? text(record(row.params).document_id) : null;
   const openDocuments = await documentsFor(viewer, unique(rows.map(commentedOn)));
   const targets = await approvalTargets(viewer, rows.filter((row) => row.content_visible !== false), openDocuments);
+  const guestReaders = await guestReadersOfWaiting(viewer.org_id, rows.filter((row) => row.approval_status === 'pending' && row.content_visible !== false));
+  const guestRooms = await roomsFor(viewer, [...guestReaders.values()].map((entry) => entry.space_id));
+  const guestsOf = (id: string) => {
+    const entry = guestReaders.get(id);
+    return entry ? { guest_readers: { room_name: guestRooms.get(entry.space_id)?.name ?? null, reads: entry.reads } } : {};
+  };
   const askedBy = await loadActionRequesterIds(rows);
   const asker = (row: { id: string; user_id: string; employee_user_id: string | null }) => {
     const id = askedBy.get(row.id) ?? row.user_id;
@@ -410,6 +422,7 @@ export async function approvalReviewFacts(
     content_withheld: approvalContentWithheld(row, viewer.id)
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
     target: targets.get(row.id) ?? null,
+    ...guestsOf(row.id),
     proposer: approvalProposer(row),
     ...(row.employee_state && reviewers?.get(row.id)?.viewer_can_reject ? { employee_state: row.employee_state } : {}),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,

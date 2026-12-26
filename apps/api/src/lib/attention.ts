@@ -18,6 +18,7 @@ import {
   users,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { againAfterDeadlock } from './deadlock.js';
 import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { isRoomEntry } from './room-notice-ids.js';
@@ -446,18 +447,12 @@ export async function writeAttentionWithSourceTypes<T>(
   nothingLocked: T,
 ): Promise<T> {
   if (!where) throw new Error('writeAttentionWithSourceTypes needs a filter');
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await db.transaction(async (tx) => {
-        const rows = await tx.select({ id: attentionItems.id, source_type: attentionItems.source_type }).from(attentionItems)
-          .where(where).orderBy(attentionItems.id).for('no key update');
-        if (rows.length === 0) return nothingLocked;
-        return write(tx, attentionSourceTypesOf(rows), rows.map((row) => row.id));
-      });
-    } catch (error) {
-      if (attempt >= 3 || !isDeadlock(error)) throw error;
-    }
-  }
+  return againAfterDeadlock(() => db.transaction(async (tx) => {
+    const rows = await tx.select({ id: attentionItems.id, source_type: attentionItems.source_type }).from(attentionItems)
+      .where(where).orderBy(attentionItems.id).for('no key update');
+    if (rows.length === 0) return nothingLocked;
+    return write(tx, attentionSourceTypesOf(rows), rows.map((row) => row.id));
+  }));
 }
 
 /**
@@ -466,14 +461,6 @@ export async function writeAttentionWithSourceTypes<T>(
  */
 export function lockedAttentionIdsSql(lockedIds: readonly string[]): SQL {
   return sql`${attentionItems.id} = ANY(${sql.param([...lockedIds])}::text[])`;
-}
-
-function isDeadlock(error: unknown): boolean {
-  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; depth += 1) {
-    if ((current as { code?: unknown }).code === '40P01') return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
 }
 
 /**

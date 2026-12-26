@@ -3,8 +3,9 @@
  * that name them and the projects they lead (task-visibility.ts). For whoever
  * takes them out, before they do. It changes nothing.
  *
- * The answer names only what the asker can open themselves. When there is
- * more, `hidden` says so, without a number or a name.
+ * The answer names only what the asker can open themselves, and no task of a
+ * deleted project. When there is more, `hidden` says so, without a number or
+ * a name.
  */
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { projects, taskAssignees, tasks } from '@deft/db/schema';
@@ -21,7 +22,7 @@ export type StillNamed = {
   task_count: number;
   projects: Array<{ id: string; name: string }>;
   project_count: number;
-  /** The asker can't open every task or project that still shows for the guest. */
+  /** More still shows for the guest: tasks or projects the asker can't open, or tasks of a deleted project. */
   hidden: boolean;
 };
 
@@ -31,9 +32,9 @@ const LISTED = 50;
 /** `guestId` must be a guest of `orgId`: everyone else sees the workspace's tasks anyway. */
 export async function stillNamedFor(input: { orgId: string; askerId: string; guestId: string }): Promise<StillNamed> {
   const { orgId, askerId, guestId } = input;
-  const named = and(eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), eq(projects.is_deleted, false), taskNamesPersonSql(guestId));
+  const named = and(eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), taskNamesPersonSql(guestId));
   const led = and(eq(projects.org_id, orgId), eq(projects.is_deleted, false), eq(projects.lead_id, guestId));
-  const canOpenTask = visibleTaskCondition(askerId, orgId);
+  const canOpenTask = and(visibleTaskCondition(askerId, orgId), eq(projects.is_deleted, false))!;
   const canOpenProject = visibleProjectSql(askerId);
   const counts = (canOpen: SQL) => ({
     seen: sql<number>`(count(*) FILTER (WHERE ${canOpen}))::int`,

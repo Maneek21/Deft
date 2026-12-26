@@ -3,6 +3,7 @@ import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
+import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { avatarColumn } from '../lib/avatar-address.js';
@@ -412,7 +413,7 @@ spaceRoutes.get('/browse', async (c) => {
       .from(spaces)
       .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, user.id)))
       .where(and(...conditions))
-      .orderBy(sql`lower(${spaces.name})`, asc(spaces.id))
+      .orderBy(sql`lower(${nameOrderSql(spaces.name)})`, asc(spaces.id))
       .limit(limit);
 
     return c.json({ spaces: rows });

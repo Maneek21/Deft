@@ -25,6 +25,7 @@ import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
 import { labelNamedSql, labelToAddSql } from '../lib/guest-names.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
+import { nameOrderSql } from '../lib/name-order.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
@@ -181,7 +182,7 @@ async function getLabelsForTasks(taskIds: string[]) {
     .from(taskLabels)
     .innerJoin(labels, eq(taskLabels.label_id, labels.id))
     .where(inArray(taskLabels.task_id, taskIds))
-    .orderBy(taskLabels.task_id, sql`lower(${labels.name})`, labels.id);
+    .orderBy(taskLabels.task_id, sql`lower(${nameOrderSql(labels.name)})`, labels.id);
 
   const result = new Map<string, { id: string; name: string; color: string }[]>();
   for (const row of rows) {
@@ -522,7 +523,7 @@ taskRoutes.get('/labels', async (c) => {
   try {
     const user = c.get('user');
     const viewer = await peopleViewer(user.org_id, user.id);
-    const result = await db.select().from(labels).where(and(eq(labels.org_id, user.org_id), labelNamedSql(viewer))).orderBy(labels.name);
+    const result = await db.select().from(labels).where(and(eq(labels.org_id, user.org_id), labelNamedSql(viewer))).orderBy(nameOrderSql(labels.name), labels.id);
     return c.json(result);
   } catch (err) {
     console.error('Failed to fetch labels:');
@@ -613,31 +614,32 @@ type TaskTableCursorRow = {
   title: string;
   status: string;
   priority: 'p0' | 'p1' | 'p2' | 'p3';
-  assignee_name: string | null;
   start_date: Date | string | null;
   due_date: Date | string | null;
   estimation: string | number | null;
-  labels: Array<{ name: string }>;
   updated_at: Date | string;
-  project_name: string;
   group_cursor_value: string | number | null;
+  name_cursor_values: Array<string | null> | null;
 };
 
-function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey): string | number | null {
+/** The sort keys that are names in lower case. PostgreSQL gives their cursor values: JavaScript lowers some letters differently. */
+function nameKeys(keys: TableOrderKey[]): TableOrderKey[] {
+  return keys.filter((key) => !key.group && ['title', 'assignee', 'labels', 'project'].includes(key.field));
+}
+
+function tableCursorValue(task: TaskTableCursorRow, key: TableOrderKey, keys: TableOrderKey[]): string | number | null {
   if (key.group) return task.group_cursor_value;
   switch (key.field) {
     case 'id': return task.id;
     case 'number': return task.number;
-    case 'title': return task.title.toLowerCase();
     case 'status': return task.status;
     case 'priority': return ({ p0: 0, p1: 1, p2: 2, p3: 3 } as const)[task.priority];
-    case 'assignee': return task.assignee_name?.toLowerCase() ?? null;
     case 'start_date': return task.start_date ? new Date(task.start_date).toISOString() : null;
     case 'due_date': return task.due_date ? new Date(task.due_date).toISOString() : null;
     case 'estimation': return task.estimation == null ? null : Number(task.estimation);
-    case 'labels': return task.labels[0]?.name.toLowerCase() ?? null;
     case 'updated_at': return new Date(task.updated_at).toISOString();
-    case 'project': return task.project_name.toLowerCase();
+    case 'title': case 'assignee': case 'labels': case 'project':
+      return task.name_cursor_values?.[nameKeys(keys).indexOf(key)] ?? null;
   }
 }
 
@@ -697,6 +699,7 @@ taskRoutes.get('/table', async (c) => {
     // The table lists top-level tasks; the export adds their subtasks (lib/task-csv-export.ts).
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
+    const names = nameKeys(keys);
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
@@ -760,6 +763,9 @@ taskRoutes.get('/table', async (c) => {
       group_cursor_value: query.group
         ? sql<string | number | null>`${tableOrderExpression({ ...query.group, group: true }, days)}`
         : sql<string | number | null>`null`,
+      name_cursor_values: names.length
+        ? sql<Array<string | null>>`array[${sql.join(names.map((key) => tableOrderExpression(key, days)), sql`, `)}]::text[]`
+        : sql<null>`null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -788,12 +794,12 @@ taskRoutes.get('/table', async (c) => {
       subtask_done_count: subtaskMap.get(task.id)?.done ?? 0,
     }));
     const last = enriched.at(-1);
-    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _groupCursorValue, ...task }) => task), user.org_id, user.id);
+    const data = await withoutHiddenParents(enriched.map(({ group_cursor_value: _group, name_cursor_values: _names, ...task }) => task), user.org_id, user.id);
     return c.json({
       data,
       total: countRow?.total ?? 0,
       next_cursor: rows.length > query.pageSize && last
-        ? encodeTaskTableCursor(cursorSignature, keys.map((key) => tableCursorValue(last, key)))
+        ? encodeTaskTableCursor(cursorSignature, keys.map((key) => tableCursorValue(last, key, keys)))
         : null,
     });
   } catch (err) {
@@ -845,7 +851,7 @@ taskRoutes.get('/templates', async (c) => {
       estimation: tasks.estimation,
     }).from(tasks)
       .where(and(eq(tasks.org_id, user.org_id), eq(tasks.is_template, true), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
-      .orderBy(tasks.title);
+      .orderBy(nameOrderSql(tasks.title), tasks.id);
     return c.json({ templates: rows });
   } catch (err) {
     console.error('Failed to fetch templates:');
@@ -3253,7 +3259,7 @@ taskRoutes.get('/:id/subtree', async (c) => {
       SELECT subtree.* FROM subtree
       JOIN tasks subtree_task ON subtree_task.id = subtree.id
       WHERE ${visibleTaskSql(user.id, taskAliasColumns('subtree_task'))}
-      ORDER BY subtree.depth, subtree.title
+      ORDER BY subtree.depth, ${nameOrderSql(sql`subtree.title`)}, subtree.id
     `);
     const rows: Array<{ id: string; title: string; parent_task_id: string | null; depth: number }> =
       Array.isArray((result as any).rows ?? result) ? ((result as any).rows ?? result) : [];

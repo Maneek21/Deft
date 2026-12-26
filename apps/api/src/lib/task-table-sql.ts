@@ -3,6 +3,7 @@
 import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskLabels, tasks, users } from '@deft/db/schema';
 import { assignedToUserSql, liveProjectSql } from './my-tasks.js';
+import { nameOrderSql } from './name-order.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import type { parseTaskTableQuery, TaskTableSort, TaskTableSortField } from './task-table-query.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -45,7 +46,7 @@ export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   switch (key.field) {
     case 'id': return sql`${tasks.id}`;
     case 'number': return sql`${tasks.number}`;
-    case 'title': return sql`lower(${tasks.title})`;
+    case 'title': return sql`lower(${nameOrderSql(tasks.title)})`;
     case 'status': return sql`${tasks.status}`;
     case 'priority': return sql`case ${tasks.priority} when 'p0' then 0 when 'p1' then 1 when 'p2' then 2 else 3 end`;
     case 'assignee': return sql`lower(${users.name})`;
@@ -53,10 +54,10 @@ export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
     case 'due_date': return sql`${tasks.due_date}`;
     case 'estimation': return sql`${tasks.estimation}`;
     case 'labels': return sql`(
-      select lower(${labels.name}) from ${taskLabels}
+      select lower(${nameOrderSql(labels.name)}) from ${taskLabels}
       inner join ${labels} on ${labels.id} = ${taskLabels.label_id}
       where ${taskLabels.task_id} = ${tasks.id}
-      order by lower(${labels.name}), ${labels.id}
+      order by lower(${nameOrderSql(labels.name)}), ${labels.id}
       limit 1
     )`;
     case 'updated_at': return sql`${tasks.updated_at}`;

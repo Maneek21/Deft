@@ -163,8 +163,8 @@ export async function readSheetRangeForAgent(
     return { result: toolError('DOCUMENT_NOT_FOUND', 'Spreadsheet not found, or you can\'t open it'), citations: [] };
   }
   // Not current.computed: values stored cut off, before a mark said so, are worked out again.
-  const calculated = evaluateSheet(current.snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const computed = await finishedValues(current.snapshot, calculated).catch(() => calculated);
+  const calculated = evaluateSheet(current.snapshot, { timeZone: current.timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const computed = await finishedValues(current.snapshot, calculated, current.timeZone).catch(() => calculated);
   // M8 post-live-read access recheck: access lost while loading reads as not found.
   const role = await documentRoleFor(askerId, orgId, row.id);
   if (!role) {
@@ -447,7 +447,7 @@ export function buildInitialSpreadsheetFromToolParams(params: Record<string, unk
     validateSheetSnapshot(snapshot);
   } catch (error) {
     if (error instanceof SheetValidationError) {
-      return { ok: false, error: error.message, code: 'SHEET_LIMIT_EXCEEDED' };
+      return { ok: false, error: error.message, code: error.code === 'INVALID_SHEET' ? 'VALIDATION_ERROR' : 'SHEET_LIMIT_EXCEEDED' };
     }
     throw error;
   }

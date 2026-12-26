@@ -132,8 +132,9 @@ export default function InboxPage() {
       if (reads > (openedAt.current?.reads ?? reads)) autoSeen.current = { lane, failedAt: null };
       if (isReading || autoSeen.current?.lane === lane) return;
       // Back within two seconds the list is there and not read again. A read of an older one starts in the next frame.
-      let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { autoSeen.current = { lane, failedAt: null }; }); });
-      return () => cancelAnimationFrame(frame);
+      // A timer, since a hidden tab draws no frames.
+      const timer = setTimeout(() => { autoSeen.current = { lane, failedAt: null }; }, 100);
+      return () => clearTimeout(timer);
     }
     const sent: { lane: AttentionLane; failedAt: number | null } = { lane, failedAt: null };
     autoSeen.current = sent;

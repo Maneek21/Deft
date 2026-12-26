@@ -42,6 +42,7 @@ import { stripHtml } from '@/lib/strip-html';
 import { externalDecisionViewModelFromAgentAction } from '@/lib/external-decision-ui';
 import {
   approvalAudience,
+  guestsLosePage,
   approvalErrorText,
   approvalLevel,
   getAgentActionDisplayStatus,
@@ -1056,6 +1057,7 @@ export function AgentActionCard({
   ].filter(Boolean).join(' ');
   const time = action.created_at ? <ApprovalTime at={action.created_at} /> : null;
   const audience = approvalAudience(action);
+  const closes = guestsLosePage(action);
   const chips = disclosed ? [presentation.badge, ...presentation.chips.map((chip) => chip.label), isAppRunAction ? presentation.sourceLabel : null]
     .filter((label, index, all): label is string => Boolean(label) && all.indexOf(label) === index) : [];
   const shownBlocks = special ? [] : view === 'compact' ? compactContent.blocks : content.blocks;
@@ -1098,6 +1100,7 @@ export function AgentActionCard({
       {reviewAbove}
       {notShown && <CardNotice icon={<Lock size={14} strokeWidth={1.9} />}>{notShown}</CardNotice>}
       {content.unnamed && <CardNotice icon={<CircleHelp size={14} strokeWidth={1.9} />}>{noPlace}</CardNotice>}
+      {closes && <CardNotice icon={<Lock size={14} strokeWidth={1.9} />}>{closes}</CardNotice>}
       {connected && <CardNotice icon={<Plug size={14} strokeWidth={1.9} />}>{RUNS_OUTSIDE}</CardNotice>}
       {retiredEmailAction && <p role="status" className="text-[13px]">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
 

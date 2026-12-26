@@ -17,8 +17,15 @@ let alerts = new Map<string, Shown>();
 let focused = false, permission = 'granted', audio = true, worker = true;
 let listeners: Record<string, (event: any) => void> = {};
 let store = new Map<string, string>();
-/** What the page in front hears from the worker; none while it is null. */
+/** What the page hears from the worker; none while it is null. */
 let page: ((event: any) => void) | null = null;
+/** Another window of Deft, which has not rung. */
+const saysNo = ({ ports }: any) => ports[0].postMessage(false);
+let other: (event: any) => void = saysNo;
+/** Whether any window of Deft is open. */
+let open = true;
+/** The worker's clock. */
+let clock: (run: () => void, ms: number) => unknown = setTimeout;
 let asked = 0;
 let stop = () => {};
 const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -48,9 +55,9 @@ function startWorker() {
   vm.runInNewContext(readFileSync(new URL('../../public/deft-sw.js', import.meta.url), 'utf8'), {
     self: {
       addEventListener: (name: string, listener: (event: any) => void) => { listeners[name] = listener; }, registration, location: { origin: 'https://deft.test' },
-      clients: { matchAll: async () => [{ focused: false, postMessage: () => assert.fail('a page behind is not asked') }, ...(focused
-        ? [{ focused, postMessage: (data: unknown, ports: unknown[]) => { asked += 1; page?.({ data, ports }); } }] : [])] },
-    }, URL, Set, MessageChannel, setTimeout,
+      clients: { matchAll: async () => (!open ? [] : [{ focused: false, postMessage: (data: unknown, ports: unknown[]) => other({ data, ports }) },
+        { focused, postMessage: (data: unknown, ports: unknown[]) => { asked += 1; page?.({ data, ports }); } }]) },
+    }, URL, Set, MessageChannel, setTimeout: (run: () => void, ms: number) => clock(run, ms),
   });
 }
 const server = { title: 'Kai Moreno started a huddle', body: 'Open Deft to review.', url: '/chat?space=s1', tag: 'huddle-h1' };
@@ -58,7 +65,7 @@ const ring = { huddle_id: 'h1', space_id: 's1', created_by_name: 'Kai Moreno' };
 
 beforeEach(() => {
   sounds = []; alerts = new Map(); focused = false; permission = 'granted'; audio = true; worker = true; listeners = {};
-  startWorker(); page = null; asked = 0;
+  startWorker(); page = null; asked = 0; open = true; other = saysNo; clock = setTimeout;
   store = new Map<string, string>();
   put('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
   let turn = Promise.resolve();
@@ -116,6 +123,8 @@ test('three tabs ring once, and the next call rings again', async () => {
 });
 
 test('no page open: the server rings; also for another alert than a call', async () => {
+  open = false;
+  clock = () => 0;
   await push(server);
   await push({ title: 'Kai Moreno', tag: 'deft-attention-1' });
   assert.deepEqual(heard(), ['worker', 'worker']);
@@ -188,7 +197,7 @@ test('a browser that refuses storage still rings, and once in a page', async () 
   assert.deepEqual(heard(), ['chime', 'chime', 'chime', 'chime']);
 });
 
-test('the worker started again asks the page in front before it rings', async () => {
+test('the worker started again asks the open pages before it rings', async () => {
   focused = true;
   await ringForCall(ring, '#yard');
   startWorker();
@@ -207,13 +216,62 @@ test('the worker started again asks the page in front before it rings', async ()
   assert.deepEqual([heard().length, asked], [4, 3]);
 });
 
-test('no page in front: the worker started again asks nobody', async () => {
+test('a page that rang and is no longer in front still answers the worker started again', async () => {
+  for (const front of [true, false]) {
+    focused = front;
+    const call = `f${front}`;
+    await ringForCall({ ...ring, huddle_id: call }, '#yard');
+    focused = false;
+    startWorker();
+    alerts.clear(); sounds = []; asked = 0;
+    await push({ ...server, tag: `huddle-${call}` });
+    assert.deepEqual([heard(), alerts.size, asked], [[], 1, 1]);
+  }
+});
+
+test('one yes is enough, whoever else is silent; once all have said no the alert does not wait', async () => {
+  clock = () => 0;
+  other = () => {};
+  focused = true;
   await ringForCall(ring, '#yard');
   startWorker();
-  alerts.clear(); sounds = [];
+  await push(server);
+  assert.deepEqual(heard(), ['chime']);
+  other = saysNo;
+  await push({ ...server, tag: 'huddle-h2' });
+  assert.deepEqual(heard(), ['chime', 'worker']);
+  // A window that cannot be asked counts as a no.
+  other = () => { throw new Error('gone'); };
+  await push({ ...server, tag: 'huddle-h3' });
+  assert.deepEqual(heard(), ['chime', 'worker', 'worker']);
+});
+
+test('rung by an alert with the sound blocked, closed before the push: no second sound', async () => {
+  audio = false;
+  await ringForCall(ring, '#yard');
+  assert.deepEqual(heard(), ['worker']);
+  alerts.clear();
   await push(server);
   assert.deepEqual([heard(), asked], [['worker'], 0]);
+  alerts.clear();
+  startWorker();
+  await push(server);
+  assert.deepEqual([heard(), asked], [['worker'], 1]);
 });
+
+for (const how of ['missing', 'refused'] as const) {
+  test(`the turn that tabs take is ${how}: a call rings once, and the worker started again hears that it rang`, async () => {
+    if (how === 'missing') delete (navigator as any).locks;
+    else (navigator as any).locks.request = async () => { throw new DOMException('refused', 'SecurityError'); };
+    focused = true;
+    await ringForCall(ring, '#yard');
+    await ringForCall(ring, '#yard');
+    assert.deepEqual(heard(), ['chime']);
+    startWorker();
+    await push(server);
+    assert.deepEqual([heard(), asked], [['chime'], 1]);
+  });
+}
 
 test('the worker keeps the last fifty calls', async () => {
   for (let n = 1; n <= 60; n += 1) listeners.message!({ data: { type: 'deft-call-rang', tag: `huddle-k${n}` } });

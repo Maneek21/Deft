@@ -172,7 +172,7 @@ function spreadsheetCsvPath(id: string): string {
   return `spreadsheets/h.${createHash('sha256').update(id).digest('hex')}.csv`;
 }
 
-type DocumentSpreadsheetRow = { id: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 | null };
+type DocumentSpreadsheetRow = { id: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 | null; time_zone: string };
 
 /** spreadsheets/<id>.csv for every exported spreadsheet (CWE-1236 neutralized). */
 export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: ArchiveWriter, ctx: ExportContext): Promise<number> {
@@ -181,9 +181,9 @@ export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: A
     let csv: string;
     try {
       const stored = row.computed_json?.formatVersion === 1 ? row.computed_json : null;
-      // Values that may come from a cut-off calculation are worked out again, to the end.
-      const computed = stored && !mayBeCutOff(stored) ? stored : (await runSheetJob<'values'>(
-        Object.keys(row.snapshot_json.cells).length * 50, () => ({ kind: 'values', source: { snapshotJson: JSON.stringify(row.snapshot_json) } }),
+      // Values that may come from a cut-off calculation, and those of TODAY() and NOW(), are worked out again, to the end.
+      const computed = stored && !stored.hasVolatile && !mayBeCutOff(stored) ? stored : (await runSheetJob<'values'>(
+        Object.keys(row.snapshot_json.cells).length * 50, () => ({ kind: 'values', timeZone: row.time_zone, source: { snapshotJson: JSON.stringify(row.snapshot_json) } }),
       )).result.computed;
       if (computed.incomplete) {
         await writer.omit({ kind: 'document', id: row.id, reason: 'Its formulas could not all be calculated, so it has no CSV file; it is in data/document_spreadsheets.jsonl.' });

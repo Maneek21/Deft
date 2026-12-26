@@ -10,6 +10,7 @@ import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardE
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
@@ -527,7 +528,13 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     let messageAttachments: MessageAttachment[] = [];
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const { value: message, replayed } = await nativeCreate({
+    // A change of the sender's place in the workspace at the same moment can end the transaction as a deadlock: it runs
+    // again, if they may still post here.
+    const { value: message, replayed } = await againAfterDeadlock(async (attempt) => {
+      if (attempt > 1 && !(await requireSpaceMembership(spaceId, user.id, user.org_id))) {
+        throw new NativeCreateError('Not a member of this space', 'FORBIDDEN', 403);
+      }
+      return nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `message:${spaceId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(messages).where(and(eq(messages.id, id), eq(messages.org_id, user.org_id), eq(messages.space_id, spaceId), eq(messages.user_id, user.id), eq(messages.is_deleted, false))).limit(1))[0],
@@ -599,7 +606,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         const claimedById = new Map(claimedFiles.map((file) => [file.id, file]));
         messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
         return insertedMessage;
-    } });
+    } }); });
     // Read again with files: their pictures' sizes come with them.
     if (replayed || messageAttachments.length > 0) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
 
@@ -717,15 +724,13 @@ messageRoutes.patch('/:id', async (c) => {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
 
-  // Save previous version before editing
-  await db.insert(messageVersions).values({
-    message_id: messageId,
-    content: existing.content,
-    edited_at: existing.edited_at || existing.created_at,
-  });
-
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
-  const updated = await db.transaction(async tx => {
+  const updated = await againAfterDeadlock(() => db.transaction(async tx => {
+    // The text it replaces is kept with the edit, or neither is: read here, as another edit may have come in between.
+    const [before] = await tx.select({ content: messages.content, edited_at: messages.edited_at, created_at: messages.created_at }).from(messages)
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false))).for('no key update');
+    if (!before) return undefined;
+    await tx.insert(messageVersions).values({ message_id: messageId, content: before.content, edited_at: before.edited_at || before.created_at });
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id))).returning();
     await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -734,15 +739,16 @@ messageRoutes.patch('/:id', async (c) => {
       id: messageId, orgId: user.org_id, spaceId: existing.space_id, parentId: existing.parent_id, content, mentionedUserIds,
     });
     return row;
-  });
-  if (updated && !existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
+  }));
+  if (!updated) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  if (!existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
-  if (io && updated) {
+  if (io) {
     await emitMessageToSpaceViewers(io, { orgId: user.org_id, spaceId: existing.space_id, event: 'message:edited', message: updated });
   }
 
-  const [projected] = updated ? await projectMessagesForViewer(user, [updated]) : [updated];
+  const [projected] = await projectMessagesForViewer(user, [updated]);
   return c.json(projected);
 });
 
