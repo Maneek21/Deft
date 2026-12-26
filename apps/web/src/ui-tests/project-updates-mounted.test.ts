@@ -93,7 +93,7 @@ test('the newest update shows its word, note, name and date, and is grey with it
 test('the form says who reads it, needs one of the three words and posts once', async (t) => {
   const page = await open(t, { can_post: true, answers: { 'POST /api/projects/p1/updates': { status: 201, body: { update: update('n') } } } });
   await press(page, 'Add an update');
-  await page.getByText('Everyone who can open this project can read this, guests too.').waitFor();
+  await page.getByText('Members can read this. A guest can when they lead this project or are in a chat linked to it.').waitFor();
   const send = page.getByRole('button', { name: 'Post update' });
   assert.ok(await send.isDisabled());
   // The keyboard alone chooses: the first choice has the focus.
