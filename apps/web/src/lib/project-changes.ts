@@ -25,9 +25,12 @@ export function announceProjectChange(change: ProjectChange): void {
   openOtherTabs()?.postMessage({ id: change.id, action: change.action });
 }
 
-/** Any of them may have changed, or could not be read, while the connection was lost: whoever shows the list reads it again. */
+/**
+ * Any of them may have changed, or could not be read, while the connection was lost: whoever shows the list here
+ * reads it again. The other tabs lost it too, and each reads again for itself.
+ */
 export function announceProjectsAgain(): void {
-  announceProjectChange({ id: '', action: 'updated' });
+  tell({ id: '', action: 'updated' });
 }
 
 /** Subscribes; returns the unsubscribe. */
