@@ -85,6 +85,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('sheet-agent-tools', { resolveSheetCommentA1Target: mock.fn() });
   stub('sheets-flag', { sheetsEnabled: mock.fn() });
   stub('document-access', { documentRoleFor: mock.fn(), roleAtLeast: mock.fn() });
+  stub('document-edit-landing', { guestCanOpenDocument: mock.fn() });
   stub('agent-document-write-tools', { liveBlockIds: mock.fn() });
   stub('notification-policy', { createNotificationIfAllowed: mock.fn() });
   stub('notification-types', { asStoredNotificationType: mock.fn() });

@@ -63,6 +63,7 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
@@ -116,6 +117,8 @@ export type DocumentView = {
   last_edited_at: string | null;
   is_template: boolean;
   live: boolean;
+  /** A spreadsheet's: the workspace's zone. */
+  time_zone?: string;
   content_json?: JSONContent | null;
   sheet?: {
     snapshot: SheetSnapshotV1;
@@ -444,6 +447,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   });
   const document = doc.data?.document ?? null;
   const lostAccess = lost || (doc.error !== undefined && isNoAccess(doc.error));
+  usePageTitle(document && !lostAccess ? document.title : null);
   const live = document?.live === true && !lostAccess;
   const revalidate = doc.mutate;
   const onStatus = useCallback((status: CollabStatus) => {
@@ -837,7 +841,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
           <LazySheetReadOnly
             documentId={documentId}
             snapshot={readOnlySheet.snapshot}
-            computed={readOnlySheet.computed}
+            // Stored values with TODAY() in them are of the day they were stored.
+            computed={readOnlySheet.computed.hasVolatile ? null : readOnlySheet.computed}
+            timeZone={document.time_zone}
             names={names}
             canComment={canComment}
             comments={threads.data}
@@ -857,6 +863,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
           canComment={canComment}
           userId={me.id}
           userColor={me.color}
+          timeZone={document.time_zone}
           names={names}
           comments={threads.data}
           activeCommentId={activeComment}
@@ -1027,6 +1034,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               names={names}
               liveContent={showsLiveEditor ? liveContent : null}
               isSpreadsheet={isSpreadsheet}
+              timeZone={document.time_zone}
               comments={{
                 role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
                 activeId: activeComment, onActivate: setActiveComment,

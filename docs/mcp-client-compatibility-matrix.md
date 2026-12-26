@@ -1,8 +1,8 @@
 # MCP & Agent Channel Compatibility Matrix
 
-- **Release:** `v0.3.0-preview.171`
+- **Release:** `v0.3.0-preview.171.4`
 - **Date:** `2026-12-18`
-- **Schema head:** `0.3.0-preview.170.1` (no schema change from `v0.3.0-preview.170`)
+- **Schema head:** `0.3.0-preview.171.4`
 - **Surfaces covered:** Personal MCP (`/api/mcp/v1`) and Agent Channel v2 (`deft.agent_channel.v2`)
 
 > **Qualification honesty notice:** Automated contract checks verify the Deft server endpoints, headers, discovery metadata, scope boundaries, and error handling only. Automated server verification never substitutes for live external HTTPS client qualification against a deployed workspace.
@@ -13,7 +13,7 @@
 
 Deft separates personal pull access, connected external agents, and built-in workspace AI into three explicit primitives:
 
-1. **Personal MCP pull apps (`/api/mcp/v1`):** Your own AI apps (Claude Desktop, Claude Code, ChatGPT, Cursor / Grok Build, T3 Code, or custom Streamable HTTP clients) connect using your own AI plan and act strictly as you — zero workspace API keys required. Quick setup uses `?profile=full` for all granted tools. The shorter `?profile=core` and `?profile=work` lists remain available in **Connection diagnostics & advanced URLs**.
+1. **Personal MCP pull apps (`/api/mcp/v1`):** Your own AI apps (Claude Desktop, Claude Code, ChatGPT, Cursor / Grok Build, T3 Code, or custom Streamable HTTP clients) connect using your own AI plan and act strictly as you — zero workspace API keys required. Quick setup uses `?profile=full` for all granted tools. The shorter `?profile=core` and `?profile=work` lists remain available under **Details** on the same page.
 2. **Connected Agent seats (`@deft/agent-bridge` + `deft.agent_channel.v2`):** External agents running on your own runtime (such as personal Claude Code and OpenAI CLI listeners, started with the one command their workspace shows, or custom team runtimes) connect via `@deft/agent-bridge` and employee MCP credentials so they genuinely reply in Deft channels and tasks as themselves. New connected agents default to **Private** sharing (and personal CLI runners enforce owner-only triggers locally) while staying governed by employee trust, sharing scope, and approval policies.
 3. **Workspace AI (`@defty`):** Deft's built-in workspace assistant powered by optional workspace-configured LLM providers. Core workspace flows, personal MCP connections, and connected external agents all work without configuring workspace LLM keys.
 
@@ -30,11 +30,11 @@ Deft separates personal pull access, connected external agents, and built-in wor
 
 ### Server Contract Verified by Automated Tests
 
-The following server behaviours are verified automatically for `/api/mcp/v1` across all six client routes:
+The following server behaviours are verified automatically for `/api/mcp/v1`, the one endpoint that all six clients use. No test runs the clients themselves:
 
 - **Streamable HTTP POST & honest 405:** `POST /api/mcp/v1` handles JSON-RPC requests; `GET` and `DELETE` on `/api/mcp/v1` return `405 Method Not Allowed` with `Allow: POST` and error code `method_not_allowed` rather than fabricating session teardown responses.
 - **RFC 9728 protected-resource metadata:** `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/api/mcp/v1`, and `/.well-known/oauth-protected-resource/api/mcp/hermes/v1` publish consistent authorization server metadata and `token_endpoint_auth_methods_supported: ["none"]`.
-- **CORS header exposure:** `Access-Control-Expose-Headers` includes `WWW-Authenticate` and `Mcp-Session-Id` so remote browser and desktop clients can inspect OAuth challenges and session headers.
+- **CORS header exposure:** `Access-Control-Expose-Headers` includes `WWW-Authenticate` and `Mcp-Session-Id` so desktop clients and pages on the workspace's own address can inspect OAuth challenges and session headers. Browser pages on other addresses are refused, except local development addresses on a self-hosted install.
 - **Focused toolset profiles (`?profile=core|work|full`):** Narrows the advertised tool catalog to compact presets (`core` or `work`) or the full catalog (`full`), containing only registered human tools and never widening a token's granted scopes (a read-only grant never exposes write tools in any profile).
 - **Approval review permissions.** Guests' AI apps have no approval tools. For members, admins and owners, `read:workspace` lets a client list and read pending approvals. Decisions require `approve:actions` or `write:workspace`. Approving an App Run requires both `invoke:apps` and `write:workspace`.
 - **Bearer & `401` rate-limiting:** Unauthenticated or invalid bearer probes are rate-limited cleanly with standard retry guidance.
@@ -56,12 +56,12 @@ Before moving any client route above from `Pending live HTTPS test` to `Verified
 | Integration Surface | Protocol / Endpoint | Version / Compatibility | Server Contract & Automated Tests | Live External Runtime Qualification |
 | --- | --- | --- | --- | --- |
 | **[`@deft/agent-bridge`](agent-bridge.md)**, served by each workspace at `/downloads/` (provider-neutral client, worker, and personal CLI runners: `--probe`, `--echo`, `--claude-code`, and OpenAI CLI mode) | `deft.agent_channel.v2` over HTTPS | `v0.3.0-preview.171` (`@deft/agent-bridge` `0.1.0`) | `Verified (automated)` | `Pending live HTTPS test` |
-| **Hermes Integration** (`integrations/hermes`) | `deft.agent_channel.v2` + `/api/mcp/hermes/v1` | `deft_release: 0.3.0-preview.171.3`, `deft_release_compatibility: =0.3.0-preview.171.3` | `Verified (automated)` | `Pending live HTTPS test` |
+| **Hermes Integration** (`integrations/hermes`) | `deft.agent_channel.v2` + `/api/mcp/hermes/v1` | Not part of this release; no compatibility claim | Source checks only | Not tested |
 
 Shared Agent Channel v2 capabilities maintained in `v0.3.0-preview.171`:
 
 - Single-flight claims, renewable leases, fencing tokens, terminal outcomes, unified manual and Channel v2 work leases, identity-bound MCP, private channel-test reply targets, repeat-assignment revision tracking, and runtime reconciliation/attestation.
-- Schema head remains `0.3.0-preview.170.1`; existing Channel v2 tables require no migration from `v0.3.0-preview.170`.
+- Schema head is `0.3.0-preview.171.4`; existing Channel v2 tables require no migration from `v0.3.0-preview.170`.
 
 ## 3. Feature & Rollback Flags
 

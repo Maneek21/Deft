@@ -64,13 +64,14 @@ export type AgentAccessProfile = {
   owner_user_id: string | null;
   /** Null when the owner has left, or this viewer may not see them. */
   owner_name?: string | null;
-  allowed_user_ids: string[];
-  allowed_team_ids: string[];
+  /** Who else may use it and where it works: not for a guest, who shares a room with it. */
+  allowed_user_ids?: string[];
+  allowed_team_ids?: string[];
   pickup_mode: 'paused' | 'manual_pickup' | 'listener';
-  legacy_broad_project_access: boolean;
+  legacy_broad_project_access?: boolean;
   last_verified_at: string | null;
-  invoke_summary: string;
-  resource_summary: string;
+  invoke_summary?: string;
+  resource_summary?: string;
 };
 
 export type AccessPresetSnapshot = {
@@ -434,7 +435,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
         </span>
       </div>
 
-      {accessProfile && (
+      {accessProfile?.invoke_summary && (
         <div
           className="mt-3 rounded-xl px-3 py-2 text-xs"
           style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}

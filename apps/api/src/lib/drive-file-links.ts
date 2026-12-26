@@ -277,9 +277,13 @@ export async function turnOffFileLink(actor: DriveActor, fileId: string, linkId:
 }
 
 /** Whether a link gives the file now: for telling the person who restored it, or moved it back. */
-export async function fileHasWorkingLink(orgId: string, fileId: string): Promise<boolean> {
+export const fileHasWorkingLink = (orgId: string, fileId: string): Promise<boolean> => anyFileHasWorkingLink(orgId, [fileId]);
+
+/** The same for the files of a restored folder, asked once for all of them. */
+export async function anyFileHasWorkingLink(orgId: string, fileIds: readonly string[]): Promise<boolean> {
+  if (fileIds.length === 0) return false;
   const rows = await db.select({ id: driveFileLinks.id }).from(driveFileLinks)
-    .where(and(eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.drive_file_id, fileId), linkWorksSql())).limit(1);
+    .where(and(eq(driveFileLinks.org_id, orgId), sql`${driveFileLinks.drive_file_id} = ANY(${sql.param([...fileIds])}::text[])`, linkWorksSql())).limit(1);
   return rows.length > 0;
 }
 

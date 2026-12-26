@@ -61,7 +61,8 @@ before(async () => {
 
 after(async () => {
   if (skip) return;
-  for (const table of ['agent_actions', 'tasks', 'projects']) await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
+  await q('DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)', [fx.orgId]);
+  for (const table of ['agent_actions', 'messages', 'tasks', 'projects']) await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
   await fx.teardown();
   await closeDb();
 });
@@ -90,4 +91,44 @@ test('the audit log says which document or task an entry is about, to those who 
     assert.equal(rows.get(id)?.content_omitted, true);
     assert.equal(Object.hasOwn(rows.get(id)!, 'entity_title'), false);
   }
+});
+
+test('the title of a task an agent asks to make is read by the person who asked and those who can see its project', { skip }, async () => {
+  const { owner, member, member2, guest, agentUser } = fx.people;
+  const project = async (name: string, options: { space?: string; deleted?: boolean } = {}) => {
+    const id = randomUUID();
+    await q('INSERT INTO projects (id, org_id, name, prefix, is_deleted) VALUES ($1, $2, $3, $4, $5)', [id, fx.orgId, name, id.slice(0, 4).toUpperCase(), options.deleted ?? false]);
+    if (options.space) await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [randomUUID(), id, options.space]);
+    return id;
+  };
+  // The guest is in `team` with the agent, and not in `other`.
+  const shared = await project('Shared', { space: fx.spaces.team });
+  const closed = await project('Closed', { space: fx.spaces.other });
+  const gone = await project('Gone', { space: fx.spaces.team, deleted: true });
+  // What the agent was asked for in `team`.
+  const message = randomUUID();
+  await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please')", [message, fx.orgId, fx.spaces.team, agentUser]);
+  const ask = (title: string, params: object, { by = agentUser, status = 'pending', error = null as string | null } = {}) => q(
+    `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, action, params, approval_tier, approval_status, error, executed_at, source)
+     VALUES ($1, $2, $3, $4, $5, 'task_create', $6, 'quick', $7, $8, $9, 'mcp')`,
+    [randomUUID(), fx.orgId, by, employeeId, message, JSON.stringify({ title, ...params }), status, error, error ? new Date() : null]);
+  await ask('In shared', { project_id: shared });
+  await ask('In shared, refused', { resolved_project_id: shared }, { status: 'rejected' });
+  await ask('In shared, failed', { project_id: shared }, { status: 'approved', error: 'Not made' });
+  await ask('In closed', { project_id: closed });
+  await ask('In gone', { project_id: gone });
+  await ask('Nowhere named', {});
+  await ask('Restricted', { project_id: shared, metadata: { visibility: 'restricted' } });
+  await ask('Asked by member2', { project_id: shared, visibility: 'restricted' }, { by: member2 });
+  await ask('Asked by member2, nowhere named', {}, { by: member2 });
+  await ask('Asked by guest', {}, { by: guest });
+
+  const titles = async (id: string, role: string) => (await loadAgentActivity({ orgId: fx.orgId, employeeId, viewer: { id, role }, limit: 100 }))
+    .flatMap((item) => item.kind === 'action' && item.label === 'task create' && item.subject && !item.subject.startsWith('HRB-') ? [item.subject] : []).sort();
+  const inShared = ['In shared', 'In shared, failed', 'In shared, refused'];
+  assert.deepEqual(await titles(guest, 'guest'), ['Asked by guest', ...inShared]);
+  assert.deepEqual(await titles(member2, 'member'), ['Asked by member2', 'Asked by member2, nowhere named', 'In closed', ...inShared]);
+  // Everyone but a guest sees every project of the workspace.
+  assert.deepEqual(await titles(member, 'member'), ['In closed', ...inShared]);
+  assert.deepEqual(await titles(owner, 'owner'), ['In closed', ...inShared]);
 });

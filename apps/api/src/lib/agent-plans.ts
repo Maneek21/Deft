@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, desc, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
@@ -29,6 +29,7 @@ import {
   isModuleWriteAction,
   preflightPlanActionInput,
 } from './agent-actions.js';
+import { APPROVAL_INTERRUPTED_ERROR, isInterruptedApproval } from './agent-action-execution-lease.js';
 import { isModuleRecordBulkCreateAction } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
@@ -792,21 +793,23 @@ async function executeReviewedPlanDependency(params: {
 }
 
 /**
- * What an earlier run of this step that needed no approval of its own came to, when the plan stopped before it could
- * note that down: a step that was done is not done again. Null when there was none, or when it failed and may be tried
- * again. App records keep their own idempotency key (executeActionDirect).
+ * What the earlier runs of this step came to, with or without an approval of its own, when it needs none now: a step
+ * that was done is not done again. Null when there was none, when it was approved and has not begun, or when it failed
+ * and may be tried again. App records keep their own idempotency key (executeActionDirect).
  */
-async function earlierDirectRun(orgId: string, userId: string, planId: string, step: PlanStep): Promise<PlanWriteResult | null> {
+async function earlierRun(orgId: string, userId: string, planId: string, step: PlanStep): Promise<PlanWriteResult | null> {
   if (isModuleWriteAction(step.tool) || isModuleTaskLinkWriteAction(step.tool) || isModuleRecordBulkCreateAction(step.tool)) return null;
-  const [run] = await db.select({
-    id: agentActions.id, result: agentActions.result, error: agentActions.error, executed_at: agentActions.executed_at,
-  }).from(agentActions).where(and(
+  const runs = await db.select().from(agentActions).where(and(
     eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
     eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), eq(agentActions.approval_status, 'approved'),
-    isNull(agentActions.runtime_request_key),
-  )).orderBy(desc(agentActions.created_at)).limit(1);
-  if (!run || run.error) return null;
-  if (run.executed_at) return { actionId: run.id, success: true, result: run.result };
+  ));
+  const done = runs.find((run) => run.executed_at && !run.error);
+  if (done) return { actionId: done.id, success: true, result: done.result };
+  // Only a run that needed no approval begins as its row is written. An approval marks the row when it begins the step,
+  // and until it ends the row can hold the text it waited with as its error.
+  const outcomeUnknown = runs.some((run) => run.error === APPROVAL_INTERRUPTED_ERROR || isInterruptedApproval(run)
+    || (!run.executed_at && !run.error && run.runtime_request_key === null));
+  if (!outcomeUnknown) return null;
   throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
 }
 
@@ -1341,7 +1344,7 @@ async function executePlanUnlocked(
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
             error: priorDecision.error ?? 'Action requires human approval', approvalTier: priorDecision.tier }
           : runsDirectly
-          ? await earlierDirectRun(orgId, userId, planId, step) ?? await executeActionDirect(
+          ? await earlierRun(orgId, userId, planId, step) ?? await executeActionDirect(
             step.tool,
             resolvedParams,
             orgId,

@@ -97,3 +97,19 @@ test('a guest is told who approves, and never pointed to a card', () => {
   assert.equal(normalizeApprovalSurfaceCopy(plain, true), `${plain}\n\n${APPROVAL_BY_OTHERS_COPY}`);
   assert.equal(reconcileApprovalReplyText(normalizeApprovalSurfaceCopy(plain, true), 'Done.'), `${plain}\n\nDone.`, 'gone once it is decided');
 });
+
+test('who has to approve is said once, also when Defty wrote it', () => {
+  const plain = 'I drafted a task to print the business card for Lina.';
+  for (const said of [
+    'An owner or admin has to approve it.',
+    'An owner or admin of the workspace has to approve it first.',
+    'An owner or an admin must approve this before it is created.',
+    'It needs approval from an owner or admin.',
+    'It has to be approved by an admin or owner of this workspace.',
+    APPROVAL_BY_OTHERS_COPY,
+  ]) assert.equal(normalizeApprovalSurfaceCopy(`${plain} ${said}`, true), `${plain}\n\n${APPROVAL_BY_OTHERS_COPY}`, said);
+  assert.equal(normalizeApprovalSurfaceCopy('I drafted the task, and an owner or admin has to approve it.', true), `I drafted the task.\n\n${APPROVAL_BY_OTHERS_COPY}`);
+  // A sentence that says more stays.
+  const more = 'An owner or admin has to approve new members, says the handbook.';
+  assert.equal(normalizeApprovalSurfaceCopy(more, true), `${more}\n\n${APPROVAL_BY_OTHERS_COPY}`);
+});

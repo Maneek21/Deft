@@ -11,8 +11,9 @@ import { db } from './db.js';
 import { summarizeAgentChannelLifecycle } from './agent-channel-lifecycle.js';
 import { channelEventTextAudienceSql } from './agent-channel.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
+import { loadActionRequesterIds } from './agent-action-requester.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
-import { readableDocumentTitles, readableTaskNames } from './item-names.js';
+import { readableDocumentTitles, readableTaskNames, visibleProjectIds } from './item-names.js';
 import { toPlainText } from './plain-text.js';
 import { readableSpaceSql } from './space-membership.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
@@ -104,9 +105,13 @@ function actionStatus(row: typeof agentActions.$inferSelect): AgentActivityItem[
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-/** The task or document each action was on, by name: what it made or changed, else what it asks to change. */
+/**
+ * The task or document each action was on, by name: what it made or changed, else what it asks to change. A task that
+ * was not made has only the title it was asked for with: it is read by the person who asked, and by those who can see
+ * the project it names now, unless the task was to be restricted.
+ */
 async function actionSubjects(
-  reader: { id: string; org_id: string }, actions: ReadonlyArray<Pick<typeof agentActions.$inferSelect, 'id' | 'action' | 'params' | 'result'>>,
+  reader: { id: string; org_id: string }, actions: ReadonlyArray<typeof agentActions.$inferSelect>,
 ): Promise<Map<string, string>> {
   const on = actions.map((action) => {
     const sources = [record(action.result), record(record(action.result).result), record(action.params)];
@@ -114,14 +119,22 @@ async function actionSubjects(
       .find((value): value is string => typeof value === 'string' && value.length > 0) ?? null;
     if (action.action === 'create_task' || action.action === 'task_create') {
       const task = first('task_id', 'id');
-      return { id: action.id, task, document: null, asked: task ? null : toPlainText(first('title')) };
+      const params = record(action.params);
+      const restricted = [params, record(params.metadata)].some((source) => source.visibility === 'restricted');
+      // The project a task goes to is the resolved one, where there is one.
+      const named = [params.resolved_project_id, params.project_id].find((id): id is string => typeof id === 'string' && id.trim().length > 0);
+      return { id: action.id, task, document: null, asked: task ? null : toPlainText(first('title')), project: restricted ? null : named?.trim() ?? null };
     }
-    return { id: action.id, task: first('task_id', 'resolved_task_id'), document: first('document_id'), asked: null };
+    return { id: action.id, task: first('task_id', 'resolved_task_id'), document: first('document_id'), asked: null, project: null };
   });
-  const [taskNames, documentTitles] = await Promise.all([
-    readableTaskNames(reader, on.map((item) => item.task)), readableDocumentTitles(reader, on.map((item) => item.document))]);
-  return new Map(on.flatMap(({ id, task, document, asked }) => {
-    const name = taskNames.get(task ?? '') ?? documentTitles.get(document ?? '') ?? asked;
+  const wanted = new Set(on.filter((item) => item.asked).map((item) => item.id));
+  const [taskNames, documentTitles, projects, requesters] = await Promise.all([
+    readableTaskNames(reader, on.map((item) => item.task)), readableDocumentTitles(reader, on.map((item) => item.document)),
+    visibleProjectIds(reader, on.map((item) => item.asked ? item.project : null)),
+    loadActionRequesterIds(actions.filter((action) => wanted.has(action.id)))]);
+  return new Map(on.flatMap(({ id, task, document, asked, project }) => {
+    const mayKnow = requesters.get(id) === reader.id || (project !== null && projects.has(project));
+    const name = taskNames.get(task ?? '') ?? documentTitles.get(document ?? '') ?? (mayKnow ? asked : null);
     return name ? [[id, name] as const] : [];
   }));
 }

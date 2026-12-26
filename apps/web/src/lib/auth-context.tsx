@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, isSameWebSession, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
 import { firstReadsFor } from './first-reads';
@@ -18,7 +19,10 @@ import { browserZone } from './time-zones';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { parseMailSettings, type MailSettings } from './mail-settings';
-import { oauthMarkerQuery } from './oauth-popup-marker';
+import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker';
+import { forgetReturnAddress, keepReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
+
+export { safePostLoginDestination } from './return-address';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -158,6 +162,9 @@ export function storedSessionIdentity(): string | null {
   }
 }
 
+/** Whose session is in shared storage, or null. */
+export const signedInUserId = (): string | null => storedSessionIdentity()?.split(':')[0] ?? null;
+
 /**
  * A session handed back by a slow request (finishing two-step setup) is
  * installed only if nobody signed out or in since the flow began: in this tab
@@ -210,34 +217,6 @@ export async function revokeWebSessionBestEffort(
 
 /** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
 export const AuthContext = createContext<AuthContextType | null>(null);
-const AUTH_PAGE_PATHS = new Set([
-  '/login',
-  '/two-step-setup',
-  '/signup',
-  '/forgot-password',
-  '/reset-password',
-  '/confirm-email',
-  '/stop-emails',
-]);
-
-export function safePostLoginDestination(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) {
-    return null;
-  }
-
-  try {
-    const base = new URL('https://deft.local');
-    const destination = new URL(value, base);
-    const normalizedPath = destination.pathname.replace(/\/+$/, '') || '/';
-    if (destination.origin !== base.origin || AUTH_PAGE_PATHS.has(normalizedPath.toLowerCase())) {
-      return null;
-    }
-    return `${destination.pathname}${destination.search}${destination.hash}`;
-  } catch {
-    return null;
-  }
-}
-
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
@@ -344,6 +323,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setActiveSessionCacheScope(cacheScope);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
+        resumeKeptSends({ orgId: data.org.id, userId: data.user.id }, cacheScope, data.user.avatar_url ?? null);
         adoptAppearanceFor(data.user.id, data.user.appearance);
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {
@@ -352,6 +332,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cacheDropped.current = false;
           void mutateCache(() => true);
         }
+        sessionSeen();
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
@@ -459,6 +440,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       authGeneration.current.advance();
       leaveSession();
       setLoading(false);
+      // Signed out in another tab: nobody comes back to an address kept here, except to a setup or an outside
+      // client's request that is still under way.
+      if (signedOutDestination() === '/login' && !returnsToOAuthAuthorize()) forgetReturnAddress();
       // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
       router.replace(`${signedOutDestination()}${oauthMarkerQuery()}`);
       return;
@@ -534,11 +518,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       api.setTokens(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
-      const redirect = safePostLoginDestination(
-        sessionStorage.getItem('deft-redirect-after-login'),
-      );
-      sessionStorage.removeItem('deft-redirect-after-login');
-      router.push(redirect ?? '/dashboard');
+      router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
     } catch (error) {
       if (authGeneration.current.isCurrent(generation)) {
         clearSessionCacheScope();
@@ -573,11 +553,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     await fetchMe();
     if (!authGeneration.current.isCurrent(generation)) return;
-    const redirect = safePostLoginDestination(
-      sessionStorage.getItem('deft-redirect-after-login'),
-    );
-    sessionStorage.removeItem('deft-redirect-after-login');
-    router.push(redirect ?? '/dashboard');
+    router.push(takeReturnAddress(signedInUserId()) ?? '/dashboard');
   });
 
   const signup = (name: string, email: string, password: string, orgName: string, setupToken?: string) => ownSignIn(async () => {
@@ -598,7 +574,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/setup-ai');
+        keepReturnAddress('/setup-ai');
         router.push('/two-step-setup');
         return;
       }
@@ -622,7 +598,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     setQuietRetryMs(null);
     clearEnrolToken();
-    const refreshToken = localStorage.getItem('deft-refresh-token');
+    forgetReturnAddress();
+    const refreshToken = readStoredRefreshToken();
     authGeneration.current.advance();
     api.clearTokens();
     leaveSession();
@@ -634,7 +611,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const replaceUser = useCallback((nextUser: User) => {
     // A profile saved under a sign-in that has since gone is not the person now here.
-    const signedInAs = storedSessionIdentity()?.split(':')[0];
+    const signedInAs = signedInUserId();
     if (signedInAs && signedInAs !== nextUser.id) return;
     setUser(nextUser);
     adoptAppearanceFor(nextUser.id, nextUser.appearance);

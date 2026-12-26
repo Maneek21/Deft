@@ -5,7 +5,7 @@
  * reads Knowledge only from their own rooms plus their own pages:
  * - company (scope 'org') pages and decisions only when the page's space_id or
  *   origin_space_id is a room they are a member of; a citation from their room
- *   is not enough;
+ *   is not enough, and an update with text from a room they are not in hides it;
  * - space pages of their rooms and their own personal pages, as before;
  * - no legacy org-scope agent_memory.
  * The role is read from org_members, never from the session. Owners and
@@ -36,13 +36,17 @@ const citingMessage = randomUUID();
 // Session claims, deliberately wrong for the guest: org_members governs.
 const sessionRole: Record<string, string> = { [owner]: 'owner', [member]: 'member', [guest]: 'member', [formerMember]: 'member', [outsider]: 'member' };
 
-type PageSpec = { key: string; scope: 'org' | 'space' | 'user'; type: string; spaceId?: string; originSpaceId?: string; userId?: string };
+type PageSpec = { key: string; scope: 'org' | 'space' | 'user'; type: string; spaceId?: string; originSpaceId?: string; userId?: string; updatedFrom?: string; changedFields?: string[] };
 const specs: PageSpec[] = [
   { key: 'org-plain', scope: 'org', type: 'fact' },
   { key: 'org-from-room', scope: 'org', type: 'fact', originSpaceId: guestRoom },
   { key: 'org-in-room', scope: 'org', type: 'fact', spaceId: guestRoom },
   { key: 'org-other-room', scope: 'org', type: 'fact', originSpaceId: otherRoom },
   { key: 'org-cited', scope: 'org', type: 'fact' },
+  { key: 'org-own-update', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: guestRoom },
+  { key: 'org-mixed', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: otherRoom },
+  { key: 'org-retagged', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: otherRoom, changedFields: ['confidence'] },
+  { key: 'decision-mixed', scope: 'org', type: 'decision', originSpaceId: guestRoom, updatedFrom: otherRoom },
   { key: 'space-room', scope: 'space', type: 'fact', spaceId: guestRoom },
   { key: 'space-other', scope: 'space', type: 'fact', spaceId: otherRoom },
   { key: 'guest-personal', scope: 'user', type: 'fact', userId: guest },
@@ -53,7 +57,7 @@ const pageId: Record<string, string> = Object.fromEntries(specs.map((s) => [s.ke
 const title = (key: string) => `${key.toUpperCase()} ${token}`;
 const slug = (key: string) => `${key}-${run}`;
 
-const guestSees = new Set(['org-from-room', 'org-in-room', 'space-room', 'guest-personal', 'decision-room']);
+const guestSees = new Set(['org-from-room', 'org-in-room', 'org-own-update', 'org-retagged', 'space-room', 'guest-personal', 'decision-room']);
 const fullSees = new Set(specs.filter((s) => s.scope === 'org').map((s) => s.key));
 const orgMemoryMarker = `ORGMEMORY${run}`;
 
@@ -121,6 +125,10 @@ before(async () => {
     await db.execute(sql`INSERT INTO wiki_pages (id, org_id, title, slug, summary, content, type, scope, user_id, space_id, origin_space_id, created_via, is_deleted)
       VALUES (${pageId[s.key]}, ${org}, ${title(s.key)}, ${slug(s.key)}, ${title(s.key)}, ${`Body about ${token} pricing`}, ${s.type}, ${s.scope},
         ${s.userId ?? (s.scope === 'org' ? owner : owner)}, ${s.spaceId ?? null}, ${s.originSpaceId ?? null}, 'manual', false)`);
+  }
+  for (const s of specs.filter((spec) => spec.updatedFrom)) {
+    await db.execute(sql`INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by)
+      VALUES (${randomUUID()}, ${org}, 'update', ${pageId[s.key]}, ${JSON.stringify({ changed_fields: s.changedFields ?? ['content'], version: 2, source_space_id: s.updatedFrom })}::jsonb, ${owner})`);
   }
   // A company page cited by a message in the guest's room: the citation alone must not show it.
   await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content, created_at, updated_at)

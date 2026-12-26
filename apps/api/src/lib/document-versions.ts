@@ -104,6 +104,7 @@ import {
 } from '@deft/sheet-schema';
 import { readCurrentSheet } from './sheets.js';
 import { finishedValues } from './sheet-values.js';
+import { getOrgTimezone } from './task-dates.js';
 import { onDocumentStored, type DocumentStoredEvent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import { db } from './db.js';
@@ -606,7 +607,7 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
       return { ...row!, content_json: safeContent };
     }
     if (isSheetVersionEnvelope(raw) && !raw.removed) {
-      const computed = evaluateSheet(raw.sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const computed = evaluateSheet(raw.sheet, { timeZone: await getOrgTimezone(i.orgId, tx), maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return { ...row!, content_json: ({ format: 'sheet.v1', sheet: raw.sheet, computed }) as unknown as JSONContent };
     }
     // A version saved before withoutFileImageSources may still hold a file image's src: never handed out.
@@ -615,7 +616,7 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
   const content = version.content_json as unknown as { format?: string; sheet: SheetSnapshotV1; computed?: SheetComputedV1 };
   if (content.format !== 'sheet.v1' || !content.computed?.incomplete) return version;
   // Values cut off by the clock are finished, or left out: without them the reader calculates the version itself.
-  const computed = await finishedValues(content.sheet, content.computed).catch(() => undefined);
+  const computed = await finishedValues(content.sheet, content.computed, await getOrgTimezone(i.orgId)).catch(() => undefined);
   // That took time: the version is shown only to someone who may still see it, and only while its content is there.
   await assertHistoryAccess(db, i.orgId, i.userId, i.documentId, true);
   const [still] = await db.select({ removedAt: documentVersions.content_removed_at }).from(documentVersions)

@@ -79,7 +79,7 @@ export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
         </div>
         <p className="mt-1" style={MUTED}>
           {mode === 'post_only'
-            ? `${employeeName} can post only in ${selected.size === 1 ? '1 channel' : `${selected.size} channels`}. It can't read messages, see people or change tasks.`
+            ? `${employeeName} can post only in ${selected.size === 0 ? 'the channels chosen for it' : selected.size === 1 ? '1 channel' : `${selected.size} channels`}. It can't read messages, see people or change tasks.`
             : `${employeeName} can use the tools its trust level allows.`}
         </p>
         <p className="mt-2 text-xs" style={MUTED}>{props.readOnlyNote ?? 'Only workspace owners and admins can change this.'}</p>
