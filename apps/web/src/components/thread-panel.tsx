@@ -26,6 +26,7 @@ import { MenuKeys, MessageMenuItem, useTimesInView } from './message-tools';
 import { EditBox } from './message-edit-box';
 import ConfirmDialog from './confirm-dialog';
 import { ForwardDialog } from './forward-dialog';
+import { JumpToLatestPill } from './jump-to-latest-pill';
 import { TaskFromChat } from './chat-parts';
 import { useMessageEdit } from '@/hooks/use-message-edit';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
@@ -43,6 +44,7 @@ import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
+import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { useToast } from './toast';
@@ -135,6 +137,8 @@ function parseLegacyFileMarkers(content: string): { text: string; files: FileAtt
   }
   return { text: content.replace(pattern, '').trim(), files };
 }
+
+const fileCount = (message: Message | undefined) => (message ? new Set([...(message.file_ids ?? []), ...(message.files ?? []).map((file) => file.id), ...parseLegacyFileMarkers(message.content).files.map((file) => file.id)]).size : 0);
 
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -368,7 +372,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const panelRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
-  const listEnd = useKeepAtEnd(listRef, listContentRef);
+  // `newBelow`: a reply came while the person read further up.
+  const [newBelow, setNewBelow] = useState(false);
+  useEffect(() => { setNewBelow(false); }, [messageId]);
+  const listEnd = useKeepAtEnd(listRef, listContentRef, (away) => { if (away <= 2) setNewBelow(false); });
   const isMobile = usePanelFillsScreen();
   // The person's replies on their way, and what is in the reply box beside the text (lib/room-outbox.ts).
   const outbox = useRoomOutbox<OutboxRow>(sessionCacheScope, `thread:${messageId}`);
@@ -384,7 +391,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const toast = useToast();
   const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id));
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -429,8 +436,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, messageId, threadNoteKey]);
 
+  // The address of the step this panel added to the history when it opened over the room.
+  const ownStep = useRef<string | null>(null);
   const closeThread = useCallback(() => {
-    router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
+    // Its own step is taken back, so Back does not stop at the same room twice.
+    if (ownStep.current && ownStep.current === window.location.pathname + window.location.search) router.back();
+    else router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
     onClose();
   }, [onClose, router, spaceId]);
 
@@ -449,7 +460,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const frame = window.requestAnimationFrame(() => {
       if (window.location.href !== href) return;
       if (linkedThread === messageId) window.history.replaceState(null, '', nextUrl);
-      else router.replace(nextUrl);
+      // Opening a thread over the room is a step of its own, so Back returns to the room. Another thread takes its place.
+      else if (linkedThread) {
+        if (ownStep.current) ownStep.current = nextUrl;
+        router.replace(nextUrl);
+      } else if (ownStep.current !== nextUrl) {
+        ownStep.current = nextUrl;
+        router.push(nextUrl);
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [messageId, router, spaceId]);
@@ -603,9 +621,11 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const live = applyLive;
     const onNewMessage = (msg: Message & { parent_id?: string }) => {
       if (msg.parent_id === messageId) {
+        const follow = listEnd.atEnd();
         live({ type: 'new', message: msg });
         if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-        setTimeout(scrollToBottom, 50);
+        if (follow) setTimeout(scrollToBottom, 50);
+        else if (msg.user_id !== user?.id) setNewBelow(true);
       }
     };
 
@@ -689,7 +709,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       socket.off('reaction:added', onReactionAdded);
       socket.off('reaction:removed', onReactionRemoved);
     };
-  }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead, applyLive]);
+  }, [messageId, pendingBySpaceKey, listEnd, user?.id, scrollToBottom, failLatestRead, applyLive]);
 
   // An open thread is read as replies arrive while the person is at it, so a
   // delayed phone alert for one of them is not sent as well
@@ -1013,7 +1033,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               This message was deleted
             </p>
           ) : editing ? (
-            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id).then((saved) => { if (saved) endEdit(msg.id); }); }}
+            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id, hasFiles).then((saved) => { if (saved) endEdit(msg.id); }); }}
               onCancel={() => endEdit(msg.id)} error={editError} />
           ) : (
             <>
@@ -1195,6 +1215,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
             ))}
             <div ref={repliesEndRef} className={CALL_ROOM} />
+            {newBelow && <JumpToLatestPill onClick={scrollToBottom} news />}
           </>
         )}
         </div>
@@ -1212,6 +1233,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
+        <BlockedFiles files={pendingFiles} />
         {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         {quotedMessage && (
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>
@@ -1273,7 +1295,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         />
       )}
       {forwardMsgId && (
-        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter((space) => space.id !== spaceId)}
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} fileCount={fileCount(replies.find((reply) => reply.id === forwardMsgId))} spaces={(spaces ?? []).filter((space) => space.id !== spaceId)}
           onClose={() => setForwardMsgId(null)} />
       )}
     </div>

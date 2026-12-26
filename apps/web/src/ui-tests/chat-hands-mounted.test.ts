@@ -306,8 +306,8 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
         assert.deepEqual([at.top, at.bottom, at.right], [0, 844, room], about);
         if (place === 'alone') assert.equal(at.left, 0, about);
         else assert.equal(at.right - at.left, 400, about);
-        if (place === 'beside') assert.deepEqual([at.talk, at.talkRight], [room - 400, at.left], about);
-        if (place === 'over') assert.equal(at.talk, room, about);
+        // The words wrap beside it either way.
+        if (place !== 'alone') assert.deepEqual([at.talk, at.talkRight], [room - 400, at.left], about);
         await page.getByRole('button', { name: panel === 'Thread' ? (width === 390 ? 'Back to the chat' : 'Close thread') : 'Close', exact: true }).click();
         await title.waitFor({ state: 'detached' });
         assert.deepEqual(errors, []);

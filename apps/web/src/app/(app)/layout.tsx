@@ -27,12 +27,14 @@ import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/spac
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined, publicSpaceDetailsPath } from '@/lib/public-spaces';
 import {
+  addressAfterLeaving,
   dropActiveSpace,
   dropSpaceCount,
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
   isScopedSpaceListKey,
+  leavingRoom,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -323,7 +325,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const markSpaceRead = useCallback(
     // `through`: the newest message the person's screen showed; the server reads up to it and no further.
-    async (spaceId: string, through?: string) => {
+    async (spaceId: string, through?: string): Promise<string | null> => {
       const mutationVersion = (unreadMutationVersions.current.get(spaceId) ?? 0) + 1;
       unreadMutationVersions.current.set(spaceId, mutationVersion);
       pendingReadRequests.current.set(spaceId, mutationVersion);
@@ -341,8 +343,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       try {
         const response = await api.post(`/api/spaces/${spaceId}/read`, through === undefined ? undefined : { through });
         shouldReload = !response.ok;
+        const body = response.ok && through === undefined ? await response.json().catch(() => null) : null;
+        return typeof body?.read_before === 'string' ? body.read_before : null;
       } catch {
         shouldReload = true;
+        return null;
       } finally {
         if (pendingReadRequests.current.get(spaceId) === mutationVersion) {
           pendingReadRequests.current.delete(spaceId);
@@ -534,6 +539,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
       lostSpaces.current.regain(event.space_id);
+      leavingRoom.end(event.space_id);
       if (accessLostSpaceIdRef.current === event.space_id) reopenAfterReadd.current = event.space_id;
       // Whichever list read brings the room back (this one, or a later one
       // that supersedes it) triggers the reopen in the effect below.
@@ -605,7 +611,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
       };
-      if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) leave();
+      if (open && leavingRoom.has(spaceId)) router.replace(addressAfterLeaving(spacesRef.current, spaceId));
+      else if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) leave();
       // Made a guest, they lost the public room too, and this page may still hold their old role: the server says.
       else if (open) void api.get(publicSpaceDetailsPath(spaceId)).then((res) => {
         if ((res.status !== 403 && res.status !== 404) || !lostSpaces.current.isLost(spaceId)) return;
@@ -750,10 +757,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // gate syncActiveSpaceIdFromUrl on this ref to ignore intermediate URL
   // states until the URL catches up to our intended target.
   const pendingSpaceIdRef = useRef<string | null>(null);
+  // Back and Forward end it too: from there on the address says which room is open.
+  useEffect(() => {
+    const onTraverse = () => { pendingSpaceIdRef.current = null; };
+    window.addEventListener('popstate', onTraverse);
+    return () => window.removeEventListener('popstate', onTraverse);
+  }, []);
 
   const handleSelectSpace = useCallback(
     (id: string, options?: { navigate?: boolean }) => {
-      pendingSpaceIdRef.current = id;
+      // An address that names this room already does not change, so there is nothing to wait for.
+      pendingSpaceIdRef.current = isSpaceOpen(window.location.pathname, window.location.search, null, id) ? null : id;
       setActiveSpaceId(id);
       setAccessLostSpaceId(null);
       setThreadMessage(null);

@@ -278,17 +278,18 @@ test('no file, wrong fields and unreadable forms are refused and leave nothing',
   });
 });
 
-test('of two files the last one is kept, and names keep their safe letters', options, async () => {
+test('of two files the last one is kept, and names stay as they are', options, async () => {
   const { member } = fx.people;
   const before = await onDisk();
   const two = await send(member, Buffer.concat([opening('first.txt', 'text/plain'), Buffer.from('first\r\n'), formOf(Buffer.from('second'), 'second.txt')]));
   assert.deepEqual([two.status, two.body.name, two.body.size], [201, 'second.txt', 6]);
   assert.equal((await onDisk()).length, before.length + 1);
-  for (const [sent, kept] of [['Zürich – 東京 %22a%22.txt', 'Z_rich_______a_.txt'], ['../../up.txt', 'up.txt'], ['a\\b.txt', 'a_b.txt'], ['', '']]) {
+  // What was sent, the name people see and the plain one on disk.
+  for (const [sent, kept, stored] of [['Zürich – 東京 %22a%22.txt', 'Zürich – 東京 "a".txt', 'Z_rich_______a_.txt'], ['../../up.txt', 'up.txt', 'up.txt'], ['a\\b.txt', 'a_b.txt', 'a_b.txt'], ['', '', 'file']]) {
     const { status, body } = await send(member, formOf(Buffer.from('x'), sent));
     assert.deepEqual([status, body.name], [201, kept]);
     const [row] = (await fx.client.query('SELECT storage_key FROM files WHERE id = $1', [body.id])).rows;
-    assert.equal(row.storage_key.slice(36), `-${kept}`);
+    assert.equal(row.storage_key.slice(36), `-${stored}`);
   }
 });
 

@@ -165,10 +165,10 @@ mounted('a thread opened from the reply button closes on Back to an address with
   await navigate(page, '/chat?space=s1&message=note-one');
   await page.getByRole('button', { name: 'Reply in thread' }).click();
   await open(page, 'root-birch');
-  // The panel writes its thread into the address in place of the current entry.
+  // The panel writes its thread into the address as a step of its own.
   await at(page, '/chat?space=s1&thread=root-birch');
   await page.evaluate(() => window.history.back());
-  await at(page, '/chat?space=s1');
+  await at(page, '/chat?space=s1&message=note-one');
   await closed(page);
 });
 

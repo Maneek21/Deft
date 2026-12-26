@@ -213,3 +213,18 @@ export function isSpaceCacheKey(key: unknown, spaceId: string): boolean {
 export function showsNoAccessNotice(urlSpaceId: string | null, lostSpaceId: string | null): boolean {
   return !!lostSpaceId && (!urlSpaceId || urlSpaceId === lostSpaceId);
 }
+
+/** The rooms this tab asked to leave, until a refusal, until the chat page shows the room no more, or until the person is in it again: losing one is no surprise, so another room opens and no notice is shown. */
+const leaving = new Set<string>();
+export const leavingRoom = {
+  begin: (spaceId: string) => { leaving.add(spaceId); },
+  end: (spaceId: string) => { leaving.delete(spaceId); },
+  has: (spaceId: string) => leaving.has(spaceId),
+};
+
+/** The address of the room that opens after one was left: the general one, or else the first in the list. */
+export function addressAfterLeaving(spaces: ReadonlyArray<{ id: string; is_default?: boolean }>, spaceId: string): string {
+  const others = spaces.filter((space) => space.id !== spaceId);
+  const next = others.find((space) => space.is_default) ?? others[0];
+  return next ? `/chat?space=${encodeURIComponent(next.id)}` : '/chat';
+}

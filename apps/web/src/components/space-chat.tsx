@@ -65,6 +65,7 @@ import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
+import { BlockedFiles } from './blocked-files';
 import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type SendTurn } from './rich-composer';
@@ -92,7 +93,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
 import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
-import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { noteIn, useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
@@ -122,6 +123,7 @@ import { postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-ou
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
+import { shownLinkPreviews, type LinkPreview } from '@/lib/saved-link-previews';
 import { MESSAGE_TEXT } from './message-text';
 import { EditBox } from './message-edit-box';
 import { useMessageEdit } from '@/hooks/use-message-edit';
@@ -156,15 +158,6 @@ type FileAttachment = {
   /** A picture's size, once known (ProtectedImage keeps its place). */
   width?: number;
   height?: number;
-};
-
-type LinkPreview = {
-  url: string;
-  title: string | null;
-  description: string | null;
-  image: string | null;
-  favicon: string | null;
-  siteName: string | null;
 };
 
 async function apiErrorMessage(res: Response, fallback: string) {
@@ -505,6 +498,8 @@ function parseClipMarker(content: string): { clipId: string; status: string } | 
   return match ? { clipId: match[1]!, status: match[2]! } : null;
 }
 
+const fileCount = (msg: Message | undefined) => (msg ? new Set([...(msg.file_ids ?? []), ...(msg.files ?? []).map((file) => file.id), ...getEmbeddedFiles(msg.content).map((file) => file.id)]).size : 0);
+
 function ApprovalContinuationControl({
   show,
   disabled,
@@ -533,8 +528,8 @@ function forgetIfRefused(spaceId: string, status: number) {
   if (historyRefused(status)) forgetRoomHistory(spaceId);
 }
 
-/** How many pages of earlier messages one press on a pinned message reads. */
-const PINNED_MAX_PAGES = 20;
+/** How many pages of earlier messages are read to find a pinned message or one a link names. */
+const GO_TO_MAX_PAGES = 20;
 const NO_NOTE_IDS: readonly string[] = [];
 const NO_MEMBERS: RowMembers = [];
 const NO_MESSAGES: readonly Message[] = [];
@@ -641,7 +636,18 @@ export function SpaceChat({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
-  const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
+  // `newBelow`: a message came while the person read further up.
+  const [newBelow, setNewBelow] = useState(false);
+  const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => {
+    setShowJumpToLatest(away > 200);
+    if (away <= 2) setNewBelow(false);
+  });
+  /** Keeps a message where it stands on the screen while what is around it loads (lib/keep-at-end.ts). */
+  const holdMessage = useCallback((messageId: string, edge: 'top' | 'bottom') => listEnd.hold(() => {
+    const list = scrollContainerRef.current;
+    const row = list?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
+    return list && row ? row.getBoundingClientRect()[edge] - list.getBoundingClientRect().top : null;
+  }), [listEnd]);
   const previousSpaceIdRef = useRef(spaceId);
   const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
@@ -680,7 +686,7 @@ export function SpaceChat({
   const toast = useToast();
   const say = useCallback((message: string) => toast({ message }), [toast]);
   const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
@@ -793,7 +799,10 @@ export function SpaceChat({
 
   const markUnread = async (messageId: string) => {
     const { done } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
-    if (done) say('Marked unread');
+    if (done) {
+      if (activeSpaceIdRef.current === spaceId) setUnread({ from: messageId });
+      say('Marked unread');
+    }
     else sayFailed('Failed to mark unread');
   };
 
@@ -921,6 +930,7 @@ export function SpaceChat({
     setActiveTab('chat');
     setDocumentPickerOpen(false);
     setPostingPrompts({});
+    setNewBelow(false);
   }, [spaceId, setThreadMessage]);
 
   // Number header and panel reads together at the start. A late answer
@@ -983,20 +993,36 @@ export function SpaceChat({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [listEnd]);
 
-  // Capture the last read message ID ONCE per space visit, before markSpaceRead fires
-  const lastReadMsgIdRef = useRef<string | null>(null);
-  const hasSetRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (hasSetRef.current !== spaceId) {
-      const space = spaces.find(s => s.id === spaceId);
-      lastReadMsgIdRef.current = space?.last_read_message_id || null;
-      hasSetRef.current = spaceId;
-    }
-  }, [spaceId, spaces]);
+  // Where "New messages" stands on this visit: after what had been read when the room opened (a time or a message), or
+  // at the message the person marked unread.
+  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; from?: string } | null>(null);
+  // The newest message in the visit's first history answer. What comes after it is not counted.
+  const [unreadUntil, setUnreadUntil] = useState<number | null>(null);
+  const beganWith = useCallback((read: Message[]) => {
+    const newest = Date.parse(newestShown(read)?.createdAt ?? '') || 0;
+    setUnreadUntil((first) => first ?? newest);
+  }, []);
+  // Each opening has its own number: the same room may be opened again before the first answer.
+  const unreadVisit = useRef<{ spaceId: string | null; number: number }>({ spaceId: null, number: 0 });
 
-  // Mark space as read when it becomes active — declared AFTER the ref capture effect
+  // Mark space as read when it becomes active. The first answer of a visit says how far it was read before.
   useEffect(() => {
-    markSpaceRead(spaceId);
+    const opening = unreadVisit.current.spaceId !== spaceId;
+    if (opening) {
+      unreadVisit.current = { spaceId, number: unreadVisit.current.number + 1 };
+      setUnread(null);
+      setUnreadUntil(null);
+    }
+    const { number } = unreadVisit.current;
+    const listed = spaces.find((space) => space.id === spaceId)?.last_read_message_id;
+    const reading = markSpaceRead(spaceId);
+    if (!opening) return;
+    if (!reading) { setUnread({ afterId: listed }); return; }
+    void reading.then((before) => {
+      if (before && unreadVisit.current.number === number) setUnread((marked) => marked ?? { after: Date.parse(before) });
+    });
+    // `spaces` is only read when the room opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, markSpaceRead]);
 
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -1029,6 +1055,19 @@ export function SpaceChat({
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
+  const unreadFrom = useMemo(() => {
+    if (!unread || unread.from) return unread?.from ?? null;
+    const { after, afterId } = unread;
+    if (unreadUntil === null) return null;
+    const first = after === undefined
+      ? drawnMessages.findIndex((_, index) => index > 0 && !!afterId && drawnMessages[index - 1]!.id === afterId)
+      : drawnMessages.findIndex((message) => Date.parse(message.created_at) > after);
+    // At the top of what is shown, more unread messages may come before it.
+    if (first < 0 || (first === 0 && hasEarlierHistory)) return null;
+    // Their own words are not new to the person, except the message they marked unread: it was read to the millisecond before.
+    const from = drawnMessages.slice(first).find((message) => message.user_id !== user?.id || Date.parse(message.created_at) - 1 === after);
+    return from && Date.parse(from.created_at) <= unreadUntil ? from.id : null;
+  }, [unread, unreadUntil, drawnMessages, hasEarlierHistory, user?.id]);
   // The server's next_cursor for the page before the oldest page read, kept
   // apart from the shown list (whose millisecond timestamps can tie).
   const earlierCursorRef = useRef<string | null>(null);
@@ -1087,6 +1126,9 @@ export function SpaceChat({
       // A catch-up or retry that started meanwhile may have replaced the
       // view; this older page would then sit beside it as a stray segment.
       if (!visit.isCurrent() || reads !== historyReadsRef.current || !reads.isLatest(ticket)) return;
+      // What the person reads stays where it is while these come in above it. Its end is held: its top may lose the day.
+      const reading = listEnd.staying ? null : noteIn(scrollContainerRef.current, '[data-message-id]', 'data-message-id');
+      if (reading) holdMessage(reading.id, 'bottom');
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
     } catch (error) {
@@ -1101,45 +1143,63 @@ export function SpaceChat({
         setLoadingEarlier(false);
       }
     }
-  }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
+  }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed, listEnd, holdMessage]);
 
-  // A pinned message is often older than what is shown: earlier pages are read until it is there.
-  const goingToPin = useRef<string | null>(null);
+  // A pinned message, or one a link names, is often older than what is shown: earlier pages are read until it is there.
+  const goingTo = useRef<string | null>(null);
   const goToPinned = async (pin: PinnedMessage) => {
     if (pin.parent_id) {
       router.push(`/chat?${new URLSearchParams({ space: spaceId, message: pin.message_id, thread: pin.parent_id })}`);
       return;
     }
-    if (goingToPin.current === pin.message_id) return;
-    goingToPin.current = pin.message_id;
+    await goToMessage(pin.message_id, 'That message is further back. Select it again to keep looking.');
+  };
+  /** `toTop`: when it is further back than was read, the list goes to its top, where more can be loaded. */
+  const goToMessage = async (messageId: string, further: string, toTop = false) => {
+    if (goingTo.current === messageId) return;
+    goingTo.current = messageId;
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
-    const current = () => visit.isCurrent() && goingToPin.current === pin.message_id;
+    const current = () => visit.isCurrent() && goingTo.current === messageId;
+    // What was read is drawn before the message is looked for.
+    const drawn = () => new Promise((done) => setTimeout(done, 50));
     try {
-      for (let page = 0; ; page++) {
-        const row = document.querySelector(`[data-message-id="${CSS.escape(pin.message_id)}"]`);
+      for (let page = 0; ;) {
+        const row = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
         if (row) {
-          listEnd.open(false);
-          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          setHighlightedId(pin.message_id);
-          setTimeout(() => setHighlightedId((id) => (id === pin.message_id ? null : id)), 3000);
+          row.scrollIntoView({ block: 'center' });
+          holdMessage(messageId, 'top');
+          setHighlightedId(messageId);
+          setTimeout(() => setHighlightedId((id) => (id === messageId ? null : id)), 3000);
           return;
+        }
+        // Another read is on its way, and may bring it.
+        if (historyReadsRef.current.replacingReadInFlight || loadingEarlierRef.current) {
+          await drawn();
+          if (!current()) return;
+          continue;
         }
         const cursor = earlierCursorRef.current;
-        if (!cursor || page === PINNED_MAX_PAGES) {
-          sayFailed(cursor ? 'That message is further back. Select it again to keep looking.' : "Couldn't find that message. Try again.");
+        if (!cursor || page === GO_TO_MAX_PAGES) {
+          sayFailed(cursor ? further : "Couldn't find that message. Try again.");
+          if (cursor && toTop) {
+            listEnd.pressed();
+            if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+          }
           return;
         }
+        page += 1;
         await loadEarlierHistory();
-        // The page read is drawn before the message is looked for again.
-        await new Promise((drawn) => setTimeout(drawn, 50));
-        // Nothing was read: it failed, which has been said, or another read is on its way.
+        await drawn();
+        // Nothing was read: it failed, which has been said.
         if (!current() || earlierCursorRef.current === cursor) return;
       }
     } finally {
       visit.dispose();
-      if (goingToPin.current === pin.message_id) goingToPin.current = null;
+      if (goingTo.current === messageId) goingTo.current = null;
     }
   };
+  const goToMessageRef = useRef(goToMessage);
+  goToMessageRef.current = goToMessage;
 
   const goToMessageId = highlightIsReply ? undefined : highlightMessageId;
   useEffect(() => {
@@ -1200,6 +1260,7 @@ export function SpaceChat({
       setMessages(previous => visit.isCurrent()
         ? replayMessageEvents(mergeMessagesById(withoutKept(previous), loaded), events)
         : previous);
+      beganWith(loaded);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
@@ -1207,21 +1268,12 @@ export function SpaceChat({
     function positionInitialHistory() {
       answered = true;
       // Kept messages opened at their end already; a person who has scrolled since stays there.
-      if (kept.length === 0) listEnd.open(!goToMessageId);
+      if (kept.length === 0) listEnd.open(true);
       if (goToMessageId) {
-        // Scroll to the highlighted message after render
+        // Once the messages are drawn. Until it is found the room stands at its end.
         setTimeout(() => {
-          if (cancelled || !visit.isCurrent()) return;
-          const el = document.querySelector(`[data-message-id="${goToMessageId}"]`);
-          if (el) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setHighlightedId(goToMessageId);
-            // Clear highlight after animation
-            setTimeout(() => {
-              if (!cancelled && visit.isCurrent()) setHighlightedId(null);
-            }, 3000);
-          }
-        }, 200);
+          if (!cancelled && visit.isCurrent()) void goToMessageRef.current(goToMessageId, 'That message is further back. Select “Load earlier messages” to keep looking.', true);
+        }, 50);
       } else {
         setTimeout(() => {
           if (!cancelled && visit.isCurrent() && listEnd.staying) scrollToBottom();
@@ -1234,10 +1286,11 @@ export function SpaceChat({
     return () => {
       cancelled = true;
       visit.dispose();
+      goingTo.current = null;
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, beganWith, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1263,6 +1316,7 @@ export function SpaceChat({
       const loaded: Message[] = data.messages || data || [];
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
+      beganWith(loaded);
       setCatchUps((count) => count + 1);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
@@ -1274,7 +1328,7 @@ export function SpaceChat({
       releaseRetry();
       setHistoryRetrying(false);
     }
-  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, beganWith, takeKept, dropKept]);
 
   useEffect(() => {
     if (!sessionCacheScope) return;
@@ -1293,7 +1347,10 @@ export function SpaceChat({
         // Its space lets the layout close this thread if the room is lost (W2-LIFE-003).
         setThreadMessage({ ...parent, space_id: spaceId });
       },
+      viewer: user?.id,
+      atEnd: listEnd.atEnd,
       scroll: scrollToBottom,
+      missed: (message) => { if (message.user_id !== user?.id && isDrawnChatMessage(message) && !messagesRef.current.some((shown) => shown.id === message.id)) setNewBelow(true); },
       schedule: (callback, delay) => setTimeout(callback, delay),
     });
     // Every live change goes through the same pure reducer that replays it
@@ -1395,6 +1452,7 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
           : prev);
+        beganWith(read.messages);
         setCatchUps((count) => count + 1);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
@@ -1453,7 +1511,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
+  }, [spaceId, sessionCacheScope, user?.id, listEnd, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, beganWith, takeKept, dropKept, outbox]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1472,7 +1530,8 @@ export function SpaceChat({
     // Embed file references as markers in the content
     if (files.length > 0) {
       const fileLines = files.map(
-        (f) => `[[file:${f.id}:${f.name}:${f.type}:${f.size}:${f.url}]]`
+        // A name is free text; these would end the marker.
+        (f) => `[[file:${f.id}:${f.name.replace(/[:[\]<>]/g, '_')}:${f.type}:${f.size}:${f.url}]]`
       );
       content = content + '\n' + fileLines.join('\n');
     }
@@ -1482,13 +1541,13 @@ export function SpaceChat({
     // They leave the box with the text, and come back with it. Another time does not make it another message.
     const before = outbox.schedule(id, JSON.stringify(['scheduled', post.content]), { quote: null, files, documents: [] }, turn.at, { ...turn, path, post });
     const { key, kept } = outbox.leave(id, []);
-    let scheduled: { scheduled_for: string };
+    let scheduled: { scheduled_for?: string };
     try {
       const response = await postMessage(path, post, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
       }
-      scheduled = await response.json() as { scheduled_for: string };
+      scheduled = await response.json() as { scheduled_for?: string };
     } catch (error) {
       const deleted = error instanceof SavedThenDeletedError;
       if (deleted && !before) return outbox.accept(id, null);
@@ -1496,8 +1555,13 @@ export function SpaceChat({
       throw error;
     }
     outbox.accept(id, null);
-    // It had been scheduled the first time, for the time chosen then.
-    if (before && Date.parse(scheduled.scheduled_for) !== Date.parse(scheduledFor)) toast({ message: `This message is already scheduled for ${formatDateTime(scheduled.scheduled_for)}` });
+    // Scheduled already the first time, it goes at the time chosen then.
+    const at = scheduled.scheduled_for ?? scheduledFor;
+    const already = before && Date.parse(at) !== Date.parse(scheduledFor);
+    toast({
+      message: already ? `This message is already scheduled for ${formatDateTime(at)}` : `Your message will be sent ${formatDateTime(at)}.`,
+      action: { label: 'See scheduled', run: async () => { setShowScheduled(true); } },
+    });
   };
 
   // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
@@ -1590,7 +1654,8 @@ export function SpaceChat({
   }, [messages, outbox, user?.id]);
 
   const handleEdit = async (id: string) => {
-    if (await saveEdit(id)) setMoreMenuId(null);
+    const edited = messagesRef.current.find((message) => message.id === id);
+    if (await saveEdit(id, !!edited && messageHasAttachments(edited))) setMoreMenuId(null);
   };
 
   // Messages the server has said are deleted. A delete whose answer was lost on
@@ -1663,7 +1728,6 @@ export function SpaceChat({
     : spaceName;
   // The panel, the thread's or Knowledge, that lies over this conversation.
   const lies = threadLies === 'beside' ? knowledgeLies : threadLies;
-  const over = lies === 'over';
   // Knowledge may be open behind a thread that lies over the room. Its button then says "Open" and puts it in the thread's place.
   const knowledgeSeen = showKnowledge && threadLies === 'beside';
   const toggleKnowledge = () => {
@@ -1673,8 +1737,6 @@ export function SpaceChat({
     }
     setShowKnowledge(!knowledgeSeen);
   };
-  // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
-  const clearOfPanel = over ? 'md:pr-[400px]' : '';
   // In a sentence: "#" is for a channel only.
   const here = isDm ? displayName : `#${spaceName}`;
 
@@ -1702,8 +1764,8 @@ export function SpaceChat({
         if (isThreadlessChannelMessageDestination(href, window.location.origin)) setThreadMessage(null);
         router.push(href);
       })}>
-      {/* Everything but the messages stands beside a panel that lies over them; behind one that covers them nothing can be reached. */}
-      <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'}>
+      {/* The room stands beside a panel that lies over it; behind one that covers it nothing can be reached. */}
+      <div className={`flex flex-col h-full flex-1 min-w-0 ${lies === 'over' ? 'md:pr-[400px]' : ''}`} inert={lies === 'covers'}>
         {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
         <div
           data-room-header=""
@@ -1854,10 +1916,10 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${over ? 'md:-mr-[400px]' : ''} ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
           <div ref={listContentRef}>
           {recapSummary && (
-            <div className={`deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4 ${over ? 'md:mr-[400px]' : ''}`}>
+            <div className="deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="deft-section-title">Catch up</span>
                 <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="deft-icon-button -my-1 -mr-2">
@@ -1867,7 +1929,6 @@ export function SpaceChat({
               <div className="message-content max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}><NativeMentionMarkdown content={recapSummary} chat linkifyTasks broadcasts={false} ownPicturesOnly /></div>
             </div>
           )}
-          <div className={clearOfPanel}>
           {historyStatus === 'error' && (
             <ChatLoadError message="Could not load messages." onRetry={() => { void retryHistory(); }} retrying={historyRetrying} />
           )}
@@ -1899,7 +1960,6 @@ export function SpaceChat({
               description="Send a message to kick things off."
             />
           )}
-          </div>
           {drawnMessages.map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
@@ -1930,10 +1990,8 @@ export function SpaceChat({
               alreadyContinued: continuedApprovalIds.has(msg.id),
             });
 
-            // Show "New messages" divider after the last-read message
-            const showUnreadDivider = historyStatus === 'ready' && lastReadMsgIdRef.current
-              && prev?.id === lastReadMsgIdRef.current
-              && msg.user_id !== user?.id;
+            // The "New messages" line stands above the first message not read before
+            const showUnreadDivider = historyStatus === 'ready' && msg.id === unreadFrom;
 
             return (
               <MessageRow
@@ -1946,7 +2004,7 @@ export function SpaceChat({
                 first={i === 0}
                 grouped={grouped}
                 showDaySeparator={showDaySeparator}
-                showUnreadDivider={Boolean(showUnreadDivider)}
+                showUnreadDivider={showUnreadDivider}
                 isSystemMessage={isSystemMessage}
                 settledNote={settledNote}
                 isSending={isSending}
@@ -1978,7 +2036,6 @@ export function SpaceChat({
                 spaceName={spaceName}
                 isDm={isDm}
                 broadcasts={broadcasts}
-                over={over}
                 moreButtonRef={moreButtonRef}
                 scrollContainerRef={scrollContainerRef}
               />
@@ -1986,7 +2043,7 @@ export function SpaceChat({
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
           <span role="status" className="sr-only">{sendsHere.length > 0 ? 'Sending' : ''}</span>
-          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} besidePanel={over} />}
+          {(showJumpToLatest || newBelow) && <JumpToLatestPill onClick={scrollToBottom} news={newBelow} />}
           </div>
         </div>
 
@@ -2007,6 +2064,7 @@ export function SpaceChat({
           error={uploadError}
           onDismissError={() => setUploadError(null)}
         />
+        <BlockedFiles files={pendingFiles} />
 
         {/* Hidden file input */}
         <input ref={fileInputRef} type="file" className="hidden" multiple onChange={handleFileSelect} />
@@ -2367,7 +2425,7 @@ export function SpaceChat({
       )}
       </div>
       {forwardMsgId && (
-        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter(s => s.id !== spaceId)}
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} fileCount={fileCount(messages.find((message) => message.id === forwardMsgId))} spaces={(spaces ?? []).filter(s => s.id !== spaceId)}
           onClose={() => setForwardMsgId(null)} />
       )}
     </FileDropZone>
@@ -2464,7 +2522,6 @@ type MessageRowProps = {
   spaceName: string;
   isDm: boolean;
   broadcasts: boolean;
-  over: boolean;
   moreButtonRef: React.RefObject<HTMLButtonElement | null>;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
 };
@@ -2489,7 +2546,7 @@ const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
-  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, over, moreButtonRef, scrollContainerRef,
+  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
@@ -2500,15 +2557,11 @@ const MessageRow = memo(function MessageRow({
   } = act;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
   const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
-  // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
-  const clearOfPanel = over ? 'md:pr-[400px]' : '';
-  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
-  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
   return (
     <div data-message-id={msg.id}>
       {/* Day separator */}
       {showDaySeparator && (
-        <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
+        <div className="my-5 flex items-center justify-center">
           <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
             {formatDayLabel(msg.created_at)}
           </span>
@@ -2528,7 +2581,7 @@ const MessageRow = memo(function MessageRow({
 
       {/* System message */}
       {isSystemMessage && (
-        <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
+        <div className="flex justify-center py-1.5">
           <span
             className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
             data-agent-note={settledNote ? 'settled' : undefined}
@@ -2596,7 +2649,7 @@ const MessageRow = memo(function MessageRow({
             role={isHovered ? 'toolbar' : undefined}
             aria-label={isHovered ? 'Message actions' : undefined}
             onKeyDown={moveInToolbar}
-            className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+            className={`absolute -top-5 right-3 z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
             style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
           >
             {isHovered && <>
@@ -2767,7 +2820,7 @@ const MessageRow = memo(function MessageRow({
         )}
 
         {grouped ? (
-          <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+          <div data-knowledge-row="" className="flex gap-3 py-[2px]">
             <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
               <div className="flex items-center justify-center gap-1 pt-[3px]">
                 {isHovered && (
@@ -2823,7 +2876,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(shownLinkPreviews(previews, meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments
@@ -2906,7 +2959,7 @@ const MessageRow = memo(function MessageRow({
             </div>
           </div>
         ) : (
-          <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+          <div data-knowledge-row="" className="flex gap-3 py-1.5">
             <div className="relative h-8 w-8 flex-shrink-0 self-start">
               <div
                 className="cursor-pointer hover:opacity-80"
@@ -2995,7 +3048,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(shownLinkPreviews(previews, meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments

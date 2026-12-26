@@ -18,6 +18,7 @@ import { linkAddress } from '@/lib/editor/link-address';
 import { sentHtml } from '@/lib/editor/sent-html';
 import { onTouchKeyboard } from '@/lib/editor/touch-keyboard';
 import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
+import { dateKeyInUserTimezone, userWallTimeToIso, wallTimePartsInUserTimezone } from '@/lib/time';
 
 registerChatCommands();
 registerBuiltInCommands();
@@ -196,6 +197,18 @@ function commandIn(text: string, only?: readonly string[]): { name: string; args
 /** A room left sooner than this after a message failed says why when it is opened again. */
 const REASON_SEEN_MS = 300;
 
+// Times to send at are the person's own: the time zone their messages and the scheduled list are shown in.
+const wallTimeField = (at: Date) => { const { date, time } = wallTimePartsInUserTimezone(at); return `${date}T${time}`; };
+/** The moment a day and time field names, or null for one that a clock change skips. */
+function fromWallTimeField(value: string): Date | null {
+  const [date = '', time = ''] = value.split('T');
+  try { return new Date(userWallTimeToIso(date, time)); } catch { return null; }
+}
+function tomorrowAtNine(): Date {
+  const [year, month, day] = dateKeyInUserTimezone(new Date()).split('-').map(Number);
+  return new Date(userWallTimeToIso(new Date(Date.UTC(year!, month! - 1, day! + 1)).toISOString().slice(0, 10), '09:00'));
+}
+
 /** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
 export const SCHEDULE_WITH_DOCUMENTS = 'Scheduling doesn’t support attached documents yet';
 
@@ -261,6 +274,7 @@ export function RichComposer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [desktopActionsOpen, setDesktopActionsOpen] = useState(false);
   const [customScheduleTime, setCustomScheduleTime] = useState('');
+  const [customTimeProblem, setCustomTimeProblem] = useState('');
   const scheduleBtnRef = useRef<HTMLButtonElement>(null);
   const desktopActionBtnRef = useRef<HTMLButtonElement>(null);
   const desktopActionMenuRef = useRef<HTMLDivElement>(null);
@@ -643,6 +657,7 @@ export function RichComposer({
       setSending(line.length > 0);
       if (failure !== null || !isoTime || !mountedRef.current) return;
       setCustomScheduleTime('');
+      setCustomTimeProblem('');
       setScheduleOpen(false);
       // Back to the text, unless the person has gone on to something else meanwhile.
       const at = document.activeElement;
@@ -1397,12 +1412,7 @@ export function RichComposer({
                         onClick={() => {
                           const time = opt.mins
                             ? new Date(Date.now() + opt.mins * 60000)
-                            : (() => {
-                                const d = new Date();
-                                d.setDate(d.getDate() + 1);
-                                d.setHours(9, 0, 0, 0);
-                                return d;
-                              })();
+                            : tomorrowAtNine();
                           void handleScheduleSend(time.toISOString());
                         }}
                         // Not `disabled` while it is being saved: the focus would be lost.
@@ -1422,17 +1432,20 @@ export function RichComposer({
                           id={`${linkFieldId}-time`}
                           type="datetime-local"
                           value={customScheduleTime}
-                          min={new Date(Date.now() + 60000).toISOString().slice(0, 16)}
-                          onChange={(e) => setCustomScheduleTime(e.target.value)}
+                          min={wallTimeField(new Date(Date.now() + 60000))}
+                          onChange={(e) => { setCustomScheduleTime(e.target.value); setCustomTimeProblem(''); }}
+                          aria-invalid={customTimeProblem ? true : undefined}
+                          aria-describedby={customTimeProblem ? `${linkFieldId}-time-problem` : undefined}
                           className="deft-input min-w-0 flex-1 !px-2 !text-[12px]"
                         />
                         <button
                           aria-disabled={sending || undefined}
                           disabled={!customScheduleTime || disabled}
                           onClick={() => {
-                            const time = new Date(customScheduleTime);
-                            if (isNaN(time.getTime()) || time.getTime() <= Date.now()) return;
-                            void handleScheduleSend(time.toISOString());
+                            const time = fromWallTimeField(customScheduleTime);
+                            if (!time) setCustomTimeProblem('There is no such time on that day. Choose another one.');
+                            else if (time.getTime() <= Date.now()) setCustomTimeProblem('This time has passed. Choose a later one.');
+                            else void handleScheduleSend(time.toISOString());
                           }}
                           type="button"
                           className="deft-btn deft-btn-secondary deft-btn-sm"
@@ -1440,6 +1453,7 @@ export function RichComposer({
                           Send
                         </button>
                       </div>
+                      {customTimeProblem && <p id={`${linkFieldId}-time-problem`} role="alert" className="text-[12px] leading-4" style={{ color: 'var(--danger)' }}>{customTimeProblem}</p>}
                     </div>
                     {onViewScheduled && (
                       <>
