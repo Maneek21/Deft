@@ -62,7 +62,7 @@ export function onUncaughtUnsentWrite(page: Pick<Window, 'addEventListener' | 'r
 }
 
 /** Requests that may take long: answers of the agent, files, and what a server elsewhere is asked. Or that save nothing. */
-const MAY_BE_SLOW = /\/(ai|ask|recap|standup|capture-discussion|sync|refresh-tools|imports?|task-imports|exports?|uploads?|stream|preview|search|rows|resolve|reach|backlinks|inventory|login|signup)(?=[/?]|$)/;
+const MAY_BE_SLOW = /\/(ai|ask|approve|mcp-connections|recap|standup|capture-discussion|sync|refresh-tools|imports?|import-csv|task-imports|exports?|uploads?|stream|preview|search|rows|resolve|reach|backlinks|inventory|login|signup)(?=[/?]|$)/;
 const waiting = new Set<object>();
 const slowListeners = new Set<(waits: boolean) => void>();
 

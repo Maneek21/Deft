@@ -104,7 +104,8 @@ test('files, exports and answers of the agent may take their time', async (t) =>
   t.after(onSlowWrite((waits) => { heard.push(waits); }));
   const ends: Array<() => void> = [];
   const request = () => new Promise<void>((resolve) => { ends.push(resolve); });
-  const all = ['/api/ai/transform', '/api/wiki/ask', '/api/spaces/s1/recap', '/api/ics/subscriptions/i1/sync', '/api/task-imports/t1/undo', '/api/task-templates/preview'].map((path) => watchWrite(path, request()));
+  const all = ['/api/ai/transform', '/api/wiki/ask', '/api/spaces/s1/recap', '/api/ics/subscriptions/i1/sync', '/api/task-imports/t1/undo', '/api/task-templates/preview',
+    '/api/documents/d1/sheet/import-csv', '/api/agent/actions/a1/approve', '/api/mcp-connections'].map((path) => watchWrite(path, request()));
   t.mock.timers.tick(60_000);
   assert.deepEqual(heard, []);
   const change = watchWrite('/api/tasks/t1', request());
