@@ -195,12 +195,13 @@ export function tagNamedToGuestSql(user: AuthUser, on?: readonly string[]): SQL 
  * The tags a guest is told of, by id. For a search: the rule first, for all
  * tags, then the name among those. Asked the other way round, how long the
  * answer takes tells whether a tag they are not told of has that name.
+ * `kinds`: what kinds of item the workspace's tags are on, when known.
  */
-export async function tagIdsToldToGuest(user: AuthUser): Promise<string[]> {
-  const used = await db.selectDistinct({ kind: entityTags.entity_type }).from(entityTags).where(eq(entityTags.org_id, user.org_id));
+export async function tagIdsToldToGuest(user: AuthUser, kinds?: readonly string[]): Promise<string[]> {
+  const used = kinds ?? (await db.selectDistinct({ kind: entityTags.entity_type }).from(entityTags).where(eq(entityTags.org_id, user.org_id))).map(({ kind }) => kind);
   if (used.length === 0) return [];
   return (await db.select({ id: tags.id }).from(tags)
-    .where(and(eq(tags.org_id, user.org_id), tagNamedToGuestSql(user, used.map(({ kind }) => kind))))).map(({ id }) => id);
+    .where(and(eq(tags.org_id, user.org_id), tagNamedToGuestSql(user, used)))).map(({ id }) => id);
 }
 
 /**

@@ -401,14 +401,18 @@ searchRoutes.get('/', async (c) => {
     const tagsRead = read(async () => {
       const pattern = `%${escapeSearchLike(tagQuery)}%`;
       const matching = and(eq(tags.org_id, user.org_id), ilike(tags.name, pattern));
-      const { rows } = await db.execute<{ full_view: boolean; id: string | null; name: string; color: string | null }>(sql`
-        SELECT viewer.full_view, found.id, found.name, found.color
-        FROM (SELECT ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)} AS full_view) viewer
-        LEFT JOIN LATERAL (SELECT ${tags.id} AS id, ${tags.name} AS name, ${tags.color} AS color FROM ${tags}
-          WHERE viewer.full_view AND ${matching} LIMIT 5) found ON true`);
-      if (rows[0]?.full_view) return rows.flatMap(({ id, name, color }) => (id === null ? [] : [{ id, name, color }]));
+      // One row, when the workspace has tags: the ones found, or for a guest what kinds of item its tags are on, whatever was asked.
+      const [first] = await db.select({
+        answer: sql<{ found: Array<{ id: string; name: string; color: string | null }>; kinds?: never } | { found?: never; kinds: string[] }>`
+          CASE WHEN ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)}
+          THEN json_build_object('found', (SELECT coalesce(json_agg(hit), '[]'::json)
+            FROM (SELECT ${tags.id}, ${tags.name}, ${tags.color} FROM ${tags} WHERE ${matching} LIMIT 5) hit))
+          ELSE json_build_object('kinds', ARRAY(SELECT DISTINCT used.entity_type::text FROM entity_tags used WHERE used.org_id = ${user.org_id})) END`,
+      }).from(tags).where(eq(tags.org_id, user.org_id)).limit(1);
+      if (!first) return [];
+      if (first.answer.found) return first.answer.found;
       // A guest finds only tags on something they can see, by name: the order they were made in would tell which was there before.
-      const told = await tagIdsToldToGuest(user);
+      const told = await tagIdsToldToGuest(user, first.answer.kinds);
       return told.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
         .where(and(matching, inArray(tags.id, told))).orderBy(tags.name).limit(5)).map(tagForGuest);
     });
