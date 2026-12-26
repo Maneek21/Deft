@@ -48,7 +48,9 @@ after(async () => {
   await c.query('DELETE FROM job_queue WHERE org_id = $1', [org]).catch(() => {});
   await c.query('DELETE FROM task_activity WHERE org_id = $1', [org]);
   await c.query('DELETE FROM notifications WHERE org_id = $1', [org]);
+  await c.query('DELETE FROM task_labels WHERE label_id IN (SELECT id FROM labels WHERE org_id = $1)', [org]);
   await c.query('DELETE FROM tasks WHERE org_id = $1', [org]);
+  await c.query('DELETE FROM labels WHERE org_id = $1', [org]);
   await c.end();
 });
 
@@ -208,6 +210,77 @@ test('a change of several tasks has its place in the same order', async () => {
   // Late itself, it leaves out just the task that was changed since.
   assert.deepEqual((await bulk(4, 'done')).body.updated_ids, [another]);
   assert.deepEqual([(await held()).status, (await held(another)).status], ['todo', 'done']);
+});
+
+test('of a change of several tasks only what is outdated is left out, for each task by itself', async () => {
+  const [second, third] = [randomUUID(), randomUUID()];
+  for (const id of [second, third]) await addTask(id, number += 1);
+  const label = randomUUID();
+  await c.query(`INSERT INTO labels (id, org_id, name, color) VALUES ($1, $2, $3, '#123456')`, [label, org, `Rush ${label.slice(0, 4)}`]);
+  await c.query(`UPDATE tasks SET recurrence = 'weekly' WHERE id = $1`, [task]);
+  // Of the first the status was chosen later, of the second the assignee, the priority and the date, of the third nothing.
+  await patch(mara, { status: 'in_progress', ...order(9) });
+  await send(mara, second, { assignee_id: mara, priority: 'p3', due_date: '2027-05-05', ...order(9) });
+  await c.query('DELETE FROM task_activity WHERE org_id = $1', [org]);
+  const before = (await c.query('SELECT count(*)::int AS n FROM tasks WHERE org_id = $1', [org])).rows[0].n;
+  const updates = { status: 'done', priority: 'p0', assignee_id: jonas, due_date: '2027-01-02', add_label_ids: [label] };
+  const answer = await send(mara, 'bulk', { task_ids: [task, second, third], updates, ...order(5) });
+  assert.deepEqual([answer.status, answer.body.updated], [200, 3]);
+  const now = async (id: string) => { const row = await held(id); return [row.status, row.priority, row.assignee_id, row.due_date.toISOString().slice(0, 10)]; };
+  assert.deepEqual(await now(task), ['in_progress', 'p0', jonas, '2027-01-02']);
+  assert.deepEqual(await now(second), ['done', 'p3', mara, '2027-05-05']);
+  assert.deepEqual(await now(third), ['done', 'p0', jonas, '2027-01-02']);
+  const history = async (id: string) => (await c.query('SELECT field FROM task_activity WHERE task_id = $1 ORDER BY field', [id])).rows.map((row) => row.field);
+  assert.deepEqual(await history(task), ['assignee_id', 'due_date', 'labels', 'priority']);
+  assert.deepEqual(await history(second), ['labels', 'status']);
+  assert.deepEqual(await history(third), ['assignee_id', 'due_date', 'labels', 'priority', 'status']);
+  // The repeating one is not finished, so it has no next one.
+  assert.equal((await c.query('SELECT count(*)::int AS n FROM tasks WHERE org_id = $1', [org])).rows[0].n, before);
+  await c.query('UPDATE tasks SET recurrence = NULL WHERE id = $1', [task]);
+  // One of which nothing is left is not touched; with a label something is.
+  const { add_label_ids: _label, ...fields } = updates;
+  await send(mara, third, { status: 'in_progress', priority: 'p2', assignee_id: mara, due_date: '2026-12-24', ...order(12) });
+  assert.deepEqual((await send(mara, 'bulk', { task_ids: [task, third], updates: fields, ...order(11) })).body.updated_ids, [task]);
+  assert.deepEqual((await send(mara, 'bulk', { task_ids: [third], updates: { ...fields, remove_label_ids: [label] }, ...order(11) })).body.updated_ids, [third]);
+  assert.deepEqual([await now(third), (await c.query('SELECT 1 FROM task_labels WHERE task_id = $1', [third])).rows.length], [['in_progress', 'p2', mara, '2026-12-24'], 0]);
+});
+
+test('a status that was chosen later refuses no change of several tasks', async () => {
+  await patch(mara, { status: 'done', ...order(9) });
+  // What the project does not allow from there is not asked for any more.
+  const answer = await send(mara, 'bulk', { task_ids: [task], updates: { status: 'backlog', priority: 'p0' }, ...order(5) });
+  assert.deepEqual([answer.status, (await held()).status, (await held()).priority], [200, 'done', 'p0']);
+});
+
+test('two changes of the same tasks at once: of each field the later one counts, whichever is first', { timeout: 20_000 }, async () => {
+  for (const first of ['older', 'newer']) {
+    const ids = [randomUUID(), randomUUID()].sort();
+    for (const id of ids) await addTask(id, number += 1);
+    const requests: Record<string, object> = {
+      older: { task_ids: ids, updates: { status: 'done', priority: 'p0', estimation: 'l' }, ...order(1) },
+      newer: { task_ids: [...ids].reverse(), updates: { status: 'in_progress', priority: 'p3' }, ...order(2) },
+    };
+    await c.query('BEGIN');
+    await c.query('SELECT 1 FROM tasks WHERE id = ANY($1) FOR UPDATE', [ids]);
+    const waits = async (count: number) => {
+      for (;;) {
+        await c.query('SELECT pg_stat_clear_snapshot()');
+        const { rows } = await c.query(`WITH first AS (SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+          SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid IN (SELECT pid FROM first) OR pg_blocking_pids(pid) && ARRAY(SELECT pid FROM first)`);
+        if (rows[0].n >= count) return;
+      }
+    };
+    const answers = [send(mara, 'bulk', requests[first])];
+    await waits(1);
+    answers.push(send(mara, 'bulk', requests[first === 'older' ? 'newer' : 'older']));
+    await waits(2);
+    await c.query('COMMIT');
+    assert.deepEqual((await Promise.all(answers)).map(({ status }) => status), [200, 200]);
+    for (const id of ids) {
+      const row = await held(id);
+      assert.deepEqual([row.status, row.priority, row.estimation], ['in_progress', 'p3', 'l'], `${first} first`);
+    }
+  }
 });
 
 test('what is kept is bounded and forgotten after some minutes', () => {

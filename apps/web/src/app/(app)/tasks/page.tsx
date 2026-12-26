@@ -128,6 +128,7 @@ type Task = {
 
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 const NO_MEMBERS: Member[] = [];
+const countedTasks = (count: number) => `${count} task${count === 1 ? '' : 's'}`;
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
@@ -360,7 +361,8 @@ export default function TasksPage() {
     confirmLabel: string;
     updates?: Record<string, unknown>;
     danger?: boolean;
-    success: string;
+    /** For so many tasks that were changed. */
+    success: (changed: number) => string;
   } | null>(null);
   // The list the app around this page reads too, so it is asked for once.
   const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false, revalidateOnReconnect: false });
@@ -845,7 +847,7 @@ export default function TasksPage() {
     });
   }, []);
 
-  const queueBulkUpdate = (title: string, change: string, updates: Record<string, unknown>, success: string) => {
+  const queueBulkUpdate = (title: string, change: string, updates: Record<string, unknown>, success: (changed: number) => string) => {
     const count = selectedTaskIds.size;
     setPendingBulkAction({
       title,
@@ -882,6 +884,7 @@ export default function TasksPage() {
       }
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
+          updated?: number;
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
         } | null;
         setSelectedTaskIds(new Set());
@@ -897,7 +900,7 @@ export default function TasksPage() {
             tone: 'error',
           });
         } else {
-          toast({ message: pendingBulkAction.success });
+          toast({ message: pendingBulkAction.success(bulkData?.updated ?? ids.length) });
         }
       } else {
         const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
@@ -910,16 +913,16 @@ export default function TasksPage() {
   };
 
   const handleBulkStatusChange = (status: string) => {
-    queueBulkUpdate('Change task status', `Move them to ${statusLabel(status)}`, { status }, `${selectedTaskIds.size} tasks moved to ${statusLabel(status)}`);
+    queueBulkUpdate('Change task status', `Move them to ${statusLabel(status)}`, { status }, (changed) => `${countedTasks(changed)} moved to ${statusLabel(status)}`);
   };
 
   const handleBulkAssigneeChange = (assigneeId: string | null) => {
     const name = assigneeId ? orgMembers.find((member) => member.id === assigneeId)?.name ?? 'selected owner' : 'Unassigned';
-    queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, `${selectedTaskIds.size} tasks assigned to ${name}`);
+    queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, (changed) => `${countedTasks(changed)} assigned to ${name}`);
   };
 
   const handleBulkPriorityChange = (priority: string) => {
-    queueBulkUpdate('Change task priority', `Set priority to ${priority.toUpperCase()}`, { priority }, `${selectedTaskIds.size} tasks set to ${priority.toUpperCase()}`);
+    queueBulkUpdate('Change task priority', `Set priority to ${priority.toUpperCase()}`, { priority }, (changed) => `${countedTasks(changed)} set to ${priority.toUpperCase()}`);
   };
 
   const handleBulkDelete = () => {
@@ -936,7 +939,7 @@ export default function TasksPage() {
       ].join(' '),
       confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
-      success: `${count} task${count === 1 ? '' : 's'} deleted`,
+      success: () => `${countedTasks(count)} deleted`,
     });
   };
 
