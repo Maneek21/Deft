@@ -6,7 +6,7 @@ import { OwnAgentSchedules } from '@/components/agent-schedules';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
-import { APPROVAL_ACCESS_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, ASK_DEFTY_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { PersonalAgentsCard } from '@/components/personal-agents-card';
 import { SettingsSteps } from '@/components/settings-steps';
@@ -515,6 +515,7 @@ function permissionLabel(scope: string, guest: boolean | null) {
     'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
     'write:workspace': 'Create, trash and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
     'approve:actions': APPROVAL_ACCESS_LABEL,
+    'ask:defty': ASK_DEFTY_LABEL,
     'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
     'invoke:apps': 'Run record actions with read:modules, propose batches for review with read:apps or cancel unsent work in your batches with read:app-runs.',
     'read:app-runs': 'Read authorized App runs, results and your own batch status.',
@@ -529,10 +530,12 @@ function accessSummary(selected: string[], guest: boolean | null, existing = fal
   const { effective, reads, writes, warning } = appAccess(selected, guest, existing ? 'existing' : 'confirmation');
   const scopes = effective.filter(scope => scope !== 'offline_access');
   if (!scopes.length) return warning || 'No permissions granted.';
-  const summary = scopes.every(scope => scope.startsWith('read:'))
+  const work = scopes.filter(scope => scope !== 'ask:defty');
+  const summary = !work.length ? '' : work.every(scope => scope.startsWith('read:'))
     ? 'Read-only access within its granted permissions.'
     : 'Can make changes within its granted permissions.';
-  return [summary, ...reads, ...writes, warning].filter(Boolean).join(' ');
+  const asksDefty = scopes.length > work.length ? 'Can ask Defty to write from a text it sends along.' : '';
+  return [summary, asksDefty, ...reads, ...writes, warning].filter(Boolean).join(' ');
 }
 
 function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean | null }) {

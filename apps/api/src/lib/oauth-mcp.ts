@@ -66,10 +66,17 @@ export const REMOTE_MCP_SCOPES = [
   ...REMOTE_MCP_APP_SCOPES,
 ] as const;
 
+// Asking Defty to write from a text the app sends along (lib/connected-writing.ts).
+// It spends the workspace's money, so it is never offered: only an app that
+// named it when it registered can ask for it. The OAuth server advertises it,
+// the MCP protected resource, where assistants look for what to ask for, does not.
+export const REMOTE_MCP_WRITING_SCOPES = ['ask:defty'] as const;
+
 // Authorization-only scope. It is advertised by the OAuth server, but not by
 // the MCP protected resource because it does not grant access to workspace data.
 export const REMOTE_MCP_AUTHORIZATION_SCOPES = [
   ...REMOTE_MCP_SCOPES,
+  ...REMOTE_MCP_WRITING_SCOPES,
   'offline_access',
 ] as const;
 
@@ -109,8 +116,11 @@ function canReview(role: string | undefined) {
   return role === 'owner' || role === 'admin' || role === 'member';
 }
 
+/** Never for a guest. */
+const NOT_FOR_GUESTS: ReadonlySet<string> = new Set(['approve:actions', ...REMOTE_MCP_WRITING_SCOPES]);
+
 export function personalScopesForRole(scopes: readonly string[], role: string | undefined) {
-  return scopes.filter(scope => scope !== 'approve:actions' || canReview(role));
+  return scopes.filter(scope => !NOT_FOR_GUESTS.has(scope) || canReview(role));
 }
 
 // Serialize approval-capable credentials with the guest promotion in
@@ -119,7 +129,7 @@ export async function withApprovalScopeGuard<T>(
   input: { orgId: string; userId: string; scopes: string[]; roleAtConsent?: string; grantId?: string },
   issue: (tx: Pick<typeof db, 'insert' | 'update'>) => Promise<T>,
 ): Promise<T> {
-  if (!input.scopes.some(scope => scope === 'approve:actions' || scope === 'write:workspace')) return issue(db);
+  if (!input.scopes.some(scope => NOT_FOR_GUESTS.has(scope) || scope === 'write:workspace')) return issue(db);
   return db.transaction(async tx => {
     // Acquire the insert's foreign-key lock before the membership, in the
     // same order as lockMembership takes them for a role change.
@@ -127,7 +137,7 @@ export async function withApprovalScopeGuard<T>(
     const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
       eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.userId), eq(orgMembers.is_active, true),
     )).for('share');
-    if (!membership || (!canReview(membership.role) && input.scopes.includes('approve:actions'))
+    if (!membership || (!canReview(membership.role) && input.scopes.some(scope => NOT_FOR_GUESTS.has(scope)))
       || (input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Review permissions again for your current workspace role.');
     }
@@ -174,6 +184,8 @@ export function normalizeScopes(value: string | string[] | undefined | null): st
   return scopes.length > 0 ? Array.from(new Set(scopes)) : [...REMOTE_MCP_DEFAULT_READ_SCOPES];
 }
 
+export const isWritingScope = (scope: string) => REMOTE_MCP_WRITING_SCOPES.some((name) => name === scope);
+
 export function authorizationScopeSelection(
   requestedScope: string | string[] | undefined | null,
   clientMetadata: Record<string, unknown> | null | undefined,
@@ -187,14 +199,14 @@ export function authorizationScopeSelection(
   if (!requestedScopes.length || registeredScopes?.length === 0) {
     throw new OAuthMcpError(400, 'invalid_scope', 'Choose a supported permission in your app and reconnect.');
   }
-  const scopes = registeredScopes
-    ? requestedScopes.filter((scope) => registeredScopes.includes(scope))
-    : requestedScopes;
+  // An app that registered without naming ask:defty neither gets nor sees it.
+  const offered = REMOTE_MCP_AUTHORIZATION_SCOPES.filter((scope) => !isWritingScope(scope));
+  const scopes = requestedScopes.filter((scope) => registeredScopes ? registeredScopes.includes(scope) : !isWritingScope(scope));
 
   return {
     scopes,
     availableScopes: clientOmittedScope
-      ? [...REMOTE_MCP_AUTHORIZATION_SCOPES]
+      ? offered
       : scopes,
     mode: (clientOmittedScope ? 'deft-choice' : 'client-requested') as AuthorizationScopeSelectionMode,
   };

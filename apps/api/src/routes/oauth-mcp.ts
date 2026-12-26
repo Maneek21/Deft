@@ -13,6 +13,7 @@ import {
   createAuthorizationCode,
   exchangeAuthorizationCode,
   isSafeRedirectUri,
+  isWritingScope,
   metadataUrls,
   normalizeScopes,
   personalScopesForRole,
@@ -24,6 +25,8 @@ import {
   validateAuthorizeRequest,
 } from '../lib/oauth-mcp.js';
 import { isHttpsPublicUrl } from '../lib/public-url.js';
+import { WRITING_NOT_HERE, WRITING_OFF, writingIsOn } from '../lib/connected-writing.js';
+import { isHostedMode } from '../lib/hosted-mode.js';
 import { enrichOAuthAuditActions } from '../lib/oauth-audit-receipts.js';
 import {
   oauthRegisterGlobalLimiter,
@@ -107,6 +110,20 @@ async function consentIdentity(user: { id: string; org_id: string; role?: string
       .where(and(eq(orgMembers.user_id, user.id), ne(orgMembers.org_id, user.org_id), eq(orgMembers.is_active, true))).limit(1),
   ]);
   return { workspace: workspace ?? null, person: person ? { ...person, role: user.role ?? 'guest' } : null, has_other_workspaces: Boolean(other) };
+}
+
+/**
+ * What of these permissions this person can give in this workspace now. The
+ * switch for connected writing counts only here, where consent is shown and
+ * given: turning it off ends no connection, and the tool itself says OFF.
+ * `why` is set when ask:defty was all the app asked for and it cannot be given.
+ */
+async function givable(user: { org_id: string; role?: string }, asked: string[]): Promise<{ scopes: string[]; why?: string }> {
+  const ofRole = personalScopesForRole(asked, user.role);
+  const scopes = ofRole.some(isWritingScope) && !await writingIsOn(user.org_id) ? ofRole.filter((scope) => !isWritingScope(scope)) : ofRole;
+  const onlyWriting = asked.some(isWritingScope) && asked.every((scope) => isWritingScope(scope) || scope === 'offline_access');
+  if (!onlyWriting || scopes.some(isWritingScope)) return { scopes };
+  return { scopes, why: isHostedMode() || !ofRole.some(isWritingScope) ? WRITING_NOT_HERE : WRITING_OFF };
 }
 
 async function requestBody(c: any): Promise<Record<string, any>> {
@@ -301,7 +318,6 @@ oauthProtectedRoutes.get('/readiness', async (c) => {
 oauthProtectedRoutes.get('/authorize/preview', async (c) => {
   try {
     const user = c.get('user');
-    const role = user.role;
     const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
     const parsed = authorizeSchema.safeParse(query);
     if (!parsed.success) {
@@ -319,7 +335,7 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
       parsed.data.scope,
       client.metadata as Record<string, unknown>,
     );
-    const scopes = personalScopesForRole(selection.scopes, role);
+    const { scopes, why } = await givable(user, selection.scopes);
     return c.json({
       issuer: metadataUrls().issuer,
       client: {
@@ -331,7 +347,8 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
       ...await consentIdentity(user),
       resource,
       scopes,
-      available_scopes: personalScopesForRole(selection.availableScopes, role),
+      available_scopes: (await givable(user, selection.availableScopes)).scopes,
+      ...(why ? { cannot_give: why } : {}),
       scope_selection_mode: selection.mode,
       profile: profileForScopes(scopes),
     });
@@ -374,9 +391,9 @@ oauthProtectedRoutes.post('/authorize', async (c) => {
     if (requestedScopes.some((scope) => !selection.scopes.includes(scope))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Requested scope exceeds this client registration');
     }
-    const scopes = personalScopesForRole(selection.scopes, user.role);
+    const { scopes, why } = await givable(user, selection.scopes);
     if (!scopes.some(scope => scope !== 'offline_access')) {
-      throw new OAuthMcpError(400, 'invalid_scope', 'Choose a permission available to your workspace role.');
+      throw new OAuthMcpError(400, 'invalid_scope', why ?? 'Choose a permission available to your workspace role.');
     }
     const { code } = await createAuthorizationCode({
       orgId: user.org_id,

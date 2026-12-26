@@ -9,7 +9,7 @@ import { keepReturnAddress } from '@/lib/return-address';
 import { AuthAlert, AuthCard, AuthScreen, AuthWorkspace } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, ASK_DEFTY_LABEL, accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -28,6 +28,8 @@ type Preview = {
   available_scopes: string[];
   scope_selection_mode: 'client-requested' | 'deft-choice';
   profile: string;
+  /** Why the only permission the app asked for cannot be given. */
+  cannot_give?: string;
 };
 
 const SCOPE_LABELS: Record<string, string> = {
@@ -47,6 +49,7 @@ const SCOPE_LABELS: Record<string, string> = {
   'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
   'write:workspace': 'Create, edit and trash Drive documents (edits may become suggestions), manage inbox and projects, approve or reject pending agent actions (approval_approve / approval_reject), and change agent employee states.',
   'approve:actions': APPROVAL_ACCESS_LABEL,
+  'ask:defty': ASK_DEFTY_LABEL,
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
@@ -246,7 +249,15 @@ function OAuthAuthorizeContent() {
         )}
 
         {/* Nothing is said about access until the request is known. */}
-        {preview && (
+        {preview?.cannot_give && (
+          <>
+            <AuthAlert tone="info" role="status">{preview.cannot_give}</AuthAlert>
+            {error && <AuthAlert role="alert">{error}</AuthAlert>}
+            <button type="button" onClick={deny} className="deft-btn deft-btn-secondary w-full">Cancel</button>
+          </>
+        )}
+
+        {preview && !preview.cannot_give && (
           <div className="flex flex-col gap-2">
             <span className="deft-chip self-start">
               <ShieldCheck size={14} /> {inactiveOnly && !guest && 'Requested '}{accessLabel}
@@ -276,7 +287,7 @@ function OAuthAuthorizeContent() {
           </div>
         )}
 
-        {preview && (
+        {preview && !preview.cannot_give && (
           <>
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
               <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
@@ -384,6 +395,7 @@ function OAuthAuthorizeContent() {
                     {canApproveActions && !canWriteWorkspace && (
                       <Can>{APPROVAL_ACCESS_LABEL}</Can>
                     )}
+                    {selectedScopes.includes('ask:defty') && <Can>Ask Defty to write something from a text that it sends along</Can>}
                     {apps.writes.map(detail => <Can key={detail}>{detail}</Can>)}
                     {!apps.canInvoke && <Cannot>Run App actions on records</Cannot>}
                     {otherActions.map((scope) => <Can key={scope}>{scope}</Can>)}

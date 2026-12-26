@@ -5,8 +5,9 @@
 export const isActionScope = (scope: string) => !scope.startsWith('read:') && scope !== 'offline_access';
 
 const guestAppRestrictions = new Set(['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources']);
-const guestRestrictions = new Set([...guestAppRestrictions, 'approve:actions']);
+const guestRestrictions = new Set([...guestAppRestrictions, 'approve:actions', 'ask:defty']);
 
+export const ASK_DEFTY_LABEL = "Ask Defty to write something from a text that the app sends along. It uses your workspace's AI provider and its key.";
 export const APPROVAL_ACCESS_LABEL = 'Approve or reject pending agent actions in Deft. Approving an action also requires permission to make that change.';
 
 /** A permission can be included without adding it to the submitted scopes. Guests never review approvals. */
