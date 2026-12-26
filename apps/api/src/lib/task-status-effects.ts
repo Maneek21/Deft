@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { jobQueue, messages, projectSpaces, users } from '@deft/db/schema';
+import { jobQueue, messages, projectSpaces, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { deftyConversationAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { queueWakeReturning } from './queue-wake-sql.js';
 import { QUEUE_NAMES } from './queues.js';
 
@@ -62,19 +63,42 @@ export async function enqueueTaskStatusEffects(
 }
 
 /**
- * Write the line about a status change in every space linked to the project,
- * in the transaction that makes the change: it is there when the change has
+ * The rooms of `spaceIds` where everybody who can read the room can open the task, both as `executor` reads them now.
+ * Agents count as in a room Defty answers in (defty-audience.ts). A room nobody is known to read is not one of them.
+ */
+export async function roomsWhereAllSeeTask(
+  executor: Pick<typeof db, 'execute'>, orgId: string, taskId: string, spaceIds: readonly string[],
+): Promise<Set<string>> {
+  if (spaceIds.length === 0) return new Set();
+  const audiences: DeftyAudience[] = [];
+  // Nobody asks here, so every reader counts, also whoever made the change.
+  for (const id of spaceIds) audiences.push(await deftyConversationAudience(orgId, id, '', executor));
+  const { rows } = await executor.execute(sql`SELECT ${sql.join(audiences.map((audience, at) => sql`CASE WHEN ${taskVisibleToAudienceSql(audience)}
+      THEN ${audience.conversationId}::text END AS ${sql.identifier(`room_${at}`)}`), sql`, `)}
+    FROM ${tasks} WHERE ${tasks.id} = ${taskId} AND ${tasks.org_id} = ${orgId} AND ${tasks.is_deleted} = false`);
+  return new Set(Object.values(rows[0] ?? {}).filter((id): id is string => typeof id === 'string'));
+}
+
+/**
+ * Write the line about a status change in the spaces linked to the project
+ * where every reader can open the task as the change leaves it, in the
+ * transaction that makes the change: it is there when the change has
  * answered, before anything the same person posts next. Returned as they are
  * sent live.
  */
 export async function writeTaskStatusLines(
   tx: Transaction,
-  change: { org_id: string; project_id: string; task_key: string; actor_user_id: string; new_status: string },
+  change: { org_id: string; task_id: string; project_id: string; task_key: string; actor_user_id: string; new_status: string },
 ) {
-  const linked = await tx.select({ space_id: projectSpaces.space_id, actor_name: users.name })
+  const all = await tx.select({ space_id: projectSpaces.space_id, actor_name: users.name })
     .from(projectSpaces)
     .leftJoin(users, eq(users.id, change.actor_user_id))
     .where(eq(projectSpaces.project_id, change.project_id));
+  if (all.length === 0) return [];
+  // In a savepoint: when the question fails, there is no line and the change is still saved.
+  const readable = await tx.transaction((check) => roomsWhereAllSeeTask(check, change.org_id, change.task_id, all.map((one) => one.space_id)))
+    .catch(() => { console.warn('[tasks] status line not written: its readers could not be read'); return new Set<string>(); });
+  const linked = all.filter((one) => readable.has(one.space_id));
   if (linked.length === 0) return [];
   const actorName = linked[0]!.actor_name;
   const lines = await tx.insert(messages).values(linked.map(({ space_id }) => ({
