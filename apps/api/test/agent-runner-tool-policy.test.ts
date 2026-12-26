@@ -197,7 +197,8 @@ test('a call that was not carried out in the last round is told to the reader an
   for (const end of [{ stop_reason: 'max_tokens' }, { stop_reason: 'tool_use', unreadable_calls: ['half'] }]) {
     nextResponses = [{ content: [{ type: 'text', text: 'Making the task now.' }, { type: 'tool_use', id: 'half', name: 'create_task', input: {} }], ...end }];
     const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', maxIterations: 1 });
-    assert.equal(response.text, 'Making the task now.\n\nMy last step could not be carried out. Ask me to try it again.');
+    assert.equal(response.text, 'Making the task now.\n\nOne step could not be carried out. Ask me to try it again.');
+    assert.equal(response.stepNotMade, 'One step could not be carried out. Ask me to try it again.');
     assert.deepEqual(response.assistantBlocks?.map((block: any) => block.type), ['text', 'text']);
   }
   assert.equal(counters.execute, before);

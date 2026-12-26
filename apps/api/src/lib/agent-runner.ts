@@ -438,6 +438,8 @@ export async function runAgentQuery(params: {
   executedActions: any[];
   /** True when a read was held to the conversation's readers and left something out. */
   withheld?: boolean;
+  /** Said when the last round held a call that could not be carried out. It is in `text`; a reply written in its place says it too. */
+  stepNotMade?: string;
   // Phase 2 — last assistant API response, exposed so agent-reply can
   // populate metadata.agent_blocks / model / tokens_* on the inserted
   // message (parity with agent-stream-loop).
@@ -920,7 +922,7 @@ export async function runAgentQuery(params: {
 
     // Declining an implicit turn makes no workspace claim that needs grounding. An answer cut off before it said
     // anything else is no reply either, unless something was done or waits for a yes: nobody asked for one.
-    const nothingDone = pendingActions.length === 0 && executedActions.every((action) => action.readOnly);
+    const nothingDone = pendingActions.length === 0 && executedActions.every((action) => action.readOnly && !incidentalWrites.has(String(action.action)));
     if (params.followed && toolUseBlocks.length === 0 && (newText === 'NO_REPLY' || (cutOff && nothingDone && 'NO_REPLY'.startsWith(newText)))) {
       finalText = 'NO_REPLY';
       emitTaskProgress(iterations - 1, 'No reply needed', 'completed');
@@ -1461,8 +1463,9 @@ export async function runAgentQuery(params: {
   }
 
   // The rounds ended on a call that was not carried out, so the model could not say so.
-  if (!finalText && callsNotMade.length > 0) {
-    endNote = 'My last step could not be carried out. Ask me to try it again.';
+  const stepNotMade = !finalText && callsNotMade.length > 0 && !sharedRefusalReply ? 'One step could not be carried out. Ask me to try it again.' : undefined;
+  if (stepNotMade) {
+    endNote = stepNotMade;
     lastResponseContent = lastResponseContent?.filter((block) => block.type !== 'tool_use' || !callsNotMade.includes(block.id)) ?? null;
   }
   if (endNote && !sharedRefusalReply) {
@@ -1481,6 +1484,7 @@ export async function runAgentQuery(params: {
     pendingActions,
     executedActions,
     ...(withheld ? { withheld: true } : {}),
+    ...(stepNotMade ? { stepNotMade } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,
