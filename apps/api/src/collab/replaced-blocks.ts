@@ -1189,7 +1189,7 @@ export class ReplacedBlocks {
         else this.planDelete(work, idsIn(now, at, to - from));
       }
     }
-    if (!copied) this.linkRewritten(work, old, now, same);
+    if (!copied && (all.blind || work.frame.sender.whole)) this.linkRewritten(work, old, now, same);
     this.planMoves(work, old, element, (run) => run.live && !run.known && !run.link && !run.rewritten);
     return true;
   }
