@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { files, scheduledMessages, spaceMembers, spaces } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { requireSpaceMembership } from '../lib/space-membership.js';
@@ -62,10 +63,11 @@ scheduledRoutes.post('/', async (c) => {
 
   let scheduled: typeof scheduledMessages.$inferSelect | null;
   try {
-  scheduled = await db.transaction(async (tx) => {
+  scheduled = await againAfterDeadlock(() => db.transaction(async (tx) => {
     // Hold the caller's membership row until this transaction commits. A
     // removal that is in flight either finishes first (no row: refused) or
-    // waits for this message and then cancels it (routes/spaces.ts).
+    // waits for this message and then cancels it (routes/spaces.ts). One that
+    // holds the caller's account already can end this one: it runs again.
     const membership = await tx.execute(sql`
       SELECT 1 FROM ${spaceMembers}
       INNER JOIN ${spaces} ON ${spaces.id} = ${spaceMembers.space_id}
@@ -119,7 +121,7 @@ scheduledRoutes.post('/', async (c) => {
     );
 
     return created;
-  });
+  }));
   } catch (error) {
     if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
     throw error;

@@ -77,7 +77,7 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
-import { onTaskSaved, savedParts, type TaskSave } from '@/lib/task-saves';
+import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import type { SignOffMark } from '@/lib/task-sign-offs';
@@ -552,10 +552,12 @@ export default function TasksPage() {
     requestedTablePageRef.current = at;
     const began = marks.begin();
     const readIn = boardsGeneration();
+    const place = taskChangeSent();
     const token = localStorage.getItem('deft-access-token');
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
       changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
+      tasksRead(rows.map((row) => row.id), place);
       readAgain(marks.again(began, rows));
     };
     const current = () => request === taskLoadSeqRef.current
@@ -640,6 +642,7 @@ export default function TasksPage() {
       const wholeRead = taskLoadSeqRef.current;
       const session = api.getAccessToken();
       const began = marks.begin();
+      const place = taskChangeSent();
       // A whole read that began meanwhile has the changes too.
       const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
       const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
@@ -653,6 +656,7 @@ export default function TasksPage() {
           const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
           return next === now.tasks ? null : { tasks: next };
         });
+        tasksRead(rows.map((row) => row.id), place);
         readAgain(marks.again(began, rows));
         return true;
       } catch {
@@ -806,9 +810,13 @@ export default function TasksPage() {
     bulkRunning.current = true;
     try {
       const ids = Array.from(selectedTaskIds);
+      const { add_label_ids: added = [], remove_label_ids: removed = [], ...fields } = (pendingBulkAction.updates ?? {}) as Record<string, unknown> & { add_label_ids?: string[]; remove_label_ids?: string[] };
+      const things = [...thingsOf(fields), ...[...added, ...removed].map((id) => `label.${id}`)];
+      const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
       const res = await (pendingBulkAction.danger
         ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
         : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+      for (const change of made) { if (res?.ok) change.saved(); else change.failed(); }
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
@@ -1070,6 +1078,9 @@ export default function TasksPage() {
     ownChanges.current.set(taskId, own);
     own.adds.push(add);
     const arrived = marks.changing(taskId);
+    const { label_ids: labelIds, ...fields } = patch;
+    const before = previousTask.labels.map((label) => label.id);
+    const made = startTaskChange(taskId, [...thingsOf(fields), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])]);
     const show = () => {
       const row: Task = Object.assign({}, own.row, ...own.adds);
       setTasks((prev) => prev.map((task) => (task.id === taskId ? row : task)));
@@ -1096,6 +1107,8 @@ export default function TasksPage() {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
+    if (updated) made.saved();
+    else made.failed();
     if (updated) {
       showAgentDispatchNotice(updated);
       return true;
@@ -1129,8 +1142,9 @@ export default function TasksPage() {
   // What an open task saved, also one that is closed by now.
   const showSave = (save: TaskSave) => {
     marks.changed(save.id);
-    setTasks((prev) => prev.map((t) => (t.id === save.id ? { ...t, ...listRow(savedParts(t.labels, save)) } : t)));
-    setSelectedTask((open) => (open?.id === save.id ? { ...open, ...savedParts(open.labels, save) } : open));
+    if (save.again) readAgain([save.id]);
+    setTasks((prev) => prev.map((t) => (t.id === save.id ? { ...t, ...listRow(savedParts(t, save)) } : t)));
+    setSelectedTask((open) => (open?.id === save.id ? { ...open, ...savedParts(open, save) } : open));
   };
   const showSaveRef = useRef(showSave);
   showSaveRef.current = showSave;

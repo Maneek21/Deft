@@ -7,6 +7,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { labels, projects } from '@deft/db/schema';
 import { TASK_VIEW_STATUSES, type TaskViewConfigV1, type TaskViewRow } from '@deft/shared';
 import { db } from './db.js';
+import { labelNamedSql } from './guest-names.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { queryCompactTasks } from './task-compact-query.js';
@@ -36,13 +37,15 @@ export async function queryTaskViewRows(
     )).limit(1);
     if (!seen) return [];
   }
+  const viewer = await peopleViewer(orgId, userId);
   const labelIds = [...new Set(config.filters.label_ids ?? [])];
   if (labelIds.length > 0) {
+    // A label a guest is not told of answers like one that is not there.
     const found = await db.select({ id: labels.id }).from(labels)
-      .where(and(eq(labels.org_id, orgId), inArray(labels.id, labelIds)));
+      .where(and(eq(labels.org_id, orgId), inArray(labels.id, labelIds), labelNamedSql(viewer)));
     if (found.length !== labelIds.length) return [];
   }
-  const visiblePeople = await visiblePersonIds(await peopleViewer(orgId, userId));
+  const visiblePeople = await visiblePersonIds(viewer);
   const assignee = config.filters.assignee ?? null;
   if (assignee !== null && assignee !== 'me' && !canSeePerson(visiblePeople, assignee)) return [];
 

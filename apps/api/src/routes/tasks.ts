@@ -1546,6 +1546,27 @@ taskRoutes.get('/:id/comments', async (c) => {
   }
 });
 
+/** Whether the task's activity shows a change of assignee at or after a comment. */
+async function assigneeChangedSinceComment(orgId: string, taskId: string, commentId: string): Promise<boolean> {
+  const [change] = await db.select({ id: taskActivity.id }).from(taskActivity).where(and(
+    eq(taskActivity.org_id, orgId), eq(taskActivity.task_id, taskId),
+    inArray(taskActivity.action, ['assigned', 'field_changed']), inArray(taskActivity.field, ['assignee_id', 'assignee']),
+    sql`${taskActivity.created_at} >= (select ${taskComments.created_at} from ${taskComments} where ${taskComments.id} = ${commentId})`,
+  )).limit(1);
+  return Boolean(change);
+}
+
+/** Whether an agent employee has the event of a comment already, as the assignee of its task. */
+async function assigneeAgentHeardComment(orgId: string, taskId: string, commentId: string): Promise<boolean> {
+  const [event] = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+    eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.kind, 'task.commented'), eq(agentChannelEvents.source_id, taskId),
+    sql`${agentChannelEvents.payload}->>'comment_id' = ${commentId}`,
+    // An event of a mention says whether it went to the assignee.
+    sql`coalesce(${agentChannelEvents.payload}->>'is_assignee', 'true') = 'true'`,
+  )).limit(1);
+  return Boolean(event);
+}
+
 // POST /api/tasks/:id/comments — add comment
 taskRoutes.post('/:id/comments', async (c) => {
   try {
@@ -1575,7 +1596,7 @@ taskRoutes.post('/:id/comments', async (c) => {
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
       if (!open) throw new NativeCreateError('Task not found', 'NOT_FOUND', 404);
     };
-    const { value: comment } = await nativeCreate({
+    const { value: comment, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => {
@@ -1614,7 +1635,9 @@ taskRoutes.post('/:id/comments', async (c) => {
       user_kind: userData?.kind ?? null,
     };
     // Also when it is sent again because its first answer was lost: the server may have stopped before it told everyone.
-    // Each notice below is written once for this comment, so nobody is told twice.
+    // Each notice below is written once for this comment, so nobody is told twice. The task may have another assignee
+    // since: the comment is not for them.
+    let forAssignee = !replayed;
 
     // Notify task assignee about the comment (if not the commenter) and
     // dispatch `mention` notifications for any @-mentions in the body.
@@ -1623,6 +1646,8 @@ taskRoutes.post('/:id/comments', async (c) => {
     try {
       const [commentedTask] = await db.select({ assignee_id: tasks.assignee_id, number: tasks.number, title: tasks.title, project_id: tasks.project_id })
         .from(tasks).where(eq(tasks.id, taskId)).limit(1);
+      // After both reads of the assignee.
+      if (replayed) forAssignee = !await assigneeChangedSinceComment(user.org_id, taskId, comment.id);
       const [proj] = await db.select({ prefix: projects.prefix })
         .from(projects)
         .where(eq(projects.id, commentedTask?.project_id ?? ''))
@@ -1632,7 +1657,7 @@ taskRoutes.post('/:id/comments', async (c) => {
       const number = commentedTask?.number ?? 0;
       const taskId_str = `${prefix}-${number}`;
 
-      if (commentedTask?.assignee_id && commentedTask.assignee_id !== user.id) {
+      if (forAssignee && commentedTask?.assignee_id && commentedTask.assignee_id !== user.id) {
         const notification = await createNotificationIfAllowed({
           id: commentNoticeId(comment.id, 'assignee'),
           org_id: user.org_id,
@@ -1686,22 +1711,24 @@ taskRoutes.post('/:id/comments', async (c) => {
       },
     });
 
-    await publishTaskChannelEventForAssignee({
-      orgId: user.org_id,
-      task,
-      actorUserId: user.id,
-      kind: 'task.commented',
-      idempotencyKey: `comment:${comment.id}`,
-      projectPrefix: commentProjectPrefix,
-      skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
-      skipUserIds: mentionDispatch.publishedUserIds,
-      payload: {
-        comment_id: comment.id,
-        commenter_id: user.id,
-        commenter_name: userData?.name ?? null,
-        content: parsed.data.content,
-      },
-    });
+    if (forAssignee && !(replayed && await assigneeAgentHeardComment(user.org_id, taskId, comment.id))) {
+      await publishTaskChannelEventForAssignee({
+        orgId: user.org_id,
+        task,
+        actorUserId: user.id,
+        kind: 'task.commented',
+        idempotencyKey: `comment:${comment.id}`,
+        projectPrefix: commentProjectPrefix,
+        skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
+        skipUserIds: mentionDispatch.publishedUserIds,
+        payload: {
+          comment_id: comment.id,
+          commenter_id: user.id,
+          commenter_name: userData?.name ?? null,
+          content: parsed.data.content,
+        },
+      });
+    }
 
     // Only the person who wrote it reads this.
     const accessNotice = await mentionNotice(user.org_id, user.id, mentionedAgentUserIds, parsed.data.content);

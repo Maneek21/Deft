@@ -208,9 +208,10 @@ test('an accepted invitation is not made to repeat', opts, async () => {
 test('Home, Defty and the personal AI apps give the same dates', opts, async () => {
   const { member, member2, owner } = fx.people;
   // On a whole minute, and at least one away: it must still be ahead when the last question is asked.
+  // It lasts one minute, so that no date runs on past midnight into the next day.
   const soon = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 120_000);
   const start = new Date(soon.getTime() - 14 * DAY);
-  const event = await create({ title: 'Stand-up repeat', start: start.toISOString(), end: new Date(start.getTime() + 1_800_000).toISOString(),
+  const event = await create({ title: 'Stand-up repeat', start: start.toISOString(), end: new Date(start.getTime() + 60_000).toISOString(),
     repeat: { frequency: 'daily', timezone: 'UTC' }, metadata: { attendees: [{ email: emails.get(member2) }] } });
   const today = soon.toISOString().slice(0, 10);
   await call(member, 'DELETE', `/api/events/${event.id}?date=${new Date(soon.getTime() + DAY).toISOString().slice(0, 10)}`);
@@ -218,9 +219,12 @@ test('Home, Defty and the personal AI apps give the same dates', opts, async () 
     const home = (await call(who, 'GET', '/api/dashboard?tz=UTC')).body.calendar_events.filter((row: any) => row.id === event.id);
     assert.equal(home.length, 1);
     // Defty is asked for a day where the asker is: late in the evening it is already the next one in Berlin.
-    const theirDay = calendarDayInZone(await resolveViewerTimezone({ userId: who, orgId: fx.orgId }), 0, soon);
+    const zone = await resolveViewerTimezone({ userId: who, orgId: fx.orgId });
+    const theirDay = calendarDayInZone(zone, 0, soon);
     const defty = await executeToolCall('check_calendar', { date: theirDay }, fx.orgId, who);
-    assert.deepEqual((defty.result as any[]).map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
+    // In the last half hour before their midnight, the date before runs on into this day and is on it too.
+    const startsThen = (defty.result as any[]).filter((row) => calendarDayInZone(zone, 0, row.timestamp) === theirDay);
+    assert.deepEqual(startsThen.map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
     const period = { from: new Date(soon.getTime() - 1000).toISOString(), until: new Date(soon.getTime() + 3 * DAY).toISOString() };
     const list = read(await humanCalendarList(period, ctx(who)));
     assert.deepEqual(list.map((row: any) => row.metadata.start), [0, 2, 3].map((days) => new Date(soon.getTime() + days * DAY).toISOString()));
