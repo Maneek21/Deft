@@ -62,6 +62,7 @@ const inventory: Record<string, Read[]> = {
   'lib/agent-schedules.ts': [[projection, 'The run and the settings pass it to canActorInvokeEmployee with its overrides.']],
   'lib/agent-work-records.ts': [[projection, dispatch], ['createdBy: row.created_by,', dispatch], ['created_by: employee.createdBy,', dispatch, 2]],
   'lib/agent-channel.ts': [['created_by: params.createdBy,', 'The person issuing the channel key.']],
+  'lib/agent-keys-start.ts': [['table.created_by', 'Maker of a key, not the owner of an agent.']],
   'routes/tasks.ts': [[projection, 'Access hints pass the creator and overrides to the invocation check.'], ['t.created_by', 'Task author display.', 2]],
   'lib/native-mentions.ts': [
     ["'created_by', asked_agent.created_by,", 'Access hints also receive the overrides.'],

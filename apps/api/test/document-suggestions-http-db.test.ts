@@ -1315,3 +1315,28 @@ test('a point of a changed list is taken alone, one it has not got is refused, a
   assert.equal(whole.body.status, 'accepted', JSON.stringify(whole.body));
   assert.deepEqual(whole.body.applied_block_ids, [d.a]);
 });
+
+test('every point of a list goes in only while the list is as it was reviewed, and then the whole change is in', { skip: !url && SKIP }, async () => {
+  for (const changed of [true, false]) {
+    const { d, s } = await pointsSuggested();
+    // A point the suggestion leaves alone, or another block.
+    await writeDocument({ orgId: fx!.orgId, documentId: d.id, actor: { kind: 'user', userId: fx!.people.member2 }, reason: 'restore',
+      mutate: (doc) => (changed ? typeAfter(doc, 'Fold the maps', ' neatly') : typeAfter(doc, 'Note', ' to all')) });
+    const now = await blocks(d.id);
+    const applied = await call(fx!.people.member, 'POST', applyPath(d, s), { block_ids: [0, 1, 2].map((at) => `${d.a}.p${at}`), revision: await revision(d.id) });
+    if (changed) {
+      assert.equal(applied.status, 409, JSON.stringify(applied.body));
+      assert.equal(applied.body.code, 'REVISION_CHANGED');
+      assert.deepEqual(await blocks(d.id), now, 'nothing is written');
+      assert.equal((await suggestion(s.suggestionId)).status, 'pending');
+      assert.equal((await action(s.actionId)).approval_status, 'pending');
+      continue;
+    }
+    assert.equal(applied.body.status, 'accepted', JSON.stringify(applied.body));
+    assert.deepEqual(applied.body.applied_block_ids, [d.a]);
+    assert.equal((await suggestion(s.suggestionId)).status, 'accepted');
+    const text = (await blocks(d.id))[0]![1];
+    for (const point of ['Order the paper today', 'Ask for two proofs', 'Fold the maps', 'Pack the boxes twice']) assert.match(text, new RegExp(point));
+    assert.deepEqual((await blocks(d.id)).slice(1), now.slice(1));
+  }
+});

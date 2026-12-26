@@ -446,7 +446,12 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     if (contentKey) void mutateCache(contentKey, undefined, { revalidate: false });
     if (sheetKey) void mutateCache(sheetKey, undefined, { revalidate: false });
   }, [docKey, contentKey, sheetKey, mutateCache]);
-  const onReadError = useCallback((error: unknown) => { if (isNoAccess(error)) loseAccess(); }, [loseAccess]);
+  const onReadError = useCallback((error: unknown) => {
+    if (!isNoAccess(error)) return;
+    // First, so that the connection ends as one without access, and nothing of the text is offered to copy.
+    dropDocumentSession(scope, documentId);
+    loseAccess();
+  }, [loseAccess, scope, documentId]);
   const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
     // While live editing is off the page shows the stored JSON: read it again on the retry interval.
     refreshInterval: (latest) => (latest?.document.live === false ? READ_ONLY_RETRY_MS : 0),

@@ -284,7 +284,8 @@ publicAgentWebhookRoutes.post(
     } catch {
       // Not JSON.
     }
-    const payload = json ? json.value : {};
+    // The database holds no NUL.
+    const payload = json ? json.value : rawBody ? rawBody.replaceAll('\u0000', '') : {};
 
     // What a schedule's run is given, read before the transaction below holds the webhook, and only for a schedule that is on.
     let read: OutsideData | null | undefined;

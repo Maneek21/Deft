@@ -13,6 +13,8 @@ export type ToastInput = {
   second?: { label: string; run: () => void };
   /** Takes the place of a toast already on screen with the same name, so that pressing a button again does not stack them. */
   once?: string;
+  /** What it is about, for `dismissToastsAbout`. */
+  about?: string;
 };
 type Toast = ToastInput & { id: number; /** The keyboard is or was on it, or its action is running, or failed and can be tried again. */ kept?: boolean; /** The pointer is on it. */ pointed?: boolean };
 
@@ -33,6 +35,8 @@ function set(next: readonly Toast[]) {
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const dismiss = (id: number) => set(toasts.filter((toast) => toast.id !== id));
+/** Takes away what is on screen about something the person may not see any more. */
+export const dismissToastsAbout = (about: string) => set(toasts.filter((toast) => toast.about !== about));
 const mark = (id: number, how: Pick<Toast, 'kept' | 'pointed'>) => set(toasts.map((toast) => (toast.id === id ? { ...toast, ...how } : toast)));
 function show(person: string | undefined, toast: ToastInput) {
   // Something that ends after its person has signed out is nobody else's business.

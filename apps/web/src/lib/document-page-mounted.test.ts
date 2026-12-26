@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
 import { jsonToYDoc, yDocToJson } from '@deft/doc-schema';
-import { createEmptySnapshot, sheetToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
+import { createEmptySnapshot, evaluateSheet, sheetToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { PAPER_EDITOR_CLASS, paperPage, paperTaskView, type PaperRow } from '../../test/mounted/paper-169';
 import { tapSize } from '../../test/mounted/tap-area';
@@ -79,7 +79,7 @@ window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
 const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
 // The app's messages, as its layout shows them around every page.
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360 } }, createElement(Toasts), createElement(LostChangesNotice))));`,
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice))));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -2724,6 +2724,153 @@ test('words typed offline that can’t be saved after the page has closed are sa
   }
 });
 
+test('words typed offline, with the right to edit gone at the next connection, are said with the page still open, and can be copied', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down = false;
+    const collab: Collab = { mode: 'sync', doc, down: () => down };
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined }, collab, permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    down = true;
+    await sockets.at(-1).close({ code: 1011 });
+    await tab.getByText(/You’re offline\./).waitFor();
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' Typed offline.');
+    collab.scope = 'readonly';
+    down = false;
+    const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+    await said.getByText('The last changes to “Launch spec” were not saved, and can’t be saved any more.').waitFor({ timeout: 40_000 });
+    assert.equal(await tab.locator('.ProseMirror').isVisible(), true, 'the page is still there');
+    assert.equal(await asksBeforeClosing(tab), true, 'closing the tab asks');
+    await said.getByRole('button', { name: 'Copy its text' }).click();
+    await said.waitFor({ state: 'detached' });
+    assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'Ship the checkout redesign. Typed offline.');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+for (const kind of ['document', 'spreadsheet'] as const) {
+  test(`a ${kind} open while its workspace is paused says once what was not saved, with the text to copy`, async () => {
+    const browser = await launch();
+    try {
+      for (const typed of [true, false]) {
+        const doc = kind === 'document' ? serverDoc('Ship the checkout redesign.').doc : sheetToYDoc(createEmptySnapshot());
+        const snapshot = createEmptySnapshot();
+        let down: boolean | { code: number; reason: string } = false;
+        const { tab, errors, sockets } = await open(browser, 1280, {
+          document: { live: true, content_json: undefined, kind }, collab: { mode: 'sync', doc, down: () => down }, ready: null, permissions: ['clipboard-read', 'clipboard-write'],
+          content: () => ({ status: 200, body: { document: { ...DOCUMENT, live: true, kind, sheet: { snapshot, computed: evaluateSheet(snapshot), row_count: 1, col_count: 1, populated_cell_count: 0 } } } }),
+        });
+        const place = kind === 'document' ? tab.locator('.ProseMirror').getByText('Ship the checkout redesign.') : tab.getByRole('gridcell').first();
+        await place.waitFor();
+        const paused = { code: 4503, reason: 'paused' };
+        if (kind === 'document') {
+          down = true;
+          await sockets.at(-1).close({ code: 1011 });
+          await tab.getByText(/You’re offline\./).waitFor();
+        }
+        await place.click();
+        if (kind === 'document') await tab.keyboard.press('End');
+        // A sheet's cell is still open for typing when the workspace is paused.
+        if (typed) await tab.keyboard.type(' Typed last.');
+        down = paused;
+        if (kind === 'spreadsheet') await sockets.at(-1).close(paused);
+        await tab.getByText('This workspace is paused.').waitFor({ timeout: 40_000 });
+        const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+        if (!typed) {
+          await tab.waitForTimeout(3_000);
+          assert.equal(await said.count(), 0, 'nothing unsaved: nothing is said');
+          await tab.close();
+          continue;
+        }
+        await said.getByText('The last changes to “Launch spec” were not saved, and can’t be saved any more.').waitFor();
+        assert.equal(await said.count(), 1);
+        await said.getByRole('button', { name: 'Copy its text' }).click();
+        await said.waitFor({ state: 'detached' });
+        const copied = await tab.evaluate(() => navigator.clipboard.readText());
+        assert.equal(copied.trim(), kind === 'document' ? 'Ship the checkout redesign. Typed last.' : 'Typed last.');
+        await LEAVE.link!(tab);
+        await tab.getByText('Another page').waitFor();
+        await tab.waitForTimeout(300);
+        assert.equal(await said.count(), 0, 'not again on leaving');
+        assert.deepEqual(errors, []);
+        await tab.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+test('a paused document whose read is refused offers none of its text any more, said already or not', async () => {
+  const browser = await launch();
+  try {
+    for (const [saidFirst, status] of [[true, 403], [false, 404]] as const) {
+      const { doc } = serverDoc('Ship the checkout redesign.');
+      let down: boolean | { code: number; reason: string } = false;
+      let refused = false;
+      const { tab, errors, sockets } = await open(browser, 1280, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc, down: () => down },
+        content: () => (refused ? { status, body: { error: 'Document not found', code: 'NOT_FOUND' } } : { status: 200, body: { document: { ...DOCUMENT, live: true } } }),
+      });
+      down = true;
+      await sockets.at(-1).close({ code: 1011 });
+      await tab.getByText(/You’re offline\./).waitFor();
+      await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+      await tab.keyboard.press('End');
+      await tab.keyboard.type(' Typed offline.');
+      refused = !saidFirst;
+      down = { code: 4503, reason: 'paused' };
+      const copy = tab.getByRole('button', { name: 'Copy its text' });
+      if (saidFirst) {
+        await copy.waitFor({ timeout: 40_000 });
+        refused = true;
+      }
+      // The stored copy is read again every 15 seconds.
+      await tab.getByText('You don\'t have access to this document').waitFor({ timeout: 40_000 });
+      for (let i = 0; i < 25; i += 1) {
+        assert.equal(await copy.count(), 0, `${status}: no text is offered`);
+        await tab.waitForTimeout(100);
+      }
+      assert.equal(await tab.getByRole('region', { name: 'Messages' }).getByRole('alert').count(), saidFirst ? 0 : 1);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a cell open for typing when the sheet’s read is refused is said to be lost, without its text', async () => {
+  const browser = await launch();
+  try {
+    let refused = false;
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined, kind: 'spreadsheet' }, collab: { mode: 'sync', doc: sheetToYDoc(createEmptySnapshot()) }, ready: null,
+      documentReply: () => (refused ? { status: 403, body: { error: 'Document not found', code: 'NOT_FOUND' } }
+        : { status: 200, body: { document: { ...DOCUMENT, live: true, content_json: undefined, kind: 'spreadsheet' } } }),
+    });
+    await tab.getByRole('gridcell').first().click();
+    await tab.keyboard.type('Typed last');
+    refused = true;
+    await tab.waitForTimeout(5_500);
+    await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await tab.getByText('You don\'t have access to this document').waitFor();
+    await tab.getByRole('region', { name: 'Messages' }).getByRole('alert').getByText(/were not saved/).waitFor();
+    assert.equal(await tab.getByRole('button', { name: 'Copy its text' }).count(), 0);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a blank document takes the first words at once, and Enter in the title goes on to the text', async () => {
   const browser = await launch();
   try {
@@ -2849,6 +2996,64 @@ test('the table bar shows only while its table is in view, under the formatting 
       assert.equal(await reader.tab.getByRole('toolbar').count(), 0, `${width}: a reader has no bar`);
       await reader.tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the table bar stays inside the text beside an open panel and above what stands under the page', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: tableDoc(40) }, ready: 'Cell 40' });
+    // The page ends above the window's end, as over a phone's tab bar.
+    await tab.addStyleTag({ content: '#root { display: flex; height: calc(100vh - 80px) }' });
+    await tab.getByText('Cell 20', { exact: true }).scrollIntoViewIfNeeded();
+    await tab.getByText('Cell 20', { exact: true }).click();
+    const bar = tab.getByRole('toolbar', { name: 'Table' });
+    await bar.waitFor();
+    const within = async (what: string) => {
+      await tab.waitForTimeout(200);
+      const [box, area] = [(await bar.boundingBox())!, (await tab.locator('main').boundingBox())!];
+      assert.ok(box.y + box.height <= area.y + area.height, `${what}: ${JSON.stringify({ box, area })}`);
+      assert.ok(box.x >= area.x && box.x + box.width <= area.x + area.width, `${what}: ${JSON.stringify({ box, area })}`);
+      return box;
+    };
+    await within('the text alone');
+    await tab.getByRole('button', { name: 'History' }).click();
+    await tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
+    await within('beside History');
+    for (const width of [1100, 1024, 900]) {
+      await tab.setViewportSize({ width, height: 800 });
+      await within(String(width));
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the table bar stays between the edges of a narrow page when History opens beside it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1040, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: tableDoc() }, ready: 'Cell 1' });
+    // As in the app: a side menu stands left of the page.
+    await tab.addStyleTag({ content: '#root { display: flex; height: 100vh; padding-left: 260px }' });
+    await tab.getByText('Cell 2', { exact: true }).scrollIntoViewIfNeeded();
+    await tab.getByText('Cell 2', { exact: true }).click();
+    const bar = tab.getByRole('toolbar', { name: 'Table' });
+    await bar.waitFor();
+    for (const pressed of ['opened', 'closed', 'opened again']) {
+      await tab.getByRole('button', { name: 'History' }).click();
+      const panel = tab.getByRole('complementary', { name: 'Document panel' });
+      await panel.waitFor({ state: pressed === 'closed' ? 'detached' : 'visible' });
+      // Nothing scrolls and nothing is typed: only the text area has another size.
+      await tab.waitForTimeout(300);
+      const [box, area] = [(await bar.boundingBox())!, (await tab.locator('main').boundingBox())!];
+      assert.ok(box.x >= area.x && box.x + box.width <= area.x + area.width, `${pressed}: ${JSON.stringify({ box, area })}`);
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
   } finally {
     await browser.close();
   }

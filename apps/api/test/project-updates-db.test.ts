@@ -28,10 +28,10 @@ const q = async (text: string, values: unknown[] = []) => (await c.query(text, v
 const id = () => randomUUID();
 const org = id(), otherOrg = id();
 const tag = org.slice(0, 6);
-const P = { owner: id(), admin: id(), lead: id(), member: id(), guest: id(), guestLead: id(), left: id(), agent: id(), employeeUser: id(), outsider: id(), scoped: id() };
+const P = { owner: id(), admin: id(), lead: id(), member: id(), guest: id(), guestLead: id(), left: id(), agent: id(), employeeUser: id(), outsider: id(), scoped: id(), tasked: id(), named: id(), wasMember: id() };
 const scopedEmployee = id(), defty = id();
 const room = id(), hallway = id();
-const openTask = id(), closedTask = id();
+const openTask = id(), closedTask = id(), ownTask = id(), oldTask = id();
 const project = id(), closedProject = id(), guestLed = id(), agentLed = id(), archived = id(), deleted = id(), elsewhere = id();
 
 function as(userId: string, orgId = org) {
@@ -85,6 +85,7 @@ before(async () => {
     [P.member, 'Mo Member', 'member', 'human', org], [P.guest, 'Gus Guest', 'guest', 'human', org], [P.guestLead, 'Gil Guestlead', 'guest', 'human', org],
     [P.left, 'Lee Left', 'admin', 'human', org], [P.agent, 'Rob Agent', 'admin', 'agent', org], [P.employeeUser, 'Emp Loyee', 'admin', 'human', org],
     [P.outsider, 'Otto Outsider', 'owner', 'human', otherOrg], [P.scoped, 'Sky Scoped', 'member', 'agent', org],
+    [P.tasked, 'Tess Tasked', 'guest', 'human', org], [P.named, 'Nia Named', 'guest', 'human', org], [P.wasMember, 'Wes Wasmember', 'member', 'human', org],
   ];
   for (const [who, name, role, kind, where] of people) {
     await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, $3, $4, $5)`, [who, `${name.split(' ')[0]!.toLowerCase()}-${tag}@test.local`, name, kind, kind === 'agent']);
@@ -103,6 +104,9 @@ before(async () => {
   for (const where of [project, archived, deleted]) await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [where, room]);
   for (const [task, where, title] of [[openTask, project, 'Print posters'], [closedTask, closedProject, 'Fire the vendor']]) {
     await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, $4, $5)`, [task, org, where, title, P.owner]);
+  }
+  for (const [task, number, title, who] of [[ownTask, 2, 'Fold flyers', P.tasked], [oldTask, 3, 'Book the hall', P.wasMember]]) {
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [task, org, project, number, title, P.owner, who]);
   }
 });
 
@@ -153,7 +157,7 @@ test('the lead, an owner and an admin post; nobody else does', async () => {
   assert.equal((await q('SELECT count(*)::int AS n FROM project_updates WHERE org_id = $1', [org]))[0].n, 3);
 });
 
-test('everyone who can open the project reads it, and nobody else', async () => {
+test('everyone who may read the updates of a project does, and nobody else', async () => {
   await post(P.lead, 'on_track', '<p>All good</p>');
   await post(P.lead, 'off_track', '<p>Secret</p>', closedProject);
   for (const user of [P.owner, P.admin, P.lead, P.member, P.guest, P.agent]) {
@@ -391,7 +395,7 @@ test('the list of projects gives each reader the newest update and the right to 
       }
     }
   };
-  await check([P.owner, P.admin, P.lead, P.member, P.guest, P.guestLead, P.left, P.agent, P.employeeUser, P.scoped]);
+  await check([P.owner, P.admin, P.lead, P.member, P.guest, P.guestLead, P.left, P.agent, P.employeeUser, P.scoped, P.tasked]);
   await check([P.outsider], otherOrg);
   assert.ok(compared >= 25, `${compared} compared`);
   const row = async (user: string, where: string) => (await call(user, 'GET', '/api/projects?include_archived=true')).body.find((one: any) => one.id === where);
@@ -410,7 +414,7 @@ test('every read of the updates names the workspace, the start of a page too', a
   assert.match(page!, /page_start\.org_id = \$/);
 });
 
-test('a mention tells people who can open the project, once, and nobody else', async () => {
+test('a mention tells people who can read the update, once, and nobody else', async () => {
   const chip = (who: string) => `[[deft:person:${who}]]`;
   const note = `<p>${chip(P.member)} ${chip(P.guest)} ${chip(P.guestLead)} ${chip(P.left)} ${chip(P.outsider)} ${chip(P.agent)} ${chip(P.employeeUser)} ${chip(P.lead)} @Ada Admin and @Mo Member</p>`;
   const { update } = (await post(P.lead, 'at_risk', note)).body;
@@ -442,6 +446,114 @@ test('a correction reads the people once, and tells only those who are still act
   }
 });
 
+const appCtx = (user: string) => ({ org_id: org, user_id: user, scopes: ['read:workspace', 'read:tasks'], role: 'member' }) as unknown as HumanToolContext;
+const answer = (result: any) => JSON.parse(result.content[0].text);
+const roomOf = (...readers: string[]): DeftyAudience => ({
+  orgId: org, conversationId: hallway, askerId: P.member, shared: true, readerIds: [P.member, ...readers].sort(), narrowReaderIds: [...readers].sort(), agentProjectScopes: [],
+});
+
+/** The updates of `where` in every place that shows them to `user`, or in an answer `user` also reads. */
+async function everywhere(user: string, where = project) {
+  const page = await list(user, where);
+  const row = (await call(user, 'GET', '/api/projects')).body.find((one: any) => one.id === where);
+  const progress = async (asker: string, audience?: DeftyAudience) =>
+    (await executeToolCall('get_project_progress', { project_id: where }, org, asker, audience?.conversationId, undefined, undefined, audience)).result as any;
+  const byAgent = await projectProgress({ project_id: where },
+    { org_id: org, employee_id: scopedEmployee, employee_slug: `sky-${tag}`, room: { audience: roomOf(user), lookups: 'members' } } as unknown as ToolContext);
+  return {
+    name: row?.name, page: [page.status, page.body], mark: (await marks(user)).filter((one) => one.project_id === where),
+    line: [row?.newest_update, row?.can_post_update], asked: (await progress(user)).latest_update, inARoom: (await progress(P.member, roomOf(user))).latest_update,
+    byAgent: byAgent.isError ? byAgent.content[0]!.text : answer(byAgent).latest_update, app: answer(await humanProjectGet({ project_id: where }, appCtx(user))).latest_update,
+    appProgress: answer(await humanProjectProgress({ project_id: where }, appCtx(user))).latest_update,
+    appList: answer(await humanProjectProgress({}, appCtx(user))).projects.find((one: any) => one.project.id === where)?.latest_update,
+  };
+}
+const NONE = {
+  name: 'Launch', page: [200, { updates: [], next_cursor: null, can_post: false, archived: false }], mark: [], line: [null, false], asked: null, inARoom: null,
+  byAgent: null, app: null, appProgress: null, appList: null,
+};
+/** How many of the places above show the update that says `word`. */
+const showing = (found: Record<string, unknown>, word: string) => Object.entries(found).filter(([, value]) => JSON.stringify(value ?? null).includes(word)).map(([place]) => place).sort();
+const PLACES = ['app', 'appList', 'appProgress', 'asked', 'byAgent', 'inARoom', 'line', 'page'];
+
+test('a guest reads the updates where a room of theirs is linked or they lead, and with a task alone finds none in any place', async () => {
+  const before = await everywhere(P.tasked);
+  assert.deepEqual(before, NONE, 'a project without updates');
+  const made = [(await post(P.lead, 'on_track', '<p>Printing began</p>')).body.update.id, (await post(P.owner, 'off_track', `<p>Printing stopped [[deft:person:${P.tasked}]]</p>`)).body.update.id];
+  await post(P.owner, 'at_risk', '<p>Printing in the led one</p>', guestLed);
+  for (const [user, where] of [[P.guest, project], [P.guestLead, guestLed], [P.member, project], [P.owner, project]] as const) {
+    const found = await everywhere(user, where);
+    // An employee limited to one project answers for no other.
+    if (where !== project) assert.equal(found.byAgent, 'Project not found');
+    assert.deepEqual(showing(found, 'Printing'), where === project ? PLACES : PLACES.filter((place) => place !== 'byAgent'));
+    assert.equal(found.mark.length, 1);
+  }
+  assert.deepEqual(await everywhere(P.tasked), before, 'the same as without updates');
+  // Knowing the id of one changes nothing.
+  const unknown = id();
+  for (const known of made) {
+    for (const [method, body] of [['PATCH', { health: 'on_track', note: '' }], ['DELETE', undefined]] as const) {
+      assert.deepEqual(await call(P.tasked, method, at(project, known), body), await call(P.tasked, method, at(project, unknown), body));
+      assert.equal((await call(P.tasked, method, at(project, known), body)).status, 404);
+    }
+    assert.deepEqual(await list(P.tasked, project, { cursor: known }), await list(P.tasked, project, { cursor: unknown }));
+  }
+  assert.equal((await post(P.tasked)).status, 403);
+  // One such guest among the readers of an answer is enough.
+  const both = (await executeToolCall('get_project_progress', { project_id: project }, org, P.member, hallway, undefined, undefined, roomOf(P.guest, P.tasked))).result as any;
+  assert.deepEqual([both.project_name, both.latest_update], ['Launch', null]);
+  // With them in the room of a linked project, the answer there has the update again.
+  await q(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, P.tasked]);
+  try {
+    assert.deepEqual(showing(await everywhere(P.tasked), 'Printing'), PLACES);
+  } finally {
+    await q(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, P.tasked]);
+  }
+  assert.deepEqual(await everywhere(P.tasked), before);
+});
+
+test('a guest named on a task later, one taken out of the room, and a member who is back as a guest find none', async () => {
+  await post(P.lead, 'at_risk', '<p>Printing is late</p>');
+  assert.deepEqual([(await list(P.named)).status, await marks(P.named)], [404, []]);
+  assert.deepEqual(showing(await everywhere(P.wasMember), 'Printing'), PLACES);
+  assert.deepEqual(showing(await everywhere(P.guest), 'Printing'), PLACES);
+  await q(`UPDATE tasks SET assignee_id = $2 WHERE id = $1`, [openTask, P.named]);
+  await q(`UPDATE org_members SET role = 'guest' WHERE user_id = $1`, [P.wasMember]);
+  await q(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, P.guest]);
+  await q(`INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [ownTask, P.guest]);
+  try {
+    for (const user of [P.named, P.wasMember, P.guest]) assert.deepEqual(await everywhere(user), NONE);
+  } finally {
+    await q(`UPDATE tasks SET assignee_id = NULL WHERE id = $1`, [openTask]);
+    await q(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [P.wasMember]);
+    await q(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, P.guest]);
+    await q(`DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2`, [ownTask, P.guest]);
+  }
+});
+
+test('a mention in an update tells the guests who can read it, and its notice stays only as long as they can', async () => {
+  const chip = (who: string) => `[[deft:person:${who}]]`;
+  await post(P.lead, 'at_risk', `<p>${chip(P.guest)} ${chip(P.tasked)} @Tess Tasked</p>`);
+  await post(P.owner, 'at_risk', `<p>${chip(P.guestLead)} ${chip(P.tasked)}</p>`, guestLed);
+  assert.deepEqual((await notices()).map((n) => n.user_id).sort(), [P.guest, P.guestLead].sort());
+  const inbox = async () => [(await call(P.guest, 'GET', '/api/inbox')).body.items.length, (await call(P.guest, 'GET', '/api/inbox?count_only=1')).body.unread_count];
+  assert.deepEqual(await inbox(), [1, 1]);
+  await q(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [room, P.guest]);
+  await q(`INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [ownTask, P.guest]);
+  try {
+    // They still see the project through their task, and its other notices.
+    assert.equal((await everywhere(P.guest)).name, 'Launch');
+    assert.deepEqual(await inbox(), [0, 0]);
+    await q(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata) VALUES ($1, $2, $3, 'task_updated', 'Moved', $4, $5)`,
+      [id(), org, P.guest, `/tasks?project=${project}`, JSON.stringify({ project_id: project })]);
+    assert.deepEqual(await inbox(), [1, 1]);
+  } finally {
+    await q(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, P.guest]);
+    await q(`DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2`, [ownTask, P.guest]);
+  }
+  assert.deepEqual(await inbox(), [2, 2]);
+});
+
 test('a guest who loses the project loses its updates, its mark and the notice of the mention', async () => {
   await post(P.lead, 'at_risk', `<p>[[deft:person:${P.guest}]] please look</p>`);
   const inbox = async () => (await call(P.guest, 'GET', '/api/inbox')).body.items.map((item: any) => item.title);
@@ -452,7 +564,7 @@ test('a guest who loses the project loses its updates, its mark and the notice o
     assert.equal((await list(P.guest)).status, 404);
     assert.deepEqual(await marks(P.guest), []);
     assert.deepEqual(await inbox(), []);
-    assert.equal((await call(P.guest, 'GET', '/api/inbox?count_only=1')).body.count ?? 0, 0);
+    assert.equal((await call(P.guest, 'GET', '/api/inbox?count_only=1')).body.unread_count, 0);
   } finally {
     await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [project, room]);
   }

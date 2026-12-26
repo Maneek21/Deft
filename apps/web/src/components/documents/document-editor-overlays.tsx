@@ -231,7 +231,7 @@ function tableElement(editor: Editor): HTMLElement | null {
 }
 
 /**
- * Below the table with the cursor, or at the foot of the window while the table goes on under it; hidden while no part
+ * Below the table with the cursor, or at the foot of the text area while the table goes on under it; hidden while no part
  * of the table is in view. It stands right after the formatting bar and before the
  * text in the page, so Shift+Tab from the first cell reaches it.
  */
@@ -249,15 +249,20 @@ export function TableBar({ editor }: { editor: Editor }) {
         if (!table || !bar.current) return;
         // What the page shows of the text: under the formatting bar before this one, down to the page's own end.
         const above = bar.current.previousElementSibling?.getBoundingClientRect().bottom ?? 0;
-        const below = Math.min(window.innerHeight, bar.current.closest('main')?.getBoundingClientRect().bottom ?? Infinity);
+        const area = bar.current.closest('main')?.getBoundingClientRect();
+        const below = Math.min(window.innerHeight, area?.bottom ?? Infinity);
+        const right = Math.min(window.innerWidth, area?.right ?? Infinity);
         if (table.bottom <= above || table.top >= below) {
           setPlace(null);
           return;
         }
+        const from = Math.max(0, area?.left ?? 0) + 8;
+        // On a narrow page its buttons go on in a second row.
+        bar.current.style.maxWidth = `${right - from - 8}px`;
         const { offsetWidth: width, offsetHeight: height } = bar.current;
         setPlace({
-          top: Math.max(8, Math.min(table.bottom + 6, window.innerHeight - height - 8)),
-          left: Math.max(8, Math.min(table.left, window.innerWidth - width - 8)),
+          top: Math.max(8, Math.min(table.bottom + 6, below - height - 8)),
+          left: Math.max(from, Math.min(table.left, right - width - 8)),
         });
       });
     };
@@ -265,7 +270,12 @@ export function TableBar({ editor }: { editor: Editor }) {
     editor.on('transaction', read);
     window.addEventListener('scroll', read, true);
     window.addEventListener('resize', read);
+    // A side panel changes the text area's size, not the window's.
+    const text = bar.current?.closest('main');
+    const size = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read);
+    if (text) size?.observe(text);
     return () => {
+      size?.disconnect();
       cancelAnimationFrame(frame);
       editor.off('transaction', read);
       window.removeEventListener('scroll', read, true);
