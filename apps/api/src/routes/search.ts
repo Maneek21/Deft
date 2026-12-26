@@ -15,7 +15,7 @@ import { escapeSearchLike } from '../lib/search-like.js';
 import {
   filterSuggestions, hasMessageFilter, messageFilterConditions, messageFiltersSchema, suggestionQuerySchema, type MessageFilters,
 } from '../lib/message-search-filters.js';
-import { directChatLabelSql, isDirectChatSql } from '../lib/direct-chat-people.js';
+import { directChatLabelSql, formerDirectChatLabelSql, isDirectChatSql } from '../lib/direct-chat-people.js';
 import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
@@ -342,9 +342,12 @@ searchRoutes.get('/', async (c) => {
 
     // A direct chat is found by, and shown under, the names of the other people
     // in it (`label`), after the channels, so it takes no channel's place.
+    // Found by somebody who is gone from it, it shows the names it was made with.
     const label = directChatLabelSql(user);
+    const former = formerDirectChatLabelSql(user);
     const spacesRead = read(() => db.select({
-      id: spaces.id, name: spaces.name, type: spaces.type, label,
+      id: spaces.id, name: spaces.name, type: spaces.type,
+      label: sql<string | null>`CASE WHEN ${label} ILIKE ${pattern} THEN ${label} ELSE COALESCE(${former}, ${label}) END`,
     })
       .from(spaces)
       .leftJoin(spaceMembers, and(
@@ -352,7 +355,7 @@ searchRoutes.get('/', async (c) => {
         eq(spaceMembers.user_id, user.id),
       ))
       .where(and(eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false), readableSpace,
-        sql`CASE WHEN ${isDirectChatSql} THEN ${label} ILIKE ${pattern} ELSE ${spaces.name} ILIKE ${pattern} END`))
+        sql`CASE WHEN ${isDirectChatSql} THEN (${label} ILIKE ${pattern} OR COALESCE(${former} ILIKE ${pattern}, false)) ELSE ${spaces.name} ILIKE ${pattern} END`))
       .orderBy(isDirectChatSql, sql`COALESCE(${label}, ${spaces.name})`, spaces.id)
       .limit(5));
 

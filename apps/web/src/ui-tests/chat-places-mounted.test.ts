@@ -722,3 +722,14 @@ test('the last person in a room is told that nobody can add them again, also whe
   await page.getByText('Could not load the members.').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Leave space' }).count(), 0);
 });
+
+test('the sidebar keeps the name of whoever was removed from a direct chat, and names a group after who is in it', async (t) => {
+  const direct = (id: string, more: Record<string, unknown>) => ({ ...SPACES[1], id, type: 'dm', name: 'Priya Shah, Lena Gone', member_ids: ['u-priya'], ...more });
+  const spaces = [SPACES[0], direct('space-one', { past_members: [{ id: 'space-one:0', name: 'Lena Gone' }] }),
+    direct('space-three', { type: 'group_dm', name: 'Priya Shah, Lena Gone, Person 01', member_ids: ['u-priya', 'u-1'] })] as unknown as typeof SPACES;
+  const page = await open(t, { spaces });
+  const chat = (id: string) => page.locator(`a[href="/chat?space=${id}"]`);
+  await chat('space-one').getByText('Lena Gone', { exact: true }).waitFor();
+  await chat('space-three').getByText('Person', { exact: true }).waitFor();
+  assert.deepEqual([await chat('space-three').getByText('Lena').count(), await page.getByText('Unknown', { exact: true }).count()], [0, 0]);
+});

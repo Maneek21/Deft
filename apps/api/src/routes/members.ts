@@ -795,7 +795,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
   };
 }
 
-/** The same for one person, from the rows a change has locked: their invitation is not renewed or withdrawn. */
+/** Whether somebody is in already, from the rows a change has locked: they can sign in here, so their invitation is not renewed or withdrawn. */
 const isIn = (locked: LockedMembership | null) => Boolean(locked?.membership?.is_active && locked.account?.password_hash && locked.account.email_verified);
 
 /** The accounts for which isIn holds, by address in small letters, of those the open invitations are sent to. */

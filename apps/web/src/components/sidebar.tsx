@@ -117,6 +117,7 @@ type Space = {
   is_default: boolean;
   is_muted?: boolean;
   member_ids?: string[];
+  past_members?: Array<{ id: string; name: string }>;
 };
 
 type CoreNavigationItem = {
@@ -320,9 +321,12 @@ function ChatSidebarContent({
           })
           .map((space) => {
             const otherIds = (space.member_ids ?? []).filter((id) => id !== user?.id);
-            const others = otherIds
+            const present = otherIds
               .map((id) => orgMembers.find((m) => m.id === id))
               .filter((m): m is NonNullable<typeof m> => Boolean(m));
+            // A chat whose other people have all left, or are paused, keeps their names.
+            const others: Array<{ id: string; name: string; kind?: (typeof orgMembers)[number]['kind']; avatar_url?: string | null }> = present.length > 0
+              ? present : (space.past_members ?? []).filter((m) => m.id !== user?.id);
             const active = activeSpaceId === space.id && pathname.startsWith('/chat');
             const unread = unreadCounts.get(space.id) || 0;
             const mentions = mentionCounts.get(space.id) || 0;
