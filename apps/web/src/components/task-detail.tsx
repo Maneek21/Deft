@@ -1824,10 +1824,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const title = useTaskTitle({
     taskId,
     saved: task?.id === taskId ? task.title : '',
-    save: async (id, words, from, session, leaving) => {
+    save: async (id, words, from, { session, replaces, leaving }) => {
       // The message about an older title would write that one again.
       withdrawToast(unsavedNotice(id, 'title'));
-      const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from }, session });
+      const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from }, replaces, session });
       return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
     },
     onLeftUnsaved: (id, words, { reason, newer, expected }) => sayUnsaved(id, { title: words }, `The title “${words}” was not saved. ${reason}`,

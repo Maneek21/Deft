@@ -6090,3 +6090,32 @@ test('a subtask that a colleague set back after it was done here can be set done
   assert.equal(await page.getByText('was not saved').count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test('Use mine of a title replaces just the one that the message named, also when it is pressed before the task is read again', async (t) => {
+  for (const third of [null, 'Trim on Monday']) {
+    const { page, errors } = await orderedServer(t);
+    await writeTitle('First')(page);
+    await heading(page, 'First').waitFor();
+    await colleague(page, { title: 'Trim on Friday' });
+    const read = await catchNext(page, 'GET /api/tasks/t4', 'released');
+    await writeTitle('Mine')(page);
+    await panelOf(page).getByRole('alert').getByText('The title was changed to “Trim on Friday” meanwhile').waitFor();
+    await read.caught();
+    if (third) await colleague(page, { title: third });
+    await panelOf(page).getByRole('button', { name: 'Use mine' }).click();
+    await page.waitForFunction(() => (window as any).__patches.length === 3);
+    assert.deepEqual((await patches(page)).at(-1)!.expected, { title: ['Trim on Friday'] });
+    if (third) {
+      await panelOf(page).getByRole('alert').getByText(`The title was changed to “${third}” meanwhile`).waitFor();
+      assert.equal((await kept(page)).title, third);
+      await panelOf(page).getByRole('button', { name: 'Use mine' }).click();
+      await page.waitForFunction(() => (window as any).__patches.length === 4);
+      assert.deepEqual((await patches(page)).at(-1)!.expected, { title: [third] });
+    }
+    await heading(page, 'Mine').waitFor();
+    assert.equal((await kept(page)).title, 'Mine');
+    await read.release();
+    await heading(page, 'Mine').waitFor();
+    assert.deepEqual(errors, []);
+  }
+});

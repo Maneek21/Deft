@@ -12,8 +12,11 @@ type Options = {
   taskId: string;
   /** The title the server holds, as last read. */
   saved: string;
-  /** Saves one title of one task in place of `from`, for the `session` it was typed in. Answers why not, or null once it is saved. `leaving`: the page goes away. */
-  save: (taskId: string, title: string, from: string, session: string | null, leaving?: boolean) => Promise<TitleRefusal | null>;
+  /**
+   * Saves one title of one task in place of `from`, or of just the `replaces` that the person agreed to, for the `session`
+   * it was typed in. Answers why not, or null once it is saved. `leaving`: the page goes away.
+   */
+  save: (taskId: string, title: string, from: string, how: { session: string | null; replaces?: ExpectedValues; leaving?: boolean }) => Promise<TitleRefusal | null>;
   /** A title that was not saved, of a task that is not open any more. */
   onLeftUnsaved: (taskId: string, title: string, refusal: TitleRefusal) => void;
 };
@@ -32,6 +35,8 @@ type Writing = {
   saved: string;
   /** The title that the words in the box take the place of: the one on the screen when the box opened, or saved from it since. */
   from: string;
+  /** After "Use mine", until a title is saved: the one that the message named, and those sent since that may be saved. */
+  replaces?: string[];
   /** The last title that was not saved, until it is, or is given up. */
   failed: (TitleRefusal & { title: string }) | null;
   /** The box was emptied since: a title that was not saved is given up. */
@@ -39,6 +44,8 @@ type Writing = {
   /** Who typed it: the access token of then. Nothing of it is sent or said for anybody else. */
   session: string | null;
 };
+
+const how = ({ session, replaces }: Writing, leaving = false) => ({ session, leaving, ...(replaces && { replaces: { title: [...replaces] } }) });
 
 /**
  * The title of the open task while it is written: saved half a second after the last letter, at once on Enter, on
@@ -71,9 +78,14 @@ export function useTaskTitle(options: Options) {
       one.waiting = null;
       one.failed = null;
       if (!isSignedInStill(one.session) || (title === one.saved && !one.changed)) continue;
-      const refusal = await latest.current.save(one.taskId, title, one.from, one.session);
-      if (refusal === null) one.saved = one.from = title;
-      else one.failed = { title, ...refusal };
+      const refusal = await latest.current.save(one.taskId, title, one.from, how(one));
+      if (refusal === null) {
+        one.saved = one.from = title;
+        one.replaces = undefined;
+      } else {
+        one.failed = { title, ...refusal };
+        if (refusal.unsure) one.replaces?.push(title);
+      }
       if (refusal === null || refusal.unsure) one.changed = title !== one.before;
     }
     one.sending = false;
@@ -99,7 +111,7 @@ export function useTaskTitle(options: Options) {
       clearTimeout(one.timer);
       const title = one.waiting;
       one.waiting = null;
-      if (isSignedInStill(one.session) && (title !== one.saved || one.sending)) void latest.current.save(one.taskId, title, one.from, one.session, true);
+      if (isSignedInStill(one.session) && (title !== one.saved || one.sending)) void latest.current.save(one.taskId, title, one.from, how(one, true));
     };
     window.addEventListener('pagehide', leave);
     return () => {
@@ -128,6 +140,7 @@ export function useTaskTitle(options: Options) {
     begin() {
       if (problem === null && !now.sending) {
         now.before = now.from = now.saved;
+        now.replaces = undefined;
         now.changed = false;
         now.emptied = false;
         setValue(now.saved);
@@ -168,7 +181,10 @@ export function useTaskTitle(options: Options) {
     },
     /** Sends the words in the box again, in place of the newer title when that was the problem. */
     retry() {
-      if (refusal?.newer !== undefined) now.from = refusal.newer;
+      if (refusal?.newer !== undefined) {
+        now.from = refusal.newer;
+        now.replaces = [refusal.newer];
+      }
       now.waiting = value.trim() || null;
       void send(now);
     },
