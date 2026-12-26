@@ -43,8 +43,8 @@ export function AddressAppsSection({ canManage }: { canManage: boolean }) {
               <Description text={app.about} />
               <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
                 {origin && (isThisComputer(origin)
-                  ? <OwnWindowLink href={ownWindow(origin, user.id, org.id)} className={`${quiet} flex-1`}>Open</OwnWindowLink>
-                  : <Link href={addressAppPath(app.id)} className={`${quiet} flex-1`}>Open</Link>)}
+                  ? <OwnWindowLink href={ownWindow(origin, user.id, org.id)} className={`${quiet} flex-auto`}>Open</OwnWindowLink>
+                  : <Link href={addressAppPath(app.id)} className={`${quiet} flex-auto`}>Open</Link>)}
                 {canManage && data.deft && (origin ? <>
                   <button type="button" onClick={() => setSettingUp(app)} aria-label={`Change the address of ${app.name}`} className={quiet}>Change address</button>
                   <button type="button" onClick={() => setRemoving(app)} aria-label={`Remove ${app.name}`} className={quiet}>Remove</button>

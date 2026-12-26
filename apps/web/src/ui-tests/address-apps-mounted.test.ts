@@ -266,6 +266,13 @@ test('another address is another frame; the same list, a failed read and a slow 
   let_go();
   await until(() => place(page).locator('header span').first().innerText(), `post.team.example:${app.port}`, 'the new address');
   await until(() => app.state.asked.length, 2, 'loaded from there');
+  // What was wrong with one address says nothing about the next.
+  const apart = await open(t, { at: '/apps/at/email', manner: 'own' });
+  await apart.page.getByText(/belong to two sites/).waitFor();
+  app.state.manner = 'ready';
+  apart.state.rows = [{ app: 'email', origin: `https://post.team.example:${app.port}` }];
+  await deliver(apart.page, 'address-app:changed');
+  await inside(apart.page).getByText('ada in org').waitFor();
 });
 
 test('someone who became a guest, was removed, or missed the word: the list is asked again after a lost connection', async (t) => {
@@ -406,4 +413,156 @@ test('nothing answers for ten seconds: try again, or its own window; a late answ
   await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
   await inside(page).getByText('ada in org').waitFor();
   assert.equal(await page.getByText('Nothing answers').count(), 0);
+});
+
+const card = (page: any) => page.getByRole('region', { name: 'Runs on your own server' });
+const dialog = (page: any) => page.getByRole('dialog');
+const SETTINGS = '/settings/apps';
+
+test('an owner sets it up: the address, what to type, a check, and then it is there for everybody', async (t) => {
+  const { page, state, errors } = await open(t, { at: SETTINGS, role: 'owner', rows: [], state: { api: 'https://api.team.example' } });
+  assert.match(await card(page).innerText(), /Email\n+Not added yet\n+Your inbox next to your work, on a server of your own\./);
+  assert.equal(await row(page).count(), 0);
+  await card(page).getByRole('button', { name: 'Set up Email' }).click();
+  const field = dialog(page).getByLabel('Where will Email be?');
+  assert.equal(await field.inputValue(), 'https://email.team.example', 'a proposal');
+  assert.equal(await field.evaluate((el: Element) => el === document.activeElement), true);
+  assert.match(await dialog(page).innerText(), /The name must lead to your server, and your proxy must pass it on to Email\. How: the guide/);
+  assert.match(await dialog(page).innerText(), /Email is told which member is looking\. It gets nothing else from Deft unless that member allows it\./);
+  assert.equal(await dialog(page).getByRole('button', { name: /^Add it/ }).count(), 0, 'first the check');
+  await field.fill(` ${EMAIL()}/ `);
+  assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).innerText(), [
+    'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} > .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
+    `echo DEFT_EMAIL_URL=${EMAIL()} >> .env`, 'echo DEFT_EMAIL_WORKSPACE=org >> .env', 'docker compose up -d --wait',
+  ].join('\n'));
+  await dialog(page).getByRole('button', { name: 'Copy' }).click();
+  await dialog(page).getByRole('button', { name: 'Copied' }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^git clone .*\ncd .*\necho DEFT_URL=/);
+
+  await field.press('Enter');
+  await dialog(page).getByText('Email answers.').waitFor();
+  assert.equal(app.state.asked.length, 1);
+  assert.equal(await page.locator('iframe').count(), 0, 'the check leaves nothing behind');
+  await dialog(page).getByRole('button', { name: 'Add it for everybody' }).click();
+  await dialog(page).getByText('Keep the key').waitFor();
+  assert.match(await dialog(page).innerText(), /Without it nobody can open a backup\./);
+  assert.equal(await dialog(page).getByRole('region', { name: 'What to type to see the key' }).innerText(), 'docker compose exec email cat /key/master.key');
+  assert.deepEqual(state.rows, [{ app: 'email', origin: EMAIL() }]);
+  await dialog(page).getByRole('button', { name: 'Done' }).click();
+  assert.match(await card(page).innerText(), new RegExp(`Added\\n+email\\.team\\.example:${app.port}`));
+  const lines = await card(page).getByRole('link', { name: 'Open' }).evaluate((el: Element) => { const range = document.createRange(); range.selectNodeContents(el); return range.getClientRects().length; });
+  assert.equal(lines, 1, 'its button is one line');
+  await page.getByRole('link', { name: 'Back to workspace' }).click();
+  await row(page).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a check that fails says why, and it can be added all the same; another address needs another check', async (t) => {
+  const { page, state } = await open(t, { at: SETTINGS, role: 'owner', rows: [], manner: 'silent', clock: true });
+  await card(page).getByRole('button', { name: 'Set up Email' }).click();
+  const field = dialog(page).getByLabel('Where will Email be?');
+  const check = dialog(page).getByRole('button', { name: /^Check/ });
+  await field.fill(EMAIL());
+  await check.click();
+  await until(() => app.state.asked.length, 1, 'asked');
+  await page.clock.runFor(10_100);
+  await dialog(page).getByText(`Nothing answers at email.team.example:${app.port}. Either it is not running, or it belongs to another Deft.`).waitFor();
+  await dialog(page).getByRole('button', { name: 'Add it all the same' }).waitFor();
+  await field.fill('https://post.team.example');
+  assert.equal(await dialog(page).getByRole('button', { name: /^Add it/ }).count(), 0);
+  // Two sites: the app says so itself.
+  app.state.manner = 'own';
+  await field.fill(EMAIL());
+  await check.click();
+  await dialog(page).getByText(/belong to two sites/).waitFor();
+  // The same name as Deft on another port is not even asked.
+  app.state.asked.length = 0;
+  await field.fill('https://team.example:8443');
+  await check.click();
+  await dialog(page).getByText(/It has the same name as Deft/).waitFor();
+  assert.equal(app.state.asked.length, 0);
+  await dialog(page).getByRole('button', { name: 'Add it all the same' }).click();
+  await dialog(page).getByText('Keep the key').waitFor();
+  assert.deepEqual(state.rows, [{ app: 'email', origin: 'https://team.example:8443' }]);
+});
+
+test('an address that cannot be one is refused with what to do, before anything is asked', async (t) => {
+  const { page, state } = await open(t, { at: SETTINGS, role: 'owner', rows: [] });
+  await card(page).getByRole('button', { name: 'Set up Email' }).click();
+  const field = dialog(page).getByLabel('Where will Email be?');
+  for (const [address, says] of [[`${EMAIL()}/inbox`, /only the address itself/], ['http://email.team.example', /begin with https/], ['https://*', /letters, digits, hyphens/], [DEFT(), /address of Deft itself/], ['', /not an address/]] as const) {
+    await field.fill(address);
+    await field.press('Enter');
+    assert.match(await dialog(page).getByRole('alert').innerText(), says, address);
+    assert.equal(await field.getAttribute('aria-invalid'), 'true');
+    assert.equal(await dialog(page).getByRole('region').count(), 0, 'nothing to type for it');
+  }
+  await field.fill(EMAIL());
+  assert.equal(await dialog(page).getByRole('alert').count(), 0);
+  assert.equal(app.state.asked.length, 0);
+  assert.deepEqual(state.calls.filter((call) => /PUT/.test(call)), []);
+});
+
+test('change the address and remove it, each from the card', async (t) => {
+  const { page, state } = await open(t, { at: SETTINGS, role: 'owner' });
+  await card(page).getByRole('button', { name: 'Change the address of Email' }).click();
+  const field = dialog(page).getByLabel('Where will Email be?');
+  assert.equal(await field.inputValue(), EMAIL());
+  await field.fill(`https://post.team.example:${app.port}`);
+  await dialog(page).getByRole('button', { name: 'Check' }).click();
+  await dialog(page).getByText('Email answers.').waitFor();
+  await dialog(page).getByRole('button', { name: 'Save the address' }).click();
+  await dialog(page).waitFor({ state: 'detached' });
+  await card(page).getByText(`Email is at post.team.example:${app.port}.`).waitFor();
+  await card(page).getByRole('button', { name: 'Remove Email' }).click();
+  assert.match(await dialog(page).innerText(), /Nothing on its own server is touched/);
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(state.rows.length, 1);
+  await card(page).getByRole('button', { name: 'Remove Email' }).click();
+  await dialog(page).getByRole('button', { name: 'Remove' }).click();
+  await card(page).getByText('Email is removed.').waitFor();
+  await card(page).getByRole('button', { name: 'Set up Email' }).waitFor();
+  assert.deepEqual(state.rows, []);
+});
+
+test('the window looks at Deft’s own address first', async (t) => {
+  // Plain http that others can open: https comes first, and there is nothing to type.
+  const plain = await open(t, { at: SETTINGS, role: 'owner', rows: [], state: { deftUrl: 'http://192.168.1.5:3000' } });
+  await card(plain.page).getByRole('button', { name: 'Set up Email' }).click();
+  assert.match(await dialog(plain.page).innerText(), /Email needs your Deft to have https first\. How: the guide/);
+  assert.equal(await dialog(plain.page).getByRole('link').getAttribute('href'), 'https://github.com/Maneek21/Deft/blob/master/docs/self-hosting-vps-domain-https.md');
+  assert.equal(await dialog(plain.page).getByRole('textbox').count(), 0);
+
+  // A bare number has no name to put another in front of.
+  const number = await open(t, { at: SETTINGS, role: 'owner', rows: [], state: { deftUrl: 'https://192.168.1.5' } });
+  await card(number.page).getByRole('button', { name: 'Set up Email' }).click();
+  assert.equal(await dialog(number.page).getByLabel('Where will Email be?').inputValue(), '');
+
+  // On this computer: no check and nothing for a server.
+  const here = await open(t, { at: SETTINGS, role: 'owner', rows: [], state: { deftUrl: 'http://localhost:3000', local: true } });
+  await card(here.page).getByRole('button', { name: 'Set up Email' }).click();
+  assert.match(await dialog(here.page).innerText(), /Email on this computer: start it with one line \(the guide[\s\S]*\), then type the address that it shows\./);
+  assert.match(await dialog(here.page).innerText(), /Email keeps its number\. Should it ever show another one, change it here\./);
+  assert.equal(await dialog(here.page).getByRole('button', { name: /^Check/ }).count(), 0);
+  assert.equal(await dialog(here.page).getByRole('region').count(), 0);
+  await dialog(here.page).getByLabel('Where is Email?').fill('http://127.0.0.1:8790');
+  await dialog(here.page).getByRole('button', { name: 'Add it' }).click();
+  await dialog(here.page).getByText('Keep the key').waitFor();
+  assert.deepEqual(here.state.rows, [{ app: 'email', origin: 'http://127.0.0.1:8790' }]);
+  assert.equal(app.state.asked.length, 0);
+});
+
+test('a member sees the card without its buttons; a guest and a hosted install see nothing', async (t) => {
+  const member = await open(t, { at: SETTINGS });
+  assert.deepEqual(await card(member.page).getByRole('button').count(), 0);
+  await card(member.page).getByRole('link', { name: 'Open' }).click();
+  await inside(member.page).getByText('ada in org').waitFor();
+  const none = await open(t, { at: SETTINGS, rows: [] });
+  assert.match(await card(none.page).innerText(), /Owners and admins add apps\./);
+  for (const options of [{ role: 'guest' }, { state: { listStatus: 404 } }] as Options[]) {
+    const { page } = await open(t, { ...options, at: SETTINGS });
+    await page.getByRole('heading', { name: 'Apps', exact: true }).waitFor();
+    await page.getByText(options.role ? 'Apps aren’t available to guests' : 'No apps installed yet').waitFor();
+    assert.equal(await card(page).count(), 0);
+  }
 });

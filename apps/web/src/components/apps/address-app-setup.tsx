@@ -134,7 +134,7 @@ export function AddressAppSetup({ app, deft, workspace, current, onSaved, onClos
     return (
       <AppDialog onClose={onClose} title={`${app.name} is added`} width={520} footer={<div className="flex justify-end"><button type="button" autoFocus className="deft-btn deft-btn-primary" onClick={onClose}>Done</button></div>}>
         <div className="flex flex-col gap-3">
-          <p className={words}>Everybody but guests has it in the menu on the left now.</p>
+          <p className={words}>Everybody but guests has it in the menu now.</p>
           <div>
             <h3 className="text-[13px] font-semibold text-[var(--on-surface)]">Keep the key</h3>
             <p className={`mt-1 ${words}`}>Without it nobody can open a backup. {deft.local ? <>How: <GuideLink href={app.guide} />.</> : 'This shows it on your server, in the same folder. Put it into your password manager.'}</p>
