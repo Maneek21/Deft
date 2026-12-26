@@ -2933,6 +2933,27 @@ test('a blank document takes the first words at once, and Enter in the title goe
   }
 });
 
+test('the Enter that accepts a word of an input method in the title leaves the cursor there', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: serverDoc('Ship the checkout redesign.').doc } });
+    const title = tab.getByRole('textbox', { name: 'Document title' });
+    await title.fill('計画');
+    for (const key of [{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) {
+      const kept = await title.evaluate((field: HTMLElement, more: object) =>
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...more })) && document.activeElement === field, key);
+      assert.equal(kept, true, JSON.stringify(key));
+    }
+    assert.equal(requests.filter(({ method }) => method === 'PATCH').length, 0, 'not saved yet');
+    await title.press('Enter');
+    await eventually(() => requests.some(({ method, body }) => method === 'PATCH' && (body as any)?.title === '計画'), 'the next Enter saves it');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('on a touch screen a blank document leaves the keyboard closed; a tap opens it', async () => {
   const browser = await launch();
   try {

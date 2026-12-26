@@ -62,6 +62,7 @@ import { FileText } from 'lucide-react';
 import type { Editor, JSONContent } from '@tiptap/core';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
+import { isComposingKey } from '@/lib/composing-key';
 import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
@@ -307,7 +308,7 @@ function TitleField({ title, editable, onSave, onEnter }: {
         }}
         onBlur={(event) => commit(event.target.value)}
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-          if (event.key !== 'Enter') return;
+          if (event.key !== 'Enter' || isComposingKey(event)) return;
           event.preventDefault();
           // Straight from field to field: on a phone the keyboard stays.
           if (!onEnter?.()) event.currentTarget.blur();
