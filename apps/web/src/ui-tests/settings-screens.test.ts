@@ -257,7 +257,7 @@ test('active webhooks are the ones that take calls; ended ones stand apart, with
   await over.until('the ended one is shown', () => Boolean(section(over, 'Ended webhooks')));
   assert.match(section(over, 'Active webhooks').textContent, /No active webhooks/);
   const none = await open([hook('h1', 'Stripe events', true)]);
-  await none.until('the active one is shown', () => /Stripe events/.test(section(none, 'Active webhooks').textContent));
+  await none.until('the active one is shown', () => /Stripe events/.test(section(none, 'Active webhooks')?.textContent));
   assert.equal(section(none, 'Ended webhooks'), undefined);
 });
 
