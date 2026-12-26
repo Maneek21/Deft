@@ -3,34 +3,65 @@ export async function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     try { await navigator.clipboard.writeText(text); return true; } catch { /* Try a selected text field below. */ }
   }
-  const previous = document.activeElement;
+  const giveBack = keepSelection();
   const field = document.createElement('textarea');
   field.value = text;
   field.readOnly = true;
   field.className = 'pointer-events-none fixed left-0 top-0 opacity-0';
+  // A phone zooms in on a field with smaller letters.
+  field.style.fontSize = '16px';
   document.body.appendChild(field);
   try {
-    field.select();
+    field.focus({ preventScroll: true });
+    selectAll(field);
     return document.execCommand('copy');
   } catch {
     return false; // The browser may block both ways of copying.
   } finally {
     field.remove();
-    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    giveBack();
   }
 }
 
-let show: ((text: string) => void) | null = null;
-
-/** Set by the one CopyByHand on the page (components/copy-by-hand.tsx). */
-export function onCopyRefused(listener: (text: string) => void): () => void {
-  show = listener;
-  return () => { if (show === listener) show = null; };
+/** Selects all of a field; `select()` alone does not do it for a read-only one on every phone. */
+export function selectAll(field: HTMLTextAreaElement): void {
+  field.select();
+  field.setSelectionRange(0, field.value.length);
 }
 
-/** As copyText; a copy the browser refuses is said in a dialog, with the text selected to copy by hand. */
+/** What has the focus and what is selected now, in a field or on the page, and how to give both back. */
+function keepSelection(): () => void {
+  const focused = document.activeElement;
+  const field = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement ? focused : null;
+  const [start, end, direction] = [field?.selectionStart ?? null, field?.selectionEnd ?? null, field?.selectionDirection];
+  const page = document.getSelection();
+  const [anchor, anchorAt, focus, focusAt] = [page?.anchorNode, page?.anchorOffset ?? 0, page?.focusNode, page?.focusOffset ?? 0];
+  return () => {
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+    // An email or number field has no selection to set.
+    if (field) { if (start !== null) field.setSelectionRange(start, end, direction ?? undefined); }
+    else if (anchor && focus) page?.setBaseAndExtent(anchor, anchorAt, focus, focusAt);
+  };
+}
+
+/** Shows a text to copy by hand; false when what asked for it is no longer there. */
+type Show = (text: string) => Promise<boolean>;
+let atPress: (() => Show) | null = null;
+
+/** Set by the one CopyByHand on the page (components/copy-by-hand.tsx): `begin` is asked when a copy starts, what it gives when the browser refused it. */
+export function onCopyRefused(begin: () => Show): () => void {
+  atPress = begin;
+  return () => { if (atPress === begin) atPress = null; };
+}
+
+/** As copyText; a copy the browser refuses is said in a dialog, with the text selected to copy by hand. `failed`: neither copied nor shown. */
+export async function copyOrShown(text: string): Promise<'copied' | 'shown' | 'failed'> {
+  const show = atPress?.();
+  if (await copyText(text)) return 'copied';
+  return (await show?.(text)) ? 'shown' : 'failed';
+}
+
+/** As copyOrShown, for a button that only says when it copied. */
 export async function copyOrShow(text: string): Promise<boolean> {
-  const copied = await copyText(text);
-  if (!copied) show?.(text);
-  return copied;
+  return (await copyOrShown(text)) === 'copied';
 }
