@@ -2,6 +2,7 @@ import { Extension } from '@tiptap/core';
 import type { EditorState } from '@tiptap/pm/state';
 import Suggestion, { type SuggestionProps, type SuggestionKeyDownProps } from '@tiptap/suggestion';
 import { ReactRenderer } from '@tiptap/react';
+import { leavingComposedEscape } from './composed-escape';
 import tippy, { type Instance as TippyInstance } from 'tippy.js';
 import { SlashMenuPopup, type SlashMenuRef } from '@/components/editor/slash-menu-popup';
 import {
@@ -47,7 +48,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
     const onMenuStateChange = this.options.onMenuStateChange;
 
     return [
-      Suggestion<SlashCommand, SlashCommand>({
+      leavingComposedEscape(Suggestion<SlashCommand, SlashCommand>({
         editor: this.editor,
         char: '/',
         startOfLine: false,
@@ -127,7 +128,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
             },
           };
         },
-      }),
+      })),
     ];
   },
 });

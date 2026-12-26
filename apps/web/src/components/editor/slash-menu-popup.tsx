@@ -1,5 +1,6 @@
 'use client';
 
+import { isComposingKey } from '@/lib/composing-key';
 import { useEffect, useState, useImperativeHandle, forwardRef, useMemo, useRef } from 'react';
 import { Square } from 'lucide-react';
 import type { SlashCommand } from '@/lib/editor/commands';
@@ -40,7 +41,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
 
   useImperativeHandle(ref, () => ({
     onKeyDown: (event: KeyboardEvent) => {
-      if (items.length === 0) return false;
+      if (items.length === 0 || isComposingKey({ nativeEvent: event })) return false;
       if (event.key === 'ArrowUp') {
         setSelectedIndex(prev => (prev + items.length - 1) % items.length);
         return true;

@@ -27,6 +27,9 @@ before(async () => {
       import { EditorContent, useEditor } from '@tiptap/react';
       import StarterKit from '@tiptap/starter-kit';
       import { NativeMention } from '@/lib/editor/native-mention-extension';
+      import { SlashMenu } from '@/lib/editor/slash-menu-extension';
+      import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
+      registerBuiltInCommands();
       import { CommentsPanel } from '@/components/documents/comments-panel';
       import { api } from '@/lib/api';
       import { chatDraftKey, keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
@@ -65,7 +68,7 @@ before(async () => {
       const who = { orgId: 'o', userId: 'me' };
       if (window.draft) keepOnlyChatDraftsFor(who);
       window.emptied = 0;
-      const Written = () => <EditorContent editor={useEditor({ immediatelyRender: false, extensions: [StarterKit, NativeMention.configure({ surface: 'document' })],
+      const Written = () => <EditorContent editor={useEditor({ immediatelyRender: false, extensions: [StarterKit, ...(window.beside === 'slash' ? [SlashMenu.configure({ surface: 'document' })] : [NativeMention.configure({ surface: 'document' })])],
         editorProps: { attributes: { class: 'deft-composer-editor', 'aria-label': 'Document' } } })} />;
       const Page = () => {
         const [turn, setTurn] = useState(0);
@@ -76,7 +79,7 @@ before(async () => {
           <ChatContext.Provider value={{orgMembers, orgMembersLoaded: true}}>
             <div style={{paddingTop: 420}}>
               {window.field && <NativeMentionTextarea aria-label="Field" value={words} onChange={event => setWords(event.target.value)} />}
-              {window.beside === 'document' && <Written />}
+              {(window.beside === 'document' || window.beside === 'slash') && <Written />}
               {window.beside === 'comment' && <CommentsPanel documentId="doc" scope="o:me:s" role="edit" selfId="me" onDraftDone={() => {}} activeId={null} onActivate={() => {}}
                 draft={{ block_id: 'b', anchor: { from: '', to: '', quote: 'Launch' } }} />}
               {!window.beside && <RichComposer key={turn} spaceId="room" placeholder="Message #general" draftKey={window.draft ? chatDraftKey(who, 'room') : null}
@@ -559,3 +562,41 @@ test('a key that belongs to an input method picks nothing from the @ list', asyn
   assert.equal(await at.text(), '@jo');
   assert.equal(await at.sent(), undefined);
 });
+
+const pressComposed = (page: import('playwright').Page, key: string, more: object) => page.evaluate(([name, how]) => {
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: name as string, bubbles: true, cancelable: true, ...(how as object) }));
+}, [key, more] as const);
+
+for (const [where, how] of [['a room', {}], ['a document', { beside: 'slash' }]] as const) {
+  test(`Enter and Escape of an input method pick nothing from the / menu and leave it open in ${where}`, async t => {
+    const at = await open(t, how);
+    const menu = at.page.locator('.deft-menu-surface').filter({ hasText: 'Blocks' });
+    await at.type('/bullet');
+    await menu.waitFor();
+    for (const key of COMPOSING) {
+      assert.equal(await giveUpWord(at.page, key), false, 'nothing around it closes either');
+      // A made-up Enter is a new line to a document's own editor, which knows of no word being composed: that comes last.
+      for (const pressed of where === 'a document' ? ['ArrowDown'] : ['Enter', 'ArrowDown']) await pressComposed(at.page, pressed, key);
+      await at.page.waitForTimeout(100);
+      assert.equal(await menu.count(), 1);
+      assert.equal(await at.page.locator('.deft-composer-editor').textContent(), '/bullet');
+      assert.match(await menu.locator('.deft-option-chosen').innerText(), /Bullet list/);
+    }
+    if (where === 'a document') {
+      await pressComposed(at.page, 'Enter', COMPOSING[0]!);
+      assert.equal(await at.page.locator('.deft-composer-editor li').count(), 0);
+      await at.press('Control+a');
+      await at.type('/bullet');
+      await menu.waitFor();
+    }
+    // After the word both are the menu's again.
+    await at.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    await at.press('Control+a');
+    await at.type('/bullet');
+    await menu.waitFor();
+    await at.press('Enter');
+    await menu.waitFor({ state: 'detached' });
+    assert.equal(await at.page.locator('.deft-composer-editor li').count(), 1);
+  });
+}
