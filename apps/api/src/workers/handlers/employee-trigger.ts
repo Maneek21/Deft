@@ -54,12 +54,12 @@ const WAITING_CALL_MS = 60 * 60_000;
 /**
  * How long a webhook's call waits in the queue for the employee's daily reset or the end of its pause, or null when it is not kept: enough
  * calls wait already, or this one has waited three days. The time is the database's, as in the daily limit. The
- * waiting calls are found by the note that the queue keeps with them, without reading their payloads.
+ * waiting calls are found by the notes that the queue keeps with them, without reading their payloads.
  */
-async function webhookCallWaitMs(jobId: string, orgId: string, note: string, maxDailyActions: number): Promise<number | null> {
+async function webhookCallWaitMs(jobId: string, orgId: string, notes: string[], maxDailyActions: number): Promise<number | null> {
   const { rows } = await db.execute<{ waiting: number; expired: boolean; until_reset_ms: number }>(sql`SELECT
     (SELECT count(*)::int FROM job_queue WHERE status = 'pending' AND queue = ${QUEUE_NAMES.AGENT_JOBS}
-      AND org_id = ${orgId} AND error = ${note}) AS waiting,
+      AND org_id = ${orgId} AND error IN (${sql.join(notes.map((note) => sql`${note}`), sql`, `)})) AS waiting,
     EXISTS (SELECT 1 FROM job_queue WHERE id = ${jobId} AND created_at < now() - interval '3 days') AS expired,
     (extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day' - now() AT TIME ZONE 'UTC') * 1000)::float8 AS until_reset_ms`);
   const { waiting, expired, until_reset_ms } = rows[0]!;
@@ -137,9 +137,11 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   // so the call waits in the queue.
   if (!employee.is_active || employee.daily_action_count >= employee.max_daily_actions) {
     if (webhookSlug) {
-      const note = employee.is_active ? `waits for the daily limit of agent ${employee.id}` : `waits while agent ${employee.id} is paused`;
-      const waitMs = await webhookCallWaitMs(job.id, orgId, note, employee.max_daily_actions);
-      if (waitMs !== null) throw new RetryLaterJobError(note, waitMs);
+      const paused = `waits while agent ${employee.id} is paused`;
+      const limited = `waits for the daily limit of agent ${employee.id}`;
+      // Both count together: a call keeps its place when the reason it waits for changes.
+      const waitMs = await webhookCallWaitMs(job.id, orgId, [paused, limited], employee.max_daily_actions);
+      if (waitMs !== null) throw new RetryLaterJobError(employee.is_active ? limited : paused, waitMs);
     }
     console.warn("[employee-trigger] Employee <redacted> is paused or has exhausted daily action budget"
     );

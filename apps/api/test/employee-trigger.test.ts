@@ -353,11 +353,16 @@ test('9. a webhook call for a paused employee waits in the queue; other triggers
   const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
   const set = (change: string) => withClient((c) => c.query(`UPDATE agent_employees SET ${change} WHERE id = $1`, [BUDGET_EMP_ID]));
   await addHook('phase9-hook', BUDGET_EMP_ID);
-  await usedToday(0);
+  await withClient((c) => c.query(`DELETE FROM job_queue WHERE id LIKE 'test-job-%'`));
   const before = (await webhookRows(BUDGET_EMP_ID)).length;
+  await usedToday(5);
+  for (let i = 1; i <= 4; i++) assert.equal(await runCall(`test-job-9-${i}`, BUDGET_EMP_ID, 'phase9-hook'), 'waits');
+  await usedToday(0);
   await set('is_active = false');
   try {
     assert.equal(await runCall('test-job-9', BUDGET_EMP_ID, 'phase9-hook'), 'waits');
+    assert.equal(await runCall('test-job-9-6', BUDGET_EMP_ID, 'phase9-hook'), 'done', 'calls that wait for the daily limit count too');
+    assert.equal(await runCall('test-job-9-1', BUDGET_EMP_ID, 'phase9-hook'), 'waits', 'and keep their place now that it is paused');
     await handleEmployeeTrigger({
       id: 'test-job-9-standup', name: 'employee-trigger',
       data: { employee_id: BUDGET_EMP_ID, org_id: ORG_ID, trigger_kind: 'cron:standup', context: {}, goal: 'standup' },
