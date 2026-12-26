@@ -395,7 +395,7 @@ export default function TaskRulesPage() {
         ) : (
           <div className="space-y-2">
             {rules.map((rule) => {
-              const gap = canWrite && membersLookup === 'ok' && labelsLookup === 'ok' ? ruleGapText(rule, members, labels) : null;
+              const gap = canWrite ? ruleGapText(rule) : null;
               return (
                 <div key={rule.id} className="deft-soft-card p-3">
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">

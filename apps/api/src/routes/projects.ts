@@ -437,30 +437,33 @@ projectRoutes.patch('/:id', async (c) => {
     if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
 
     const fieldChanged = (current: ProjectTexts) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
-    const changed = changedMeanwhile(existing, expected, updates);
-    if (changed) return fieldChanged(changed);
-    // Written only while these fields hold what was compared just now.
     const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
-
-    const [updated] = await db.update(projects)
+    let held: ProjectTexts = existing;
+    const write = () => db.update(projects)
       .set(updates)
       .where(and(
         eq(projects.id, projectId),
-        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${existing[field]}`),
+        // Written only while these fields hold what was compared just now.
+        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
         leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
         archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
       ))
       .returning();
+    let updated: typeof projects.$inferSelect | undefined;
+    for (let attempt = 0; attempt < 3 && !updated; attempt += 1) {
+      const changed = changedMeanwhile(held, expected, updates);
+      if (changed) return fieldChanged(changed);
+      [updated] = await write();
+      if (updated || compared.length === 0) break;
+      const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
+        .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));
+      if (!now) break;
+      held = now;
+    }
     if (!updated) {
       const refusal = (leadChanging ? await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id) : null)
         ?? (archiveChanging ? await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id) : null);
       if (refusal) return c.json(refusal, 403);
-      if (compared.length > 0) {
-        const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
-          .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));
-        const changedNow = now && changedMeanwhile(now, expected, updates);
-        if (changedNow) return fieldChanged(changedNow);
-      }
       return c.json({ error: leadChanging ? 'The project lead changed meanwhile; reload and try again' : 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
     }
 

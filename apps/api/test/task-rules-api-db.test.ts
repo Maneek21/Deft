@@ -109,6 +109,21 @@ test('the list takes as many queries for one rule as for twenty-five', async () 
   assert.deepEqual((await count()).stopped, ['saver'], 'and still says when who saved it is no longer an owner or admin');
 });
 
+test('a rule says which of its steps lost their person or label, as the worker would find it', async () => {
+  const api = await as(w.P.admin);
+  const label = randomUUID();
+  await w.q(`INSERT INTO labels (id, org_id, name, color) VALUES ($1, $2, 'Stage', '#333333')`, [label, w.org]);
+  const steps = (...actions: object[]) => rule({ action_type: 'composite', action_config: { actions } });
+  const whole = await api('POST', '/api/workflows', steps({ kind: 'assign_to', user_id: w.P.member }, { kind: 'add_label', label_id: label }, { kind: 'add_comment', template: 'Hello' }));
+  assert.equal(whole.status, 201, whole.text);
+  assert.deepEqual(whole.body.gone_steps, []);
+  const gone = await api('POST', '/api/workflows', steps({ kind: 'notify', user_id: w.P.left }, { kind: 'assign_to', user_id: w.P.member }));
+  assert.equal(gone.status, 201, gone.text);
+  await w.q('DELETE FROM labels WHERE id = $1', [label]);
+  const listed = new Map<string, string[]>((await api('GET', '/api/workflows')).body.map((one: any) => [one.id, one.gone_steps]));
+  assert.deepEqual([listed.get(whole.body.id), listed.get(gone.body.id)], [['add_label'], ['notify']]);
+});
+
 test('a rule of a deleted project can be edited and given another one', async () => {
   const api = await as(w.P.admin);
   const [gone, alsoGone] = [randomUUID(), randomUUID()];

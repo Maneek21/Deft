@@ -2588,6 +2588,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         metadata: replyMetadata,
         pendingActions,
         inlineLimitExceeded,
+        stepNotMade: result.stepNotMade,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {

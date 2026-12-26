@@ -118,6 +118,8 @@ type PersistReplyWithActionsParams = {
   metadata: Record<string, any>;
   pendingActions: ProposedAgentAction[];
   inlineLimitExceeded?: boolean;
+  /** Said in `content` of a step that was not carried out: kept when the text is replaced. */
+  stepNotMade?: string;
   /** Runs first inside the reply transaction. Returning a row means this
    * reply already exists: nothing is inserted and that row is returned. */
   replyGuard?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<typeof messages.$inferSelect | null>;
@@ -200,8 +202,8 @@ export function hasUnrequestedWikiPlaceholder(content: unknown, userRequest: str
     && !userRequest.toLowerCase().includes(sentinel);
 }
 
-/** The planned graph is evidence of intent; only actual rows describe proposals. */
-export function reconcilePersistedProposalContent(reply: string, actionNames: string[], rejected: string[], metadata: Record<string, any>, existingActionNames: string[] = []): string {
+/** The planned graph is evidence of intent; only actual rows describe proposals. `stepNotMade` is said in the new text too. */
+export function reconcilePersistedProposalContent(reply: string, actionNames: string[], rejected: string[], metadata: Record<string, any>, existingActionNames: string[] = [], stepNotMade = ''): string {
   const [content, stepsWithoutCard] = splitStepsNote(reply);
   const graph = isRecord(metadata.action_graph) && Array.isArray(metadata.action_graph.actions) ? metadata.action_graph.actions : null;
   const remaining = [...actionNames, ...existingActionNames];
@@ -222,6 +224,7 @@ export function reconcilePersistedProposalContent(reply: string, actionNames: st
     omitted.length ? `Not prepared: ${omitted.map(humanizeAction).join(', ')}. Verify the exact targets, current record revision, manifest digest, field changes and access before preparing these changes.` : '',
     existingActionNames.length ? `An existing request already represents: ${existingActionNames.map(humanizeAction).join(', ')}.` : '',
     ...warnings,
+    stepNotMade,
     stepsWithoutCard,
   ].filter(Boolean).join('\n\n');
 }
@@ -452,13 +455,14 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     }
 
     const duplicateOnly = readyActions.length > 0 && novelActions.length === 0 && duplicateActions.length > 0;
-    const stepsWithoutCard = splitStepsNote(params.content)[1];
+    // What the reply says of steps that were not carried out or have no card stays when its text is replaced.
+    const stepsLeft = [params.stepNotMade, splitStepsNote(params.content)[1]].filter(Boolean).join('\n\n');
     const messageContent = rejectedModuleActions.length > 0 && readyActions.length === 0
-      ? withStepsNote('I could not safely prepare that change to the app. Refresh the app or its permissions, then try again.', stepsWithoutCard)
+      ? withStepsNote('I could not safely prepare that change to the app. Refresh the app or its permissions, then try again.', stepsLeft)
       : duplicateOnly
       ? withStepsNote(duplicateActions.every((action) => action.approval_status === 'approved')
         ? 'This request was already approved and completed.'
-        : 'I already drafted this request. Use the existing approval card to review it.', stepsWithoutCard)
+        : 'I already drafted this request. Use the existing approval card to review it.', stepsLeft)
       : params.content;
     const messageMetadata = {
       ...sanitizeAgentReplyActionMetadata(params.metadata),
@@ -519,7 +523,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       // The handler already replaced the model reply with a clarification and any
       // refusal guidance. There are no proposal outcomes to summarize in this case.
       const limitClarification = params.inlineLimitExceeded && params.pendingActions.length === 0;
-      const finalContent = duplicateOnly || limitClarification ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
+      const finalContent = duplicateOnly || limitClarification ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action), params.stepNotMade);
       const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, limitClarification ? undefined : params.content);
       await tx.update(messages).set({ content: finalContent, metadata: coherentMetadata as never }).where(eq(messages.id, agentMessage.id));
       await resolvePendingClarifications();
@@ -578,7 +582,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       ...messageMetadata,
       pending_actions: inlineActions,
     };
-    const finalContent = reconcilePersistedProposalContent(messageContent, persistedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
+    const finalContent = reconcilePersistedProposalContent(messageContent, persistedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action), params.stepNotMade);
     const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, params.content);
     await tx.update(messages).set({ content: finalContent, metadata: coherentMetadata as never }).where(eq(messages.id, agentMessage.id));
 

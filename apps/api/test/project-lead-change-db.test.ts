@@ -140,6 +140,9 @@ test('PATCH /api/projects/:id: a description somebody else changed meanwhile is 
   assert.equal((await save(member, { description: 'Opens at eleven', expected: { description: first } })).status, 200);
   assert.equal((await save(owner, { description: 'Opens at eleven', expected: { description: first } })).status, 200);
   assert.equal(await held(), 'Opens at eleven');
+  // The same new text from two people at once is no conflict.
+  const same = await Promise.all([owner, member].map((viewer) => save(viewer, { description: 'Opens at noon', expected: { description: 'Opens at eleven' } })));
+  assert.deepEqual(same.map((res) => res.status), [200, 200]);
   // A field that is not changed is not compared, and without `expected` a change is written as before.
   assert.equal((await save(owner, { color: '#123456', expected: { description: 'Something else' } })).status, 200);
   assert.equal((await save(owner, { description: null })).status, 200);

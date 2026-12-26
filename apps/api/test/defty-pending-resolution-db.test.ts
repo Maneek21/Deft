@@ -123,7 +123,8 @@ test('a duplicate-only proposal resolves every clarification for its original re
     content: 'Drafted for approval.', metadata: {}, pendingActions: [action] };
   const initial = await persistAgentReplyWithActions(input);
   assert.equal(initial.actions.length, 1);
-  const duplicate = await persistAgentReplyWithActions({ ...input, resolvePendingMessageId: secondQuestionId });
+  const duplicate = await persistAgentReplyWithActions({ ...input, stepNotMade: 'One step could not be carried out.', resolvePendingMessageId: secondQuestionId });
+  assert.match(duplicate.message.content, /^I already drafted this request\..*\n\nOne step could not be carried out\.$/);
   assert.equal(duplicate.actions.length, 0, 'this must exercise the duplicate-only branch');
   assert.equal(duplicate.duplicates.length, 1);
   const rows = (await client!.query('SELECT id,metadata FROM messages WHERE id=ANY($1::text[])', [[firstQuestionId, secondQuestionId]])).rows;

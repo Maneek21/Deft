@@ -1,8 +1,8 @@
 import { Hono, type Context } from 'hono';
-import { eq, and, desc, getTableColumns, sql } from 'drizzle-orm';
+import { eq, and, desc, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../lib/db.js';
-import { projects, tasks, users, workflowRules, workflowRuns } from '@deft/db/schema';
+import { labels, orgMembers, projects, tasks, users, workflowRules, workflowRuns } from '@deft/db/schema';
 import { workflowRuleSettings, workflowWebSends } from '@deft/db/task-rules';
 import { logAuditEvent } from '../lib/audit.js';
 import { TASK_RULE_STARTS } from '../lib/task-rules.js';
@@ -146,9 +146,30 @@ function shownRule(user: { role?: string }, { web_url, web_paused_at, web_pause_
   return { ...rule, sends_to_address: true, web_address: { url: web_url, stopped, stopped_at: web_paused_at, saved_by_name } };
 }
 
+/** Each rule with the kinds of its steps that do nothing, because their person left or their label was deleted (as the worker asks). */
+async function withGoneSteps<T extends Pick<StoredRule, 'action_type' | 'action_config'>>(orgId: string, rules: T[], executor: Pick<typeof db, 'select'>) {
+  const stepsOf = ({ action_type, action_config }: T) => {
+    const config = (action_config ?? {}) as Record<string, unknown>;
+    const steps = Array.isArray(config.actions) ? config.actions as Array<Record<string, unknown>> : [{ ...config, kind: action_type }];
+    return steps.flatMap((step) => {
+      const id = step.kind === 'add_label' ? step.label_id : step.kind === 'assign_to' || step.kind === 'notify' ? step.user_id : null;
+      return typeof id === 'string' && id ? [{ kind: String(step.kind), id }] : [];
+    });
+  };
+  const all = rules.flatMap(stepsOf);
+  const ids = (label: boolean) => [...new Set(all.filter((step) => (step.kind === 'add_label') === label).map((step) => step.id))];
+  const [people, tags] = [ids(false), ids(true)];
+  const there = new Set([
+    ...(people.length ? await executor.select({ id: orgMembers.user_id }).from(orgMembers)
+      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, people))) : []),
+    ...(tags.length ? await executor.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, orgId), inArray(labels.id, tags))) : []),
+  ].map((row) => row.id));
+  return rules.map((rule) => ({ ...rule, gone_steps: [...new Set(stepsOf(rule).filter((step) => !there.has(step.id)).map((step) => step.kind))] }));
+}
+
 async function ruleById(orgId: string, id: string, executor: Pick<typeof db, 'select'>) {
   const [rule] = await rulesOf(orgId, executor).where(and(eq(workflowRules.org_id, orgId), eq(workflowRules.id, id))).limit(1);
-  return rule!;
+  return (await withGoneSteps(orgId, [rule!], executor))[0]!;
 }
 
 /** A new address checked, with its host resolved, before anything is held or stored. */
@@ -175,7 +196,7 @@ workflowRoutes.get('/', async (c) => {
   // are. Only an owner or admin changes them (requireOrgAdmin, below).
   if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
-  return c.json((await rulesOf(user.org_id)).map((rule) => shownRule(user, rule)));
+  return c.json((await withGoneSteps(user.org_id, await rulesOf(user.org_id), db)).map((rule) => shownRule(user, rule)));
 });
 
 // POST /api/workflows — create rule

@@ -14,6 +14,8 @@ export type TaskRule = {
   project_id?: string | null;
   project_name?: string | null;
   project_deleted?: boolean;
+  /** The kinds of its steps that do nothing: their person left the workspace, or their label was deleted. */
+  gone_steps?: string[];
   /** Whether it also sends to a web address; the address itself only for owners and admins. */
   sends_to_address?: boolean;
   web_address?: WebAddress;
@@ -68,15 +70,15 @@ export function ruleStepsText(rule: Pick<TaskRule, 'action_type' | 'action_confi
   return [...ruleSteps(rule).map((step) => STEP_NAMES[step.kind] ?? step.kind), ...(sends ? [sends] : [])].join(', ');
 }
 
-/** What a rule can no longer do, because the person or label it names is gone; null when nothing is missing. */
-export function ruleGapText(rule: Pick<TaskRule, 'action_type' | 'action_config'>, people: ReadonlyArray<{ id: string }>, labels: ReadonlyArray<{ id: string }>): string | null {
-  const gone = (list: ReadonlyArray<{ id: string }>, id: unknown) => typeof id === 'string' && id !== '' && !list.some((entry) => entry.id === id);
-  const missing = ruleSteps(rule).flatMap((step) => {
-    if (step.kind === 'assign_to' && gone(people, step.user_id)) return ['the person it assigns tasks to is no longer in the workspace'];
-    if (step.kind === 'notify' && gone(people, step.user_id)) return ['the person it notifies is no longer in the workspace'];
-    return step.kind === 'add_label' && gone(labels, step.label_id) ? ['its label was deleted'] : [];
-  });
-  return missing.length === 0 ? null : `Part of this rule does nothing: ${[...new Set(missing)].join(', and ')}. Edit the rule to choose again.`;
+const GONE: Record<string, string> = {
+  assign_to: 'the person it assigns tasks to is no longer in the workspace', notify: 'a person it notifies is no longer in the workspace', add_label: 'its label was deleted',
+};
+
+/** What a rule can no longer do, because a person or label it names is gone, and how to go on; null when nothing is missing. */
+export function ruleGapText(rule: Pick<TaskRule, 'action_type' | 'action_config' | 'gone_steps'>): string | null {
+  const missing = (rule.gone_steps ?? []).flatMap((kind) => GONE[kind] ?? []);
+  if (missing.length === 0) return null;
+  return `Part of this rule does nothing: ${missing.join(', and ')}. ${stepsFitForm(ruleSteps(rule)) ? 'Edit the rule to choose again.' : 'Its actions can’t be edited here, so make a new rule and delete this one.'}`;
 }
 
 export type WebAddress = {
