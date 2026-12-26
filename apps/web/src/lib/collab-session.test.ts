@@ -20,13 +20,16 @@ let openDocumentSession: typeof import('./collab-session').openDocumentSession;
 let dropDocumentSession: typeof import('./collab-session').dropDocumentSession;
 let clearSessionLocalData: typeof import('./session-local-data').clearSessionLocalData;
 let lost: LostChanges[] = [];
+/** Which document each message was of, and the documents whose messages were taken back. */
+let of: string[] = [];
+let takenBack: string[] = [];
 before(async () => {
   ({ api } = await import('./api'));
   ({ openDocumentSession, dropDocumentSession } = await import('./collab-session'));
   ({ clearSessionLocalData } = await import('./session-local-data'));
-  (await import('./lost-changes')).onChangesLost((changes) => { lost.push(changes); });
+  (await import('./lost-changes')).onChangesLost((changes, document) => { lost.push(changes); of.push(document); }, (document) => { takenBack.push(document); });
 });
-beforeEach(() => { api.clearTokens(); lost = []; });
+beforeEach(() => { api.clearTokens(); lost = []; of = []; takenBack = []; });
 
 const jwt = (who: string) => `h.${btoa(JSON.stringify({ id: who, org_id: 'org', sid: `${who}-1` }))}.s`;
 const signIn = (who: string) => api.setTokens(jwt(who), jwt(who));
@@ -220,6 +223,75 @@ test('leaving a document in a workspace paused meanwhile says what was not saved
   }
 });
 
+const pause = (server: ReturnType<typeof collabServer>) => {
+  server.state.down = { code: 4503, reason: 'paused' };
+  server.sockets.at(-1)!.end(4503, 'paused');
+};
+
+test('a page still open when its workspace is paused says what was not saved, once; with nothing typed it says nothing', async () => {
+  for (const typed of ['before', 'as the editor goes', 'both', 'nothing']) {
+    lost = [];
+    signIn('ana');
+    const server = collabServer();
+    const { session } = open(server);
+    await until(() => session.status === 'live', 'it is live');
+    pause(server);
+    if (typed === 'before' || typed === 'both') type(session, ' Typed.');
+    await until(() => session.status === 'read_only', 'it is paused');
+    await delay(20);
+    // An editor that goes away writes what was still open in it.
+    if (typed === 'as the editor goes' || typed === 'both') type(session, ' Last words.');
+    if (typed === 'nothing') await delay(2_300);
+    else await until(() => lost.length > 0, `${typed}: it is said with the page open`);
+    const said = typed === 'nothing' ? [] : [{ title: 'Plan', text: `Stored.${typed === 'as the editor goes' ? '' : ' Typed.'}${typed === 'before' ? '' : ' Last words.'}` }];
+    assert.deepEqual(lost, said, typed);
+    session.release();
+    await delay(50);
+    assert.deepEqual(lost, said, `${typed}: not again on leaving`);
+    assert.equal(asks(), false);
+  }
+});
+
+test('a sheet gives the cells that were not saved, as they were typed', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const { session } = open(server);
+  await until(() => session.status === 'live', 'it is live');
+  const cells = session.ydoc.getMap<string | number>('sheet_cells');
+  cells.set('r1:c1', 'Saved');
+  await until(() => !asks(), 'the server has the first cell');
+  pause(server);
+  cells.set('r1:c2', 'Typed');
+  cells.set('r2:c1', 12);
+  cells.set('r2:c2', 'Gone');
+  cells.delete('r2:c2');
+  await until(() => lost.length > 0, 'it is said');
+  assert.deepEqual(lost, [{ title: 'Plan', text: 'Typed\n12' }]);
+  session.release();
+});
+
+test('access lost on a paused page that is still open gives nothing of the document, and takes back a message with its text', async () => {
+  for (const said of [false, true]) {
+    lost = [];
+    of = [];
+    takenBack = [];
+    signIn('ana');
+    const server = collabServer();
+    const { session } = open(server);
+    await until(() => session.status === 'live', 'it is live');
+    pause(server);
+    type(session, ' Typed.');
+    await until(() => session.status === 'read_only', 'it is paused');
+    if (said) await until(() => lost.length > 0, 'it is said');
+    dropDocumentSession('ana:org', 'doc-1');
+    session.release();
+    await delay(50);
+    assert.deepEqual(lost, [{ title: 'Plan', text: said ? 'Stored. Typed.' : '' }]);
+    if (said) assert.ok(takenBack.includes(of[0]!), 'the message goes');
+    assert.equal(asks(), false);
+  }
+});
+
 /** Live and the page open, with words the server never gets: the role is read only from the next connection on. */
 async function readOnlyMeanwhile(server: ReturnType<typeof collabServer>) {
   const { session } = open(server);
@@ -381,4 +453,15 @@ test('signed out in another tab, with this one yet to hear of it, nothing more i
   assert.deepEqual(server.tokens.slice(sent), []);
   assert.ok(!server.text().includes('Typed offline.'));
   session.release();
+});
+
+test('signed out in another tab, a document that can only be read now closes with its page, without waiting for an answer', async () => {
+  signIn('ana');
+  const server = collabServer();
+  const session = await readOnlyMeanwhile(server);
+  stored.clear();
+  session.release();
+  await delay(50);
+  assert.ok(server.sockets.at(-1)!.readyState >= 2, 'the connection is closed');
+  assert.deepEqual(lost, []);
 });

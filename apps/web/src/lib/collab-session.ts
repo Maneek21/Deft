@@ -8,14 +8,15 @@
 //
 // Nothing is kept once the document can't be saved to: access was lost, the document is too large, the role is
 // read-only, or the workspace is paused. Then the last changes are lost, and the app says so (lib/lost-changes.ts);
-// opening the document again starts from the server. A role that turned read-only is said on the open page too.
+// opening the document again starts from the server. A role that turned read-only, or a pause, is said on the open page too.
 // Nor once the person signed out: that closes every connection, its page still open or not, and says nothing to
 // whoever comes next.
 
 import * as Y from 'yjs';
+import { SHEET_CELLS_KEY } from '@deft/sheet-schema';
 import { hasStoredSessionChanged } from './api';
 import { createDocumentProvider, type CollabStatus, type DocumentProviderSeams } from './collab-provider';
-import { sayChangesLost } from './lost-changes';
+import { sayChangesLost, takeBackLostChanges } from './lost-changes';
 import { onSessionEnd } from './session-local-data';
 
 export type DocumentSession = {
@@ -47,10 +48,13 @@ onSessionEnd(() => { for (const held of [...open]) held.close('signed_out'); });
 
 /** With these the document takes no more changes from this tab. */
 const ENDED: ReadonlySet<CollabStatus> = new Set(['no_access', 'too_large', 'read_only']);
-/** How long a connection that can only read waits for the server to say whether it had the last changes already. */
-const READ_ONLY_ANSWER_MS = 2_000;
+/**
+ * How long an open page waits before it says that changes are lost: for the server to say whether it had them already, or,
+ * once the workspace is paused, for the editor to go away, which writes what was still open in it.
+ */
+const ANSWER_MS = 2_000;
 
-/** A document's words as plain text, a line for each block. A sheet has none. */
+/** A document's words as plain text, a line for each block. */
 function textOf(ydoc: Y.Doc): string {
   const lines: string[] = [''];
   const read = (node: Y.XmlFragment) => {
@@ -87,13 +91,18 @@ export function openDocumentSession(i: {
   let everLive = false;
   let readOnlyScope = false;
   let changed = false;
+  /** The cells of a sheet that `changed` is about. */
+  const cells = new Set<string>();
   let closed = false;
   /** Said already, with the page open, that the last changes were not saved. */
   let said = false;
   let answer: ReturnType<typeof setTimeout> | null = null;
 
   const connection = createDocumentProvider({ documentId: i.documentId, seams: i.seams, onStatus: (next) => {
+    // Access that is gone stays gone.
+    if (status === 'no_access') return;
     status = next;
+    if (next === 'no_access') takeBackLostChanges(key);
     if (next === 'live') {
       everLive = true;
       readOnlyScope = connection.provider.authorizedScope === 'readonly';
@@ -108,16 +117,24 @@ export function openDocumentSession(i: {
 
   // The status can't tell whether a change is confirmed (it still says live for half a minute after the connection is
   // gone), and neither can the provider's count alone: every new connection starts it at one, changes or not.
-  const onUpdate = (_update: Uint8Array, origin: unknown) => { if (origin !== provider && everLive && !readOnlyScope) changed = true; };
+  const onUpdate = (_update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
+    if (origin === provider || !everLive || readOnlyScope) return;
+    changed = true;
+    for (const cell of transaction.changed.get(ydoc.share.get(SHEET_CELLS_KEY)!) ?? []) if (cell !== null) cells.add(cell);
+    settle();
+  };
   const onCount = ({ number }: { number: number }) => {
     if (number !== 0) return;
     changed = false;
+    cells.clear();
     settle();
   };
   const theirs = () => changed && !hasStoredSessionChanged(connection.openedBy());
   const unconfirmed = () => theirs() && !readOnlyScope && !ENDED.has(status);
   /** It can only read now, and the server has yet to say whether it had the last changes already. */
-  const unanswered = () => changed && readOnlyScope && !said && !ENDED.has(status);
+  const unanswered = () => theirs() && readOnlyScope && !said && !ENDED.has(status);
+  /** Its page is still open, and the workspace was paused before the server had the last changes. */
+  const paused = () => !!listener && status === 'read_only' && theirs() && !said;
   const onBeforeUnload = (event: BeforeUnloadEvent) => {
     if (theirs() && status !== 'no_access' && status !== 'too_large') { event.preventDefault(); event.returnValue = ''; }
   };
@@ -125,10 +142,13 @@ export function openDocumentSession(i: {
   provider.on('unsyncedChanges', onCount);
   window.addEventListener('beforeunload', onBeforeUnload);
 
+  /** The document's text, or the cells of a sheet that were not saved. */
+  const text = () => (cells.size === 0 ? textOf(ydoc)
+    : [...cells].map((cell) => ydoc.getMap(SHEET_CELLS_KEY).get(cell)).filter((value) => value !== undefined).join('\n'));
   const say = (readable: boolean) => {
     if (said || !theirs()) return;
     said = true;
-    sayChangesLost({ title: held.session.title, text: readable ? textOf(ydoc) : '' });
+    sayChangesLost({ title: held.session.title, text: readable ? text() : '' }, key);
   };
   function stopAnswer() {
     if (answer) clearTimeout(answer);
@@ -136,11 +156,14 @@ export function openDocumentSession(i: {
   }
   const close = (why: Closing) => {
     if (closed) return;
+    // The page that still has it closes at once, and what was open for typing in it is lost too.
+    if (why === 'no_access') status = why;
+    if (why === 'no_access' && listener) return stopAnswer();
     closed = true;
     open.delete(held);
     stopAnswer();
     // Somebody without access gets nothing of the document, their own words included.
-    if (why !== 'signed_out') say(why !== 'no_access' && status !== 'no_access');
+    if (why !== 'signed_out') say(status !== 'no_access');
     ydoc.off('update', onUpdate);
     provider.off('unsyncedChanges', onCount);
     window.removeEventListener('beforeunload', onBeforeUnload);
@@ -152,14 +175,14 @@ export function openDocumentSession(i: {
    */
   const settle = () => {
     if (closed || unconfirmed()) return;
-    if (unanswered()) {
+    if (unanswered() || paused()) {
       answer ??= setTimeout(() => {
         answer = null;
         if (unconfirmed()) return;
         if (!listener) close('done');
         // Not connected: the next connection brings the answer.
-        else if (status === 'live' && unanswered()) say(true);
-      }, READ_ONLY_ANSWER_MS);
+        else if (paused() || (status === 'live' && unanswered())) say(true);
+      }, ANSWER_MS);
     } else if (!listener) {
       setTimeout(() => { if (!listener && !unconfirmed()) close('done'); }, 0);
     }
@@ -195,5 +218,6 @@ export function openDocumentSession(i: {
 /** Access to the document is gone: nothing of it stays in this tab. */
 export function dropDocumentSession(scope: string | null, documentId: string): void {
   const key = keyOf(scope, documentId);
+  takeBackLostChanges(key);
   for (const held of [...open]) if (held.key === key) held.close('no_access');
 }
