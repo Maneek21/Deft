@@ -245,8 +245,7 @@ test('a new webhook shows the address of the API, not of the web app', async () 
   });
   await page.click('Create webhook');
   await page.until('the address is shown', () => page.document.body.textContent.includes('/api/agent-webhooks/abc'));
-  const api = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-  assert.ok(page.document.body.textContent.includes(`${api}/api/agent-webhooks/abc`), page.document.body.textContent);
+  assert.ok(page.document.body.textContent.includes('http://localhost:3001/api/agent-webhooks/abc'), page.document.body.textContent);
 });
 
 const agent = (id: string, name: string, extra: object = {}) => ({
