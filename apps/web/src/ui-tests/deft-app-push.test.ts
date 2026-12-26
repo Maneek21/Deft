@@ -10,7 +10,7 @@ import { openPage } from './appearance-dom';
 import { settled } from './appearance-server';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { IosInstallHint } from '@/components/ios-install-hint';
-import { api } from '@/lib/api';
+import { api, readStoredAccessToken } from '@/lib/api';
 import { AuthProvider, useAuth } from '@/lib/auth-context';
 import { appPushAccount, endAppSession, keepAppPushCurrent } from '@/lib/deft-app';
 
@@ -725,6 +725,31 @@ test('what names this phone\'s row to the server is sent while no renewal can ch
   f.server.state.holdSubscribe = null;
   await f.run(() => held.forEach((resolve) => resolve()));
   assert.deepEqual(named, [sha(before), undefined], 'sent once, without the hash: every row stays');
+});
+
+for (const how of ['its turn comes', 'the wait is over']) test(`what one person asked for is not sent as the next one: ${how}`, async (t) => {
+  const { withThisAppPush } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const held: Array<() => void> = f.server.state.holdSubscribe = [];
+  app.tokenChanged();
+  await f.changed();
+  assert.equal(held.length, 1, 'a renewal is on its way');
+  if (how === 'the wait is over') t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sentAs: Array<string | null> = [];
+  const answer = withThisAppPush(app, 'ana:org', async () => { sentAs.push(readStoredAccessToken()); return 'done'; });
+  api.clearTokens();
+  api.setTokens(token('ben'), token('ben'));
+  if (how === 'the wait is over') {
+    t.mock.timers.tick(10_000);
+    t.mock.timers.reset();
+  }
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held.forEach((resolve) => resolve()));
+  assert.equal(await answer, null);
+  assert.deepEqual(sentAs, []);
 });
 
 test('Remove while this phone\'s subscription is being renewed also removes the new row', async (t) => {

@@ -226,15 +226,17 @@ async function ownHash(app: DeftApp, account: string | null): Promise<string | n
 
 /**
  * Sends with what `thisAppPush` says now, while this phone's subscription cannot be renewed: the server would take the
- * renewed row for another browser's. When it is not this one's turn in time, it is sent with undefined.
+ * renewed row for another browser's. When it is not this one's turn in time, it is sent with undefined. Null when the
+ * session it was asked for has ended meanwhile: nothing is sent, least of all as whoever is signed in by then.
  */
-export function withThisAppPush<T>(app: DeftApp, account: string | null, send: (push: string | null | undefined) => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let sent: Promise<T> | null = null;
+export function withThisAppPush<T>(app: DeftApp, account: string | null, send: (push: string | null | undefined) => Promise<T>): Promise<T | null> {
+  const session = readStoredAccessToken();
+  return new Promise<T | null>((resolve, reject) => {
+    let sent: Promise<T | null> | null = null;
     const once = (push: string | null | undefined) => {
       clearTimeout(late);
       if (!sent) {
-        sent = send(push);
+        sent = isSameWebSession(session, readStoredAccessToken()) ? send(push) : Promise.resolve(null);
         sent.then(resolve, reject);
       }
       return sent;

@@ -93,6 +93,11 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
       ? await send(api.delete(`/api/auth/sign-ins/${what.signIn.id}`))
       // The phone may have renewed its subscription since the question was asked.
       : await (app && what.push !== undefined ? withThisAppPush(app, appPushAccount(user, org), endOthers) : endOthers(what.push));
+    // Signed out before it could be sent.
+    if (!answer) {
+      setBusy(false);
+      return;
+    }
     // Already over: it leaves the list, which is what was asked for.
     if (answer.ok || answer.code === 'NOT_FOUND') {
       // The question said that the notifications everywhere else stop.
