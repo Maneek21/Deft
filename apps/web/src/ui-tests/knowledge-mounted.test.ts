@@ -1764,6 +1764,66 @@ for (const [way, go, there] of WAYS) test(`a page with typed words is left by ${
   assert.deepEqual(errors, []);
 });
 
+/** The form covers the page, so what leaves it is the browser's own button or a link pressed without the pointer. */
+const PAST_FORM: typeof WAYS = [WAYS[2]!, ['a link of the app', (page) => page.getByRole('link', { name: 'general' }).evaluate((link: HTMLElement) => link.click()), WAYS[3]![2]]];
+for (const [way, go, there] of PAST_FORM) test(`the form for a new page is left by ${way} only after the person said so`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: two });
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await linkBeside(page);
+  await page.getByRole('button', { name: BEACON }).click();
+  await reached(page, (search) => search.includes('slug=page-1'));
+  const form = page.getByRole('dialog', { name: 'Create page' });
+  const asked = page.getByRole('dialog', DISCARD);
+  const closing = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  const start = async () => { await page.getByRole('button', { name: 'New', exact: true }).click(); await form.waitFor(); };
+  const title = form.getByRole('textbox', { name: 'Title' });
+  await start();
+  await title.fill('Desk hours');
+  await form.getByRole('textbox', { name: 'Content' }).fill('Open from ten.');
+  const before = await place(page);
+  for (let round = 0; round < 2; round += 1) {
+    assert.equal(await closing(), true, 'closing the browser tab asks');
+    await go(page);
+    await asked.waitFor();
+    await page.keyboard.press('Escape');
+    await asked.waitFor({ state: 'detached' });
+    await page.waitForTimeout(150);
+    assert.deepEqual(await place(page), before, 'the address and the history are as before');
+    assert.equal(await title.inputValue(), 'Desk hours');
+  }
+  await go(page);
+  await asked.getByRole('button', { name: 'Discard' }).click();
+  await reached(page, there);
+  await form.waitFor({ state: 'detached' });
+  assert.equal(await asked.count(), 0);
+  assert.equal(await closing(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('the form for a new page asks nothing while it is untouched, or once the page was made', async (t) => {
+  for (const made of [false, true]) for (const [, go, there] of PAST_FORM) {
+    const { page, errors } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: (method, url) => (method === 'POST' && url.pathname === '/api/wiki' ? { status: 201, body: { id: 'n', slug: 'n' } } : two(method, url)) });
+    await page.getByRole('tab', { name: 'Graph' }).click();
+    await linkBeside(page);
+    await page.getByRole('button', { name: BEACON }).click();
+    await reached(page, (search) => search.includes('slug=page-1'));
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    const form = page.getByRole('dialog', { name: 'Create page' });
+    await form.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
+    if (made) {
+      await form.getByRole('textbox', { name: 'Content' }).fill('Open from ten.');
+      await form.getByRole('button', { name: 'Create', exact: true }).click();
+      await form.waitFor({ state: 'detached' });
+    } else await form.getByRole('textbox', { name: 'Title' }).fill('');
+    assert.equal(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), false);
+    await go(page);
+    await reached(page, there);
+    assert.equal(await page.getByRole('dialog', DISCARD).count(), 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
 test('a page that is being edited is left without a question while nothing was changed, or after it was saved', async (t) => {
   for (const [, go, there] of WAYS) for (const saved of [false, true]) {
     const { page, errors } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: (method, url) => (method === 'PATCH' ? { body: { success: true } } : two(method, url)) });

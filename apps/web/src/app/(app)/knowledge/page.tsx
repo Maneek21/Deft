@@ -215,6 +215,9 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   };
   // A click outside or Escape must not throw away what was typed; Cancel and the cross still close.
   const dirty = Boolean(title || content || summary || tags);
+  /** What leaves the form, held while the person is asked whether to throw away what they typed. */
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const letLeave = useLeaveQuestion(dirty, useCallback((leave: () => void) => setLeaving(() => leave), []));
 
   const handleSubmit = async () => {
     if (!title.trim() || !content.trim()) return;
@@ -236,6 +239,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
       const res = await api.post('/api/wiki', body, { headers: { 'Idempotency-Key': key } });
       if (res.ok) {
         createIntent.current.acknowledgeSuccess(key);
+        letLeave();
         onCreated();
         onClose();
         return;
@@ -274,6 +278,10 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         </div>
       }
     >
+      {leaving && (
+        <ConfirmDialog title="Discard what you wrote?" message="This page has not been created." confirmLabel="Discard" cancelLabel="Keep writing" danger
+          onConfirm={() => { letLeave(); close(); leaving(); }} onCancel={() => setLeaving(null)} />
+      )}
       <div className="space-y-4">
         {/* Title */}
         <div>
