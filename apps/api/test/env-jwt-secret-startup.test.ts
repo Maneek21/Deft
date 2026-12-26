@@ -4,7 +4,7 @@ import test from 'node:test';
 
 const access = 'fixture-access-key-with-at-least-32-characters';
 const refresh = 'fixture-refresh-key-with-at-least-32-characters';
-function start(jwt = access, renewal = refresh, mode = 'production') {
+function start(jwt = access, renewal = refresh, mode = 'production', more: Record<string, string> = {}) {
   const source = new URL('../src/lib/env.ts', import.meta.url).href;
   const script = `const {env} = await import(${JSON.stringify(source)}); console.log(JSON.stringify({started:true,exact:env.JWT_SECRET===process.env.JWT_SECRET&&env.JWT_REFRESH_SECRET===process.env.JWT_REFRESH_SECRET}));`;
   return spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '--eval', script], {
@@ -14,7 +14,7 @@ function start(jwt = access, renewal = refresh, mode = 'production') {
       ENCRYPTION_KEY: 'fixture-envelope-key-with-at-least-32-characters',
       // Explicit empty values prevent a developer .env from filling a negative
       // case; undefined is independently covered by the validator tests.
-      DEFT_APP_RUNS_ENABLED: 'false', JWT_SECRET: jwt, JWT_REFRESH_SECRET: renewal },
+      DEFT_APP_RUNS_ENABLED: 'false', JWT_SECRET: jwt, JWT_REFRESH_SECRET: renewal, R2_BUCKET: '', R2_ENDPOINT: '', ...more },
   });
 }
 
@@ -44,4 +44,12 @@ test('development and test env imports preserve configured signing bytes', () =>
     assert.equal(child.status, 0);
     assert.deepEqual(JSON.parse(child.stdout), { started: true, exact: true });
   }
+});
+
+test('settings for a bucket, which nothing uses, are said to be unused at the start, without their value', () => {
+  assert.doesNotMatch(start().stderr, /R2_/);
+  const child = start(access, refresh, 'production', { R2_BUCKET: 'fixture-bucket' });
+  assert.equal(child.status, 0);
+  assert.match(child.stderr, /R2_\* is not used: Deft keeps uploaded files on this server/);
+  assert.doesNotMatch(child.stderr, /fixture-bucket/);
 });

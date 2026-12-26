@@ -153,6 +153,11 @@ if (testFailureSwitchesEnabled()) {
   console.warn('[env] DEFT_TEST_FAILURE_SWITCHES is on: approvals and assistant replies carrying a test marker will fail or hang on purpose. Test installs only.');
 }
 
+// .env.example named these until 0.3.0-preview.172, and nothing ever read them.
+if (process.env.R2_BUCKET || process.env.R2_ENDPOINT) {
+  console.warn('[env] R2_* is not used: Deft keeps uploaded files on this server. Back up the uploads folder together with the database.');
+}
+
 /**
  * A bulk import a person proposed with their own MCP token is approved only by
  * a person signed in to the Deft web app, never over MCP, so an assistant

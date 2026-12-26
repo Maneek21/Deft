@@ -26,6 +26,7 @@ import {
 } from '../agent-approval.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { requestSpaceId } from './request-space.js';
 import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
@@ -145,6 +146,13 @@ async function resolveWikiSourceMessage(params: {
   if (!source) return { refusal: 'unreadable' };
   if (!(await params.canAccessSpace(source.space_id))) return { refusal: 'inaccessible', spaceId: source.space_id };
   return { source };
+}
+
+/** A page is made in one room: two that differ would put it where the caller may not expect it. */
+function twoRoomsRefusal(args: Pick<WikiCreateArgs, 'space_id' | 'source_space_id'>): string | null {
+  return args.space_id && args.source_space_id && args.space_id !== args.source_space_id
+    ? 'wiki_create: space_id and source_space_id name two rooms. A page is made in one room, so give one of them.'
+    : null;
 }
 
 function wikiSourceReaderIds(readers: Array<string | null | undefined>): string[] {
@@ -318,6 +326,8 @@ export async function executeWikiCreate(
       if (sourceSpaceId && !(await canAccessSpace(sourceSpaceId))) {
         throw new WikiUpdateRefusal(frozenSlug ? refusalResult('WIKI_PAGE_NOT_CREATED') : wikiTargetUnavailableResult('wiki_create'));
       }
+      const twoRooms = twoRoomsRefusal(args);
+      if (twoRooms) deny(twoRooms);
       if (scope === 'space' && !sourceSpaceId) {
         deny('wiki_create: space_id or source_space_id is required when scope is space');
       }
@@ -552,6 +562,8 @@ export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promis
   if (!args.content?.trim()) return errorResult('wiki_create requires content');
   // Before anything is queued, so nobody is asked to approve a page that cannot be saved.
   if (isKnowledgePageTooLong(args.content.trim())) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+  const twoRooms = twoRoomsRefusal(args);
+  if (twoRooms) return errorResult(twoRooms);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return citedMessageError(cited.refusal, 'wiki_create');
 
@@ -980,6 +992,9 @@ export async function executeWikiUpdate(
         })) refuse('wiki_update: source evidence is no longer available');
       }
       sourceUserId = sourceUserId ?? shadowUserId;
+      // An update that names no source has its text from where it was asked, not from the page's own room.
+      const textSpaceId = args.source_space_id || args.source_message_id?.trim()
+        ? sourceSpaceId : await requestSpaceId(tx, ctx, opts?.actionId) ?? sourceSpaceId;
 
       // Where a page came from is set once, when it is made; an update only
       // adds a citation (below). A company page's origin room decides which
@@ -1031,7 +1046,7 @@ export async function executeWikiUpdate(
           previous_version: existingPage.version ?? 1,
           version: nextVersion,
           source_message_id: args.source_message_id ?? null,
-          source_space_id: sourceSpaceId,
+          source_space_id: textSpaceId,
           action_id: opts?.actionId ?? null,
           capture_reason: args.capture_reason ?? null,
         },
