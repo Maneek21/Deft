@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { taskRoutes } from '../src/routes/tasks.js';
-import { createTaskChangeOrder } from '../src/lib/task-change-order.js';
+import { createTaskChangeOrder, orderedThings } from '../src/lib/task-change-order.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const run = randomUUID().slice(0, 8);
@@ -297,4 +297,5 @@ test('what is kept is bounded and forgotten after some minutes', () => {
   assert.equal(kept.later(who, at(4), 't4', ['status']).size, 0);
   kept.note(who, at(6), 't9', ['status']);
   assert.equal(kept.size(), 1);
+  assert.deepEqual(orderedThings({ status: 'done', metadata: { stage: 'a', ['x'.repeat(201)]: 'b' } }), ['status', 'metadata.stage']);
 });
