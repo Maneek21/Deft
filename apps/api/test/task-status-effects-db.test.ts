@@ -476,7 +476,8 @@ test('the change, its activity, its job, its lines and then its task rules are o
   const from = sent.findIndex((one) => /^begin/i.test(one.text));
   const to = sent.findIndex((one) => /^commit/i.test(one.text));
   assert.deepEqual(sent.slice(from, to + 1).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
-    ['begin', 'select "id" from', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"',
+    // Under the row lock the task is read once more, for whoever may see it by then.
+    ['begin', 'select "id" from', 'select "id", "org_id",', 'select "tasks"."id" from', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"',
       'select "project_spaces"."space_id", "users"."name"', 'insert into "messages"', 'WITH started AS', 'commit']);
   const { rows } = await c.query(`SELECT action FROM task_activity WHERE task_id=$1 ORDER BY action`, [id]);
   assert.deepEqual(rows.map((row) => row.action), ['status_changed', 'status_changed', 'title_changed']);
