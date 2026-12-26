@@ -472,6 +472,8 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['task_sign_offs', 'person_id'],
   ['member_exports', 'user_id'],
   ['member_export_settings', 'updated_by'],
+  ['address_apps', 'created_by'],
+  ['connected_writing_questions', 'user_id'],
   ['document_outside_links', 'created_by'],
   ['channel_hooks', 'created_by'],
   ['channel_hooks', 'revoked_by'],
