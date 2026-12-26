@@ -2,6 +2,7 @@
  * Settings → Profile → Security, "Where you're signed in", in Chromium with the API answered by page.route.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -325,4 +326,25 @@ test('a link to the browser notifications opens them, also on the page itself', 
   await card(here.tab).waitFor();
   const box = await card(here.tab).boundingBox();
   assert.ok(box.y >= 0 && box.y < 720, `in view: ${box.y}`);
+});
+
+test('setting up an authenticator names this browser’s notifications, which go on', async (t) => {
+  const { tab, seen } = await open(t, {
+    rows: [HERE], wholePage: true, push: 'https://push.example.test/one',
+    answer: (_method, path) => (path === '/api/auth/two-step' ? { body: { enabled: false, confirmed_at: null, recovery_codes_remaining: 0, required: false, can_disable: false } }
+      : path.endsWith('/enrol/start') ? { body: { secret: 'JBSWY3DPEHPK3PXP', otpauth_url: 'otpauth://totp/Deft:ada' } }
+        : path.endsWith('/enrol/confirm') ? { body: { recovery_codes: ['AAAA-BBBB-CCCC-DDDD'] } } : null),
+  });
+  await tab.getByRole('tab', { name: 'Security' }).or(tab.getByRole('button', { name: 'Security' })).first().click();
+  const button = tab.getByRole('button', { name: 'Set up two-step verification', exact: true });
+  await button.click();
+  await tab.keyboard.type('a password');
+  await button.click();
+  await tab.getByLabel('Code from the app').fill('123456');
+  await tab.getByRole('button', { name: 'Turn on two-step verification' }).click();
+  await tab.getByText('I have saved these').waitFor();
+  const hash = createHash('sha256').update('https://push.example.test/one').digest('hex');
+  assert.deepEqual(seen.filter((call) => call.path.includes('/enrol/')).map((call) => call.body), [
+    { current_password: 'a password', this_browser_push: hash }, { code: '123456', this_browser_push: hash },
+  ]);
 });
