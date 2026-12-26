@@ -87,7 +87,7 @@ export function BuildYourOwnPanel({
   );
 }
 
-function SectionHeading({ id, title, count, hint }: { id: string; title: string; count?: number; hint?: string }) {
+export function SectionHeading({ id, title, count, hint }: { id: string; title: string; count?: number; hint?: string }) {
   return (
     <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
       <h2 id={id} className="deft-section-title flex items-center gap-2" style={{ color: 'var(--on-surface)' }}>

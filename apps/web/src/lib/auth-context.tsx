@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { leaveAddressApps } from './address-app-leave';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
@@ -610,13 +611,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearEnrolToken();
     forgetReturnAddress();
     const refreshToken = readStoredRefreshToken();
-    authGeneration.current.advance();
+    const generation = authGeneration.current.advance();
+    // An app at its own address that is open here forgets its session before its frame goes; it is hidden at once.
+    const appsLeft = leaveAddressApps();
     api.clearTokens();
-    leaveSession();
-    router.replace(options.destination ?? '/login');
-    if (refreshToken && options.revokeServer !== false) {
-      await revokeWebSessionBestEffort(refreshToken);
+    const revoked = refreshToken && options.revokeServer !== false ? revokeWebSessionBestEffort(refreshToken) : null;
+    if (appsLeft) await appsLeft;
+    // Unless another window has signed somebody in meanwhile.
+    if (authGeneration.current.isCurrent(generation)) {
+      leaveSession();
+      router.replace(options.destination ?? '/login');
     }
+    await revoked;
   };
 
   const replaceUser = useCallback((nextUser: User) => {

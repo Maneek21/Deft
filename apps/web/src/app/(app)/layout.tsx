@@ -13,6 +13,7 @@ import { onConnectionReturn } from '@/lib/connection-return';
 import { announceProjectsAgain } from '@/lib/project-changes';
 import { readByTheFrame } from '@/lib/shared-lists';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
+import { AddressAppShell } from '@/components/address-app-shell';
 import { Sidebar } from '@/components/sidebar';
 import { CommandPalette } from '@/components/command-palette';
 import { KeyboardShortcuts } from '@/components/keyboard-shortcuts';
@@ -925,7 +926,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
             </div>
-            <div data-print-shell-content="" ref={screenRef} className="min-h-0 min-w-0 flex-1 overflow-hidden"><ScreenEntranceContext.Provider value={screenEntrance}>{children}</ScreenEntranceContext.Provider></div>
+            <div data-print-shell-content="" ref={screenRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden"><ScreenEntranceContext.Provider value={screenEntrance}>{children}</ScreenEntranceContext.Provider><AddressAppShell /></div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />

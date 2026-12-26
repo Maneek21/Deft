@@ -1,0 +1,409 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { readAppAddress } from '@deft/shared/address-apps';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { API, deftScript } from '../../test/address-app/deft-harness';
+import { BROWSER_ARGS, serve, standIn, type Manner, type Served } from '../../test/address-app/stand-in';
+import { proxy } from '../proxy';
+
+// An app at its own address inside Deft, in Chromium: Deft's real layout, sign-in and holder page on one https address
+// and a stand-in for the app on another. The API is answered here; the live connection is test/mounted/deft-socket.ts.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const { chromium } = createRequire(path.join(web, 'package.json'))('playwright');
+
+let css = '';
+const scripts = { off: '', on: '' };
+let browser: any;
+let deft: Served;
+let app: Awaited<ReturnType<typeof standIn>>;
+const DEFT = () => `https://team.example:${deft.port}`;
+const EMAIL = () => `https://email.team.example:${app.port}`;
+
+before(async () => {
+  let pageScript = 'off' as keyof typeof scripts;
+  deft = await serve((request, response) => {
+    const url = new URL(request.url!, 'http://127.0.0.1');
+    if (url.pathname === '/app-holder') {
+      // As Next hands a request to proxy.ts.
+      const answer = proxy(new NextRequest(url, { headers: Object.entries(request.headers).map(([name, value]) => [name, String(value)] as [string, string]) }));
+      response.writeHead(answer.status, Object.fromEntries(answer.headers));
+      return void answer.text().then((body) => response.end(body));
+    }
+    if (url.pathname === '/deft.js') { response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return void response.end(scripts[pageScript]); }
+    pageScript = url.searchParams.get('packages') === 'on' ? 'on' : 'off';
+    // What a page of Deft lets into a frame (next.config.ts): itself, not the app.
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "frame-src 'self'; frame-ancestors 'none'", 'Cross-Origin-Opener-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=()' });
+    response.end(`${appHtml({ theme: url.searchParams.get('theme') === 'dark' ? 'dark' : 'light', css })}<script src="/deft.js"></script>`);
+  });
+  app = await standIn(DEFT);
+  [css, scripts.off, scripts.on] = await Promise.all([appStyles(['src/app/(app)', 'src/components']), deftScript({ apps: false }), deftScript({ apps: true })]);
+  browser = await chromium.launch({ headless: true, args: BROWSER_ARGS, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); await Promise.all([deft?.close(), app?.close()]); });
+
+type Role = 'owner' | 'member' | 'guest';
+type State = { rows: Array<{ app: string; origin: string }>; role: Role; listStatus: number; deftUrl: string | null; api: string | null; local: boolean; calls: string[]; hold: Promise<void> | null };
+const token = (id: string) => `h.${Buffer.from(JSON.stringify({ id, org_id: 'org', sid: `s-${id}` })).toString('base64url')}.s`;
+const NAMES: Record<string, string> = { ada: 'Ada Park', ben: 'Ben Ode' };
+
+type Options = { at?: string; who?: string | null; manner?: Manner; role?: Role; rows?: State['rows']; width?: number; height?: number; packages?: boolean; theme?: 'light' | 'dark'; clock?: boolean; state?: Partial<State>; touch?: boolean };
+async function open(t: test.TestContext, { at = '/tasks', who = 'ada', manner = 'ready', role = 'member', rows, width = 1280, height = 800, packages = false, theme = 'light', clock = false, state: given = {}, touch = false }: Options = {}) {
+  app.state.manner = manner;
+  app.state.asked.length = 0;
+  const state: State = { rows: rows ?? [{ app: 'email', origin: EMAIL() }], role, listStatus: 200, deftUrl: DEFT(), api: null, local: false, calls: [], hold: null, ...given };
+  const session = await browser.newContext({ ignoreHTTPSErrors: true, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: touch, isMobile: touch, permissions: ['clipboard-read', 'clipboard-write'] });
+  t.after(() => session.close());
+  const list = () => ({ apps: state.rows, ...(state.role === 'owner' ? { deft: { url: state.deftUrl, api: state.api, local: state.local } } : {}) });
+  await session.route(`${API}/**`, async (route: any) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    const method = request.method();
+    const id = JSON.parse(Buffer.from((request.headers().authorization ?? '').split('.')[1] ?? '', 'base64url').toString() || '{}').id ?? null;
+    const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) }).catch(() => undefined);
+    if (pathname.startsWith('/api/address-apps') || pathname.startsWith('/api/auth/')) state.calls.push(`${method} ${pathname}`);
+    if (pathname === '/api/auth/login') { const { email } = JSON.parse(request.postData()); return reply(200, { accessToken: token(email), refreshToken: token(email) }); }
+    if (pathname === '/api/auth/logout') return reply(200, { ok: true });
+    if (!id) return reply(401, { error: 'Not signed in', code: 'UNAUTHORIZED' });
+    if (pathname === '/api/auth/me') return reply(200, { user: { id, name: NAMES[id], email: `${id}@team.example`, timezone: 'Europe/Paris', role: state.role, appearance: null }, org: { id: 'org', name: 'Studio', slug: 'studio' } });
+    if (pathname === '/api/address-apps') {
+      await state.hold;
+      return state.role === 'guest' ? reply(403, { error: 'No', code: 'FORBIDDEN' }) : reply(state.listStatus, state.listStatus === 200 ? list() : { error: 'No', code: 'NO' });
+    }
+    if (pathname === '/api/address-apps/email') {
+      if (method === 'DELETE') state.rows = [];
+      else {
+        const read = readAppAddress(JSON.parse(request.postData()).address, { local: state.local, taken: [state.deftUrl ?? ''] });
+        if (!read.ok) return reply(400, { error: read.error, code: 'ADDRESS_REFUSED' });
+        state.rows = [{ app: 'email', origin: read.origin }];
+      }
+      return reply(200, list());
+    }
+    if (pathname === '/api/modules') return reply(200, { modules: [] });
+    if (pathname === '/api/modules/bundled') return reply(200, { modules: [] });
+    if (pathname === '/api/apps') return reply(200, { apps: [] });
+    if (pathname === '/api/apps/navigation') return reply(200, { navigation: [] });
+    if (pathname === '/api/auth/onboarding') return reply(200, { completed: true });
+    if (pathname === '/api/attention') return reply(200, { items: [], counts: { needs_you: { count: 0, unseen: 0 }, updates: { count: 0, unseen: 0 } }, next_cursor: null });
+    if (pathname === '/api/drives') return reply(200, { drives: [] });
+    if (pathname === '/api/support') return reply(200, {});
+    return reply(200, method === 'GET' ? [] : {});
+  });
+  if (who) await session.addInitScript(({ value }: { value: string }) => {
+    // Only the first page of the window: a sign-out stays one.
+    if (window.top !== window || sessionStorage.getItem('begun')) return;
+    sessionStorage.setItem('begun', '1');
+    if (!location.hostname.startsWith('team.')) return;
+    localStorage.setItem('deft-access-token', value);
+    localStorage.setItem('deft-refresh-token', value);
+  }, { value: token(who) });
+  const page = await session.newPage();
+  page.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  page.on('pageerror', (error: Error) => errors.push(error.message));
+  if (clock) await page.clock.install();
+  await page.goto(`${DEFT()}${at}${at.includes('?') ? '&' : '?'}packages=${packages ? 'on' : 'off'}&theme=${theme}`);
+  const go = (to: string) => page.evaluate((href: string) => { (window as any).__deftRouter.push(href); }, to);
+  return { session, page, state, errors, go };
+}
+
+/** The app's own page, inside the holder inside Deft. */
+const inside = (page: any) => page.frameLocator('iframe[title="Email"]').frameLocator('iframe');
+const appFrame = (page: any) => page.frames().find((frame: any) => frame.url().startsWith(EMAIL()));
+const heard = (page: any): Promise<any[]> => appFrame(page).evaluate(() => (window as any).heard);
+const place = (page: any) => page.locator('[data-address-app="email"]');
+const row = (page: any) => page.locator('aside').getByRole('link', { name: 'Email' });
+const deliver = (page: any, event: string, payload?: unknown) => page.evaluate(([name, data]: [string, unknown]) => { (window as any).__deftDeliver(name, data); }, [event, payload] as [string, unknown]);
+/** Waits until what `read` gives is `wanted`. */
+async function until<T>(read: () => Promise<T> | T, wanted: T, what: string) {
+  const end = Date.now() + 8000;
+  for (;;) {
+    const got = await Promise.resolve(read()).catch(() => undefined);
+    try { assert.deepEqual(got, wanted); return; } catch (error) { if (Date.now() > end) { (error as Error).message = `${what}: ${(error as Error).message}`; throw error; } }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+const now = (shown: boolean, more = {}) => ({ is: 'deft', v: 1, say: 'now', person: 'ada', workspace: 'org', look: 'light', shown, ...more });
+
+for (const packages of [false, true]) test(`it opens beside Deft’s menu, and stands there as it was left (App Kit packages ${packages ? 'on' : 'off'})`, async (t) => {
+  const { page, errors, go } = await open(t, { packages });
+  assert.equal(app.state.asked.length, 0, 'not loaded before it is opened');
+  await row(page).click();
+  await inside(page).getByText('ada in org').waitFor();
+  assert.deepEqual(await heard(page), [now(true)]);
+  await place(page).getByRole('heading', { name: 'Email' }).waitFor();
+  assert.equal(await place(page).locator('header span').first().innerText(), new URL(EMAIL()).host, 'its real address');
+  assert.equal(await row(page).getAttribute('aria-current'), 'page');
+  assert.match(await page.title(), /^Email — Deft$/);
+  const own = place(page).getByRole('link', { name: 'Open in its own window' });
+  assert.deepEqual([await own.getAttribute('href'), await own.getAttribute('target'), await own.getAttribute('rel')], [`${EMAIL()}/for#ada.org`, '_blank', 'noopener noreferrer']);
+
+  await inside(page).getByLabel('Words').fill('Dear Mara, the lamps');
+  await go('/tasks');
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await until(() => heard(page), [now(true), now(false)], 'the app is told that it is hidden');
+  assert.equal(await place(page).isVisible(), false);
+  assert.equal(await place(page).evaluate((el: HTMLElement) => el.inert), true, 'no key and no reader gets into it');
+  await row(page).click();
+  await place(page).waitFor();
+  await until(() => heard(page), [now(true), now(false), now(true)], 'the app is told that it is shown');
+  assert.equal(await inside(page).getByLabel('Words').inputValue(), 'Dear Mara, the lamps');
+  assert.equal(app.state.asked.length, 1, 'loaded once');
+  assert.deepEqual(errors, []);
+});
+
+test('its frame may do what a mail client needs, and nothing of Deft', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  assert.equal(await page.locator('iframe').getAttribute('allow'), 'clipboard-write');
+  const can = await appFrame(page).evaluate(async () => ({
+    deft: (() => { try { return Boolean(window.top!.document); } catch { return false; } })(),
+    storage: localStorage.getItem('session'),
+    camera: (document as any).featurePolicy.allowsFeature('camera'), microphone: (document as any).featurePolicy.allowsFeature('microphone'),
+    place: (document as any).featurePolicy.allowsFeature('geolocation'), screen: (document as any).featurePolicy.allowsFeature('display-capture'),
+    copy: (document as any).featurePolicy.allowsFeature('clipboard-write'),
+    top: (() => { try { window.top!.location.href = 'https://other.example/'; return true; } catch { return false; } })(),
+  }));
+  assert.deepEqual(can, { deft: false, storage: 'kept', camera: false, microphone: false, place: false, screen: false, copy: true, top: false });
+  assert.equal(new URL(page.url()).pathname, '/apps/at/email');
+});
+
+test('the look of Deft is told at once', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Dark mode' }).click();
+  await until(() => heard(page), [now(true), now(true, { look: 'dark' })], 'the new look');
+});
+
+test('it opens a place in Deft by its kind and id, only while it is shown', async (t) => {
+  const { page, go } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  const url = () => new URL(page.url()).pathname + new URL(page.url()).search;
+  await inside(page).getByRole('button', { name: 'Open the task' }).click();
+  await until(url, '/tasks?task=DEF-7', 'the task');
+  await until(async () => (await heard(page)).length, 2, 'it is hidden now');
+  await appFrame(page).evaluate(() => { (window as any).say({ say: 'open', what: 'event' }); (window as any).say({ say: 'ready' }); });
+  await until(async () => (await heard(page)).length, 3, 'the word after it was heard');
+  assert.equal(url(), '/tasks?task=DEF-7', 'a hidden app leads nowhere');
+  await go('/apps/at/email');
+  await until(async () => (await heard(page)).at(-1).shown, true, 'shown again');
+  await appFrame(page).evaluate(() => { for (const words of [{ what: 'settings' }, { what: 'task', id: 7 }, { what: 'file', id: 'link' }, { what: 'task', id: 'a', to: 'https://other.example' }]) (window as any).say({ say: 'open', ...words }); (window as any).say({ say: 'open', what: 'task', id: 'x&new=1' }); });
+  await until(url, '/tasks?task=x%26new%3D1', 'only the last one is a place');
+});
+
+test('words from another window, or another address, are not heard', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  const words = { is: 'deft-app', v: 1, say: 'open', what: 'task', id: 'DEF-7' };
+  // Deft's own window, the holder, a frame of the app inside of the app, and the app's own second window.
+  await page.evaluate((data: unknown) => { window.postMessage(data, '*'); }, words);
+  await page.frames().find((frame: any) => frame.url().includes('/app-holder'))!.evaluate((data: unknown) => { window.parent.postMessage(data, '*'); }, words).catch(() => undefined);
+  await appFrame(page).evaluate((data: string) => new Promise<void>((done) => {
+    const inner = document.body.appendChild(document.createElement('iframe'));
+    inner.onload = () => { inner.contentWindow!.postMessage('go', '*'); };
+    addEventListener('message', (event) => { if (event.data === 'said') done(); });
+    inner.srcdoc = `<script>addEventListener('message', () => { window.top.postMessage(${data}, '*'); parent.postMessage('said', '*'); })</scr` + 'ipt>';
+  }), JSON.stringify(words));
+  assert.equal(new URL(page.url()).pathname, '/apps/at/email');
+  // The right window with another address, the right address from another window, and both as they should be.
+  const say = (data: unknown, origin: string, fromApp: boolean) => page.evaluate(([data, origin, fromApp]: [unknown, string, boolean]) => {
+    const holder = document.querySelector<HTMLIFrameElement>('iframe[title="Email"]')!.contentWindow!;
+    window.dispatchEvent(new MessageEvent('message', { data, origin, source: fromApp ? holder[0] : holder }));
+  }, [data, origin, fromApp] as [unknown, string, boolean]);
+  await say(words, 'https://mail.other.example', true);
+  await say(words, EMAIL(), false);
+  await say({ ...words, id: 'DEF-8' }, EMAIL(), true);
+  await until(() => new URL(page.url()).search, '?task=DEF-8', 'only the last one was heard');
+});
+
+test('the frame holds that one address: it can’t be led to another', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  const refused = page.waitForEvent('console', { predicate: (line: any) => /frame-src/.test(line.text()) });
+  await appFrame(page).evaluate((at: string) => { setTimeout(() => { location.href = at; }, 0); }, `https://mail.other.example:${app.port}/`);
+  assert.match((await refused).text(), /mail\.other\.example/);
+  assert.ok(!page.frames().some((frame: any) => frame.url().startsWith('https://mail.other.example')));
+});
+
+test('the row goes: the frame goes in the window where it is hidden, too', async (t) => {
+  const { page, state, go } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  await go('/tasks');
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  state.rows = [];
+  await deliver(page, 'address-app:changed', { app: 'email' });
+  await place(page).waitFor({ state: 'detached' });
+  await row(page).waitFor({ state: 'detached' });
+  await go('/apps/at/email');
+  await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
+  // Added again, it is not loaded before it is opened again.
+  app.state.asked.length = 0;
+  await go('/tasks');
+  state.rows = [{ app: 'email', origin: EMAIL() }];
+  await deliver(page, 'address-app:changed', { app: 'email' });
+  await row(page).waitFor();
+  assert.equal(await place(page).count(), 0);
+  assert.equal(app.state.asked.length, 0);
+});
+
+test('another address is another frame; the same list, a failed read and a slow one leave it as it is', async (t) => {
+  const { page, state } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  await inside(page).getByLabel('Words').fill('Half a mail');
+  const reads = () => state.calls.filter((call) => call === 'GET /api/address-apps').length;
+  const again = async (change: () => void, what: string) => { const before = reads(); change(); await deliver(page, 'address-app:changed'); await until(() => reads() > before, true, what); };
+  await again(() => {}, 'the same list');
+  await again(() => { state.listStatus = 500; }, 'a failed read');
+  let let_go = () => {};
+  await again(() => { state.listStatus = 200; state.hold = new Promise((resolve) => { let_go = resolve; }); }, 'a read on its way');
+  assert.equal(await inside(page).getByLabel('Words').inputValue(), 'Half a mail');
+  assert.equal(app.state.asked.length, 1);
+  state.rows = [{ app: 'email', origin: `https://post.team.example:${app.port}` }];
+  let_go();
+  await until(() => place(page).locator('header span').first().innerText(), `post.team.example:${app.port}`, 'the new address');
+  await until(() => app.state.asked.length, 2, 'loaded from there');
+});
+
+test('someone who became a guest, was removed, or missed the word: the list is asked again after a lost connection', async (t) => {
+  for (const change of [(state: State) => { state.role = 'guest'; }, (state: State) => { state.listStatus = 403; }, (state: State) => { state.listStatus = 404; }, (state: State) => { state.rows = []; }]) {
+    const { page, state, go } = await open(t, { at: '/apps/at/email' });
+    await inside(page).getByText('ada in org').waitFor();
+    await go('/tasks');
+    change(state);
+    await deliver(page, 'disconnect', 'transport close');
+    await deliver(page, 'connect');
+    await deliver(page, 'presence:init', []);
+    await place(page).waitFor({ state: 'detached' });
+    await row(page).waitFor({ state: 'detached' });
+  }
+});
+
+test('coming back, the frame is shown once the list says that it is still there', async (t) => {
+  const { page, state, go } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  await go('/tasks');
+  await until(async () => (await heard(page)).length, 2, 'hidden');
+  let let_go = () => {};
+  state.hold = new Promise((resolve) => { let_go = resolve; });
+  await go('/apps/at/email');
+  await place(page).getByRole('heading', { name: 'Email' }).waitFor();
+  assert.equal(await page.locator('iframe[title="Email"]').isVisible(), false);
+  assert.equal((await heard(page)).length, 2);
+  state.rows = [];
+  let_go();
+  await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
+});
+
+test('nobody else is there: a guest, a hosted install, an unknown app, no row', async (t) => {
+  for (const [options, at] of [[{ role: 'guest' }, '/apps/at/email'], [{ state: { listStatus: 404 } }, '/apps/at/email'], [{}, '/apps/at/notes'], [{ rows: [] }, '/apps/at/email']] as Array<[Options, string]>) {
+    const { page } = await open(t, { ...options, at });
+    await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
+    assert.equal(await page.locator('iframe').count(), 0);
+    if (at.endsWith('email')) assert.equal(await row(page).count(), 0);
+    assert.ok(!(await page.content()).includes('email.team.example'), 'the page knows no address');
+    assert.equal(app.state.asked.length, 0);
+  }
+});
+
+test('signing out: the frame is hidden at once, forgets its session, and only then goes', async (t) => {
+  const { page, state } = await open(t, { at: '/apps/at/email' });
+  await inside(page).getByText('ada in org').waitFor();
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('deft-access-token'), localStorage.getItem('deft-refresh-token')]), [null, null]);
+  assert.ok(state.calls.includes('POST /api/auth/logout'));
+  const own = await page.context().newPage();
+  await own.goto(`${EMAIL()}/`);
+  assert.equal(await own.evaluate(() => localStorage.getItem('session')), 'forgotten');
+  await own.close();
+  // The next person in this browser gets a frame of their own, once they open it.
+  app.state.asked.length = 0;
+  await page.getByRole('button', { name: 'As ben' }).click();
+  await row(page).waitFor();
+  assert.equal(app.state.asked.length, 0);
+  await row(page).click();
+  await inside(page).getByText('ben in org').waitFor();
+  assert.deepEqual(await heard(page), [now(true, { person: 'ben' })]);
+});
+
+test('an app that does not answer holds a sign-out up for a second at most, and Deft’s tokens go at the press', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
+  await inside(page).getByText('ada in org').waitFor();
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await until(() => page.evaluate(() => localStorage.getItem('deft-access-token')), null, 'no token');
+  await until(() => page.locator('iframe[title="Email"]').isVisible(), false, 'hidden');
+  await until(async () => (await heard(page)).at(-1), { is: 'deft', v: 1, say: 'out' }, 'the last word');
+  assert.equal(await page.getByRole('heading', { name: 'Sign in' }).count(), 0);
+  await page.clock.runFor(990);
+  assert.equal(await page.getByRole('heading', { name: 'Sign in' }).count(), 0);
+  await page.clock.runFor(10);
+  await page.clock.resume();
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+});
+
+test('without such a frame a sign-out waits for nothing', async (t) => {
+  const { page } = await open(t, { clock: true });
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await page.clock.runFor(1);
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+});
+
+test('when it can’t be shown inside: the words say why, and the way out names the person', async (t) => {
+  const cases: Array<[Options, RegExp]> = [
+    [{ manner: 'own' }, /belong to two sites, so a sign-in would not hold in here\. Give it a name next to Deft’s, like email\.team\.example\./],
+    [{ rows: [{ app: 'email', origin: 'http://127.0.0.1:8790' }] }, /is on this computer/],
+    [{ rows: [{ app: 'email', origin: 'https://team.example:8443' }] }, /same name as Deft/],
+  ];
+  for (const [options, why] of cases) {
+    const { page, state } = await open(t, { ...options, at: '/apps/at/email' });
+    await page.getByRole('heading', { name: 'Email opens in its own window.' }).waitFor();
+    assert.match(await place(page).innerText(), why);
+    const link = place(page).getByRole('link', { name: /^Open Email/ });
+    assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('rel')], [`${state.rows[0]!.origin}/for#ada.org`, 'noopener noreferrer']);
+    assert.equal(await page.locator('iframe').count(), 0);
+  }
+});
+
+test('on this computer the row in the menu opens it in its own window', async (t) => {
+  const { page } = await open(t, { rows: [{ app: 'email', origin: 'http://127.0.0.1:8790' }] });
+  assert.deepEqual([await row(page).getAttribute('href'), await row(page).getAttribute('target'), await row(page).getAttribute('rel')], ['http://127.0.0.1:8790/for#ada.org', '_blank', 'noopener noreferrer']);
+});
+
+test('a browser that does not say what it asks for gets the words without a wait', async (t) => {
+  const { page, session, go } = await open(t);
+  // As such a browser gets it: proxy.ts answers 404, a page of Deft with nothing in it.
+  const answer = proxy(new NextRequest(`${DEFT()}/app-holder?at=${encodeURIComponent(EMAIL())}`, { headers: { host: 'team.example' } }));
+  assert.equal(answer.status, 404);
+  await session.route('**/app-holder**', async (route: any) => route.fulfill({ status: 404, headers: Object.fromEntries(answer.headers), body: await answer.clone().text() }));
+  await go('/apps/at/email');
+  await page.getByText('This browser can’t show it inside Deft.').waitFor();
+});
+
+test('nothing answers for ten seconds: try again, or its own window; a late answer still counts', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email', manner: 'silent', clock: true });
+  await page.getByText('Opening Email…').waitFor();
+  await until(() => app.state.asked.length, 1, 'loaded');
+  await page.clock.runFor(9_000);
+  assert.equal(await page.getByText('Nothing answers').count(), 0);
+  await page.clock.runFor(1_500);
+  await page.getByRole('heading', { name: `Nothing answers at email.team.example:${app.port}. Either it is not running, or it belongs to another Deft.` }).waitFor();
+  assert.equal(await place(page).getByRole('link', { name: 'Open in its own window' }).count(), 2);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.getByText('Opening Email…').waitFor();
+  await until(() => app.state.asked.length, 2, 'loaded again');
+  await page.clock.runFor(10_500);
+  await page.getByText('Nothing answers').waitFor();
+  await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
+  await inside(page).getByText('ada in org').waitFor();
+  assert.equal(await page.getByText('Nothing answers').count(), 0);
+});
