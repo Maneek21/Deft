@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { reminders, scheduledMessages } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
+import { againAfterDeadlock, DEADLOCK_ATTEMPTS, isDeadlock } from './deadlock.js';
 import { emitToUser } from '../socket.js';
 import { extractLegacyAttachmentIds } from './message-attachments.js';
 import { createNotificationIfAllowed, createNotificationsIfAllowed } from './notification-policy.js';
@@ -32,18 +33,27 @@ export async function tellUnsentScheduledMessage(tx: CoreDatabaseTransaction, sc
   return () => { for (const row of rows) emitToUser(row.org_id, row.user_id, 'notification:new', row); };
 }
 
-/** Its job failed for good: it is called off, so nothing sends it later, its files are let go, and its sender is told. */
+/**
+ * Its job failed for good: it is called off, so nothing sends it later, its files are let go, and its sender is told.
+ * The notice has a savepoint of its own: when it cannot be written, the message is called off all the same. Only a
+ * deadlock runs the whole again first.
+ */
 export async function giveUpScheduledMessage(orgId: string, scheduledId: string): Promise<void> {
-  const showNotice = await db.transaction(async (tx) => {
+  const showNotice = await againAfterDeadlock((attempt) => db.transaction(async (tx) => {
     const [row] = await tx.update(scheduledMessages).set({ status: 'cancelled' })
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.org_id, orgId), eq(scheduledMessages.status, 'pending')))
       .returning();
     if (!row) return null;
+    const show = await tx.transaction((notice) => tellUnsentScheduledMessage(notice, row)).catch((error: unknown) => {
+      if (isDeadlock(error) && attempt < DEADLOCK_ATTEMPTS) throw error;
+      console.warn('[scheduled-message] called off without a notice');
+      return null;
+    });
     await releaseScheduledMessageAttachments(tx, {
       orgId, userId: row.user_id, attachmentIds: Array.from(new Set(extractLegacyAttachmentIds(row.content))),
     });
-    return tellUnsentScheduledMessage(tx, row);
-  });
+    return show;
+  }));
   showNotice?.();
 }
 

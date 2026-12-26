@@ -195,6 +195,45 @@ test('its files are let go', options, async () => {
   assert.deepEqual(await notices(person), [notice('Plan')]);
 });
 
+/** Tries the message as often as the worker does, until its job has failed for good. */
+async function tryUntilGivenUp(id: string) {
+  await queue(id);
+  const job = (await claim())!;
+  await _processDequeuedJobForTest(QUEUE_NAMES.SCHEDULED_JOBS, job);
+  for (let at = 1; at < 5; at += 1) {
+    assert.equal(await status(id), 'pending');
+    await hand.query('UPDATE job_queue SET run_at = now() WHERE id = $1', [job.id]);
+    await _processDequeuedJobForTest(QUEUE_NAMES.SCHEDULED_JOBS, (await claim())!);
+  }
+  assert.deepEqual((await hand.query('SELECT status, attempts FROM job_queue WHERE id = $1', [job.id])).rows, [{ status: 'failed', attempts: 5 }]);
+}
+
+test('after the last try it is called off and its files are let go, also when its notice cannot be written', options, async (t) => {
+  const person = await ws.person('Lou');
+  const room = await ws.room('private', []);
+  const file = await stagedFile(person);
+  const id = await plan(room, person, `secret plan ${marker(file)}`, 0);
+  const logged: string[] = [];
+  for (const method of ['log', 'warn', 'error'] as const) t.mock.method(console, method, (...parts: unknown[]) => { logged.push(parts.map((part) => part instanceof Error ? part.stack : String(part)).join(' ')); });
+  await hand.query(`CREATE FUNCTION no_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no notice'; END $$`);
+  try {
+    await hand.query(`CREATE TRIGGER no_notice BEFORE INSERT ON notifications FOR EACH ROW WHEN (NEW.user_id = '${person}') EXECUTE FUNCTION no_notice()`);
+    await tryUntilGivenUp(id);
+  } finally { await hand.query('DROP FUNCTION no_notice CASCADE'); }
+  t.mock.restoreAll();
+  const [row] = await db.select().from(files).where(eq(files.id, file));
+  assert.deepEqual([await status(id), row!.message_id, row!.staged_expires_at! < new Date(Date.now() + 89 * 86_400_000)], ['cancelled', null, true]);
+  assert.equal(logged.filter((line) => line.includes('called off without a notice')).length, 1);
+  assert.deepEqual(logged.filter((line) => line.includes('secret plan')), []);
+
+  // Its place is back and notices work: still nothing sends it.
+  await ws.join(room, person);
+  await rehydratePendingScheduledMessages();
+  await work();
+  assert.equal(await sendScheduledMessage(id), false);
+  assert.deepEqual([await status(id), await sent(room), await notices(person)], ['cancelled', [], []]);
+});
+
 test('a sender without a place in the room is told; one who left the workspace is not', options, async () => {
   const [away, gone] = [await ws.person('Ida', 'guest'), await ws.person('Jo')];
   const room = await ws.room('private', [gone]);
