@@ -282,6 +282,8 @@ test('when memory is short, what is kept of replaced blocks goes first and nobod
   changeKind(a, 'a', 'heading');
   await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
   await offline.back(true);
+  // Going offline is a close too, of b's own making; from here on a close is the server's refusal.
+  const own = b.closes.length;
   // The first change has the document measured, which gives back what the frames before it were charged too much.
   const restore = setCollabLimitsForTest({ memoryBudgetBytes: held() });
   t.after(restore);
@@ -294,7 +296,7 @@ test('when memory is short, what is kept of replaced blocks goes first and nobod
   (block(b.ydoc, 'b').get(0) as Y.XmlText).insert(6, more);
   await settled([a, b], [`heading#a ${long}`, `paragraph#b Bravo!${more}`, 'paragraph#c Charlie!']);
   assert.ok(held() < before - long.length, `${before} before, ${held()} after`);
-  assert.deepEqual([a.closes, b.closes], [[], []]);
+  assert.deepEqual([a.closes, b.closes.slice(own)], [[], []]);
   // What is replaced from then on keeps its text again.
   restore();
   const again = await away(b);
