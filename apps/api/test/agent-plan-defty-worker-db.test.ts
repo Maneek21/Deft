@@ -699,6 +699,89 @@ test('a step that ran before the plan stopped is not run a second time', { skip:
   assert.deepEqual([retried.plan.status, retried.tasks.length], ['completed', 1], JSON.stringify(retried.plan));
 });
 
+test('a step that ran after its own approval is not run a second time when it needs none', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const start = async (label: string) => {
+    const title = `${label} ${suffix}`;
+    const planId = await createApprovedPlan(defty.employeeId, dependencySteps(title), { failFast: false });
+    const run = () => handlePlanExecutor(planJob(planId));
+    await run();
+    const [action] = await planAction(planId);
+    assert.equal(action?.approval_status, 'pending');
+    const decide = async () => {
+      const approval = await app.request(`/api/agent/actions/${action!.id}/approve`, { method: 'POST' });
+      assert.equal(approval.status, 200, await approval.text());
+    };
+    return {
+      planId, actionId: action!.id, decide,
+      // Nothing waits on the step any more, so it needs no approval of its own.
+      runAlone: async () => {
+        await client.query(`UPDATE agent_plans SET status = 'approved', current_step = 0, context = '{}'::jsonb, steps = $2::jsonb WHERE id = $1`,
+          [planId, JSON.stringify([dependencySteps(title)[0]])]);
+        await run();
+      },
+      runTrusted: async () => {
+        await client.query("UPDATE agent_employees SET trust_level = 'autonomous' WHERE id = $1", [defty.employeeId]);
+        await client.query("UPDATE orgs SET trust_level = 'autonomous' WHERE id = $1", [orgId]);
+        try {
+          await client.query("UPDATE agent_plans SET status = 'approved', current_step = 0, context = '{}'::jsonb WHERE id = $1", [planId]);
+          await run();
+        } finally {
+          await client.query('UPDATE agent_employees SET trust_level = $2 WHERE id = $1', [defty.employeeId, trust.employee]);
+          await client.query('UPDATE orgs SET trust_level = $2 WHERE id = $1', [orgId, trust.org]);
+        }
+      },
+      state: async () => {
+        const plan = (await client.query('SELECT status, error FROM agent_plans WHERE id = $1', [planId])).rows[0];
+        const tasks = (await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rows;
+        return { status: plan.status, error: plan.error, actions: (await planAction(planId)).length, tasks: tasks.length };
+      },
+    };
+  };
+  const trust = {
+    employee: (await client.query('SELECT trust_level FROM agent_employees WHERE id = $1', [defty.employeeId])).rows[0].trust_level,
+    org: (await client.query('SELECT trust_level FROM orgs WHERE id = $1', [orgId])).rows[0].trust_level,
+  };
+
+  const trusted = await start('Approved, then more trust');
+  await trusted.decide();
+  await trusted.runTrusted();
+  assert.deepEqual(await trusted.state(), { status: 'completed', error: null, actions: 1, tasks: 1 });
+
+  const edited = await start('Approved, then edited');
+  await edited.decide();
+  await edited.runAlone();
+  assert.deepEqual(await edited.state(), { status: 'completed', error: null, actions: 1, tasks: 1 });
+
+  // The approval began the step and its outcome was never noted, or was noted as unknown.
+  for (const [label, change] of [
+    ['Approval running', `executed_at = NULL, result = '{"lifecycle_state":"executing"}'::jsonb`],
+    ['Approval interrupted', `error = 'Approval interrupted; outcome unknown. Check whether the change was made before asking for it again.', result = '{"lifecycle_state":"interrupted"}'::jsonb`],
+  ] as const) {
+    const unknown = await start(label);
+    await unknown.decide();
+    await client.query(`UPDATE agent_actions SET ${change} WHERE id = $1`, [unknown.actionId]);
+    await unknown.runAlone();
+    const stopped = await unknown.state();
+    assert.deepEqual([stopped.status, stopped.actions, stopped.tasks], ['paused', 1, 1], label);
+    assert.match(stopped.error, /outcome is not known/);
+  }
+
+  // Approved and not begun: the step still has to run.
+  const waiting = await start('Approved, not begun');
+  await client.query("UPDATE agent_actions SET approval_status = 'approved', approved_at = now() WHERE id = $1", [waiting.actionId]);
+  await waiting.runAlone();
+  assert.deepEqual(await waiting.state(), { status: 'completed', error: null, actions: 2, tasks: 1 });
+
+  // One that failed may be tried again, and is done once after that.
+  const failed = await start('Approved, failed');
+  await client.query("UPDATE agent_actions SET approval_status = 'approved', approved_at = now(), approved_by_user_id = $2, executed_at = now(), error = 'Project not found' WHERE id = $1", [failed.actionId, ownerId]);
+  await failed.runAlone();
+  assert.deepEqual(await failed.state(), { status: 'completed', error: null, actions: 2, tasks: 1 });
+  await failed.runAlone();
+  assert.deepEqual(await failed.state(), { status: 'completed', error: null, actions: 2, tasks: 1 });
+});
+
 test('membership revocation blocks approved-result replay before plan continuation', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
   const taskTitle = `Revoked replay ${suffix}`;
