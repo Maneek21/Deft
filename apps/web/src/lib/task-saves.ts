@@ -72,7 +72,7 @@ const HOLDS_NEXT_MS = 15_000;
 
 /**
  * What the last change that was saved left on the server: the value, and when the task was changed then. Nothing was
- * written (0) when the server had the value already: a change sent before can still arrive, and take its place.
+ * written (0) when the task held the value already: a change sent before can still arrive, and take its place.
  */
 type Last = { value: unknown; at: number; again?: (replaces: ExpectedValues) => void };
 
@@ -263,7 +263,8 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
       // The whole row is on the screen now, and counts like a read.
       if (whole && row) for (const known of fields.get(id)?.values() ?? []) known.held = undefined;
       const version = typeof held.row?.updated_at === 'string' ? held.row.updated_at : undefined;
-      const at = held.unchanged ? 0 : version ? Date.parse(version) : undefined;
+      /** This change did not write it: the task held it already, maybe chosen by somebody else, or something later stands. */
+      const kept = (thing: string) => held.unchanged === true || (held.row?.unchanged_fields as string[] | undefined)?.includes(thing) === true;
       const takenBack: (() => void)[] = [];
       for (const { thing, known, value } of values) {
         const now = thing.startsWith(CUSTOM) ? answer?.custom ?? held.row?.metadata as Values | null | undefined : answer?.fields ?? held.row;
@@ -271,11 +272,12 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
         const here = now && name in now ? now[name] ?? null : value;
         const one = task.things.get(thing)!;
         const { last } = one;
+        const at = kept(thing) ? 0 : version ? Date.parse(version) : undefined;
         // Written after the last choice, which came first and found nothing to do.
         const late = !newest && last !== undefined && at !== undefined && at > last.at && !sameValue(thing, here, last.value);
         if (one.saved === made && at !== undefined) one.last = { value: here, at, again };
         if (late && one.made === one.saved && last.again) takenBack.push(() => last.again!(thing.startsWith(CUSTOM) ? { metadata: { [name]: [here] } } : { [thing]: [here] }));
-        if (!held.unchanged) for (const earlier of [...known.sent.keys()]) if (earlier < made) known.sent.delete(earlier);
+        if (!kept(thing)) for (const earlier of [...known.sent.keys()]) if (earlier < made) known.sent.delete(earlier);
         if (newest || late) known.held = { at: task.answered, value: here };
         if (newest || late) for (const later of known.open) if (later.made > made) later.replaces = [here];
       }

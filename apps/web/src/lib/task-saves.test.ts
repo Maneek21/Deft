@@ -264,3 +264,30 @@ test('it is not sent again when the first was written before it, was not written
   assert.deepEqual(third.expected(), { status: ['done'] });
   assert.deepEqual([crossed.sent, refused.sent, later.sent], [[], [], []]);
 });
+
+test('what an answer says was not changed is no late write, thing by thing', (t) => {
+  t.after(() => clearSessionLocalData());
+  const sent: unknown[] = [];
+  const make = (id: string, change: Record<string, unknown>) => {
+    const own = startTaskChange(id, Object.keys(change).flatMap((field) => (field === 'metadata' ? ['metadata.paper'] : [field])), {
+      change, shown: { assignee_id: 'mara', status: 'todo', metadata: { paper: 'Coated' } }, again: (replaces) => sent.push([id, replaces]),
+    });
+    void own.send(async () => {}, true);
+    return own;
+  };
+  const answer = (at: string, values: Record<string, unknown>, ...unchanged_fields: string[]) => ({ row: { assignee_id: 'mara', metadata: { paper: 'Coated' }, status: 'todo', ...values, updated_at: at, unchanged_fields } });
+  // A colleague chose the same as the first, after the change back.
+  const theirs = [make('u1', { assignee_id: 'jonas' }), make('u1', { assignee_id: 'mara' })];
+  theirs[1]!.saved(answer(A, {}, 'assignee_id'));
+  theirs[0]!.saved(answer(B, { assignee_id: 'jonas' }, 'assignee_id'));
+  const paper = [make('u2', { metadata: { paper: 'Matt' } }), make('u2', { metadata: { paper: 'Coated' } })];
+  paper[1]!.saved(answer(A, {}, 'metadata.paper'));
+  paper[0]!.saved(answer(B, { metadata: { paper: 'Matt' } }, 'metadata.paper'));
+  assert.deepEqual(sent, []);
+  // The first did change it, and what it did not change stays out of it.
+  const own = [make('u3', { assignee_id: 'jonas', status: 'done' }), make('u3', { assignee_id: 'mara' }), make('u3', { status: 'todo' })];
+  own[1]!.saved(answer(A, {}, 'assignee_id'));
+  own[2]!.saved(answer(A, {}, 'status'));
+  own[0]!.saved(answer(B, { assignee_id: 'jonas', status: 'done' }, 'status'));
+  assert.deepEqual(sent, [['u3', { assignee_id: ['jonas'] }]]);
+});

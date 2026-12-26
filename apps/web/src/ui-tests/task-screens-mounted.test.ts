@@ -4700,10 +4700,14 @@ const ORDERED_SERVER = `(() => {
     if (other) return other;
     place?.note();
     const same = (field, a, b) => (field.endsWith('_date') && a && b ? Date.parse(a) === Date.parse(b) : (a ?? null) === (b ?? null));
-    if (place && !metadata && Object.entries(fields).every(([field, value]) => same(field, one[field], value))) return { status: 400, body: { error: 'No fields to update', code: 'NO_CHANGE' } };
-    Object.assign(one, fields, metadata && { metadata: { ...one.metadata, ...metadata } }, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+    const held = Object.keys(fields).filter((field) => same(field, one[field], fields[field]));
+    const unchanged = !place ? [] : [...held.filter((field) => field !== 'sort_order'), ...Object.keys(metadata ?? {}).filter((id) => same('metadata', one.metadata?.[id], metadata[id])).map((id) => 'metadata.' + id)];
+    const nothing = place && !metadata && held.length === Object.keys(fields).length;
+    // The assignee it has already is answered with the task.
+    if (nothing && !held.includes('assignee_id')) return { status: 400, body: { error: 'No fields to update', code: 'NO_CHANGE' } };
+    if (!nothing) Object.assign(one, fields, metadata && { metadata: { ...one.metadata, ...metadata } }, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
     const { labels: _labels, project_prefix: _prefix, ...changed } = structuredClone(one);
-    return { body: changed };
+    return { body: { ...changed, ...(unchanged.length && { unchanged_fields: unchanged }) } };
   };
   window.__deftApiOverride = (method, bare, full) => {
     const change = method === 'PATCH' ? window.__deftLastPatch : window.__deftLastPost;
@@ -6320,6 +6324,35 @@ test('a change back of which the first arrives late takes no value of a colleagu
     assert.equal(await page.locator('[data-toast]').count(), 0);
   }
 });
+
+for (const [kind, theirs] of Object.entries({ status: { status: 'backlog' }, assignee: { assignee_id: 'u-jonas', assignee_name: 'Jonas Weber' }, 'field of the project': { metadata: { paper: 'Matt' } } })) {
+  test(`${kind}: a colleague's choice stays, also when it is the same as the one that arrives late`, async (t) => {
+    const { there, back, holds, was } = BACKS[kind]!;
+    for (const told of [true, false]) {
+      const { page, errors } = await backServer(t, 'lost');
+      const slow = await catchNext(page, PATCH_T4, 'released');
+      await there(page);
+      await slow.caught();
+      await back(page);
+      await pastTheWait(page);
+      await answeredAll(page, 2);
+      assert.equal(holds(await kept(page)), was);
+      await colleague(page, theirs, told);
+      const chosen = holds(await kept(page));
+      assert.notEqual(chosen, was);
+      await slow.release();
+      await drawn(page);
+      await drawn(page);
+      assert.deepEqual([holds(await kept(page)), (await patches(page)).length], [chosen, 2]);
+      // The page shows it too.
+      if (kind === 'status') await until(page, ({ column }) => column === 'backlog');
+      else if (kind === 'assignee') await fieldOf(page, 'Assignee').getByText('Jonas Weber').waitFor();
+      else await until(page, ({ paper }) => paper === 'Matt');
+      assert.equal(await page.locator('[data-toast]').count(), 0);
+      assert.deepEqual(errors, []);
+    }
+  });
+}
 
 test('a card that is moved and moved back at once stays where it was put last', async (t) => {
   for (const order of ['kept', 'lost'] as const) {

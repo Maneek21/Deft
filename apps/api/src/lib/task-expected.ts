@@ -68,3 +68,13 @@ export function unexpectedTaskValues(task: Values, expected: ExpectedTaskValues,
 export function alreadyHeldFields(task: Values, compared: Values, change: Values): string[] {
   return Object.keys(compared).filter((field) => change[field] !== undefined && field !== 'metadata' && same(field, task[field], change[field]));
 }
+
+/** Those of `things` that `task` holds as `change` would write them; a field of the project is `metadata.<id>`. */
+export function heldThings(task: Values, things: string[], change: Values): string[] {
+  const held = plain(withoutTaskAssignmentMetadata(task).metadata), next = plain(change.metadata);
+  return things.filter((thing) => {
+    if (!thing.startsWith('metadata.')) return same(thing, task[thing], change[thing]);
+    const id = thing.slice('metadata.'.length);
+    return same('metadata', Object.hasOwn(held, id) ? held[id] : null, next[id]);
+  });
+}
