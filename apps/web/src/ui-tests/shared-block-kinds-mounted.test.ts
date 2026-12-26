@@ -67,7 +67,7 @@ async function inParts<T>(count: number, part: (from: number, count: number) => 
  */
 const RARE = { restart: 0.25, everyone: 0.2 } as Record<string, number>;
 
-for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline']) {
+for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart', 'inline', 'keys']) {
   test(`${TRIALS} random trials, ${group}: text isn't lost or doubled, and everybody has the same`, async () => {
     const done = await inParts<Compared>(TRIALS, (from, count) => tab.evaluate(([first, many, which]: any) => (window as any).compare(first, many, which), [from, count, group]));
     assert.ok(done.some(({ without }) => without.lost), 'the trials notice text that is lost without the repair');
