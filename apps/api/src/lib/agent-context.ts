@@ -1,4 +1,5 @@
 import { employeeOwnerSql } from './agent-owner-rule.js';
+import { cutText } from './plain-text.js';
 import { nameOrderSql } from './name-order.js';
 import { signOffForAgent } from './task-sign-offs.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
@@ -1376,7 +1377,7 @@ async function executeToolCallFor(
           .limit(20);
 
         allDecisions.forEach((d) => {
-          citations.push({ type: 'decision', id: d.id, title: d.title.slice(0, 80) });
+          citations.push({ type: 'decision', id: d.id, title: cutText(d.title, 80) });
         });
 
         const formatted = allDecisions.map((d) => ({
@@ -1441,7 +1442,7 @@ async function executeToolCallFor(
         .filter((r): r is NonNullable<typeof r> => r !== undefined);
 
       orderedRows.forEach((d) => {
-        citations.push({ type: 'decision', id: d.id, title: d.title.slice(0, 80) });
+        citations.push({ type: 'decision', id: d.id, title: cutText(d.title, 80) });
       });
 
       const formatted = orderedRows.map((d) => ({
@@ -2787,7 +2788,7 @@ async function executeToolCallFor(
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };
       return holdDocuments({
         result: { space: room.name, canvas, exists: true },
-        citations: [{ type: 'document', id: canvas.id, title: `${room.name} canvas`.slice(0, 80), url: canvas.url }],
+        citations: [{ type: 'document', id: canvas.id, title: cutText(`${room.name} canvas`, 80), url: canvas.url }],
       });
     }
 
@@ -2801,7 +2802,7 @@ async function executeToolCallFor(
       const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
       return holdDocuments({
         result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
+        citations: rows.map((row) => ({ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url })),
       });
     }
 
@@ -2815,7 +2816,7 @@ async function executeToolCallFor(
       return holdDocuments({
         result: { id: row.id, document_id: row.id, title: row.title, content: row.content, content_format: row.content_format,
           updated_at: row.updated_at, url: row.url },
-        citations: [{ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url }],
+        citations: [{ type: 'document', id: row.id, title: cutText(row.title || 'Untitled', 80), url: row.url }],
       });
     }
 
