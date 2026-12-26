@@ -807,6 +807,8 @@ export function SpaceChat({
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
+  // The times of "Remind me" are closed again when the menu opens the next time.
+  useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
   useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {

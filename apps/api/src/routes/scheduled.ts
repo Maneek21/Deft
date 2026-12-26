@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { files, scheduledMessages, spaceMembers, spaces } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { requireSpaceMembership } from '../lib/space-membership.js';
@@ -48,10 +49,11 @@ scheduledRoutes.post('/', async (c) => {
     }, 400);
   }
 
-  const scheduled = await db.transaction(async (tx) => {
+  const scheduled = await againAfterDeadlock(() => db.transaction(async (tx) => {
     // Hold the caller's membership row until this transaction commits. A
     // removal that is in flight either finishes first (no row: refused) or
-    // waits for this message and then cancels it (routes/spaces.ts).
+    // waits for this message and then cancels it (routes/spaces.ts). One that
+    // holds the caller's account already can end this one: it runs again.
     const membership = await tx.execute(sql`
       SELECT 1 FROM ${spaceMembers}
       INNER JOIN ${spaces} ON ${spaces.id} = ${spaceMembers.space_id}
@@ -130,7 +132,7 @@ scheduledRoutes.post('/', async (c) => {
     return created;
     } });
     return value;
-  });
+  }));
   if (!scheduled) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
   return c.json(scheduled, 201);
   } catch (error) {

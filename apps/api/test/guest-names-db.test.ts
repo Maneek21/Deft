@@ -20,6 +20,7 @@ import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { humanTeamContext, humanTeamGet, humanTeamList, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import { resolveNativeTeamDisplay } from '../src/lib/native-directory-projections.js';
 import { checkTaskImport } from '../src/lib/task-imports.js';
+import { queryTaskViewRows } from '../src/lib/task-views.js';
 import { DATASETS } from '../src/lib/workspace-export/export.js';
 import { groupRoutes } from '../src/routes/groups.js';
 import { searchRoutes } from '../src/routes/search.js';
@@ -274,6 +275,23 @@ test('teams: a guest who leads one can’t find out by it about others, people, 
   await c.query('DELETE FROM team_resources WHERE team_id = $1', [T.other]);
 });
 
+test('teams: a guest who is in a team and not in its room is not given the room’s id', { skip }, async () => {
+  const roomOf = async (viewer: string) => {
+    const listed = (await call(viewer, '/api/teams')).body as Array<{ id: string; default_space_id: string | null }>;
+    const one = async (team: string) => (await call(viewer, `/api/teams/${team}`)).body.team.default_space_id;
+    return [listed.find((team) => team.id === T.led)!.default_space_id, await one(T.led), listed.find((team) => team.id === T.room)!.default_space_id, await one(T.room)];
+  };
+  assert.deepEqual(await roomOf(guest), [null, null, roomA, roomA]);
+  assert.deepEqual(await roomOf(member), [roomB, roomB, roomA, roomA]);
+  assert.equal((await call(guest, `/api/teams/${T.led}`, 'PATCH', { color: '#654321' })).body.default_space_id, null);
+  const inAssistant = async (viewer: string) => textOf(await humanTeamList({ include_archived: true, limit: 100 }, mcp(viewer)))
+    + textOf(await humanTeamGet({ team_id: T.led }, mcp(viewer))) + textOf(await humanTeamContext({ team_id: T.led }, mcp(viewer)));
+  const forGuest = await inAssistant(guest);
+  answers.push(['team tools', forGuest]);
+  assert.deepEqual([forGuest.includes(roomA), forGuest.includes(roomB)], [true, false]);
+  assert.ok((await inAssistant(member)).includes(roomB));
+});
+
 test('teams: a guest’s own AI app and the native cards follow the same rule', { skip }, async () => {
   const list = textOf(await humanTeamList({ include_archived: true, limit: 100 }, mcp(guest)));
   answers.push(['team_list', list]);
@@ -342,6 +360,47 @@ test('tags: a guest’s search finds theirs among many others, by name and by no
     await c.query('DELETE FROM entity_tags WHERE org_id = $1 AND tag_id IN (SELECT id FROM tags WHERE org_id = $1 AND name LIKE $2)', [org, `${many}-%`]);
     await c.query('DELETE FROM tags WHERE org_id = $1 AND name LIKE $2', [org, `${many}-%`]);
   }
+});
+
+test('tags: a guest’s search does the same work whether the text is the name of a hidden tag or of none', { skip }, async () => {
+  const pool = db.$client;
+  const plain = pool.query;
+  const asked: string[] = [];
+  const statements = async (viewer: string, path: string) => {
+    asked.length = 0;
+    const answer = await call(viewer, path);
+    assert.equal(answer.status, 200, path);
+    // The other parts of a search differ by the words of the text; none of them reads a tag's name.
+    return asked.filter((one) => /(?:from|join) "?(?:entity_)?tags\b/i.test(one)).sort();
+  };
+  // Each statement with how many values it was given; the text itself is one of them.
+  pool.query = function (this: typeof pool, ...args: any[]) {
+    const [statement, values] = args;
+    asked.push(`${typeof statement === 'string' ? statement : statement.text} (${(values ?? statement.values ?? []).length})`);
+    return (plain as any).apply(this, args);
+  } as typeof pool.query;
+  try {
+    for (const path of [(text: string) => `/api/tags/search?q=${text}`, (text: string) => `/api/search?q=${encodeURIComponent(`#${text}`)}`]) {
+      const none = await statements(guest, path(`${run}-no-such-tag`));
+      assert.ok(none.length > 0, 'the statements are seen');
+      for (const text of [tagNames.b, tagNames.unused, hidden, tagNames.a]) assert.deepEqual(await statements(guest, path(text)), none, text);
+    }
+  } finally {
+    pool.query = plain;
+  }
+});
+
+test('labels: a saved view answers a guest alike for a hidden label and one that is not there', { skip }, async () => {
+  const rows = (viewer: string, label_ids: string[]) => queryTaskViewRows(org, viewer, {
+    v: 1, project_id: null, filters: { label_ids }, sort: { by: 'priority', dir: 'asc' }, columns: ['status'], limit: 50,
+  } as never);
+  const names = async (viewer: string, label_ids: string[]) => (await rows(viewer, label_ids)).map((row) => row.id);
+  assert.deepEqual(await names(guest, [L.a]), [taskA]);
+  for (const label of [L.b, L.deleted, L.unused]) {
+    assert.deepEqual(await names(guest, [label]), await names(guest, [randomUUID()]), label);
+    assert.deepEqual(await names(guest, [L.a, label]), await names(guest, [L.a, randomUUID()]), label);
+  }
+  assert.deepEqual(await names(member, [L.b]), [taskB]);
 });
 
 test('labels: a guest gets the labels on tasks they can see', { skip }, async () => {
@@ -446,7 +505,7 @@ test('tags: a hidden one answers a guest only who gives its name, and the answer
 
 test('no answer to a guest held a name or an id of a hidden one', { skip }, () => {
   assert.ok(answers.length > 40);
-  const hiddenIds = [L.b, L.deleted, L.unused, G.b, G.unused, T.other, T.noRoom, T.privateHere, U.staff, U.other];
+  const hiddenIds = [L.b, L.deleted, L.unused, G.b, G.unused, T.other, T.noRoom, T.privateHere, U.staff, U.other, roomB];
   for (const [label, text] of answers) {
     assert.ok(!text.includes(hidden), `${label}: ${text.slice(0, 300)}`);
     for (const hiddenId of hiddenIds) assert.ok(!text.includes(hiddenId), `${label} has the id ${hiddenId}`);

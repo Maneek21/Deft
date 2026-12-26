@@ -13,12 +13,13 @@ const STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
   'simple-peer': 'export default class Peer {}',
 };
-const ENTRY = `import { createElement, startTransition, use } from 'react';
+const ENTRY = `import { createElement, startTransition, use, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { useSetPageContext } from '@/components/app-header-context';
+import { ChatContext } from '@/lib/chat-context';
 import { visitRoomHistory } from '@/lib/room-history-cache';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
 import * as boards from '@/lib/task-board-memory';
@@ -32,6 +33,7 @@ keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in 
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);
+  window.__deftNoAccessNotice = useContext(ChatContext).accessLostSpaceId; // the chat page says so for this room
   useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
   return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }

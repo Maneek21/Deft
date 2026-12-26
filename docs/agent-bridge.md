@@ -127,8 +127,9 @@ page makes two new keys, and the old ones stop working at once.
   in. If not, it says so with the command to sign in, and keeps running: once you
   have signed in, the next question is answered. If the program is not installed,
   it says so and ends.
-- **Stopped by Deft.** After repeated errors, the agent can read but cannot
-  make changes until a workspace owner or admin restarts it.
+- **Stopped by Deft.** When an agent on a schedule keeps repeating the same task
+  or message, Deft stops it. It can still read, but it answers nothing and
+  changes nothing until a workspace owner or admin restarts it.
 - **Closing the program.** Ctrl+C or closing the window stops it. Deft shows the agent as not
   running at once, except after a forced stop, where it takes up to two minutes.
 
@@ -140,7 +141,9 @@ the computer's name and the agent's key. The name itself is never sent.
 - **An answer in the same place.** Mention the agent in a chat, a thread, a
   task or a document comment. A new question in a room starts without the
   room's earlier messages. In a thread you can ask a follow-up without the
-  handle. Start a line with another name to pass the question to them.
+  handle. To pass the question to someone who has already written in the
+  thread, start with their first name and a comma. For anyone else, use their
+  handle.
 - **It goes on after your decision.** When you approve or reject what the agent
   proposed, it hears about it and takes the next step of your request. If nothing
   is left to do, it says nothing. Each decision starts at most one run.
@@ -193,7 +196,7 @@ People write the threads, tasks and documents it reads, and some of that text ma
 try to misuse it. So it starts with the Deft tools and nothing else. Each run
 gets its own empty folder, which is removed afterwards. It does not load your
 settings, hooks, plugins, skills or other tool servers, and it has no tool that
-opens files or runs commands. Your sign-in keeps working. The agent's key for the
+can show it your files, change them or run commands. Your sign-in keeps working. The agent's key for the
 Deft tools goes to the program in its environment and is not written to that
 folder, so a forced stop leaves no key behind.
 
@@ -229,9 +232,9 @@ people in the room can see. Guests count too. These checks also apply to
 changes the agent makes or proposes. It can send a message to another room
 if everyone here can read that room.
 
-A document comment has a different limit. The agent may use information
-that some readers of the document cannot see elsewhere. Ask in a direct
-message if the answer might contain private details.
+In a document comment, Deft gives the agent only what everyone who can open the
+document can see. The agent can still repeat something it learned elsewhere. Ask in
+a direct message if you need an answer from something more private.
 
 In an open public room or on an unrestricted task, a workspace owner,
 admin or member already counts for the agents they connected. Those

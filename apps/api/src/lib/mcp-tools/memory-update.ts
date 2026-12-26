@@ -35,6 +35,7 @@ import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { PERSONAL_NOTES_REFUSAL } from './personal-access.js';
+import { requestSpaceId } from './request-space.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 type Executor = Pick<typeof db, 'select'>;
@@ -110,7 +111,7 @@ export async function executeMemoryUpdate(
   args: MemoryUpdateArgs,
   ctx: ToolContext,
   /** `refuseOrgPage`: the caller saw a page that needs no approval; one made workspace-wide since does. */
-  opts?: { skipReceipt?: boolean; refuseOrgPage?: boolean },
+  opts?: { skipReceipt?: boolean; refuseOrgPage?: boolean; actionId?: string | null },
 ): Promise<ToolResult> {
   if (!args.slug) return errorResult('memory_update requires slug');
   if (!args.patch || Object.keys(args.patch).length === 0) {
@@ -135,6 +136,7 @@ export async function executeMemoryUpdate(
           summary: wikiPages.summary,
           scope: wikiPages.scope,
           space_id: wikiPages.space_id,
+          origin_space_id: wikiPages.origin_space_id,
           version: wikiPages.version,
         })
         .from(wikiPages)
@@ -200,8 +202,9 @@ export async function executeMemoryUpdate(
       }
       if (isPromotion) {
         setFragments.push(sql`scope = 'org'`);
-        // An org page is in no room; where it came from is kept.
-        setFragments.push(sql`origin_space_id = COALESCE(origin_space_id, space_id)`);
+        // An org page is in no room; the room it leaves is kept as where it came from (as wiki_update does).
+        setFragments.push(sql`origin_space_id = COALESCE(space_id, origin_space_id)`);
+        setFragments.push(sql`origin_message_id = CASE WHEN origin_space_id <> space_id THEN NULL ELSE origin_message_id END`);
         setFragments.push(sql`space_id = NULL`);
         setFragments.push(sql`agent_employee_id = NULL`);
         // Its new readers get the page as it is now, not the text before.
@@ -228,16 +231,26 @@ export async function executeMemoryUpdate(
           edited_by: shadowUserId,
         }).onConflictDoNothing();
       }
-      // The history starts here for a page with new readers (firstReadableWikiVersionSql).
-      if (isPromotion) {
-        await tx.insert(wikiOpsLog).values({
-          org_id: ctx.org_id,
-          operation: 'update',
-          page_id: page.id,
-          details: { changed_fields: ['scope', 'space_id'], previous_version: page.version, version: page.version + 1 },
-          performed_by: shadowUserId,
-        });
-      }
+      // Every change is in the page's log, with the room its text came from: where the agent was asked, else the
+      // page's own (as wiki_update does). For a page with new readers the history starts here (firstReadableWikiVersionSql,
+      // which tells this entry from one of wiki_update by the source message it does not name).
+      await tx.insert(wikiOpsLog).values({
+        org_id: ctx.org_id,
+        operation: 'update',
+        page_id: page.id,
+        details: {
+          changed_fields: [
+            ...(typeof args.patch.title === 'string' ? ['title'] : []),
+            ...(typeof args.patch.body === 'string' ? ['content', 'summary'] : []),
+            ...(typeof args.patch.confidence === 'number' ? ['confidence'] : []),
+            ...(isPromotion ? ['scope', 'space_id'] : []),
+          ],
+          previous_version: page.version,
+          version: page.version + 1,
+          source_space_id: await requestSpaceId(tx, ctx, opts?.actionId) ?? page.origin_space_id ?? page.space_id,
+        },
+        performed_by: shadowUserId,
+      });
 
       // Refresh search_vector so memory_recall sees the edit.
       await tx.execute(sql`
