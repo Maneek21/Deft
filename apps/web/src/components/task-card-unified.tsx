@@ -650,6 +650,7 @@ export function TaskReactionBar({
   }, [taskId]);
 
   const toggle = async (emoji: string) => {
+    let said = false;
     const existing = reactions.find((r) => r.emoji === emoji);
     const mine = existing?.mine ?? false;
     // Optimistic update
@@ -670,9 +671,11 @@ export function TaskReactionBar({
       if (!res.ok) {
         const notice = await deletedProjectText(res);
         if (notice) toast({ message: notice, tone: 'error' });
+        said = notice !== null;
         throw new Error('reaction failed');
       }
     } catch {
+      if (!said) toast({ message: mine ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.", tone: 'error', once: 'task-reaction' });
       // Rollback by re-fetching the canonical list.
       const res = await api.get(`/api/tasks/${taskId}/reactions`).catch(() => null);
       setReactions(res?.ok ? await res.json() : reactions);

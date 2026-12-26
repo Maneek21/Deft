@@ -2977,6 +2977,26 @@ test('a refused reaction reports the deleted project and rolls back', async (t) 
   await react.click();
   await page.getByRole('region', { name: 'Messages' }).getByText(error).waitFor({ timeout: 2000 });
   await react.waitFor();
+  assert.equal(await page.locator('[data-toast]').count(), 1, 'one message');
+});
+
+test('a reaction on a task that was not saved goes back and says so, once', async (t) => {
+  for (const answer of [{ status: 500, body: { error: 'Unavailable' } }, 'network-error']) for (const mine of [false, true]) {
+    const { page, errors } = await open(t, { at: AT_T4,
+      answers: { 'GET /api/tasks/t4/reactions': mine ? [{ emoji: '👍', count: 1, mine: true }] : [] },
+      refused: { [mine ? `DELETE /api/tasks/t4/reactions/${encodeURIComponent('👍')}` : 'POST /api/tasks/t4/reactions']: answer } });
+    const react = mine ? panelOf(page).getByRole('button', { name: '👍 1' }) : panelOf(page).getByTitle('React with 👍');
+    await react.click();
+    await page.getByText(mine ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.", { exact: true }).waitFor();
+    await react.waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('[data-toast]').count(), 1, 'one message');
+    await works(page);
+    await react.click();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('[data-toast]').count(), 1, 'a saved one says nothing');
+    assert.deepEqual(errors, []);
+  }
 });
 
 test('a board drop outside the board or behind an open task makes no change', async (t) => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { copyOrShow } from '@/lib/copy-text';
 import { onConnectionReturn } from '@/lib/connection-return';
 import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
@@ -49,17 +50,18 @@ export function useMessageActions(spaceId: string, threadId?: string) {
 
   const toggleBookmark = async (messageId: string) => {
     const isSaved = savedMessageIds.has(messageId);
-    if (isSaved) {
-      const res = await api.delete(`/api/bookmarks/${messageId}`);
-      if (res.ok) {
-        setSavedMessageIds(prev => { const next = new Set(prev); next.delete(messageId); return next; });
-      }
-    } else {
-      const res = await api.post('/api/bookmarks', { message_id: messageId, space_id: spaceId });
-      if (res.ok || res.status === 409) {
-        setSavedMessageIds(prev => new Set(prev).add(messageId));
-      }
+    const { done } = isSaved
+      ? await tryChatWrite(() => api.delete(`/api/bookmarks/${messageId}`), [404])
+      : await tryChatWrite(() => api.post('/api/bookmarks', { message_id: messageId, space_id: spaceId }), [409]);
+    if (!done) {
+      toast({ message: isSaved ? "Couldn't remove the message from Saved. Try again." : "Couldn't save the message for later. Try again.", tone: 'error', once: 'bookmark' });
+      return;
     }
+    setSavedMessageIds((prev) => {
+      const next = new Set(prev);
+      if (isSaved) next.delete(messageId); else next.add(messageId);
+      return next;
+    });
   };
 
   // Remind me: the same call and the same confirmation from every menu.
