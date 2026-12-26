@@ -54,7 +54,7 @@ export function acceptedAutonomousEventSql(alias = 'agent_channel_events') {
   return sql<boolean>`(${event}.status = 'acknowledged' AND ${event}.acked_at IS NOT NULL AND ${event}.claim_token IS NULL)`;
 }
 
-function acceptedUntil(alias: string) {
+export function acceptedUntil(alias: string) {
   return sql`${sql.identifier(alias)}.acked_at + interval '6 hours'`;
 }
 

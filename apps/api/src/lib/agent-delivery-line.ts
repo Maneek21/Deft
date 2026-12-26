@@ -10,7 +10,7 @@ import { isConversationMessageSql } from './thread-turns.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { agentOwnership, STILL_RUNNING_MS } from './agent-personal-program.js';
-import { acceptedAutonomousEventSql } from './agent-work-lease.js';
+import { acceptedAutonomousEventSql, acceptedUntil, expiredAcceptedEventSql } from './agent-work-lease.js';
 import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, openQuestion } from './agent-daily-limit.js';
 import { db } from './db.js';
 import type { ToolContext } from './mcp-tools/types.js';
@@ -72,7 +72,7 @@ export function programState(heard: {
 type Facts = {
   org_id: string; space_id: string; status: string; answer_thread: string | null;
   question_id: string; asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean; next_reset: string;
-  lease_ms: number | null; accepted: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
+  lease_ms: number | null; accepted: boolean; accepted_ms: number | null; expired: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
   /** Answers only its owner, who may raise its limit only as an owner or admin of the workspace. */
   personal: boolean; owner_id: string | null; owner_name: string | null; owner_raises: boolean | null;
@@ -82,7 +82,7 @@ type Facts = {
 function readState(facts: Facts): { state: DeliveryState | null; again: number | null } {
   const gone = { state: null, again: null };
   if (!facts.asked || facts.answered) return gone;
-  if (facts.status === 'failed' || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
+  if (facts.status === 'failed' || facts.expired || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
   if (facts.status === 'completed' || facts.status === 'cancelled' || facts.closed) return gone;
   if (facts.unhealthy) return { state: 'stopped', again: null };
   if (facts.paused) return { state: 'paused', again: null };
@@ -92,7 +92,9 @@ function readState(facts: Facts): { state: DeliveryState | null; again: number |
   if (program === 'running') return { state: facts.accepted ? 'working' : 'waiting',
     again: facts.busy ? RUNNING_MS : Math.max(1_000, RUNNING_MS - (facts.channel_ms ?? 0) + 1_000) };
   if (program === 'checks_in') return { state: program, again: Math.max(1_000, CHECKS_IN_MS - (facts.call_ms ?? 0) + 1_000) };
-  return { state: 'off', again: facts.silence_ms < ADMIN_OFFLINE_MS ? ADMIN_OFFLINE_MS - facts.silence_ms + 1_000 : null };
+  return { state: 'off', again: facts.silence_ms < ADMIN_OFFLINE_MS ? ADMIN_OFFLINE_MS - facts.silence_ms + 1_000
+    // The answer to a request it took is refused after this.
+    : facts.accepted_ms === null ? null : facts.accepted_ms + 1_000 };
 }
 
 /**
@@ -121,6 +123,8 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
         ${atDailyLimit(sql`agent`)} AS at_limit, ${nextDailyResetIso} AS next_reset,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
         ${acceptedAutonomousEventSql('event')} AS accepted,
+        CASE WHEN ${acceptedAutonomousEventSql('event')} THEN ${ms(sql`now()`, acceptedUntil('event'))} END AS accepted_ms,
+        coalesce(${expiredAcceptedEventSql('event')} OR (event.status = 'cancelled' AND event.completed_at = ${acceptedUntil('event')}), false) AS expired,
         EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
           AND work.org_id = event.org_id AND work.approval_status <> 'pending') AS closed,
         (event.payload ? 'manual_answer_id' OR reply.status = 'completed' OR reply.written) AS answered,
@@ -147,7 +151,7 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
     const facts = result.rows[0] as Facts | undefined;
     if (!facts) return { state: null, change: null };
     const { state, again } = readState(facts);
-    warnOffline = state === 'off' && again === null;
+    warnOffline = state === 'off' && facts.silence_ms >= ADMIN_OFFLINE_MS;
     if (again !== null) {
       // Two looks at about the same time are one.
       const at = Math.ceil((Date.now() + again) / 5_000);

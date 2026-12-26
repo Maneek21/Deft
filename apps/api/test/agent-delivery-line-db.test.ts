@@ -356,6 +356,28 @@ test('an accepted run stays busy until the original delivery lease expires', asy
   assert.deepEqual(await lines(), [WORKING]);
 });
 
+test('a run that took the question and gave no answer in six hours is said to have failed', async () => {
+  const eventId = await acceptQuestion();
+  await heard(1);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [WORKING]);
+  // The program is gone, and nothing else would make Deft look at this line again.
+  await heard(600);
+  await db.execute(sql`UPDATE agent_channel_events SET payload = payload - 'accepted_until', acked_at = now() - interval '5 hours' WHERE id = ${eventId}`);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [OFF]);
+  assert.ok((await nextLooks(eventId)).some((seconds) => seconds > 3_500 && seconds < 3_700), 'it looks again at the end of the six hours');
+
+  await heard(1);
+  await db.execute(sql`UPDATE agent_channel_events SET acked_at = now() - interval '7 hours' WHERE id = ${eventId}`);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [FAILED]);
+  const { closeExpiredRequests } = await import('../src/lib/agent-work-lease.js');
+  assert.equal(await closeExpiredRequests(org, employeeId), true);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [FAILED], 'and still says so once the request is closed');
+});
+
 test('an autonomous write that fails before posting refunds and shows the failure', async () => {
   const eventId = await acceptQuestion();
   const used = async () => (await db.execute(sql`SELECT daily_action_count FROM agent_employees WHERE id = ${employeeId}`)).rows[0]!.daily_action_count;
