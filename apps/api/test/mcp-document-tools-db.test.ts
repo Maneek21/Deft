@@ -296,9 +296,13 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
 test('a person\'s own app is named on its suggestion, in history and on the highlight', { skip }, async () => {
   const { member, member2 } = fx.people;
   await setTrust('standard');
-  const grantId = randomUUID();
-  await fx.client.query(`INSERT INTO oauth_grants (id, org_id, user_id, client_id, app_name, scopes) VALUES ($1, $2, $3, 'client-own-app', $4, '{write:workspace}')`,
-    [grantId, fx.orgId, member, 'Claude\u202e']);
+  const grant = async (name: string) => {
+    const id = randomUUID();
+    await fx.client.query(`INSERT INTO oauth_grants (id, org_id, user_id, client_id, app_name, scopes) VALUES ($1, $2, $3, 'client-own-app', $4, '{write:workspace}')`,
+      [id, fx.orgId, member, name]);
+    return id;
+  };
+  const grantId = await grant('Claude\u202e');
   const key = async (name: string) => {
     const id = randomUUID();
     await fx.client.query(`INSERT INTO mcp_tokens (id, org_id, user_id, principal_kind, name, token_hash, token_prefix, scopes)
@@ -318,6 +322,9 @@ test('a person\'s own app is named on its suggestion, in history and on the high
     [{ token_id: await key('Claude Code') }, 'Claude Code'],
     // A key's own name is its owner's note: nobody else reads it.
     [{ token_id: await key('Home laptop') }, null],
+    // What an app that signed in calls itself is shown only when it is a known app.
+    [{ grant_id: await grant('claude-code/2.1.0') }, 'Claude Code'],
+    [{ grant_id: await grant('Private notes helper') }, null],
     // Another person's connection names nothing.
     [{ ...personCtx(member2), grant_id: grantId }, null],
   ];
@@ -347,6 +354,14 @@ test('a person\'s own app is named on its suggestion, in history and on the high
     const maker = name ? `${name} (AI app)` : 'AI app';
     assert.deepEqual(made.map((v: any) => [v.name, v.app_name]), Array(2).fill([`${maker}, at ${ownerName}'s request: Tighten the second paragraph`, name]));
     assert.deepEqual(await highlights(doc.id), Array(2).fill(name ?? undefined));
+    // One that was stored with a name of its own reads the same from now on, to its owner and to others.
+    await fx.client.query(`UPDATE document_versions SET edit_details = edit_details || '{"app_name":"Private notes helper"}' WHERE document_id = $1 AND kind = 'agent'`, [doc.id]);
+    for (const reader of [owner, fx.people.admin]) {
+      const later = await (await fx.request(reader, 'GET', `/api/documents/${doc.id}/versions`)).json() as any;
+      const again = later.versions.filter((v: any) => v.kind === 'agent');
+      assert.deepEqual(again.map((v: any) => v.app_name), [null, null]);
+      assert.ok(again.every((v: any) => v.name.startsWith('AI app, at ')), JSON.stringify(again));
+    }
   }
   await setMode(member, null);
   await setMode(member2, null);
