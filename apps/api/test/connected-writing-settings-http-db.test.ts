@@ -142,9 +142,9 @@ test('it says how many questions there were in 30 days, and their tokens', { ski
 });
 
 test('on hosted Deft both answer 404, for everybody', { skip }, async () => {
+  const sessions = await Promise.all([owner, member, guest].map((who) => house.session(who)));
   // A hosted owner had set up two-step verification before they signed in.
   await house.run(sql`INSERT INTO user_two_step (user_id, secret_encrypted, confirmed_at) VALUES (${owner}, 'made up', now() - interval '1 hour')`);
-  const sessions = await Promise.all([owner, member, guest].map((who) => house.session(who)));
   process.env.DEFT_HOSTED = 'true';
   try {
     for (const who of sessions) for (const [method, body] of [['GET', undefined], ['PATCH', { enabled: true }]] as const) {

@@ -8,6 +8,7 @@ import { loadAiConfig } from '@/lib/ai-config-load';
 import { useAuth } from '@/lib/auth-context';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { WebSearchSetting } from '@/components/web-search-setting';
+import { ConnectedWritingSetting } from '@/components/connected-writing-setting';
 import { Database, Eye, EyeOff, KeyRound, Loader2, Mic, RotateCcw, Save, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
 
 type Provider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
@@ -314,6 +315,13 @@ export default function AISettingsPage() {
           <h3 className="deft-section-title mb-3 text-[var(--on-surface)]">Web search</h3>
           {section === 'web' && <WebSearchSetting />}
         </section>
+
+        {!cfg.hosted && (
+          <section hidden={section !== 'web'} className="mt-8">
+            <h3 className="deft-section-title mb-3 text-[var(--on-surface)]">Writing for connected apps</h3>
+            {section === 'web' && <ConnectedWritingSetting />}
+          </section>
+        )}
       </div>
     </div>
   );
