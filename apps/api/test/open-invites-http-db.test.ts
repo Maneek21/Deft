@@ -195,11 +195,20 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     await db.insert(orgMembers).values({ org_id: here.orgId, user_id: other, role: 'member' });
     assert.ok((await login('Twin')).accessToken);
     assert.equal(await open('twin'), 1);
-    const both = async () => [await inPeople('twin'), await inPeople('Twin')].map(({ status, open }) => [status, open]);
+    const detail = async (id: string) => (await request('GET', `/api/members/${id}/detail`, undefined, here.tokens.owner)).json.member.lifecycle_status;
+    const both = async () => {
+      const said = [await inPeople('twin'), await inPeople('Twin')].map(({ status, open }) => [status, open]);
+      assert.deepEqual([await detail(one.user_id), await detail(other)], said.map(([status]) => status));
+      return said;
+    };
     assert.deepEqual(await both(), [['pending', 1], ['active', 0]], 'the one of them who is in does not stand for the other');
-    // An older invitation, whose link names no account, is for the exact address.
+    // An invitation whose link names no account is for the exact address, beside the other one and alone.
     await db.insert(invites).values({ org_id: here.orgId, email: address('twin'), token: `unnamed-${run}`, invited_by: other });
     assert.deepEqual(await both(), [['pending', 2], ['active', 0]]);
+    const named = and(eq(invites.org_id, here.orgId), eq(invites.token, tokenOf(one)));
+    await db.update(invites).set({ email: address('elsewhere') }).where(named);
+    assert.deepEqual(await both(), [['pending', 1], ['active', 0]]);
+    await db.update(invites).set({ email: address('twin') }).where(named);
     assert.equal((await accept(tokenOf(one))).status, 200);
   });
 });

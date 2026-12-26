@@ -219,6 +219,9 @@ function ChatSidebarContent({
   const agentStates = agentStatesByUser(agentEmployees);
   const listedEmployees = agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id));
   const employeeUserIds = new Set(listedEmployees.map((employee) => employee.user_id));
+  /** The chat an agent's own row opens. `member_ids` leaves a paused agent out. */
+  const agentChat = (userId: string) => dmSpaces.find((space) => space.type === 'dm'
+    && ((space.member_ids ?? []).includes(userId) || (space.past_members ?? []).some((m) => m.id === userId)));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -335,8 +338,8 @@ function ChatSidebarContent({
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
             const isAgent = !isGroup && primary?.kind === 'agent';
-            // An agent employee is listed under Agent employees, once.
-            if (isAgent && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
+            // An agent employee is listed under Agent employees, once. Another chat with it keeps its row here.
+            if (isAgent && agentChat(primary.id)?.id === space.id && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
             const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
@@ -416,9 +419,7 @@ function ChatSidebarContent({
           {listedEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             // Its conversation is not listed under Direct messages, so what is new in it shows here.
-            // `member_ids` leaves a paused agent out.
-            const conversation = dmSpaces.find((space) => space.type === 'dm'
-              && ((space.member_ids ?? []).includes(employee.user_id) || (space.past_members ?? []).some((m) => m.id === employee.user_id)));
+            const conversation = agentChat(employee.user_id);
             const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
             const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
             const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));

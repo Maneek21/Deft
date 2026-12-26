@@ -731,12 +731,13 @@ test('the last person in a room is told that nobody can add them again, also whe
   assert.equal(await page.getByRole('button', { name: 'Leave space' }).count(), 0);
 });
 
-test('a paused agent has one row in the sidebar, and it opens the chat with it', async (t) => {
-  const spaces = [SPACES[0], { ...SPACES[1], id: 'space-b', type: 'dm', name: 'Priya Shah, Forge Bot', member_ids: ['u-priya'], past_members: [{ id: 'u-forge', name: 'Forge Bot' }] }] as unknown as typeof SPACES;
+test('a paused agent has one row in the sidebar for its chat, and a second chat with it keeps its own', async (t) => {
+  const paused = (id: string) => ({ ...SPACES[1], id, type: 'dm', name: 'Priya Shah, Forge Bot', member_ids: ['u-priya'], past_members: [{ id: 'u-forge', name: 'Forge Bot' }] });
+  const spaces = [SPACES[0], paused('space-b'), paused('space-second')] as unknown as typeof SPACES;
   const page = await open(t, { spaces, agents: [{ id: 'e-forge', user_id: 'u-forge', name: 'Forge Bot', role: 'custom', avatar_url: null, is_active: false }] });
   const chat = page.locator('a[href="/chat?space=space-b"]');
   await chat.waitFor();
-  assert.deepEqual([await chat.count(), await page.locator('.deft-nav-row', { hasText: 'Forge Bot' }).count()], [1, 1]);
+  assert.deepEqual([await chat.count(), await page.locator('a[href="/chat?space=space-second"]').count(), await page.locator('.deft-nav-row', { hasText: 'Forge Bot' }).count()], [1, 1, 2]);
   await chat.click();
   await page.locator('[data-message-id="b0"]').waitFor({ state: 'attached' });
 });
