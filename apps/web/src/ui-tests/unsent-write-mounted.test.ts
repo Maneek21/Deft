@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { frameScript, ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
 import { api } from '@/lib/api';
+import { clearSessionLocalData } from '@/lib/session-local-data';
 import { isUnanswered, onSlowWrite, SLOW_WRITE_MESSAGE, SLOW_WRITE_MS, UNSENT_WRITE_MESSAGE, noteSentWrite, noteUnsentWrite, onUncaughtUnsentWrite, watchWrite } from '@/lib/unsent-write';
 
 // A change that did not reach the server is said, on any screen, when the screen itself says nothing (lib/unsent-write.ts).
@@ -114,6 +115,32 @@ test('files, exports and answers of the agent may take their time', async (t) =>
   for (const end of ends) end();
   await Promise.all([...all, change]);
   assert.deepEqual(heard, [true, false]);
+});
+
+test('a slow change of a session that ended is said to nobody, and does not hide one of the next', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const heard: boolean[] = [];
+  t.after(onSlowWrite((waits) => { heard.push(waits); }));
+  const ends: Array<() => void> = [];
+  const write = () => watchWrite('/api/tasks/t1', new Promise<void>((resolve) => { ends.push(resolve); }));
+  const slow = write();
+  t.mock.timers.tick(SLOW_WRITE_MS - 1000);
+  const quick = write();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(heard, [true]);
+  clearSessionLocalData();
+  assert.deepEqual(heard, [true, false], 'the message goes with the session');
+  t.mock.timers.tick(SLOW_WRITE_MS);
+  assert.deepEqual(heard, [true, false], 'a clock of the earlier session says nothing');
+  const next = write();
+  t.mock.timers.tick(SLOW_WRITE_MS);
+  assert.deepEqual(heard, [true, false, true]);
+  for (const end of ends.slice(0, 2)) end();
+  await Promise.all([slow, quick]);
+  assert.deepEqual(heard, [true, false, true], 'the late answers end nothing of the next one');
+  ends[2]!();
+  await next;
+  assert.deepEqual(heard, [true, false, true, false]);
 });
 
 test('502, 503 and 504 without words of Deft count as no answer; its own refusals do not', async (t) => {
