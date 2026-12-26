@@ -1978,8 +1978,8 @@ agentChannelRoutes.post('/reply', async (c) => {
   }
   // One delivery has one answer. Another one can arrive at the same moment
   // under its own key, also as a second try of an earlier key: the lock lets
-  // one through. Tries from before the delivery was given out again do not
-  // count. A connection test has one key.
+  // one through. A try that ended or stopped before the delivery was given
+  // out again does not count. A connection test has one key.
   const takeReply = <Row>(take: (tx: DbTransaction) => Promise<Row>) => db.transaction(async (tx): Promise<{ row?: Row; refused?: Response }> => {
     if (event.source_kind === 'certification') return { row: await take(tx) };
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-reply:${event.id}`}, 0))`);
@@ -1993,7 +1993,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentChannelDeliveryAttempts.status, 'completed'),
         and(eq(agentChannelDeliveryAttempts.status, 'started'), gt(agentChannelDeliveryAttempts.updated_at, leaseExpiredBefore)),
       ),
-      sql`${agentChannelDeliveryAttempts.created_at} >= (
+      sql`${agentChannelDeliveryAttempts.updated_at} >= (
         SELECT coalesce(asked.claimed_at, asked.acked_at) FROM agent_channel_events asked WHERE asked.id = ${event.id})`,
     )).limit(1);
     if (other?.status === 'started') {

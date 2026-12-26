@@ -809,7 +809,7 @@ async function listOrgInvites(orgId: string) {
     created_at: invites.created_at,
     updated_at: invites.updated_at,
     is_in: sql<boolean>`EXISTS (SELECT 1 FROM users invited JOIN org_members seat ON seat.user_id = invited.id AND seat.org_id = ${invites.org_id} AND seat.is_active
-      WHERE lower(invited.email) = lower(${invites.email}) AND invited.password_hash IS NOT NULL AND invited.email_verified)`,
+      WHERE invited.email = ${invites.email} AND invited.password_hash IS NOT NULL AND invited.email_verified)`,
   })
     .from(invites)
     .leftJoin(users, eq(invites.invited_by, users.id))
@@ -1904,7 +1904,8 @@ memberRoutes.delete('/invites/:id', async (c) => {
         .where(and(eq(invites.org_id, currentUser.org_id), eq(invites.id, inviteId)))
         .for('update');
       if (!invite) return { failure: 'NOT_FOUND' as const };
-      if (invite.accepted_at || isIn(locked)) return { failure: 'INVITE_ACCEPTED' as const };
+      // A very old invitation has no address, so the list does not say its person is in: it can be taken off.
+      if (invite.accepted_at || (invite.email && isIn(locked))) return { failure: 'INVITE_ACCEPTED' as const };
       if (locked?.membership) {
         const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId });
         if (refusal) return { failure: 'GUARD' as const, error: refusal };
@@ -1918,7 +1919,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       if (userId && locked) {
         const user = locked.account;
         const membership = locked.membership;
-        if (user && membership?.is_active && !user.password_hash && membership.role !== 'owner') {
+        if (user && membership?.is_active && !isIn(locked) && membership.role !== 'owner') {
           const linksThatStay = await stayingLinks(tx, currentUser.org_id, userId);
           await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: userId, locked, change: { isActive: false } });
           await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, membership.id));

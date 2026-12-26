@@ -128,11 +128,15 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
         coalesce(${expiredAcceptedEventSql('event')} OR (event.status = 'cancelled' AND event.completed_at = ${acceptedUntil('event')}), false) AS expired,
         EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
           AND work.org_id = event.org_id AND work.approval_status <> 'pending') AS closed,
-        -- Within its six hours the request was closed by somebody, or the agent wrote where the answer goes.
+        -- Within its six hours the request was closed by somebody, or the agent wrote where the answer goes, before
+        -- it was asked something else there: later words can be the answer to that.
         (EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
           AND work.org_id = event.org_id AND work.approval_status <> 'pending' AND work.updated_at < ${acceptedUntil('event')})
           OR EXISTS (SELECT 1 FROM messages said WHERE said.org_id = event.org_id AND said.space_id = event.space_id AND said.user_id = agent.user_id
-            AND said.parent_id IS NOT DISTINCT FROM event.thread_id AND NOT said.is_deleted AND said.created_at > event.acked_at)) AS handled,
+            AND said.parent_id IS NOT DISTINCT FROM event.thread_id AND NOT said.is_deleted AND ${isConversationMessageSql(sql`said.metadata`)}
+            AND said.created_at > event.acked_at AND said.created_at < least(${acceptedUntil('event')},
+              (SELECT min(later.created_at) FROM agent_channel_events later WHERE later.agent_employee_id = event.agent_employee_id AND later.org_id = event.org_id
+                AND later.space_id = event.space_id AND later.thread_id IS NOT DISTINCT FROM event.thread_id AND later.created_at > event.created_at)))) AS handled,
         (event.payload ? 'manual_answer_id' OR reply.status = 'completed' OR reply.written) AS answered,
         reply.status = 'failed' AS failed,
         ${ms(sql`coalesce(greatest(channel.last_seen_at, agent.last_mcp_call_at), event.created_at)`, sql`now()`)} AS silence_ms,

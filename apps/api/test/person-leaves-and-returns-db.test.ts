@@ -144,6 +144,8 @@ test('someone invited back who can not sign in yet still has a pending invite, w
   const invite = ((await request('GET', '/members/invites')).body.invites as Array<{ id: string; email: string; status: string }>).find((row) => row.email === `${person}@test.invalid`)!;
   assert.equal(invite.status, 'pending');
   assert.equal((await request('DELETE', `/members/invites/${invite.id}`)).status, 200);
+  const [seat] = (await ws.run(sql`SELECT is_active FROM org_members WHERE org_id = ${ws.orgId} AND user_id = ${person}`)).rows;
+  assert.equal(seat!.is_active, false, 'and they are not left in the workspace');
 });
 
 test('a calendar feed is read only while its person is in the workspace', options, async () => {

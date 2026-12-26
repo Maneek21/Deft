@@ -385,9 +385,9 @@ test('two answers to one question at the same moment: one is posted, also after 
 const sendReply = (body: Record<string, unknown>) => app.request('/channel/reply', {
   method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
-const tried = (eventId: string, key: string, status: string, created = sql`now()`) => db.execute(sql`INSERT INTO agent_channel_delivery_attempts
+const tried = (eventId: string, key: string, status: string, created = sql`now()`, updated = created) => db.execute(sql`INSERT INTO agent_channel_delivery_attempts
   (id, org_id, agent_employee_id, event_id, direction, idempotency_key, status, request_json, created_at, updated_at)
-  VALUES (${randomUUID()}, ${org}, ${employeeId}, ${eventId}, 'inbound_reply', ${key}, ${status}, '{}', ${created}, now())`);
+  VALUES (${randomUUID()}, ${org}, ${employeeId}, ${eventId}, 'inbound_reply', ${key}, ${status}, '{}', ${created}, ${updated})`);
 const answers = async (eventId: string) => (await db.execute(sql`SELECT m.id FROM messages m JOIN agent_channel_events e ON m.parent_id = e.source_id
   WHERE e.id = ${eventId} AND m.user_id = ${agent}`)).rows.length;
 
@@ -428,6 +428,16 @@ test('a try that stopped before the question was given out again does not hold b
   assert.equal(await answers(eventId), 1);
 });
 
+test('an earlier try that is taken up again after the question was given out again holds back another answer', async () => {
+  await heard(1);
+  const { eventId } = await ask();
+  const { claim_token } = (await poll()).find((event) => event.id === eventId)!;
+  await tried(eventId, randomUUID(), 'started', sql`now() - interval '40 seconds'`, sql`now()`);
+  const response = await sendReply({ event_id: eventId, claim_token, content: 'Quince' });
+  assert.deepEqual([response.status, (await response.json() as { code: string }).code], [409, 'IDEMPOTENCY_IN_PROGRESS']);
+  assert.equal(await answers(eventId), 0);
+});
+
 test('a second try of a failed answer is not posted while or after another answer is', async () => {
   const eventId = await acceptQuestion();
   const send = () => sendReply({ event_id: eventId, idempotency_key: `pear-${eventId}`, content: 'Pear', adapter_mode: 'autonomous_platform' });
@@ -459,6 +469,13 @@ test('a question that was dealt with in its six hours is not said to have failed
   await late(answered);
   await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, created_at)
     SELECT ${randomUUID()}, org_id, space_id, ${agent}, 'Here it is', thread_id, now() - interval '5 hours' FROM agent_channel_events WHERE id = ${answered}`);
+  // Asked something else there before it wrote: its words can be the answer to that.
+  const next = await acceptQuestion();
+  await db.execute(sql`UPDATE agent_channel_events SET created_at = now() - interval '7 hours' WHERE id = ${answered}`);
+  await db.execute(sql`UPDATE agent_channel_events SET created_at = now() - interval '6 hours', thread_id = (SELECT thread_id FROM agent_channel_events WHERE id = ${answered}) WHERE id = ${next}`);
+  await refresh(answered);
+  assert.equal((await lines()).includes(FAILED), true);
+  await db.execute(sql`UPDATE agent_channel_events SET thread_id = source_id WHERE id = ${next}`);
   await refresh(answered);
   assert.equal((await lines()).includes(FAILED), false, 'the agent wrote where the answer goes');
 
