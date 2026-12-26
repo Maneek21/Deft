@@ -3109,12 +3109,13 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
         .limit(1);
       const endEmployee = async (account: string | null) => {
         const removedAt = new Date();
-        await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(eq(agentEmployees.id, id)).for('update');
+        await tx.select({ id: agentEmployees.id }).from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
         await recordOlderKeysEndedInTx(tx, { orgId: user.org_id, employeeIds: [id], at: removedAt });
         await tx
           .update(agentEmployees)
           .set({ is_active: false, is_deleted: true, deleted_at: removedAt, mcp_token_hash: null })
-          .where(eq(agentEmployees.id, id));
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
         // Every credential tied to the employee ends with it: its service API
         // keys, MCP tokens, Agent Channel tokens and webhooks. When its
         // `account` goes too, so does any key or token that holds. Its key then
