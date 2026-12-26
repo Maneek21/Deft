@@ -306,7 +306,7 @@ function toResolved(row: { id: string; name: string; is_agent: boolean }): Resol
   };
 }
 
-function normalizeAssigneeLookup(value: string): string {
+export function normalizeAssigneeLookup(value: string): string {
   return value
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')

@@ -18,7 +18,7 @@ import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
 import { loadActionRequesterIds, requesterActionColumns } from './agent-action-requester.js';
 import { ONE_SNAPSHOT } from './agent-action-rule-scope.js';
-import { placeKey, placesGuestsRead, type PostingPlace } from './approval-guest-readers.js';
+import { activeGuests, placeKey, placesGuestsRead, type PostingPlace } from './approval-guest-readers.js';
 import { parseProjectTaskIdentifier } from './agent-actions.js';
 import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type ToolAnnotations } from './agent-approval.js';
 import { canonicalDeftyEmployeeCondition, DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
@@ -30,6 +30,7 @@ import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { toPlainText } from './plain-text.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { normalizeAssigneeLookup, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { guestReadersOfWaiting } from './wiki-guest-readers.js';
@@ -546,7 +547,6 @@ async function approvalTargets(
   };
   // Where what it posts will be read, while it can still be stopped.
   const posts = ({ row, ref }: { row: LoadedRow; ref: ApprovalTargetRef }): PostingPlace | null => {
-    if (row.approval_status !== 'pending' || viewer.role === 'guest') return null;
     if (ref.kind === 'thread') {
       const room = ref.space_id ?? threads.get(ref.message_id)?.space_id;
       return room ? { kind: 'space', id: room } : null;
@@ -557,10 +557,52 @@ async function approvalTargets(
     }
     return ref.kind === 'space' || ref.kind === 'document' || ref.kind === 'project' ? { kind: ref.kind, id: ref.id } : null;
   };
-  const placed = [...refs].map(([id, entry]) => ({ id, target: answer(entry), place: posts(entry) }));
-  // Nothing is said about a place this reader is not told.
-  const read = await placesGuestsRead(viewer.org_id, placed.flatMap(({ target, place }) => place && target.name ? [place] : []));
-  return new Map(placed.map(({ id, target, place }) => [id, place && target.name && read.has(placeKey(place)) ? { ...target, guests: true } : target]));
+  const targets = new Map([...refs].map(([id, entry]) => [id, answer(entry)]));
+  // Nothing is said about a place this reader is not told, and a person is named already.
+  const waiting = [...refs].flatMap(([id, entry]) => {
+    const target = targets.get(id)!;
+    const place = entry.row.approval_status === 'pending' && target.name && target.kind !== 'person' ? posts(entry) : null;
+    return place ? [{ id, place, row: entry.row }] : [];
+  });
+  const guests = waiting.length > 0 ? await activeGuests(viewer.org_id) : new Map<string, string>();
+  // To a guest nothing is said of guests.
+  if (guests.size === 0 || guests.has(viewer.id)) return targets;
+  const read = await placesGuestsRead(viewer.org_id, waiting.map(({ place }) => place));
+  for (const { id, place, row } of waiting) {
+    // eslint-disable-next-line no-await-in-loop -- few of them name a guest
+    if (read.has(placeKey(place)) || await namesGuest(viewer.org_id, row, guests)) targets.set(id, { ...targets.get(id)!, guests: true });
+  }
+  return targets;
+}
+
+/** Everyone the action gives a task to, as its executor reads them. */
+function givesTasksTo({ action, params: stored }: LoadedRow): string[] {
+  const params = record(stored);
+  const rows = (value: unknown) => Array.isArray(value) ? value.map(record) : [];
+  const named = (task: Record<string, unknown>) => text(task.assignee_id) ?? text(task.assignee_name);
+  switch (action) {
+    case 'create_task': return unique([text(params.assignee_name), ...rows(params.subtasks).map(named)]);
+    case 'task_create': return unique([params, ...rows(params.subtasks)].map(named));
+    case 'task_update': return unique([text(record(params.patch).assignee_id)]);
+    case 'workspace_plan_import': return unique(rows(params.projects).flatMap((project) => rows(project.tasks)).map(named));
+    default: return [];
+  }
+}
+
+/** A guest reads each task that names them, in whatever project: one they get, or asked for. */
+async function namesGuest(orgId: string, row: LoadedRow, guests: ReadonlyMap<string, string>): Promise<boolean> {
+  if (guests.has(row.user_id) && ['create_task', 'task_create', 'workspace_plan_import'].includes(row.action)) return true;
+  const names = [...guests.values()].map(normalizeAssigneeLookup);
+  for (const person of givesTasksTo(row)) {
+    if (guests.has(person)) return true;
+    // Whom a name means takes a look at everyone, so only a name that fits a guest is asked for.
+    const sought = normalizeAssigneeLookup(person);
+    if (!person.includes('@') && !names.some((name) => name.includes(sought))) continue;
+    // eslint-disable-next-line no-await-in-loop
+    const found = await resolveAssigneeWithMatches(person, orgId, { visibleTo: row.user_id, matchEmail: row.action === 'task_update', lookup: true });
+    if (found.ok && guests.has(found.value.id)) return true;
+  }
+  return false;
 }
 
 /** The document of each comment that still waits, by its action: what the comment's own preview tells this reader. */

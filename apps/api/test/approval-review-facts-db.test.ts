@@ -324,6 +324,14 @@ test('a waiting card says when a guest will read what it posts, in a room, a thr
     ['a task that does not', await action('comment_on_task', { task_identifier: ours, comment: 'Done' }), false],
     ['a project of their room', await action('task_create', { project_id: linked, title: 'Paint' }), true],
     ['a project they see only a task of', await action('task_create', { project_id: project.second, title: 'Paint' }), false],
+    ['a task for them, by their id', await action('task_create', { project_id: project.second, title: 'Paint', assignee_id: guest }), true],
+    ['a task for them, by their name', await action('create_task', { resolved_project_id: project.second, title: 'Paint', assignee_name: 'gia' }), true],
+    ['a task for somebody else', await action('create_task', { resolved_project_id: project.second, title: 'Paint', assignee_name: 'Asha' }), false],
+    ['a part of a task for them', await action('task_create', { project_id: project.second, title: 'Paint', subtasks: [{ title: 'Buy' }, { title: 'Dry', assignee_name: 'Gia' }] }), true],
+    ['a plan with a task for them', await action('workspace_plan_import', { projects: [{ id: project.second, name: 'x', create_project: false, tasks: [{ title: 'Paint', assignee_id: guest }] }] }), true],
+    ['a task they get with the comment', await action('task_update', { task_id: ours, patch: { comment: 'Yours', assignee_id: guest } }), true],
+    ['a task somebody else gets', await action('task_update', { task_id: ours, patch: { comment: 'Yours', assignee_id: asker } }), false],
+    ['a person, who is named already', await action('document_send', { document_id: own, target_user_id: guest }), false],
     ['a document shared with them', await onDocument(shared!), true],
     ['one that is not', await onDocument(own!), false],
   ];
@@ -333,6 +341,7 @@ test('a waiting card says when a guest will read what it posts, in a room, a thr
     assert.equal(target.guests ?? false, reads, what);
   }
   const [, posted] = cards[0]!;
+  assert.equal('guests' in ((await facts(posted, guest)).target ?? {}), false, 'not to a guest');
   await q('UPDATE org_members SET is_active=false WHERE user_id=$1', [guest]);
   assert.equal('guests' in (await facts(posted)).target!, false, 'nobody left to read it');
   await q('UPDATE org_members SET is_active=true WHERE user_id=$1', [guest]);
