@@ -168,3 +168,46 @@ test('without expected values a change is written as before, and wrong ones are 
   // An empty text is no date, as in the change itself.
   assert.equal((await patch(mara, { due_date: '2026-12-24', expected: { due_date: [''] } })).status, 200);
 });
+
+/** Another connection holds what `sql` takes, until the request waits for it; then `change` is kept. */
+const between = async (hold: [string, unknown[]], change: [string, unknown[]], request: () => ReturnType<typeof patch>) => {
+  const other = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query(...hold);
+    await other.query(...change);
+    const { pid } = (await other.query('SELECT pg_backend_pid() AS pid')).rows[0];
+    let answered = false;
+    const answer = request().finally(() => { answered = true; });
+    for (let i = 0; i < 400 && !answered; i += 1) {
+      if ((await c.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount) break;
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    await other.query('COMMIT');
+    return await answer;
+  } finally { await other.end(); }
+};
+const TASK_ROW: [string, unknown[]] = ['SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [task]];
+
+test('a change back to the earlier value beside another change is written, not taken for no change', async () => {
+  for (const [field, before, other] of [['title', 'Trim', 'First'], ['status', 'done', 'in_progress'], ['priority', 'p2', 'p0'], ['assignee_id', mara, jonas], ['assignee_id', null, jonas]] as const) {
+    await c.query(`UPDATE tasks SET ${field} = $2 WHERE id = $1`, [task, before]);
+    await c.query('DELETE FROM task_activity WHERE task_id = $1', [task]);
+    const back = () => patch(mara, { [field]: before, expected: { [field]: [before, other] } });
+    const answer = await between(TASK_ROW, [`UPDATE tasks SET ${field} = $2 WHERE id = $1`, [task, other]], back);
+    assert.equal(answer.status, 200, `${field}: ${JSON.stringify(answer.body)}`);
+    assert.equal((await held())[field], before, field);
+    assert.deepEqual(await history(), [{ field, old_value: other, new_value: before }]);
+    // With nothing beside it there is nothing to write.
+    const same = await back();
+    assert.ok(same.status === 200 || same.body.code === 'NO_CHANGE');
+    assert.equal((await history()).length, 1, field);
+  }
+});
+
+test('a step back that is not allowed from the status by then is refused', async () => {
+  const answer = await between(TASK_ROW, ["UPDATE tasks SET status = 'cancelled' WHERE id = $1", [task]], () => patch(mara, { status: 'todo', expected: { status: ['todo', 'cancelled'] } }));
+  assert.deepEqual([answer.status, answer.body.code, answer.body.current_status], [400, 'INVALID_TRANSITION', 'cancelled']);
+  assert.equal((await held()).status, 'cancelled');
+});

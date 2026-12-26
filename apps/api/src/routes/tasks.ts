@@ -2342,10 +2342,13 @@ taskRoutes.patch('/:id', async (c) => {
     const unexpected = expected && unexpectedTaskValues(existingTask, expected, parsed.data);
     if (unexpected) return fieldChanged(unexpected);
 
+    // A field that names its values is compared under the row lock: it may have been changed since it was read here.
+    const changes = (field: 'title' | 'status' | 'priority') => parsed.data[field] !== undefined
+      && (Boolean(expected && Object.hasOwn(expected, field)) || parsed.data[field] !== existingTask[field]);
     const updateData: Record<string, any> = {};
     const activityEntries: { action: string; field: string; old_value: string | null; new_value: string | null }[] = [];
 
-    if (parsed.data.title !== undefined && parsed.data.title !== existingTask.title) {
+    if (parsed.data.title !== undefined && changes('title')) {
       updateData.title = parsed.data.title;
       activityEntries.push({ action: 'title_changed', field: 'title', old_value: existingTask.title, new_value: parsed.data.title });
     }
@@ -2356,9 +2359,9 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
-    if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
+    if (parsed.data.status !== undefined && changes('status')) {
       resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
-      if (!isValidTransition(existingTask.status, parsed.data.status, resolvedStatusConfig)) {
+      if (parsed.data.status !== existingTask.status && !isValidTransition(existingTask.status, parsed.data.status, resolvedStatusConfig)) {
         return c.json({
           error: 'Invalid status transition',
           code: 'INVALID_TRANSITION',
@@ -2371,7 +2374,7 @@ taskRoutes.patch('/:id', async (c) => {
       activityEntries.push({ action: 'status_changed', field: 'status', old_value: existingTask.status, new_value: parsed.data.status });
     }
 
-    if (parsed.data.priority !== undefined && parsed.data.priority !== existingTask.priority) {
+    if (parsed.data.priority !== undefined && changes('priority')) {
       updateData.priority = parsed.data.priority;
       activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: existingTask.priority, new_value: parsed.data.priority });
     }
@@ -2380,13 +2383,18 @@ taskRoutes.patch('/:id', async (c) => {
     // again: an edit by a guest who cannot see that person still saves.
     const keepsAssignee = typeof parsed.data.assignee_id === 'string'
       && parsed.data.assignee_id.trim() === existingTask.assignee_id;
-    if (parsed.data.assignee_id !== undefined && !keepsAssignee) {
-      const newAssignee = await validateAssignableAssigneeId(parsed.data.assignee_id, user.org_id, user.id);
+    const namesAssignee = Boolean(expected?.assignee_id);
+    /** Why that person cannot be given the task again, should somebody else have it by then. */
+    let keptOnly: Awaited<ReturnType<typeof assigneeRefusal>> | null = null;
+    if (parsed.data.assignee_id !== undefined && (!keepsAssignee || namesAssignee)) {
+      let newAssignee = await validateAssignableAssigneeId(parsed.data.assignee_id, user.org_id, user.id);
       if (newAssignee === undefined) {
         const refusal = await assigneeRefusal(parsed.data.assignee_id, user.org_id, { visibleTo: user.id });
-        return c.json(refusal.body, refusal.status);
+        if (!keepsAssignee) return c.json(refusal.body, refusal.status);
+        keptOnly = refusal;
+        newAssignee = existingTask.assignee_id;
       }
-      if (newAssignee !== existingTask.assignee_id) {
+      if (namesAssignee || newAssignee !== existingTask.assignee_id) {
         updateData.assignee_id = newAssignee;
         activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: existingTask.assignee_id ?? null, new_value: newAssignee });
       }
@@ -2522,6 +2530,8 @@ taskRoutes.patch('/:id', async (c) => {
     let audienceRefused = false;
     let taskDeleted = false;
     let unexpectedNow: Record<string, unknown> | null = null;
+    let assigneeRefused = false;
+    let noChange = false;
     let movedOn: PlacedTask[] = [];
     let movedOnSeen: PlacedTask[] = [];
     let nextTask: SpawnNextRecurringTaskResult | undefined;
@@ -2623,6 +2633,9 @@ taskRoutes.patch('/:id', async (c) => {
             assigneeActuallyChanged = false;
             const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
+          } else if (keptOnly) {
+            assigneeRefused = true;
+            return null;
           } else {
             const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedEntry) assignedEntry.old_value = lockedTask.assignee_id ?? null;
@@ -2646,6 +2659,8 @@ taskRoutes.patch('/:id', async (c) => {
           movedOnSeen = await visibleMovedPlaces(tx, user.org_id, user.id, placed.moved);
         }
         if (Object.keys(updateData).length === 0 && !labelsChanged) {
+          // The current assignee sent again is answered with the task, as above.
+          noChange = Boolean(expected) && !keepsAssignee;
           return lockedTask;
         }
         const [updated] = await tx.update(tasks)
@@ -2712,6 +2727,8 @@ taskRoutes.patch('/:id', async (c) => {
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
     if (audienceRefused) return audienceRefusal();
+    if (assigneeRefused && keptOnly) return c.json(keptOnly.body, keptOnly.status);
+    if (noChange) return c.json({ error: 'No fields to update', code: 'NO_CHANGE' }, 400);
     if (invalidStatusTransition.value) {
       return c.json({
         error: 'Invalid status transition',
