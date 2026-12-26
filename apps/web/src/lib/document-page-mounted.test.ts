@@ -2885,6 +2885,38 @@ test('the table bar shows only while its table is in view, under the formatting 
   }
 });
 
+test('the table bar stays inside the text beside an open panel and above what stands under the page', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: tableDoc(40) }, ready: 'Cell 40' });
+    // The page ends above the window's end, as over a phone's tab bar.
+    await tab.addStyleTag({ content: '#root { display: flex; height: calc(100vh - 80px) }' });
+    await tab.getByText('Cell 20', { exact: true }).scrollIntoViewIfNeeded();
+    await tab.getByText('Cell 20', { exact: true }).click();
+    const bar = tab.getByRole('toolbar', { name: 'Table' });
+    await bar.waitFor();
+    const within = async (what: string) => {
+      await tab.waitForTimeout(200);
+      const [box, area] = [(await bar.boundingBox())!, (await tab.locator('main').boundingBox())!];
+      assert.ok(box.y + box.height <= area.y + area.height, `${what}: ${JSON.stringify({ box, area })}`);
+      assert.ok(box.x >= area.x && box.x + box.width <= area.x + area.width, `${what}: ${JSON.stringify({ box, area })}`);
+      return box;
+    };
+    await within('the text alone');
+    await tab.getByRole('button', { name: 'History' }).click();
+    await tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
+    await within('beside History');
+    for (const width of [1100, 1024, 900]) {
+      await tab.setViewportSize({ width, height: 800 });
+      await within(String(width));
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('the last row or column takes the table with it, and its bar, and the text stays', async () => {
   const browser = await launch();
   try {
