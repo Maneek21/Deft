@@ -369,12 +369,14 @@ test("a task notice names its sender only to someone who can see them", { skip }
   const taskId = await newTask({ assignee_id: galeId });
   // Jordan shares no chat with the guest; Sam does.
   await commentAs(f.ownerId, taskId, '<p>@Gale Guest please check</p>');
+  await commentAs(f.ownerId, taskId, '<p>and one that names nobody</p>');
   await send(f.ownerId, 'PATCH', `/api/tasks/${taskId}`, { status: 'in_progress' });
   await drainTaskEffects(f.orgId);
   const fromHidden = await taskNotices(taskId, galeId);
   assert.equal(fromHidden.length, 3, JSON.stringify(fromHidden));
   for (const [, title] of fromHidden) assert.match(title, /^A collaborator /);
   await commentAs(f.samId, taskId, '<p>@Gale Guest thanks</p>');
+  await commentAs(f.samId, taskId, '<p>and one that names nobody</p>');
   const titles = (await taskNotices(taskId, galeId)).map(([, title]) => title);
   assert.equal(titles.filter((title) => title.startsWith('Sam ')).length, 2, JSON.stringify(titles));
 });

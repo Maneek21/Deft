@@ -207,6 +207,8 @@ export function useAttention(options: {
     isLoading,
     /** Counts the reads that worked: the items alone do not say that they were read again. */
     reads,
+    /** A read is under way. */
+    isReading: isValidating,
     refresh: mutate,
     markSeen: (id: string) => transition(id, 'seen'),
     acknowledge: (id: string) => transition(id, 'acknowledge'),

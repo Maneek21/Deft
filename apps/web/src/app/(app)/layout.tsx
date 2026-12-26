@@ -60,6 +60,7 @@ import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { callParts } from '@/lib/call-parts';
 import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toast';
+import { answerCallWorker } from '@/lib/call-ring';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
@@ -202,6 +203,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
+  useEffect(answerCallWorker, []);
   const showToast = useToast();
   // A change that did not reach the server never passes in silence, on any screen.
   useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' })), [showToast]);
