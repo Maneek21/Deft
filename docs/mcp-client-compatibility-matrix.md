@@ -1,8 +1,8 @@
 # MCP & Agent Channel Compatibility Matrix
 
-- **Release:** `v0.3.0-preview.171.5`
+- **Release:** `v0.3.0-preview.172`
 - **Date:** `2026-12-18`
-- **Schema head:** `0.3.0-preview.171.4`
+- **Schema head:** `0.3.0-preview.172.23`
 - **Surfaces covered:** Personal MCP (`/api/mcp/v1`) and Agent Channel v2 (`deft.agent_channel.v2`)
 
 > **Qualification honesty notice:** Automated contract checks verify the Deft server endpoints, headers, discovery metadata, scope boundaries, and error handling only. Automated server verification never substitutes for live external HTTPS client qualification against a deployed workspace.
@@ -61,7 +61,7 @@ Before moving any client route above from `Pending live HTTPS test` to `Verified
 Shared Agent Channel v2 capabilities maintained in `v0.3.0-preview.171`:
 
 - Single-flight claims, renewable leases, fencing tokens, terminal outcomes, unified manual and Channel v2 work leases, identity-bound MCP, private channel-test reply targets, repeat-assignment revision tracking, and runtime reconciliation/attestation.
-- Schema head is `0.3.0-preview.171.4`; existing Channel v2 tables require no migration from `v0.3.0-preview.170`.
+- Schema head is `0.3.0-preview.172.23`; existing Channel v2 tables require no migration from `v0.3.0-preview.170`.
 
 ## 3. Feature & Rollback Flags
 

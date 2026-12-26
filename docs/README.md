@@ -21,7 +21,7 @@
 - [Build your first Module](tutorials/first-module.md)
 - [Create a task through MCP](tutorials/mcp-task-example.md)
 
-The tutorials target `v0.3.0-preview.171.5`. Their examples live in
+The tutorials target `v0.3.0-preview.172`. Their examples live in
 [`docs/examples/`](examples/README.md). Use the website for navigation and search,
 and the matching release's source for operational contracts.
 

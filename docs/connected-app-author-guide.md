@@ -1,6 +1,6 @@
 # Connected App author guide
 
-> **Apps developer preview:** use the Host version named by the `compatibility.json` attached to the Email release you install. The latest published Host, `0.3.0-preview.171.5`, is built with the Apps-enabled browser profile. Historical preview.15 and its alpha.2 artifacts are unchanged.
+> **Apps developer preview:** use the Host version named by the `compatibility.json` attached to the Email release you install. The latest published Host, `0.3.0-preview.172`, is built with the Apps-enabled browser profile. Historical preview.15 and its alpha.2 artifacts are unchanged.
 
 For a standalone tracker, use the [Module tutorial](tutorials/first-module.md). A `deft.module.json` is uploaded in Settings → Apps; this guide packages resources in a separate `deft.app.json` and uses the same page. [Compare the two paths](modules-and-apps.md).
 
