@@ -249,7 +249,8 @@ for (const [how, reply] of [['fails', { status: 500 }], ['is not whole', { body:
     await f.page.waitForTimeout(6000);
     assert.deepEqual(await f.kept(), KEPT);
     f.state.answer = undefined;
-    await f.page.reload();
+    // The same page, with its next sign-in check.
+    await f.page.evaluate(() => (window as any).__auth.refreshUser());
     await f.ended();
   });
 }

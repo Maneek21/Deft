@@ -82,7 +82,7 @@ async function endHere(accessToken: string | null): Promise<void> {
   for (const notice of await registration.getNotifications()) notice.close();
 }
 
-/** The person this page has found the browser's subscription to be right for. */
+/** The person this page has asked about, unless the answer never came. */
 let checkedFor: string | undefined;
 
 // Also when a page opens and nobody is signed in: the sign-in may have ended with no page open. While a session is
@@ -93,11 +93,12 @@ onSessionEnd(() => {
 });
 onSessionHeld((person) => { void keepOnlyPushOf(person).catch(() => {}); });
 
-/** Whether the server says that the subscription is not this person's, in any workspace. Any doubt is a no. */
+/** Whether the server says that the subscription is not this person's, in any workspace. Fails when it does not say. */
 async function isSomebodyElses(hash: string): Promise<boolean> {
   const response = await api.fetch('/api/push/status', { requestTimeoutMs: 10_000 });
   const own: unknown = response.ok ? (await response.json()).own_endpoint_hashes : null;
-  return Array.isArray(own) && !own.includes(hash);
+  if (!Array.isArray(own)) throw new Error('no list');
+  return !own.includes(hash);
 }
 
 /** Ends the subscription that the person before left in this browser. */
