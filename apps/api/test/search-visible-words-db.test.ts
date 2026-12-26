@@ -150,6 +150,14 @@ test('the words after a < that opens no tag are found', async () => {
   assert.equal(await reads('<p>a <b order <br> c</p>', 'c'), true);
 });
 
+test('an older mention whose name ends in & is read as its name', async () => {
+  for (const name of ['AT&', 'A&G', 'A&gt', '&', 'A&&g', 'Q&A&']) {
+    const message = `<p>&lt;@old_id|${name}&gt; is open</p>`;
+    assert.equal(await reads(message, `@${name} is open`), true, name);
+    assert.equal(await reads(message, 'old_id'), false, name);
+  }
+});
+
 test('the search tool of connected assistants follows the same rule', async () => {
   const names = async (query: string) => {
     const answer = await humanSearch({ query, limit: 20 }, { org_id: org, user_id: me, role: 'member', scopes: ['read:messages'] } as never);

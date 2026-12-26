@@ -20,7 +20,7 @@ const MARKDOWN_ESCAPE = /\\([!-\/:-@[-`{-~])/;
 
 /** An older mention, `<@id|Riya>`, as plain text writes it and as HTML does. */
 const OLD_MENTION = /<@[^|<>]+\|([^<>]+)>/;
-const OLD_MENTION_IN_HTML = /&lt;@[^|&<>]+\|((?:[^&<>]|(?:&(?:gt?)?)*&(?:[^&<>g]|g[^&<>t]|gt[^&<>;]))+)&gt;/;
+const OLD_MENTION_IN_HTML = /&lt;@[^|&<>]+\|((?:[^&<>]|(?:&(?:gt?)?)*&(?:[^&<>g]|g[^&<>t]|gt[^&<>;]))+(?:&(?:gt?)?)*|(?:&(?:gt?)?)+)&gt;/;
 /** The line that opens a block of code, with its language. */
 const CODE_FENCE = /(^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?```+)[^\n`]*$/m;
 /** Text in which every `<` opens a tag that ends, with no other `<` or `>` in it. */
