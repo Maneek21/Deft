@@ -100,7 +100,7 @@ after(async () => {
 
 test('an owner or admin adds an app, changes its address and removes it; everybody but guests sees it', { skip }, async () => {
   assert.deepEqual((await call('GET', '', member)).body, { apps: [] });
-  assert.deepEqual(await put(owner, ` ${EMAIL}/ `), { status: 200, body: { apps: [{ app: 'email', origin: EMAIL }], deft: { url: 'https://team.example', api: null, local: false } } });
+  assert.deepEqual(await put(owner, ` ${EMAIL}/ `), { status: 200, body: { apps: [{ app: 'email', origin: EMAIL }], deft: { url: 'https://team.example', api: null, local: false, taken: deftOrigins() } } });
   for (const person of [owner, admin, member]) assert.deepEqual((await call('GET', '', person)).body.apps, [{ app: 'email', origin: EMAIL }]);
   assert.deepEqual(await rows(), [{ app: 'email', origin: EMAIL, created_by: owner }]);
 
