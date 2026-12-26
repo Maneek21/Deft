@@ -44,7 +44,9 @@ const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
 const { ownerOrAdminReviewsFrom } = await import('../src/lib/pending-approval-audience.js');
-const { APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPY } = await import('../src/lib/agent-approval-copy.js');
+const { readDocumentForAgent } = await import('../src/lib/agent-document-tools.js');
+const { deftyReader } = await import('../src/lib/document-agent-reads.js');
+const { APPROVAL_BY_NOBODY_COPY, APPROVAL_BY_OTHERS_COPY, APPROVAL_CARD_COPY, DOCUMENT_CHANGED_COPY, REST_BY_NOBODY_COPY } = await import('../src/lib/agent-approval-copy.js');
 
 const skip = !safeTestDatabaseUrl();
 let fx: DrivesFixture;
@@ -58,7 +60,7 @@ before(async () => {
 });
 after(async () => {
   if (skip) return;
-  for (const table of ['attention_events', 'attention_items', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'messages']) {
+  for (const table of ['attention_events', 'attention_items', 'document_suggestions', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'messages']) {
     await fx.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
   }
   await fx.teardown();
@@ -79,16 +81,35 @@ const listedFor = async (person: string, spaceId: string) => {
 };
 const actionsIn = async (spaceId: string) => (await fx.client.query('SELECT id, action, approval_status FROM agent_actions WHERE conversation_id = $1', [spaceId])).rows;
 
-/** Defty's reply to `asker` in `spaceId`. With `propose` the model proposes a message for the team's room first. */
-async function ask(asker: string, spaceId: string, content: string, says: string, propose = true) {
+type ToolUse = { name: string; input: Record<string, unknown> };
+const post = (space_name = teamName): ToolUse => ({ name: 'post_message', input: { space_name, content: 'The samples are here' } });
+/** A document everyone in `spaceId` can edit, read by Defty for `person` there, and a change of its text. */
+async function documentFor(person: string, spaceId: string): Promise<{ id: string; edit: ToolUse }> {
+  const driveId = await fx.insertDrive({ kind: 'private' });
+  const block = randomUUID();
+  const id = await fx.insertDocument({ driveId, title: 'Plan', json: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: block }, content: [{ type: 'text', text: 'Alpha' }] }] } });
+  for (const { user_id } of (await fx.client.query(`SELECT m.user_id FROM space_members m JOIN users u ON u.id = m.user_id WHERE m.space_id = $1 AND u.kind = 'human'`, [spaceId])).rows) await fx.share(id, { user: user_id }, 'edit');
+  await readDocumentForAgent(fx.orgId, person, id, undefined, deftyReader(person, spaceId));
+  return { id, edit: { name: 'edit_document', input: { document_id: id, summary: 'Tighten it', ops: [{ op: 'replace', block_id: block, markdown: 'Beta' }] } } };
+}
+const count = (text: string, part: string) => text.split(part).length - 1;
+
+/** What a run ends with, given in place of the model's own steps. */
+const ran = (text: string, pendingActions: unknown[], executedActions: unknown[] = []) => async () => ({
+  text, pendingActions, executedActions, assistantBlocks: [{ type: 'text', text }], model: 'test-model', tokensIn: 1, tokensOut: 1, citations: [], metrics: {},
+});
+const proposal = (use: ToolUse) => ({ action: use.name, params: use.input });
+
+/** Defty's reply to `asker` in `spaceId`. With `propose` the model proposes a message for the team's room first, or the writes given. */
+async function ask(asker: string, spaceId: string, content: string, says: string, propose: boolean | ToolUse[] = true, runQuery?: () => Promise<any>) {
   const messageId = randomUUID();
   await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [messageId, fx.orgId, spaceId, asker, content]);
   nextResponses = [
-    ...(propose ? [{ content: [{ type: 'tool_use', id: `toolu_${messageId.slice(0, 8)}`, name: 'post_message', input: { space_name: teamName, content: 'The samples are here' } }], stop_reason: 'tool_use' }] : []),
+    ...(propose ? [{ content: (propose === true ? [post()] : propose).map((use, index) => ({ type: 'tool_use', id: `toolu_${messageId.slice(0, 8)}_${index}`, ...use })), stop_reason: 'tool_use' }] : []),
     { content: [{ type: 'text', text: says }], stop_reason: 'end_turn' },
   ];
   await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 1,
-    data: { orgId: fx.orgId, spaceId, messageId, userId: asker, orgName: 'Harbour', content } } as any, { io: null } as any);
+    data: { orgId: fx.orgId, spaceId, messageId, userId: asker, orgName: 'Harbour', content } } as any, { io: null, ...(runQuery ? { runQuery } : {}) } as any);
   const { rows: [reply] } = await fx.client.query(`SELECT content, metadata FROM messages WHERE org_id = $1 AND metadata->>'reply_to_message_id' = $2`, [fx.orgId, messageId]);
   assert.ok(reply, 'Defty answers');
   return reply as { content: string; metadata: any };
@@ -199,4 +220,45 @@ test('a member gets their own card, in a private chat with Defty and in a room',
     assert.ok(!reply.content.includes(APPROVAL_BY_NOBODY_COPY) && !reply.content.includes(APPROVAL_BY_OTHERS_COPY));
     assert.equal(await listedFor(member, spaceId), 1);
   }
+});
+
+test('a change to a document and something else in one request: the change waits for the guest, and only the rest can’t be done here', { skip }, async () => {
+  const { guest, member } = fx.people;
+  for (const spaceId of [await dm(guest), await room(guest, member)]) {
+    for (const [others, says] of [
+      [[post()], `I suggested the change to the document. I drafted the message. ${APPROVAL_BY_NOBODY_COPY}`],
+      [[post('no-such-room')], `I suggested the change to the document. ${APPROVAL_BY_NOBODY_COPY}`],
+      // Told before it writes that nobody can approve the message, the model proposes only the change.
+      [[], `I suggested the change to the document. ${APPROVAL_BY_NOBODY_COPY}`],
+    ] as Array<[ToolUse[], string]>) {
+      const { id, edit } = await documentFor(guest, spaceId);
+      const reply = await ask(guest, spaceId, 'Tighten the document and post that the samples are here', says, [edit, ...others]);
+      assert.equal(reply.content, `I suggested the change to the document.\n\n${APPROVAL_CARD_COPY}\n\n${REST_BY_NOBODY_COPY}`);
+      assert.deepEqual(reply.metadata.pending_actions.map((action: any) => action.action), ['edit_document']);
+      const { rows } = await fx.client.query('SELECT status FROM document_suggestions WHERE document_id = $1', [id]);
+      assert.deepEqual(rows, [{ status: 'pending' }]);
+    }
+    assert.deepEqual([...new Set((await actionsIn(spaceId)).map((row) => row.action))], ['edit_document']);
+  }
+});
+
+test('the rest is also named beside a document that is gone, and beside a change made at once', { skip }, async () => {
+  const { guest } = fx.people;
+  const spaceId = await dm(guest);
+  const request = 'Tighten the document and post that the samples are here';
+  const { id, edit } = await documentFor(guest, spaceId);
+  const gone = await ask(guest, spaceId, request, '', false, ran('I drafted both.', [proposal({ ...edit, input: { ...edit.input, document_id: randomUUID() } }), proposal(post())]));
+  assert.ok(gone.content.includes('I could not find that document.') && gone.content.endsWith(REST_BY_NOBODY_COPY), gone.content);
+  assert.equal(count(gone.content, APPROVAL_BY_NOBODY_COPY), 0);
+
+  for (const [says, shown] of [
+    [`I changed the document. I sent the message to an admin. ${APPROVAL_BY_NOBODY_COPY}`, 'I changed the document.'],
+    ['I drafted the message.', DOCUMENT_CHANGED_COPY],
+  ]) {
+    const done = await ask(guest, spaceId, request, '', false, ran(says!, [proposal(post())],
+      [{ actionId: randomUUID(), action: 'edit_document', params: { document_id: id }, success: true, result: { document_id: id, landing: 'direct' } }]));
+    assert.equal(done.content, `${shown}\n\n${REST_BY_NOBODY_COPY}`);
+    assert.equal(done.metadata.agent_blocks[0].text, done.content);
+  }
+  assert.deepEqual(await actionsIn(spaceId).then((rows) => rows.filter((row) => row.action === 'post_message')), []);
 });

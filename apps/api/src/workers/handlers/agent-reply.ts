@@ -7,7 +7,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
-import { nobodyApprovesCopy, normalizeApprovalSurfaceCopy, REST_BY_NOBODY_COPY } from '../../lib/agent-approval-copy.js';
+import { APPROVAL_BY_NOBODY_COPY, DOCUMENT_CHANGED_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, REST_BY_NOBODY_COPY, withoutProposalClaims } from '../../lib/agent-approval-copy.js';
 import { ownerOrAdminReviewsFrom } from '../../lib/pending-approval-audience.js';
 import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
@@ -2502,6 +2502,12 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const actionGraph = !cannotDoHere ? compiledActionDraft?.graph
       : compiledActionDraft?.graph && decidableNodes?.length ? { ...compiledActionDraft.graph, actions: decidableNodes } : undefined;
     const keptWarnings = nobodyDecidesHere ? documentWarnings : pendingActionTargetWarnings;
+    const targetQuestion = nobodyDecidesHere ? buildTargetClarificationMessage(documentWarnings) : targetClarificationMessage;
+    // Beside a change to a document that waits for the guest's own yes, was made, or is asked about, only the rest can't be done here.
+    const documentChanged = result.executedActions.some((action: any) => isDocumentEdit(action.action) && action.success);
+    const documentChange = documentChanged || pendingActions.some((action: any) => isDocumentEdit(action.action));
+    const restCannotBeDone = cannotDoHere || (documentChange && result.text.includes(APPROVAL_BY_NOBODY_COPY));
+    const ownWords = answeredByCompiler ? '' : result.text;
     const decidedByOthers = proposesForGuest && pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION);
     const approvalCopy = (text: string) => normalizeApprovalSurfaceCopy(text, decidedByOthers);
     const referentialApprovalReplyText = !cannotDoHere && fallbackReferentialStatusUpdates?.length
@@ -2525,11 +2531,18 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalTasks = askerApprovalTasks.filter((task) => approvalTasksEveryoneSees.has(task.id));
     const concrete = formatDeftyApprovalReply(pendingActions, approvalTasks);
     const concreteApprovalReplyText = concrete && decidedByOthers ? approvalCopy(concrete) : concrete;
+    const restReply = () => {
+      const said = decidedByOthers ? ownWords.replaceAll(APPROVAL_BY_NOBODY_COPY, '').trim() : withoutProposalClaims(ownWords, documentChange);
+      return [
+        pendingActions.length > 0 ? concreteApprovalReplyText ?? approvalCopy(said).trim() : said || (documentChanged && !triggerEdits?.lines.length ? DOCUMENT_CHANGED_COPY : ''),
+        targetQuestion, REST_BY_NOBODY_COPY,
+      ].filter(Boolean).join('\n\n');
+    };
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (!cannotDoHere && compiledActions && compiledActionDraft?.summary
       ? approvalCopy(compiledActionDraft.summary)
       : approvalCopy(result.text));
-    const primaryReply = cannotDoHere
-      ? pendingActions.length > 0 ? `${approvalReplyText}\n\n${REST_BY_NOBODY_COPY}` : nobodyApprovesCopy(answeredByCompiler ? '' : result.text)
+    const primaryReply = restCannotBeDone
+      ? pendingActions.length > 0 || documentChange || targetQuestion ? restReply() : nobodyApprovesCopy(ownWords)
       : targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
@@ -2555,7 +2568,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ? action.params.steps.filter((step: any) => typeof step?.tool === 'string' && step.tool !== '').map((step: any) => ({ action: step.tool, params: step.params })) : []);
     const prepared = new Set([...pendingActions, ...undecidable].map((action: any) => action[PREPARED]));
     const surviving = [...pendingActions, ...undecidable, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
-    const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
+    const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && (!nobodyDecidesHere || isDocumentEdit(write.action)) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
     // Over the limit, its own warning says how to go on.
     const agentReplyContent = readOnlyRequest || inlineLimitExceeded || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
       : withStepsNote(answeredContent, refusedWritesNote(dropped, pendingDraft?.request_text ?? content, askerApprovalTasks));
@@ -2578,7 +2591,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: (noProjectAnswer || cannotDoHere
+      agent_blocks: (noProjectAnswer || restCannotBeDone
         ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
         : result.assistantBlocks) ?? undefined,
       model: result.model,

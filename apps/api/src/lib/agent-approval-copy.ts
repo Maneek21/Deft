@@ -13,6 +13,9 @@ export const APPROVAL_BY_NOBODY_COPY = "I can't do this here. You can ask somebo
 /** The same beside something that does wait for the guest's own review. */
 export const REST_BY_NOBODY_COPY = "I can't do the rest here. You can ask somebody in the workspace to do it for you.";
 
+/** What it writes of a document change that is made, where its own words are gone. */
+export const DOCUMENT_CHANGED_COPY = 'The document is changed.';
+
 /**
  * Every wording Defty has written about its approval card, matched exactly and removed once the approval is settled.
  * Replies already stored keep their old words, so a wording that changes stays in this list. The longer ones come first.
