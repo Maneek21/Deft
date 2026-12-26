@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionReaches, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
-import { eq, ne, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
+import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -17,7 +17,8 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
-import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { taskAliasColumns, taskRestrictionMetadata, toldTaskActivitySql, topLevelTaskForSql, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
@@ -414,7 +415,7 @@ taskRoutes.get('/my', async (c) => {
         and(
           // Primary assignee or co-assignee, in a live project.
           assignedToUserSql(person ?? user.id),
-          listedTaskSql(user.org_id),
+          person === undefined ? listedTaskSql(user.org_id, topLevelTaskForSql(user.id, user.org_id)) : listedTaskSql(user.org_id),
           // A person sees all of their own tasks; of another's, those they may see.
           person === undefined ? undefined : visibleTaskCondition(user.id),
           taskListIdsSql(query.ids, user.id, user.org_id),
@@ -450,8 +451,8 @@ taskRoutes.get('/my', async (c) => {
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }])
     );
 
-    const tasksWithLabels = result.map((t) => ({
-      ...withoutTaskAssignmentMetadata(t),
+    const tasksWithLabels = (await withoutHiddenParents(result, user.org_id, user.id)).map((t) => ({
+      ...t,
       labels: labelsMap.get(t.id) ?? [],
       blockers: blockers.get(t.id) ?? [],
       subtask_count: subtaskCountMap.get(t.id)?.total ?? 0,
@@ -608,7 +609,8 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
     return { gone: deleted, kept: subtasks.map(({ id }) => id) };
   });
   for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
-  if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
+  // A guest reads these tasks again without being told that they had a parent.
+  if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] }, undefined, { task_ids: kept });
 }
 
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
@@ -732,7 +734,7 @@ taskRoutes.get('/table', async (c) => {
 
     const days = await tableDays(c.req.query('tz'), user);
     // The table lists top-level tasks; the export adds their subtasks (lib/task-csv-export.ts).
-    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), isNull(tasks.parent_task_id)];
+    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), query.mine ? topLevelTaskForSql(user.id, user.org_id) : isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const names = nameKeys(keys);
     const cursorSignature = JSON.stringify({
@@ -1815,9 +1817,7 @@ taskRoutes.get('/:id/activity', async (c) => {
         eq(taskActivity.acting_agent_employee_id, agentEmployees.id),
         eq(taskActivity.org_id, agentEmployees.org_id),
       ))
-      // A guest hears of no parent they can't see (withoutHiddenParent), nor of one that is gone.
-      .where(and(eq(taskActivity.task_id, taskId),
-        (await peopleViewer(user.org_id, user.id)).guest ? ne(taskActivity.action, 'parent_deleted') : undefined))
+      .where(and(eq(taskActivity.task_id, taskId), toldTaskActivitySql([fullWorkspaceViewSql(user.id, sql`${user.org_id}`)])))
       .orderBy(desc(taskActivity.created_at));
 
     return c.json(result);
