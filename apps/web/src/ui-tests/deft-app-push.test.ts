@@ -727,26 +727,47 @@ test('what names this phone\'s row to the server is sent while no renewal can ch
   assert.deepEqual(named, [sha(before), undefined], 'sent once, without the hash: every row stays');
 });
 
-test('a call rings by the phone\'s own alert only where the server sends one here', async (t) => {
+test('a call rings by the phone\'s own alert only where the server sends one here, as it is when the call comes', async (t) => {
   const { appPushRings } = await import('@/lib/deft-app');
   const app = fakeApp();
   const f = setup(t, app);
   await f.start('ana');
-  const on = { enabled: true, chat: true };
-  assert.equal(await appPushRings('ana:org', on), false, 'not turned on here');
+  assert.equal(await appPushRings('ana:org'), false, 'not turned on here');
   await f.click('Enable');
-  assert.equal(await appPushRings('ana:org', on), true);
-  assert.equal(await appPushRings('ana:org', { enabled: true }), true, 'chat alerts are on until somebody turns them off');
-  for (const wants of [undefined, { enabled: false, chat: true }, { enabled: true, chat: false }]) assert.equal(await appPushRings('ana:org', wants), false);
-  assert.equal(await appPushRings('ana:two', on), false, 'another workspace');
-  assert.equal(await appPushRings('ben:org', on), false);
+  assert.equal(await appPushRings('ana:org'), true);
+  assert.equal(await appPushRings('ana:two'), false, 'another workspace');
+  assert.equal(await appPushRings('ben:org'), false);
   app.permission = 'denied';
-  assert.equal(await appPushRings('ana:org', on), false, 'turned off in the phone\'s settings');
+  assert.equal(await appPushRings('ana:org'), false, 'turned off in the phone\'s settings');
   app.permission = 'granted';
-  app.tokenChanged();
-  assert.equal(await appPushRings('ana:org', on), false, 'no address right now');
-  await f.changed();
-  assert.equal(await appPushRings('ana:org', on), true);
+
+  // On another device, while the page here stays open.
+  const wants = (push: object) => f.server.preferences.set('ana', { push });
+  wants({ enabled: true, chat: false });
+  assert.equal(await appPushRings('ana:org'), false);
+  wants({ enabled: true });
+  assert.equal(await appPushRings('ana:org'), true, 'chat alerts are on until somebody turns them off');
+  wants({ enabled: false, chat: true });
+  assert.equal(await appPushRings('ana:org'), false);
+  wants({ enabled: true, chat: true });
+  assert.equal(await appPushRings('ana:org'), true);
+  f.server.rows[0]!.expired = true;
+  assert.equal(await appPushRings('ana:org'), false, 'the server has given its address up');
+  f.server.rows[0]!.expired = false;
+  f.server.state.status = 'fail';
+  assert.equal(await appPushRings('ana:org'), false, 'the server does not say');
+  f.server.state.status = 'ok';
+  f.server.state.holdStatus = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = assert.rejects(appPushRings('ana:org'));
+  while (!f.server.state.holdStatus.length) await new Promise((resolve) => { setImmediate(resolve); });
+  t.mock.timers.tick(3_000);
+  t.mock.timers.reset();
+  await late;
+  f.server.state.holdStatus.forEach((resolve) => resolve());
+  f.server.state.holdStatus = null;
+  f.server.rows.length = 0;
+  assert.equal(await appPushRings('ana:org'), false, 'removed');
 });
 
 for (const how of ['its turn comes', 'the wait is over']) test(`what one person asked for is not sent as the next one: ${how}`, async (t) => {

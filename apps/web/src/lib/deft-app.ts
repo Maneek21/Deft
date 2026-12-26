@@ -15,6 +15,8 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 /** Long enough for a person to answer the phone's permission question. */
 const ENABLE_MS = 120_000;
 const REQUEST_MS = 10_000;
+/** The longest an open page waits with the sound of a call. */
+const RING_MS = 3_000;
 /** The longest the end of the session on the server waits for this device's removal. The page never waits. */
 const SIGN_OUT_MS = 4_000;
 
@@ -263,14 +265,18 @@ export function appPushStatus(app: DeftApp, account: string | null, devices: Pus
 
 /**
  * Whether a call of this person rings on this phone by the server's alert, which has a sound of its own, also while the
- * page is open. A browser's worker hears that the page has rung already (lib/call-ring.ts); the phone does not.
+ * page is open. A browser's worker hears that the page has rung already (lib/call-ring.ts); the phone does not. The
+ * server is asked for each call: the phone may have been removed, or the alerts switched, on another device since.
  */
-export async function appPushRings(account: string | null, wants: { enabled?: boolean; chat?: boolean } | undefined): Promise<boolean> {
+export async function appPushRings(account: string | null): Promise<boolean> {
   const app = deftApp();
   const own = readOwnDevice();
-  if (!app || !own || own.off || own.account !== account || !wants?.enabled || wants.chat === false) return false;
+  if (!app || !own || own.off || own.account !== account) return false;
   const { permission, subscription } = await pushState(app);
-  return permission === 'granted' && subscription?.endpoint === own.endpoint;
+  if (permission !== 'granted' || subscription?.endpoint !== own.endpoint) return false;
+  const [server, me] = await within(Promise.all([serverPush(), api.get('/api/auth/me').then((response) => (response.ok ? response.json() : null))]), RING_MS);
+  const wants = me?.user?.notification_preferences?.push;
+  return Boolean(server?.public_key && server.devices?.some((device) => device.endpoint_hash === own.hash) && wants?.enabled && wants.chat !== false);
 }
 
 /** Asks for permission, makes this phone's subscription and saves it. Rejects with the app's error or the server's. */

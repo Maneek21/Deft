@@ -255,8 +255,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // In the phone app: the server hears when this phone's push address changes (lib/deft-app.ts).
   const pushAccount = appPushAccount(user, org);
   useEffect(() => keepAppPushCurrent(pushAccount), [pushAccount]);
-  const pushWants = user?.notification_preferences?.push;
-  const phoneRings = useCallback(() => appPushRings(pushAccount, pushWants), [pushAccount, pushWants]);
+  const phoneRings = useCallback(() => appPushRings(pushAccount), [pushAccount]);
 
   // Redirect users with incomplete onboarding to /welcome. Owners who
   // bootstrap a workspace go through /setup; everyone else (invited members)
