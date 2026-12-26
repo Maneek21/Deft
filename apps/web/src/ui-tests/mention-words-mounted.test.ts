@@ -113,9 +113,18 @@ async function open(t: TestContext, { native = true, groups = GROUPS as object[]
   };
   const chosen = () => list.locator('.deft-option-chosen').innerText();
   const text = () => editor.innerText().then(value => value.replace(/\u00a0/g, ' ').trimEnd());
+  /** Waits for the text of the box: the name of a person who was picked comes a moment later. */
+  const reads = async (words: RegExp) => {
+    for (let left = 100; ; left -= 1) {
+      const now = await text();
+      if (words.test(now)) return;
+      assert.ok(left, `expected ${words}, the box has ${JSON.stringify(now)}`);
+      await page.waitForTimeout(30);
+    }
+  };
   const sent = () => page.evaluate(() => (window as any).sent as string | undefined);
   const type = (value: string) => page.keyboard.type(value, { delay: 5 });
-  return { page, shows, chosen, text, sent, type, press: (key: string) => page.keyboard.press(key) };
+  return { page, shows, chosen, text, reads, sent, type, press: (key: string) => page.keyboard.press(key) };
 }
 
 for (const native of [true, false]) {
@@ -131,7 +140,7 @@ for (const native of [true, false]) {
     await at.shows('Jonah Lind');
     await at.press('Enter');
     await at.shows();
-    assert.match(await at.text(), /Jonah Lind/);
+    await at.reads(/Jonah Lind/);
     assert.equal(await at.sent(), undefined);
   });
 
@@ -182,7 +191,7 @@ for (const native of [true, false]) {
     assert.match(await at.chosen(), /@all/);
     await at.press('Enter');
     await at.shows();
-    assert.match(await at.text(), /^@all$/);
+    await at.reads(/^@all$/);
     await at.type('@all');
     await at.shows('@all', 'Allan Reyes', 'Quill', ...tasks);
     await at.press('ArrowDown');
@@ -192,7 +201,7 @@ for (const native of [true, false]) {
     await at.press('ArrowUp');
     await at.press('Enter');
     await at.shows();
-    assert.match(await at.text(), /^@all\s+@?Allan Reyes$/);
+    await at.reads(/^@all\s+@?Allan Reyes$/);
     assert.equal(await at.sent(), undefined);
   });
 
@@ -203,7 +212,7 @@ for (const native of [true, false]) {
     assert.match(await at.chosen(), /Al$/);
     await at.press('Enter');
     await at.shows();
-    await at.page.waitForFunction(() => /^@?Al$/.test((document.querySelector('.deft-composer-editor') as HTMLElement).innerText.trim()));
+    await at.reads(/^@?Al$/);
   });
 
   test(`${which} opens with its channel lines for a second @ after Escape`, async t => {
@@ -258,7 +267,7 @@ for (const native of [true, false]) {
     await at.press('ArrowDown');
     await at.press('Enter');
     await at.shows();
-    assert.match(await at.text(), /hi @Jonah or/);
+    await at.reads(/hi @Jonah or/);
   });
 
   test(`${which} leaves Enter alone with nothing to pick`, async t => {
@@ -314,7 +323,7 @@ for (const native of [true, false]) {
       await at.press('Enter');
       await at.shows();
     }
-    assert.match(await at.text(), /José Braga.*O'Neil Ward.*Dr\. Patel/s);
+    await at.reads(/José Braga.*O'Neil Ward.*Dr\. Patel/s);
     assert.equal(await at.sent(), undefined);
   });
 
@@ -427,7 +436,7 @@ test('a title of several words is found and put in', async t => {
   await at.shows('Launch blog');
   await at.press('Enter');
   await at.shows();
-  assert.match(await at.text(), /^see\s+Launch blog/);
+  await at.reads(/^see\s+Launch blog/);
   assert.equal(await at.sent(), undefined);
 });
 
