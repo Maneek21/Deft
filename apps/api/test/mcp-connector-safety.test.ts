@@ -230,6 +230,19 @@ test('two answers that connect at the same moment keep one connection and close 
   assert.deepEqual([made, closed], [2, [2]]);
 });
 
+test('nobody waits for the spare connection to close', async (t) => {
+  const manager = new MCPClientManager();
+  let closedAtLast = () => {};
+  const isClosed = new Promise<void>((resolve) => { closedAtLast = resolve; });
+  t.after(() => { closedAtLast(); return manager.shutdown(); });
+  const kept = { close: async () => undefined }, spare = { close: () => isClosed };
+  const made = [kept, spare];
+  (manager as any).connectFreshClient = async () => made.shift();
+  const answers = Promise.all([manager.connect(connectionConfig), manager.connect(connectionConfig)]);
+  const late = new Promise((resolve) => setTimeout(() => resolve('late'), 500));
+  assert.deepEqual(await Promise.race([answers, late]), [kept, kept]);
+});
+
 test('an answer that fails to connect leaves the connection another one keeps, and closes its own', async (t) => {
   const manager = new MCPClientManager();
   t.after(() => manager.shutdown());

@@ -291,10 +291,10 @@ export class MCPClientManager {
       throw new Error("This connection was changed meanwhile. Try again.");
     }
 
-    // Another answer connected meanwhile: one connection is kept, this one closed.
+    // Another answer connected meanwhile: that connection is used, and this one closes without anybody waiting for it.
     const sooner = this.pool.get(config.connectionId);
     if (sooner) {
-      await client.close().catch(() => {});
+      void client.close().catch(() => {});
       return sooner.client;
     }
 
