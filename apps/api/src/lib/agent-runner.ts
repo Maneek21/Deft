@@ -603,7 +603,7 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
-  if (decidedByNobody) systemPrompt += `\nThe person asking is a guest, and no owner or admin of the workspace reads this conversation, so nobody can approve a change you propose here, except a change to a document. Do not ask for the details of any other change, and never say that it is drafted, waits or has a card. Say exactly this about it: "${APPROVAL_BY_NOBODY_COPY}" A change to a document waits as a suggestion for the guest to review: say so.`;
+  if (decidedByNobody) systemPrompt += `\nThe person asking is a guest, and no owner or admin of the workspace reads this conversation, so nobody can approve a change you propose here, except a change to a document. Do not ask for the details of any other change. In no language say that it was drafted, prepared or sent to somebody, that it waits or has a card, or that somebody will approve it. Say exactly this about it, and once: "${APPROVAL_BY_NOBODY_COPY}" A change to a document waits as a suggestion for the guest to review: say so.`;
   else if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
   if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
@@ -1241,7 +1241,7 @@ export async function runAgentQuery(params: {
               message: mode === 'background'
                 ? 'Action requires approval. Trust level does not permit auto-execution.'
                 : decidedByNobody && tool.name !== DOCUMENT_EDIT_ACTION
-                ? `Not done and not queued: nobody can approve this in this conversation. Say exactly this about it: "${APPROVAL_BY_NOBODY_COPY}"`
+                ? `Not done and not queued: nobody can approve this in this conversation. Nothing was drafted or sent to anybody, so do not say so. Say exactly this about it: "${APPROVAL_BY_NOBODY_COPY}"`
                 : decidedByOthers && tool.name !== DOCUMENT_EDIT_ACTION
                 ? 'Write actions from chat mentions require approval. The action has been queued for an owner or admin of this workspace. The person who asked is a guest: they get no card and cannot approve it, so say who has to.'
                 : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Notifications, under Needs you.',
