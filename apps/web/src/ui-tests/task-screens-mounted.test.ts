@@ -36,6 +36,7 @@ import { clearSessionLocalData } from '@/lib/session-local-data';
 import { deliver } from '@/lib/socket';
 import { forgetBoards, keptBoard } from '@/lib/task-board-memory';
 import { Toasts } from '@/components/toast';
+import { CopyByHand } from '@/components/copy-by-hand';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
@@ -48,7 +49,7 @@ const root = createRoot(document.getElementById('root'));
 // Another page in its place, and back: \`null\` leaves Tasks.
 window.__deftTasks = (shown) => root.render(createElement(SWRConfig, { value: { dedupingInterval: window.__deftTestData.sharesReads ? 2000 : 0 } },
   createElement('div', { id: 'panel', style: { width: window.__deftTestData.width + 'px', height: '760px', overflow: 'hidden' } }, shown && createElement(TasksPage)),
-  createElement(Toasts)));
+  createElement(Toasts), createElement(CopyByHand)));
 window.__deftSessionEnds = () => { clearSessionLocalData(); };
 window.__deftForgetBoards = forgetBoards;
 window.__deftKept = (board) => keptBoard(window.__deftSessionScope ?? 'mounted-session', board);
@@ -3097,6 +3098,30 @@ test('a description refused after closing can be copied without clipboard access
   await page.getByRole('button', { name: 'Copy description' }).click();
   await page.waitForFunction(() => (window as any).__copiedText?.endsWith('Keep this.'));
   assert.equal(await page.locator('textarea').filter({ hasText: 'Keep this.' }).count(), 0);
+});
+
+test('a refused description the browser does not copy is shown to copy by hand, and its notice stays for another try', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 403, body: {} } } });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    document.execCommand = () => false;
+  });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await typeAtEnd(page, ' Keep this.');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await letGo(page);
+  const notices = page.getByRole('region', { name: 'Messages' });
+  await notices.getByRole('button', { name: 'Copy description' }).click();
+  const byHand = page.getByRole('dialog', { name: 'Couldn’t copy' });
+  await byHand.waitFor();
+  await page.waitForTimeout(400);
+  assert.match(await byHand.getByLabel('Text to copy').inputValue(), /Keep this\.$/);
+  assert.doesNotMatch(await notices.innerText(), /did not work/);
+  await page.keyboard.press('Escape');
+  await byHand.waitFor({ state: 'detached' });
+  await notices.getByRole('button', { name: 'Copy description' }).click();
+  await byHand.waitFor();
 });
 
 test('a cleared description refused after closing offers no empty copy', async (t) => {

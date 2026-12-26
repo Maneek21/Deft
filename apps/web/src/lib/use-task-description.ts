@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { hasTaskDescription, taskDescriptionBlocks, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
-import { copyOrShow } from '@/lib/copy-text';
+import { copyOrShown } from '@/lib/copy-text';
 import { hasUnsavedDescription } from './task-detail-updates';
 import { taskDescriptionPreview } from './editor/task-description';
 import {
@@ -12,8 +12,11 @@ import {
   type DescriptionSaveResult, type SavedDescription,
 } from './task-description-save';
 
-async function copyDescription(html: string) {
-  if (!(await copyOrShow(taskDescriptionText(html) || html))) throw new Error('Your browser blocked copying. Allow copying and try again.');
+/** Shown to copy by hand, it is not copied yet: the message stays. */
+async function copyDescription(html: string): Promise<void | 'stay'> {
+  const how = await copyOrShown(taskDescriptionText(html) || html);
+  if (how === 'failed') throw new Error('Your browser blocked copying. Allow copying and try again.');
+  if (how === 'shown') return 'stay';
 }
 
 const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
@@ -157,7 +160,7 @@ export function useTaskDescription(options: Options) {
             tone: 'error',
             action: hasTaskDescription(copy) ? { label: 'Copy description', run: async () => {
               if (!sameWriter(writing)) throw new Error('Sign in again to copy your description.');
-              await copyDescription(copy);
+              return copyDescription(copy);
             } } : undefined,
           });
         }
