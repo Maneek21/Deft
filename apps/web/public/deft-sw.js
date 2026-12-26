@@ -1,8 +1,33 @@
-// Calls an open page has already rung for (src/lib/call-ring.ts).
+// Calls an open page has already rung for (src/lib/call-ring.ts), the last fifty.
 const rang = new Set();
+function keepRang(tag) {
+  rang.delete(tag);
+  rang.add(tag);
+  if (rang.size > 50) rang.delete(rang.values().next().value);
+}
 self.addEventListener('message', (event) => {
-  if (event.data?.type === 'deft-call-rang' && typeof event.data.tag === 'string') rang.add(event.data.tag);
+  if (event.data?.type === 'deft-call-rang' && typeof event.data.tag === 'string') keepRang(event.data.tag);
 });
+
+// The browser may have stopped this worker since the page rang: the page in front is asked, for a moment.
+async function hasRung(tag) {
+  if (rang.has(tag)) return true;
+  if (typeof tag !== 'string' || !tag.startsWith('huddle-')) return false;
+  try {
+    const page = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).find((client) => client.focused);
+    if (!page) return false;
+    const answer = await new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = (event) => { port1.close(); resolve(event.data === true); };
+      setTimeout(() => { port1.close(); resolve(false); }, 500);
+      page.postMessage({ type: 'deft-call-rang?', tag }, [port2]);
+    });
+    if (answer) keepRang(tag);
+    return answer;
+  } catch {
+    return false;
+  }
+}
 
 self.addEventListener('push', (event) => {
   let payload = {};
@@ -11,15 +36,15 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = {};
   }
-  event.waitUntil(self.registration.showNotification(payload.title || 'Deft', {
+  event.waitUntil(hasRung(payload.tag).then((silent) => self.registration.showNotification(payload.title || 'Deft', {
     body: payload.body || 'Open Deft to review.',
     icon: '/brand/deft-icon.png',
     badge: '/brand/deft-icon.png',
     tag: payload.tag || 'deft-attention',
     renotify: false,
-    silent: rang.has(payload.tag),
+    silent,
     data: { url: payload.url || '/inbox?lane=needs_you' },
-  }));
+  })));
 });
 
 self.addEventListener('notificationclick', (event) => {

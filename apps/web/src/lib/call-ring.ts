@@ -1,7 +1,28 @@
 import type { HuddleRing } from '@/hooks/use-huddle';
 
-/** The last call that rang here, for the other tabs. */
+/** The last calls that rang here, for the other tabs. */
 const RANG_KEY = 'deft-call-rang';
+const RANG_KEPT = 20;
+/** The same for this page alone, where the browser refuses storage. */
+let rangInPage: string[] = [];
+
+function rang(): string[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(RANG_KEY) ?? '[]');
+    if (Array.isArray(kept)) return [...kept.filter((id): id is string => typeof id === 'string'), ...rangInPage];
+  } catch { /* refused, or from an earlier version */ }
+  return rangInPage;
+}
+
+function keepRang(huddleId: string): void {
+  const kept = [...new Set([...rang(), huddleId])].slice(-RANG_KEPT);
+  try {
+    localStorage.setItem(RANG_KEY, JSON.stringify(kept));
+    rangInPage = [];
+  } catch {
+    rangInPage = kept;
+  }
+}
 const ICON = '/brand/deft-icon.png';
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
@@ -38,13 +59,31 @@ async function playChime(): Promise<boolean> {
 /** One tab at a time, until one of them has rung for this call. */
 async function onceInThisBrowser(huddleId: string, ring: () => Promise<boolean>): Promise<void> {
   if (!navigator.locks) { await ring(); return; }
-  await navigator.locks.request('deft-call-ring', async () => {
-    if (localStorage.getItem(RANG_KEY) === huddleId) return;
-    if (!await ring()) return;
-    localStorage.setItem(RANG_KEY, huddleId);
-    // The other tabs read it a moment later.
-    await wait(100);
-  });
+  let turn = false;
+  try {
+    await navigator.locks.request('deft-call-ring', async () => {
+      turn = true;
+      if (rang().includes(huddleId)) return;
+      if (!await ring()) return;
+      keepRang(huddleId);
+      // The other tabs read it a moment later.
+      await wait(100);
+    });
+  } catch {
+    // A browser that refuses storage may refuse this too.
+    if (!turn) await ring();
+  }
+}
+
+/** Tells public/deft-sw.js, which forgets when the browser stops it, whether a call has rung here. Answers how to stop. */
+export function answerCallWorker(): () => void {
+  const worker = navigator.serviceWorker;
+  if (!worker) return () => {};
+  const answer = ({ data, ports }: MessageEvent) => {
+    if (data?.type === 'deft-call-rang?' && typeof data.tag === 'string') ports[0]?.postMessage(rang().some((id) => data.tag === `huddle-${id}`));
+  };
+  worker.addEventListener('message', answer);
+  return () => worker.removeEventListener('message', answer);
 }
 
 /**
