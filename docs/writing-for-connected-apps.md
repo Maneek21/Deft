@@ -39,10 +39,10 @@ or agents. Deft looks at this again for every question.
   a model that Ollama hands on to somebody else, and a text that does not fit into
   the model's window.
 - The answer goes back to the app. Deft writes nothing in the workspace.
-- Deft keeps one row for each question for about 60 days: who asked, through which
-  app, when, how it ended and how many tokens it took. It keeps no words of the
-  text, the wish or the answer, and writes none to its log. What the provider keeps
-  is up to the provider.
+- Deft keeps one row for each question: who asked, through which app, when, how it
+  ended and how many tokens it took. The first question of a new day deletes the rows
+  older than 60 days. Deft keeps no words of the text, the wish or the answer, and
+  writes none to its log. What the provider keeps is up to the provider.
 
 ## What it can cost
 
