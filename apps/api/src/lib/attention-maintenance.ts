@@ -209,20 +209,25 @@ export async function maintainAttentionSystem(
     ))
     .returning({ id: attentionItems.id });
 
+  // The notices of an item that goes count as read, in the same statement: the item's events, the record that they
+  // were shown, go with it, and an unread notice without one is raised as new (ensureAttentionBackfillForUser).
+  // `updated_at` stays, so that old-records-retention.ts sees how old the notice is.
   const eventRetentionCutoff = new Date(now.getTime() - 365 * 24 * 60 * 60_000);
-  const cleaned = await db
-    .delete(attentionItems)
-    .where(and(
-      inArray(attentionItems.state, ['resolved', 'expired', 'superseded']),
-      lt(attentionItems.resolved_at, eventRetentionCutoff),
-    ))
-    .returning({ id: attentionItems.id });
+  const cleaned = await db.execute(sql`WITH gone AS (
+      DELETE FROM attention_items WHERE state IN ('resolved', 'expired', 'superseded')
+        AND resolved_at < ${eventRetentionCutoff.toISOString()}::timestamp RETURNING id, org_id, user_id
+    ), settled AS (
+      UPDATE notifications n SET is_read = true FROM gone JOIN attention_events ae ON ae.attention_item_id = gone.id AND ae.event_type = 'source_event'
+      WHERE ae.source_event_id LIKE 'notification:%' AND n.id = substring(ae.source_event_id from 14)
+        AND n.org_id = gone.org_id AND n.user_id = gone.user_id AND NOT n.is_read
+    )
+    SELECT id FROM gone`);
 
   return {
     expired: expired.length + expiredModuleActionCount + expiredExternalDecisions.length,
     unsnoozed: dueSnoozes.length,
     redacted: redacted.length,
-    cleaned: cleaned.length,
+    cleaned: cleaned.rows.length,
   };
 }
 

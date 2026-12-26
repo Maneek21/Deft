@@ -238,9 +238,10 @@ const post = async (content: string, parent?: string): Promise<string> => {
 };
 const noticesOf = (user: string) => q('SELECT id, type::text AS type, is_read, title, body FROM notifications WHERE org_id = $1 AND user_id = $2 ORDER BY created_at, id', [fx.orgId, user]);
 const itemsOf = (user: string) => q('SELECT id, dedupe_key, state, event_count, body, title FROM attention_items WHERE org_id = $1 AND user_id = $2 ORDER BY created_at, id', [fx.orgId, user]);
-/** What waits for `user`: the badge, the older count, and the unread notices, which the email about missed messages counts too. */
+/** What waits for `user`, with the Inbox opened: its counts, the older count, and the unread notices, which the email about missed messages counts too. */
 const waits = async (user: string) => ({
-  badge: (await call(user, 'GET', '/api/attention?count_only=1')).counts,
+  // The whole Inbox, not only its badge: opening it raises unread notices that have no entry.
+  badge: (await call(user, 'GET', '/api/attention')).counts,
   inbox: (await call(user, 'GET', '/api/inbox?count_only=1')).unread_count,
   unread: (await call(user, 'GET', '/api/notifications')).unread_count,
 });
@@ -255,7 +256,7 @@ async function yearPasses(): Promise<void> {
   await q('DELETE FROM job_queue WHERE org_id = $1', own);
   await q("UPDATE messages SET created_at = created_at - interval '13 months' WHERE org_id = $1", own);
   await q("UPDATE space_members SET joined_at = joined_at - interval '13 months', last_read_at = last_read_at - interval '13 months' WHERE space_id = $1", [room]);
-  await q("UPDATE attention_items SET created_at = created_at - interval '13 months', last_event_at = last_event_at - interval '13 months' WHERE org_id = $1", own);
+  await q("UPDATE attention_items SET created_at = created_at - interval '13 months', last_event_at = last_event_at - interval '13 months', resolved_at = resolved_at - interval '13 months' WHERE org_id = $1", own);
   for (const table of ['notifications', 'native_mention_deliveries', 'document_comments']) {
     await q(`UPDATE ${table} SET created_at = created_at - interval '13 months', updated_at = updated_at - interval '13 months' WHERE org_id = $1`, own);
   }
@@ -290,6 +291,33 @@ test('a tag in a message a year old: its edit tells nobody again, and the Inbox 
       assert.match(items[0].body, /Thursday/, `${kind}: the entry shows the message as it is now`);
     }
   }
+});
+
+test('an Inbox entry closed a year ago does not come back as new, and its notice goes; an open one stays', { skip }, async () => {
+  const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
+  await fresh();
+  // Made up above with values no real approval has: the maintenance below reads every pending one.
+  await q('DELETE FROM agent_actions WHERE org_id = $1', [fx.orgId]);
+  await post(`<@${ben}|Ben> closed in the Inbox`);
+  await clear(ben);
+  await post(`<@${ben}|Ben> still open`);
+  const [closed, open] = await noticesOf(ben);
+  // Closing the entry leaves its notice unread.
+  assert.deepEqual([closed.is_read, open.is_read], [false, false]);
+  await q('UPDATE space_members SET last_read_at = now() WHERE space_id = $1 AND user_id = $2', [room, ben]);
+  await yearPasses();
+  const waiting = await waits(ben);
+  assert.equal((await itemsOf(ben)).length, 2);
+
+  assert.ok((await maintainAttentionSystem()).cleaned >= 1);
+  assert.deepEqual((await noticesOf(ben)).map((row) => [row.id, row.is_read]), [[closed.id, true], [open.id, false]]);
+  assert.deepEqual((await waits(ben)).badge, waiting.badge);
+  await run();
+  assert.deepEqual((await noticesOf(ben)).map((row) => row.id), [open.id]);
+  assert.deepEqual((await waits(ben)).badge, waiting.badge);
+  const items = await itemsOf(ben);
+  assert.equal(items.length, 1);
+  assert.match(items[0].body, /still open/);
 });
 
 test('a tag delivered a year ago is not delivered again, in a message or a document', { skip }, async () => {
