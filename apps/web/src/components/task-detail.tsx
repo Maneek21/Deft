@@ -21,6 +21,7 @@ import { stripHtml } from '@/lib/strip-html';
 import { createCoalescedRefetch, taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
+import { isSignedInStill } from '@/lib/session-writer';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
@@ -532,8 +533,8 @@ function CustomFieldRow({
 }: {
   field: { id: string; label: string; type: string; options?: string[] };
   value: any;
-  /** `from`: the value it takes the place of, when that is not the one shown now. */
-  onChange: (v: any, from?: { value: unknown }) => void | Promise<void>;
+  /** `from`: the value it takes the place of, when that is not the one shown now, and the session it was typed in. */
+  onChange: (v: any, from?: { value: unknown; session: string | null }) => void | Promise<void>;
   members: { id: string; name: string; avatar_url: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[];
 }) {
   const labelCell = <FieldLabel>{field.label}</FieldLabel>;
@@ -543,8 +544,8 @@ function CustomFieldRow({
   const [draft, setDraft] = useState<string | null>(null);
   /** What is typed and not sent yet. A number field with something else in it has nothing to send. */
   const waiting = useRef<string | null>(null);
-  /** The value that was there when the typing began. */
-  const from = useRef<{ value: unknown } | undefined>(undefined);
+  /** The value that was there when the typing began, and who types. */
+  const from = useRef<{ value: unknown; session: string | null } | undefined>(undefined);
   const isNumber = field.type === 'number' || field.type === 'currency';
   const send = async () => {
     const text = waiting.current;
@@ -565,7 +566,7 @@ function CustomFieldRow({
     value: draft ?? String(value ?? ''),
     onChange: ({ target }: Box) => {
       setDraft(target.value);
-      from.current ??= { value };
+      from.current = { value, ...from.current, session: api.getAccessToken() };
       waiting.current = noNumber(target) ? null : target.value;
     },
     onBlur: async ({ target }: Box) => {
@@ -1758,14 +1759,19 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
    * later was made of the same field: that is the one to speak of. `took`: a message about the field went away. `now`:
    * the page goes away, so it does not wait for its turn. It is saved only in place of what the page knows: `shown`, the
    * values as the person saw them, or `replaces`, settled before. A refusal brings those for another try (`expected`).
+   * Only the person who made it sends it, or hears of it: `session`, their access token when they did.
    */
-  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain, now, shown, replaces }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean; now?: boolean; shown?: Record<string, unknown>; replaces?: ExpectedValues }): Promise<{ refusal: Refusal | null; took: boolean }> => {
+  const changeTask = async (id: string, change: Record<string, unknown>, { names, tryAgain, now, shown, replaces, session = api.getAccessToken() }: { names?: (answer: any) => Partial<Task>; tryAgain?: boolean; now?: boolean; shown?: Record<string, unknown>; replaces?: ExpectedValues; session?: string | null }): Promise<{ refusal: Refusal | null; took: boolean }> => {
     const own = startTaskChange(id, thingsOf(change), { change, shown, replaces });
-    const answer = await own.send(() => {
+    const answer = await own.send(async () => {
+      if (!isSignedInStill(session)) return undefined;
       const body = { ...change, expected: own.expected() };
       return sendTaskChange(() => api.patch(`/api/tasks/${id}`, body, { keepalive: JSON.stringify(body).length < 10_000 }));
     }, now);
-    if (!answer) return { refusal: null, took: false };
+    if (!answer || !isSignedInStill(session)) {
+      own.failed(Boolean(answer));
+      return { refusal: null, took: false };
+    }
     if (!answer.ok && !answer.unchanged) {
       const told = own.failed(answer.status === 0 || answer.status >= 500);
       if (told && answer.current && isOpen(id)) void loadTaskRef.current(true).catch(() => {});
@@ -1813,10 +1819,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const title = useTaskTitle({
     taskId,
     saved: task?.id === taskId ? task.title : '',
-    save: async (id, words, from, leaving) => {
+    save: async (id, words, from, session, leaving) => {
       // The message about an older title would write that one again.
       withdrawToast(unsavedNotice(id, 'title'));
-      const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from } });
+      const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from }, session });
       return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
     },
     onLeftUnsaved: (id, words, { reason, newer, expected }) => sayUnsaved(id, { title: words }, `The title “${words}” was not saved. ${reason}`,
@@ -1828,12 +1834,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
    * sends it again. `name` is the word for the field and `words` those for a value of it; null clears it. `shown`: the
    * values as the person saw them.
    */
-  const saveField = async (name: string, change: Record<string, unknown>, words: (value: any) => string, { names, shown = task }: { names?: (answer: any) => Partial<Task>; shown?: object | null } = {}) => {
+  const saveField = async (name: string, change: Record<string, unknown>, words: (value: any) => string, { names, shown = task, session }: { names?: (answer: any) => Partial<Task>; shown?: object | null; session?: string | null } = {}) => {
     if (!task) return;
     const { id } = task;
     const thing = thingsOf(change)[0]!;
     const value = valueOf(change, thing);
-    const { refusal, took } = await changeTask(id, change, { names, shown: shown as Record<string, unknown> });
+    const { refusal, took } = await changeTask(id, change, { names, shown: shown as Record<string, unknown>, session });
     const say = (message: string, rest: Partial<Parameters<typeof toast>[0]> = {}) => toastRef.current({ message, once: unsavedNotice(id, thing), ...rest });
     if (took) say(`${name} saved.`, { once: savedNotice(id, thing) });
     if (!refusal) return;
@@ -2332,7 +2338,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 {/* Task 4.11 — Custom fields from resolved skill config */}
                 {(resolvedConfig?.custom_fields ?? []).map((field) => {
                   const value = task.metadata?.[field.id];
-                  const handleChange = (newVal: any, from?: { value: unknown }) => saveField(field.label, { metadata: { [field.id]: newVal } }, (chosen) => customChoiceText(field.type, chosen, namedIds), { shown: from ? { metadata: { [field.id]: from.value } } : task });
+                  const handleChange = (newVal: any, from?: { value: unknown; session: string | null }) => saveField(field.label, { metadata: { [field.id]: newVal } }, (chosen) => customChoiceText(field.type, chosen, namedIds), from ? { shown: { metadata: { [field.id]: from.value } }, session: from.session } : {});
                   return (
                     <CustomFieldRow
                       key={`${task.id}:${field.id}`}

@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { hasTaskDescription, taskDescriptionBlocks, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
-import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
+import { api } from '@/lib/api';
+import { isSignedInStill } from './session-writer';
 import { copyFromMessage } from '@/lib/copy-text';
 import { hasUnsavedDescription } from './task-detail-updates';
 import { startTaskChange } from './task-saves';
@@ -53,7 +54,7 @@ function compareVersions(a: string, b: string) {
 }
 
 function sameWriter(writing: ReturnType<typeof descriptionState>) {
-  return isSameWebSession(writing.session, api.getAccessToken()) && isSameWebSession(writing.session, readStoredAccessToken());
+  return isSignedInStill(writing.session);
 }
 
 type Options = {

@@ -4,6 +4,8 @@ import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
 import { hasSaved, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, tryChangeAgain, type TaskSave } from './task-saves';
 
+setActiveSessionCacheScope('test');
+
 const told = (t: any) => { const saves: TaskSave[] = []; t.after(onTaskSaved((save) => { saves.push(save); })); return saves; };
 /** Whether "Try again" for a change from the beginning would still be sent: only while nothing later is known. */
 const nothingKnown = async (thing = 'status') => {
@@ -60,7 +62,7 @@ test('"Try again" gives way to a later change that is on its way, and works agai
 });
 
 test('nothing is kept of a task once its changes are answered, nor of another session', async (t) => {
-  t.after(() => setActiveSessionCacheScope(null));
+  t.after(() => setActiveSessionCacheScope('test'));
   const saves = told(t);
   for (let i = 0; i < 3; i += 1) startTaskChange('t1', ['status']).saved();
   assert.equal(await nothingKnown(), true);
@@ -213,4 +215,12 @@ test('every step of a status is sent, in the order they were made', async () => 
   });
   for (const own of steps) { await settled(); own.saved(); }
   assert.deepEqual(sends, ['in_progress for todo', 'in_review for in_progress', 'done for in_review']);
+});
+
+test('nothing is sent while nobody is signed in', async (t) => {
+  t.after(() => setActiveSessionCacheScope('test'));
+  setActiveSessionCacheScope(null);
+  let sends = 0;
+  for (const things of [['title'], ['status'], []]) assert.equal(await startTaskChange('t-none', things).send(async () => { sends += 1; return 1; }), undefined);
+  assert.equal(sends, 0);
 });

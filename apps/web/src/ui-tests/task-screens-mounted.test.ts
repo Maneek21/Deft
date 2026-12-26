@@ -5900,3 +5900,80 @@ test('three quick steps of a status are all taken, also when the last is not all
   assert.equal(await page.locator('[data-toast]').count(), 0);
   assert.deepEqual(errors, []);
 });
+
+/** Another tab of this browser renews the token of the person here, or signs somebody else in. */
+const storeToken = (page: any, person: string) => page.evaluate((token: string) => { localStorage.setItem('deft-access-token', token); },
+  `${part({ alg: 'none' })}.${part({ id: person, org_id: 'org-1', sid: person === 'u-priya' ? 'mounted-session' : 'another-session', iat: 2 })}.y`);
+/** Longer than a title waits before it is saved. */
+const pastTheTyping = (page: any) => page.waitForTimeout(900);
+const LEAVINGS: Record<string, (page: any) => Promise<void>> = {
+  'after half a second': pastTheTyping,
+  'on closing the task': closeTask,
+  'on leaving the page': (page) => page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); }),
+};
+
+test('a title that waits is sent only for the person who typed it', async (t) => {
+  for (const [when, leave] of Object.entries(LEAVINGS)) for (const [person, count] of [['u-mira', 0], ['u-priya', 1]] as const) {
+    const { page, errors } = await orderedServer(t);
+    await panelOf(page).getByRole('heading').first().click();
+    await titleBox(page).fill('Trim by noon');
+    await storeToken(page, person);
+    await leave(page);
+    await pastTheTyping(page);
+    assert.equal((await patches(page)).length, count, `${when}, ${person}`);
+    assert.equal((await kept(page)).title, count ? 'Trim by noon' : 'Saddle stitch and trim');
+    assert.equal(await page.locator('[data-toast]').count(), 0, when);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test("a field of the project that waits when the task closes is sent only for the person who typed it", async (t) => {
+  for (const [person, count] of [['u-mira', 0], ['u-priya', 1]] as const) {
+    const { page, errors } = await orderedServer(t);
+    await panelOf(page).getByLabel('Paper', { exact: true }).fill('Matt');
+    await storeToken(page, person);
+    await closeTask(page);
+    await drawn(page);
+    assert.equal((await patches(page)).length, count, person);
+    assert.equal((await kept(page)).metadata.paper, count ? 'Matt' : 'Coated');
+    assert.equal(await page.locator('[data-toast]').count(), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('words typed during a save that has no answer yet, and its refusal, stay with the person who typed them', async (t) => {
+  for (const [person, count] of [['u-mira', 1], ['u-priya', 2]] as const) for (const closes of [false, true]) {
+    const { page, errors } = await orderedServer(t);
+    await panelOf(page).getByRole('heading').first().click();
+    const slow = await catchNext(page, PATCH_T4, 'released');
+    await titleBox(page).fill('Trim');
+    await slow.caught();
+    await titleBox(page).fill('Trim by noon');
+    // In the way of the first one, so it is refused.
+    if (person === 'u-mira') await colleague(page, { title: 'Theirs' });
+    await storeToken(page, person);
+    if (closes) await closeTask(page);
+    await pastTheTyping(page);
+    await slow.release();
+    await pastTheTyping(page);
+    assert.equal((await patches(page)).length, count, person);
+    assert.equal((await kept(page)).title, count === 2 ? 'Trim by noon' : 'Theirs');
+    assert.equal(await page.locator('[data-toast]').count(), 0);
+    assert.equal(await page.getByText('is not saved').count(), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a field that waits behind another change of the task is not sent once somebody else has signed in', async (t) => {
+  const { page } = await orderedServer(t);
+  const slow = await catchNext(page, PATCH_T4);
+  await pick(page, 'Status', 'Done');
+  await slow.caught();
+  await writeField('Paper', 'Matt')(page);
+  await storeToken(page, 'u-mira');
+  await slow.release();
+  await drawn(page);
+  assert.equal((await patches(page)).length, 1);
+  assert.equal((await kept(page)).metadata.paper, 'Coated');
+  assert.equal(await page.locator('[data-toast]').count(), 0);
+});

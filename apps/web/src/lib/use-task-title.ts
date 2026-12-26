@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { api } from '@/lib/api';
+import { isSignedInStill } from './session-writer';
 import type { ExpectedValues } from './task-saves';
 
 const SAVE_AFTER_MS = 500;
@@ -10,8 +12,8 @@ type Options = {
   taskId: string;
   /** The title the server holds, as last read. */
   saved: string;
-  /** Saves one title of one task in place of `from`. Answers why not, or null once it is saved. `leaving`: the page goes away. */
-  save: (taskId: string, title: string, from: string, leaving?: boolean) => Promise<TitleRefusal | null>;
+  /** Saves one title of one task in place of `from`, for the `session` it was typed in. Answers why not, or null once it is saved. `leaving`: the page goes away. */
+  save: (taskId: string, title: string, from: string, session: string | null, leaving?: boolean) => Promise<TitleRefusal | null>;
   /** A title that was not saved, of a task that is not open any more. */
   onLeftUnsaved: (taskId: string, title: string, refusal: TitleRefusal) => void;
 };
@@ -34,6 +36,8 @@ type Writing = {
   failed: (TitleRefusal & { title: string }) | null;
   /** The box was emptied since: a title that was not saved is given up. */
   emptied: boolean;
+  /** Who typed it: the access token of then. Nothing of it is sent or said for anybody else. */
+  session: string | null;
 };
 
 /**
@@ -51,7 +55,7 @@ export function useTaskTitle(options: Options) {
   const problem = refusal?.reason ?? null;
   const writing = useRef<Writing>(null!);
   if (!writing.current || writing.current.taskId !== taskId) {
-    writing.current = { taskId, waiting: null, timer: undefined, sending: false, before: null, changed: false, saved, from: saved, failed: null, emptied: false };
+    writing.current = { taskId, waiting: null, timer: undefined, sending: false, before: null, changed: false, saved, from: saved, failed: null, emptied: false, session: api.getAccessToken() };
   }
   const now = writing.current;
   if (!now.sending) now.saved = saved;
@@ -66,20 +70,20 @@ export function useTaskTitle(options: Options) {
       const title = one.waiting;
       one.waiting = null;
       one.failed = null;
-      if (title === one.saved && !one.changed) continue;
-      const refusal = await latest.current.save(one.taskId, title, one.from);
+      if (!isSignedInStill(one.session) || (title === one.saved && !one.changed)) continue;
+      const refusal = await latest.current.save(one.taskId, title, one.from, one.session);
       if (refusal === null) one.saved = one.from = title;
       else one.failed = { title, ...refusal };
       if (refusal === null || refusal.unsure) one.changed = title !== one.before;
     }
     one.sending = false;
-    if (one.emptied) one.failed = null;
+    if (one.emptied || !isSignedInStill(one.session)) one.failed = null;
     if (!open()) return sayLeft(one);
     setSaving(false);
     setRefusal(one.failed);
   };
   const sayLeft = (one: Writing) => {
-    if (one.failed) latest.current.onLeftUnsaved(one.taskId, one.failed.title, one.failed);
+    if (one.failed && isSignedInStill(one.session)) latest.current.onLeftUnsaved(one.taskId, one.failed.title, one.failed);
   };
 
   const mounted = useRef(true);
@@ -95,7 +99,7 @@ export function useTaskTitle(options: Options) {
       clearTimeout(one.timer);
       const title = one.waiting;
       one.waiting = null;
-      if (title !== one.saved || one.sending) void latest.current.save(one.taskId, title, one.from, true);
+      if (isSignedInStill(one.session) && (title !== one.saved || one.sending)) void latest.current.save(one.taskId, title, one.from, one.session, true);
     };
     window.addEventListener('pagehide', leave);
     return () => {
@@ -133,6 +137,7 @@ export function useTaskTitle(options: Options) {
     type(next: string) {
       setEditing(true);
       setValue(next);
+      now.session = api.getAccessToken();
       clearTimeout(now.timer);
       // An empty title is never saved.
       now.waiting = next.trim() || null;

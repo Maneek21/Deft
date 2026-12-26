@@ -158,6 +158,7 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
     }
   };
   const counts = () => current().get(id) === task;
+  const signedIn = () => counts() && scope !== null;
   let state: 'waiting' | 'sent' | 'ended' = 'waiting';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let release!: () => void;
@@ -204,13 +205,13 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
     turn,
     /**
      * Sends it in its turn, or at once with `now`. Undefined when it is not sent any more: something later was made of
-     * the same things, or the session has ended. Every step of a status is sent: from the one before the first of them
+     * the same things, or nobody is signed in any more. Every step of a status is sent: from the one before the first of them
      * the last may not be allowed.
      */
     send<T>(request: () => Promise<T>, now = false): Promise<T | undefined> {
       const go = () => {
         begin();
-        if (counts() && (things.includes('status') || !(own.length > 0 && own.every(({ one }) => one.made > made)))) return request();
+        if (signedIn() && (things.includes('status') || !(own.length > 0 && own.every(({ one }) => one.made > made)))) return request();
         failed();
         return Promise.resolve(undefined);
       };
