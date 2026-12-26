@@ -177,7 +177,7 @@ test('everywhere else keeps the phone app’s own notifications, which no browse
     const f = await open(t, { rows: [HERE, OLD], app });
     await f.tab.getByRole('button', { name: 'Sign out everywhere else' }).click();
     const dialog = f.tab.getByRole('dialog', { name: 'Sign out everywhere else?' });
-    await dialog.getByText('this_browser_push' in body ? 'Notifications in the others stop' : 'Notifications there go on until you remove', { exact: false }).waitFor();
+    await dialog.getByText('this_browser_push' in body ? 'Notifications in the others stop' : 'Notifications there can go on until Deft is next opened in that browser. To stop them now, remove it', { exact: false }).waitFor();
     await dialog.getByRole('button', { name: 'Sign out everywhere else' }).click();
     await f.tab.getByText('Signed out everywhere else.').waitFor();
     assert.deepEqual(f.seen.map((call) => call.body), [body], name);
@@ -189,7 +189,7 @@ test('everywhere else names the phone app’s row as it is at the press, not whe
   for (const [name, key, value, body, done] of [
     ['renewed meanwhile', 'deft-app-push', { ...row('2'), id: 'd1' }, { this_browser_push: '2'.repeat(64) }, 'Signed out everywhere else.'],
     ['a renewal without an answer meanwhile', 'deft-app-push-remove', [{ ...row('2'), unsure: true }], {},
-      'Signed out everywhere else. Notifications there go on until you remove that browser under Availability & notifications.'],
+      'Signed out everywhere else. Notifications there can go on until Deft is next opened in that browser. To stop them now, remove it under Availability & notifications.'],
   ] as Array<[string, string, unknown, object, string]>) {
     const f = await open(t, { rows: [HERE, OLD], app: { own: { ...row('1'), id: 'd1' }, subscription: row('1').endpoint } });
     await f.tab.getByRole('button', { name: 'Sign out everywhere else' }).click();
