@@ -10,6 +10,121 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.172] — 2026-12-26 (prerelease)
+
+A large update. Deft does more with less work for your server, every member can connect their own Claude and Codex, and tasks, calendar, files and sheets do much more.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **Stop the old app, run `pnpm db:upgrade`, then start the new app.** Eighteen database upgrades, from `0.3.0-preview.172` to `0.3.0-preview.172.23` (some numbers are not used). They only add tables, columns and indexes, and change none of your data. In our tests they took under two seconds; a large workspace takes longer. The schema head is `0.3.0-preview.172.23`.
+- **Going back to 171.6** works on the upgraded database, but take the steps in `docs/self-hosting.md` first (**Moving from 171 to 172**). Without them the last notices can be lost, and a task rule made for one project works in every project. The later dates of repeating events, event reminders and agent schedules are missing until you are on 172 again.
+- **Backups** now hold `uploads.tar`, not compressed, so a backup needs as much free space as your uploads take. Restore a new backup with the restore script of this release; it also reads older backups.
+- **Three new things are on after the upgrade.** Owners and admins can turn each of them off:
+  - Members can connect their own Claude and Codex: **Settings → Agent employees → Personal agents**.
+  - Members can make links for people without an account, to a file in a drive they can edit or to a copy of a document they can share: **Settings → Links outside**. The links of a person who leaves keep working until their end date.
+  - Members can download what they can open, without the files: **Settings → Workspace**.
+- **Time zone.** Set it once in **Settings → Workspace**. A workspace from before this release stays on UTC until you do, and the daily standup, `TODAY()` and the Team card follow it.
+- **Agent keys.** When somebody is removed or becomes a guest, the keys they made for other people's agents now end too, also keys from much older versions. If an agent stops connecting after this update, its key had been switched off earlier, for example because its maker had left: open **Settings → Agent employees**, choose the agent and make a new key. An old key for which Deft has no record of its maker keeps working until you replace it the same way.
+- **Keys made by people who left.** The first start ends agent keys, live connections and webhooks made by somebody who is no longer a member: removed, or now a guest. An agent that used such a key stops connecting until you make a new one: open **Settings → Agent employees** and choose the agent. If it says **Its owner has left**, take it over first, make the key, then resume it. A webhook that ended cannot be turned on again: delete it, make a new one, and give the sender its new address and key. The server's log says how many agents had a key or webhook end.
+- **Guests see less.** They see only the teams of their own rooms, the groups they are in, the tags and labels on things they can open (tags without their colours), and the built-in task templates. People who become guests leave #general.
+- **Private channels.** Deft sorts their messages by its own rules and no longer sends them to your AI provider for that. Discussions in private channels Defty was added to still go to your provider, to save decisions and facts in Knowledge. A request written in a private channel without an @mention no longer makes a notification for the person it names.
+- **Meeting briefs** no longer use direct messages.
+- **Notifications** has one row for all ordinary messages of a room, instead of one for each. Mentions, keyword alerts and threads keep rows of their own.
+- **Reload open pages** after the upgrade.
+
+### Faster
+
+- The screens people use most ask the server for less: signing in, badges, Home, project lists, boards, chat and Notifications.
+- Large sheets open with less work. After an edit, only the cells that depend on it are calculated. Others hardly notice when one is sorted, imported or exported.
+- A message shows and is saved at once; the people it should tell are told right after.
+- The rooms you opened last, and boards you come back to, show at once while they are read again.
+- The server starts faster and uses less memory. The image is smaller, and the app is back sooner during a backup.
+- Sorting a large sheet for everyone takes up to half a second longer, because Deft first saves the version "Before sort".
+
+### Your own Claude and Codex, and agents
+
+- **Every member can connect one Claude Code and one Codex of their own**, under **Settings → Personal AI connections**. Only they can use it, it sees at most what they see, and it proposes changes for their approval, up to 50 actions a day. Guests cannot connect one.
+- **Schedules.** An agent of the workspace can start at a set time, or by a webhook.
+- A webhook's call waits when its agent is at the daily limit or paused, for three days at most. As many calls wait as the agent may do in a day, up to a hundred. A webhook that starts a schedule keeps only the newest call.
+- **Settings → Usage** shows owners and admins what the workspace's agents did today, in 7 and in 30 days (of a member's own agent only today), and how many answers and tokens Defty used in chat.
+- **Web search for Defty**, off until an owner or admin adds a Tavily key.
+- Agents suggest changes in documents that guests can open, and their comments there wait for a person.
+- Shorter tool lists and answers use fewer tokens.
+- In public channels, with an AI provider set, "don't remember this" is understood in other languages too.
+
+### Tasks and projects
+
+- **Hours:** write down time on a task, with totals for each project, person and task, and a CSV download.
+- **Sign-off:** ask one person to sign off a task or a file on it.
+- **Project updates:** on track, at risk or off track, with a note. A guest reads them only in projects linked to one of their rooms or that they lead.
+- **Task rules** start when a task is made, assigned or moved. A rule can comment, assign, label, notify, or send a signed message to a web address.
+- Save the tasks of a project as a **template** and use it in another project. **Import** up to 1,000 tasks from a CSV file and undo it for a day, and **export** what you see.
+- A task can go straight to Done from Backlog or To Do, and its Attachments tab is further forward.
+- Home shows owners and admins what is overdue and due this week for each person.
+
+### Calendar and calls
+
+- Events that repeat every day, week or month, a reminder of your own, answers with yes, maybe or no, and a meeting link.
+- Events over several days show on each of them. Week and Day show reminders.
+- A subscribed address is read before it is saved, so a wrong one is refused at once.
+- **Share your screen** in a call of up to four people, from a computer.
+
+### Files, documents and sheets
+
+- **Links for people without an account**, to one file or to a read-only copy of a document. They end after 1, 7, 30 or 90 days or when you turn them off. Owners and admins see all of them in **Settings → Links outside** and can switch them off for the workspace. Guests cannot make one.
+- Play video and sound on a file's page. Rename, move, delete and restore folders.
+- Figma, YouTube and Loom in a document; nothing is loaded from the other site until you press **Load**.
+- Import a zip of Word, Markdown and HTML files. Import the first tab of an Excel file into a sheet, and export a sheet to Excel; both carry the values, not the formulas.
+- Opening a document no longer changes its last editor or its history.
+- A cell you are typing in keeps your text while other people's values arrive.
+- CSV files are read with their own separator, decimal commas, currencies and percentages.
+- `TODAY()` and `NOW()` follow the workspace's time zone.
+
+### Chat, notifications and search
+
+- A room's row in Notifications goes when you read the room.
+- Your own sections for channels in the side menu.
+- Links in pinned messages can be opened from the bar above the chat.
+- Search messages by person, place and date: **From**, **In**, **Before**, **After**.
+- A message sent just before a reload arrives once. Enter goes on in a list, in code and on a phone.
+- When Deft cannot be reached, most screens now say so.
+
+### Your workspace and account
+
+- Name, logo and time zone of the workspace, in **Settings → Workspace**.
+- **Settings → Storage** shows owners and admins what takes space.
+- See where you are signed in, and sign out each browser.
+- **Download your data** makes a zip file of what you wrote and what you can open. It can take several minutes in a large workspace, and you can keep working meanwhile.
+- After signing in, the page you wanted opens. Every browser tab has the name of its page.
+
+### Fixed
+
+- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again.
+- A change of a Knowledge page names the room of the page on its card and says when guests read that page. If the change was asked for in another place, the card says that the page closes for the room's guests, and how to keep it open.
+- An edit of a message and its earlier version are saved together, also when two edits come at once.
+- An export is on disk before it is called finished.
+- Lists sorted by name keep one order in every alphabet, and a text cut for a title or a preview never ends in half an emoji.
+- Fields wait for input methods for Japanese, Chinese and Korean: the Enter that accepts a word stays in the field.
+- On an iPhone the new pages no longer zoom in; copy, cut and paste work in a sheet in Firefox.
+- A stop with people at work ends within seconds; open documents are saved first.
+
+### Known limits
+
+- Your own Claude or Codex cannot be shared and has no schedules, webhooks or triggers.
+- An agent can still create a new document in a place where guests can open it.
+- Somebody who leads a project and becomes a guest stays its lead and still sees the project. Choose another lead if they should not.
+- A mention in a project update does not show in Notifications yet.
+- While Deft restarts behind a proxy, a change in the task panel can go back to its old value without a message.
+- A Knowledge page that closed for a room's guests cannot be opened to them again; make a new page in that room.
+- **Download your data** leaves out files, voice messages, mail, the text of private assistant conversations, hours, sign-offs, project updates and some smaller things; the page has a list. The workspace export leaves out voice messages too.
+- With several guests opening Home at the same moment in a very large workspace, others can wait a few seconds.
+- See the [current limits](docs/current-limitations.md) for the rest.
+
+### Settings
+
+- New: `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` (30 in production) and `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` (60 in production) limit how often links for people outside are opened or downloaded. Nothing has to be set.
+
 ## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
 
 A small update for people who run Deft on their own server. If you open Deft by a plain `http` address, install it: sending messages and creating tasks did not work there.
