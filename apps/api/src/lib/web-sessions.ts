@@ -15,7 +15,7 @@ import {
   secondStepPolicyForEnrolment, sessionMeetsSecondStep,
 } from './two-step-policy.js';
 import { isProtectedMembership, linkMakerStillCounts } from './membership-guard.js';
-import { canSignIn } from './account-sign-in.js';
+import { awaitsInvitation, canSignIn } from './account-sign-in.js';
 import { closeOpenInvites } from './open-invites.js';
 
 const claimsSchema = z.object({
@@ -254,6 +254,7 @@ export async function changeWebPassword(userId: string, passwordHash: string, au
       await authority.mailLink(tx, user);
     } else if ('resetToken' in authority) {
       if (user.password_version !== authority.passwordVersion) throw new WebCredentialsChangedError('Reset link superseded');
+      if (awaitsInvitation(user)) throw new WebCredentialsChangedError('Invitation not accepted');
       const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, authority.orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).for('share');
       if (!membership) throw new OrgMembershipError('Reset membership is no longer active');
       // The maker must still count when the link is used (lib/membership-guard.ts

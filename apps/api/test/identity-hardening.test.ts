@@ -586,6 +586,18 @@ describe('Loop 0 identity hardening', () => {
       const body = await res.json() as Record<string, unknown>;
       assert.equal(body.code, 'INVITE_NOT_ACCEPTED');
       assert.equal('recovery_url' in body, false);
+
+      // Nor one made on the server, and a link from before this rule sets no password.
+      const { makeOperatorRecoveryUrl } = await import('../src/scripts/make-recovery-url.js');
+      const account = await withClient(async (c) => (await c.query(`SELECT email, password_version FROM users WHERE id = $1`, [MEMBER_ID])).rows[0]);
+      await assert.rejects(makeOperatorRecoveryUrl(account.email), /has not accepted their invitation yet/);
+      const older = jwt.sign({ id: MEMBER_ID, email: account.email, org_id: ORG_ID, purpose: 'password-reset', password_version: account.password_version, issued_by: 'operator' },
+        env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+      const used = await app.fetch(new Request('http://localhost/api/auth/reset-password', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: older, password: 'Another-password-2026!' }),
+      }));
+      assert.equal(used.status, 400);
+      assert.equal((await withClient(async (c) => (await c.query(`SELECT password_hash FROM users WHERE id = $1`, [MEMBER_ID])).rows[0])).password_hash, null);
     } finally {
       await withClient((c) => c.query(`UPDATE users SET password_hash = $2, email_verified = $3 WHERE id = $1`, [MEMBER_ID, kept.password_hash, kept.email_verified]));
     }

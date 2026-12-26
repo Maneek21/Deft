@@ -78,7 +78,7 @@ import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { ensureDeftyDm } from '../lib/ensure-defty-membership.js';
-import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
+import { awaitsInvitation, canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { jsonBody } from '../lib/request-body.js';
@@ -1996,9 +1996,7 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
       if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership?.is_active) return { failure: 'NOT_FOUND' as const };
       const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: memberId });
       if (refusal) return { failure: 'GUARD' as const, error: refusal };
-      // Somebody who was invited and has not accepted: a password set by this link would use the invitation up and
-      // leave them unable to sign in, since only accepting it confirms their address.
-      if (!locked.account.password_hash && !locked.account.email_verified) return { failure: 'INVITE_NOT_ACCEPTED' as const };
+      if (awaitsInvitation(locked.account)) return { failure: 'INVITE_NOT_ACCEPTED' as const };
       return {
         token: jwt.sign(
           // issued_by: redemption checks again that someone who is or was an
