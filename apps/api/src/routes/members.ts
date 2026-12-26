@@ -51,7 +51,7 @@ import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lo
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
-import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents, rememberDepartedOwnerInTx } from '../lib/agent-ownership.js';
+import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents, rememberDepartedOwnerInTx, returnToAgentsInTx } from '../lib/agent-ownership.js';
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
@@ -1620,7 +1620,7 @@ memberRoutes.post('/invite', async (c) => {
       let generation = locked?.account?.password_version ?? 0;
       let notice = null;
       if (locked?.account) {
-        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+        await returnToAgentsInTx(tx, currentUser.org_id, locked.account.id);
         // Whoever comes back is named again. This also covers older departures.
         await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
         await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
