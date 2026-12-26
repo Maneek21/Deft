@@ -7,6 +7,13 @@ function keepRang(tag) {
 }
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'deft-call-rang' && typeof event.data.tag === 'string') keepRang(event.data.tag);
+  // The session of the page has ended: the next person is rung for anew, and sees no call of the one before.
+  if (event.data?.type === 'deft-calls-forget') {
+    rang.clear();
+    event.waitUntil(self.registration.getNotifications().then((shown) => {
+      for (const alert of shown) if (alert.tag?.startsWith('huddle-')) alert.close();
+    }).catch(() => {}));
+  }
 });
 
 // The browser may have stopped this worker since the page rang: every open page is asked, for a moment.

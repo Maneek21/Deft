@@ -1,4 +1,5 @@
 import type { HuddleRing } from '@/hooks/use-huddle';
+import { onSessionEnd } from './session-local-data';
 
 /** The last calls that rang here, for the other tabs. */
 const RANG_KEY = 'deft-call-rang';
@@ -23,6 +24,14 @@ function keepRang(huddleId: string): void {
     rangInPage = kept;
   }
 }
+
+/** What rang for one person says nothing about the next one: here, in the other tabs, and in public/deft-sw.js. A page that nobody was signed in on, as one that just opened, had nothing to forget. */
+onSessionEnd((held) => {
+  if (!held) return;
+  rangInPage = [];
+  try { localStorage.removeItem(RANG_KEY); } catch { /* refused: nothing is kept there */ }
+  void navigator.serviceWorker?.getRegistration('/deft-sw.js').then((worker) => worker?.active?.postMessage({ type: 'deft-calls-forget' })).catch(() => {});
+});
 const ICON = '/brand/deft-icon.png';
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 

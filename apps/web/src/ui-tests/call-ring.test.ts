@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, test } from 'node:test';
 import vm from 'node:vm';
 import { answerCallWorker, ringForCall } from '@/lib/call-ring';
+import { clearSessionLocalData, sessionHeldBy } from '@/lib/session-local-data';
 
 type Shown = { title: string; options: { tag: string; silent?: boolean; body?: string; data?: { url: string } } };
 /** What the person hears: a page's chime, or a browser alert that is new and not silent. */
@@ -28,6 +29,8 @@ let open = true;
 let clock: (run: () => void, ms: number) => any = setTimeout;
 let clockStopped: (timer: any) => void = clearTimeout;
 let asked = 0;
+/** What the worker does after a page told it that its session has ended. */
+let forgetting: Promise<unknown> | undefined;
 let stop = () => {};
 const saved = new Map<string, PropertyDescriptor | undefined>();
 const put = (name: string, value: unknown) => {
@@ -41,9 +44,10 @@ const show = (space: string, title: string, options: Shown['options']) => {
 };
 // Alerts of pages and of the worker are kept apart, as Chrome does: one tag joins only alerts of the same kind.
 const registration = {
-  active: { postMessage: (data: unknown) => listeners.message?.({ data }) },
+  active: { postMessage: (data: unknown) => listeners.message?.({ data, waitUntil: (work: Promise<unknown>) => { forgetting = work; } }) },
   showNotification: async (title: string, options: Shown['options']) => show('worker', title, options),
-  getNotifications: async ({ tag }: { tag: string }) => [...alerts].filter(([key]) => key === `worker:${tag}`).map(([, shown]) => shown),
+  getNotifications: async ({ tag }: { tag?: string } = {}) => [...alerts].filter(([key]) => key.startsWith('worker:') && (!tag || key === `worker:${tag}`))
+    .map(([key, shown]) => ({ ...shown, tag: shown.options.tag, close: () => { alerts.delete(key); } })),
 };
 async function push(payload: unknown) {
   let done: unknown;
@@ -68,7 +72,7 @@ beforeEach(() => {
   sounds = []; alerts = new Map(); focused = false; permission = 'granted'; audio = true; worker = true; listeners = {};
   startWorker(); page = null; asked = 0; open = true; other = saysNo; clock = setTimeout; clockStopped = clearTimeout;
   store = new Map<string, string>();
-  put('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
+  put('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } });
   let turn = Promise.resolve();
   put('navigator', {
     serviceWorker: {
@@ -77,7 +81,7 @@ beforeEach(() => {
     },
     locks: { request: (_name: string, run: () => Promise<void>) => { const mine = turn.then(run); turn = mine.catch(() => {}); return mine; } },
   });
-  put('document', { hasFocus: () => focused });
+  put('document', { hasFocus: () => focused, documentElement: { style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, removeAttribute() {} } });
   put('Notification', class { static get permission() { return permission; } onclick = null; close() {} constructor(title: string, options: Shown['options']) { show('page', title, options); } });
   const tone = () => ({ frequency: {}, connect() {}, start() { sounds.push('chime'); }, stop() {} });
   put('AudioContext', class {
@@ -291,4 +295,45 @@ test('the worker keeps the last fifty calls', async () => {
   for (let n = 1; n <= 60; n += 1) listeners.message!({ data: { type: 'deft-call-rang', tag: `huddle-k${n}` } });
   for (const n of [10, 11, 60]) await push({ ...server, tag: `huddle-k${n}` });
   assert.deepEqual([...alerts.values()].map((one) => one.options.silent), [false, true, true]);
+});
+
+const sessionEnds = async () => { clearSessionLocalData(); await new Promise((resolve) => { setTimeout(resolve, 0); }); await forgetting; };
+
+test('what rang is forgotten when the session ends, so it rings for the next person, on the page and by the server', async () => {
+  sessionHeldBy('u-ana');
+  await ringForCall(ring, '#yard');
+  await push({ title: 'Ana', tag: 'deft-attention-1' });
+  assert.deepEqual([heard(), alerts.size], [['chime', 'worker'], 2]);
+  await sessionEnds();
+  assert.deepEqual([[...store.keys()], [...alerts.keys()]], [[], ['worker:deft-attention-1']]);
+  sessionHeldBy('u-ben');
+  sounds = [];
+  await push(server);
+  assert.deepEqual(heard(), ['worker']);
+  await sessionEnds();
+  sessionHeldBy('u-cleo');
+  sounds = [];
+  await Promise.all([ringForCall(ring, '#yard'), ringForCall(ring, '#yard')]);
+  await push(server);
+  assert.deepEqual(heard(), ['chime'], 'once in two tabs of one person');
+});
+
+test('it is forgotten in a page whose browser refuses storage', async () => {
+  const refuse = () => { throw new DOMException('refused', 'SecurityError'); };
+  put('localStorage', { getItem: refuse, setItem: refuse, removeItem: refuse });
+  focused = true;
+  sessionHeldBy('u-ana');
+  await ringForCall({ ...ring, huddle_id: 'p1' }, '#yard');
+  await sessionEnds();
+  await ringForCall({ ...ring, huddle_id: 'p1' }, '#yard');
+  assert.deepEqual(heard(), ['chime', 'chime']);
+});
+
+test('a tab that opens before anybody is signed in there leaves what rang in the others', async () => {
+  sessionHeldBy('u-ana');
+  await ringForCall(ring, '#yard');
+  sessionHeldBy(undefined);
+  await sessionEnds();
+  await ringForCall(ring, '#yard');
+  assert.deepEqual(heard(), ['chime']);
 });

@@ -48,10 +48,10 @@ export function sessionHeldBy(userId: string | undefined): void {
   heldBy = userId;
 }
 
-const listeners = new Set<() => void>();
+const listeners = new Set<(held: boolean) => void>();
 
-/** Hear when a session ends. A tab gets no `storage` event for its own change, so it has to be told. */
-export function onSessionEnd(listener: () => void): void {
+/** Hear when a session ends. A tab gets no `storage` event for its own change, so it has to be told. `held`: somebody was signed in on this tab. */
+export function onSessionEnd(listener: (held: boolean) => void): void {
   listeners.add(listener);
 }
 
@@ -71,7 +71,8 @@ export function clearSessionLocalData({ keepDrafts = false }: { keepDrafts?: boo
     followStoredHighlight();
   }
   // From here nobody is signed in on this tab.
+  const held = heldBy !== undefined;
   heldBy = undefined;
   copy = null;
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(held);
 }
