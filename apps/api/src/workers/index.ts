@@ -52,10 +52,10 @@ const CRON_DELAYS: Record<string, number> = {
   'chat-knowledge-batch': 30 * 60_000,
   'attention-maintenance': 15 * 60_000,
   'app-automation-scan': 60_000,
-  // Not here: the daily 'document-suggestion-expiry' and
-  // 'document-history-retention' passes key each day's run on its date
-  // (`<job>:<yyyy-mm-dd>`, rule C1), so they schedule themselves
-  // (handlers/document-suggestion-expiry.ts, handlers/document-history-retention.ts);
+  // Not here: the daily 'document-suggestion-expiry', 'document-history-retention'
+  // and 'old-records-retention' passes key each day's run on its date
+  // (`<job>:<yyyy-mm-dd>`, rule C1), so they schedule themselves (their
+  // handlers, handlers/<job>.ts);
   // this map's occurrences reuse one key. reconcileRecurringJobs repairs their chains.
 };
 
@@ -533,6 +533,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/document-history-retention.js');
       return mod.handleDocumentHistoryRetention;
     }
+    case 'old-records-retention': {
+      const mod = await import('./handlers/old-records-retention.js');
+      return mod.handleOldRecordsRetention;
+    }
     case 'document-suggestion-expired-notice': {
       const mod = await import('./handlers/document-suggestion-expired-notice.js');
       return mod.handleDocumentSuggestionExpiredNotice;
@@ -944,10 +948,11 @@ function trackBackground<T>(promise: Promise<T>): Promise<T> {
 
 /** Every key reconcileRecurringJobs keeps queued; with all of them present it changes nothing. */
 async function recurringKeys(): Promise<RecurringKeys> {
-  const [reset, expiry, retention] = await Promise.all([
+  const [reset, expiry, retention, oldRecords] = await Promise.all([
     import('./handlers/agent-daily-reset.js'),
     import('./handlers/document-suggestion-expiry.js'),
     import('./handlers/document-history-retention.js'),
+    import('./handlers/old-records-retention.js'),
   ]);
   const now = new Date();
   return {
@@ -959,6 +964,7 @@ async function recurringKeys(): Promise<RecurringKeys> {
     dedupe: [
       expiry.documentSuggestionExpiryKey(expiry.nextDocumentSuggestionExpiryRun(now)),
       retention.documentHistoryRetentionKey(retention.nextDocumentHistoryRetentionRun(now)),
+      oldRecords.oldRecordsRetentionKey(oldRecords.nextOldRecordsRetentionRun(now)),
     ],
   };
 }
@@ -970,6 +976,8 @@ async function reconcileRecurringJobs(): Promise<void> {
   await import('./handlers/document-suggestion-expiry.js').then((mod) => mod.ensureDocumentSuggestionExpiry());
   // The next day's history retention pass, likewise.
   await import('./handlers/document-history-retention.js').then((mod) => mod.ensureDocumentHistoryRetention());
+  // The next day's clean-up of old notices and logs, likewise.
+  await import('./handlers/old-records-retention.js').then((mod) => mod.ensureOldRecordsRetention());
   await ensureMissingCronJobs(RECURRING_CRON_JOBS);
 }
 

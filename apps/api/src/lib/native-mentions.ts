@@ -569,17 +569,19 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
   const stillTagged = sql`nd.org_id = ${orgId} AND nd.source_state_id = ${stateId} AND nd.status = 'delivered'
     AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
-  await tx.execute(sql`UPDATE notifications n SET body = ${body}
-    FROM native_mention_deliveries nd, native_reference_states nr
-    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
-      AND n.body IS DISTINCT FROM ${body}`);
-  // A person's notice only: an agent's delivery has no notification, and its attention item keeps no text.
+  // The entry before its notice, as everywhere (message-notice-edit.ts, attention-maintenance.ts).
+  // A person's item only: an agent's keeps no text, and neither does one closed long ago (attention-maintenance.ts).
+  // Its notice may be gone (old-records-retention.ts).
   await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
     FROM native_mention_deliveries nd, native_reference_states nr
     WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
       AND ${stillTagged}
-      AND EXISTS (SELECT 1 FROM notifications n WHERE n.id = nd.id AND n.org_id = nd.org_id)
-      AND ai.body IS DISTINCT FROM ${body}`);
+      AND EXISTS (SELECT 1 FROM users reader WHERE reader.id = ai.user_id AND reader.kind <> 'agent')
+      AND NOT (ai.metadata ? 'retention_redacted_at') AND ai.body IS DISTINCT FROM ${body}`);
+  await tx.execute(sql`UPDATE notifications n SET body = ${body}
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
+      AND n.body IS DISTINCT FROM ${body}`);
 }
 
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {
@@ -967,6 +969,10 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId),
     )).for('update');
     if (!pending || pending.status === 'suppressed') return null;
+    // Told before, and the notice was read or deleted since: not told again. Its entry goes a year after it was closed
+    // (attention-maintenance.ts), the notice after that (old-records-retention.ts).
+    if (pending.status === 'delivered' && (await tx.select({ id: notifications.id }).from(notifications)
+      .where(and(eq(notifications.id, deliveryId), eq(notifications.org_id, orgId), eq(notifications.is_read, false)))).length === 0) return null;
     const [state] = await tx.select().from(nativeReferenceStates).where(and(
       eq(nativeReferenceStates.id, pending.source_state_id), eq(nativeReferenceStates.org_id, orgId),
     ));

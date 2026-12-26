@@ -1495,9 +1495,13 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
       eq(attentionEvents.event_type, 'source_event'),
       inArray(attentionEvents.source_event_id, windowRows.map((row) => row.sourceEventId)),
     ))).map((row) => row.source_event_id));
-  for (const { notification, sourceEventId } of windowRows) {
-    if (alreadyProjected.has(sourceEventId)) continue;
-    await syncNotificationToAttention(notification, { deliver: false });
+  // The yearly clean-up takes an entry and marks its notices read in one commit (attention-maintenance.ts), maybe since
+  // the list above was read: only what is unread now is raised.
+  const missing = windowRows.filter((row) => !alreadyProjected.has(row.sourceEventId)).map((row) => row.notification);
+  const unread = missing.length === 0 ? new Set<string>() : new Set((await db.select({ id: notifications.id }).from(notifications)
+    .where(and(inArray(notifications.id, missing.map((row) => row.id)), eq(notifications.is_read, false)))).map((row) => row.id));
+  for (const notification of missing) {
+    if (unread.has(notification.id)) await syncNotificationToAttention(notification, { deliver: false });
   }
 
   // Approval items closed because the user lost access open again once the
