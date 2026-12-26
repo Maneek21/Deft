@@ -57,7 +57,7 @@ async function open(t: test.TestContext, { at = '/tasks', who = 'ada', manner = 
   const state: State = { rows: rows ?? [{ app: 'email', origin: EMAIL() }], role, listStatus: 200, deftUrl: DEFT(), api: null, local: false, calls: [], hold: null, ...given };
   const session = await browser.newContext({ ignoreHTTPSErrors: true, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: touch, isMobile: touch, permissions: ['clipboard-read', 'clipboard-write'] });
   t.after(() => session.close());
-  const list = () => ({ apps: state.rows, ...(state.role === 'owner' ? { deft: { url: state.deftUrl, api: state.api, local: state.local } } : {}) });
+  const list = () => ({ apps: state.rows, ...(state.role === 'owner' ? { deft: { url: state.deftUrl, api: state.api, local: state.local, taken: [state.deftUrl, state.api, 'https://live.team.example'].filter(Boolean) } } : {}) });
   await session.route(`${API}/**`, async (route: any) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -336,6 +336,24 @@ test('coming back, the frame is shown once the list says that it is still there'
   await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
 });
 
+test('an app that answers for the first time while the list is asked again hears who looks only after that', async (t) => {
+  const { page, state, go } = await open(t, { at: '/apps/at/email', manner: 'silent', clock: true });
+  await until(() => app.state.asked.length, 1, 'loaded');
+  await page.clock.runFor(10_100);
+  await page.getByText('Nothing answers').waitFor();
+  await go('/tasks');
+  let let_go = () => {};
+  state.hold = new Promise((resolve) => { let_go = resolve; });
+  await go('/apps/at/email');
+  await until(() => app.state.asked.length, 2, 'loaded again');
+  await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
+  await page.waitForTimeout(200);
+  assert.deepEqual(await heard(page), []);
+  state.rows = [];
+  let_go();
+  await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
+});
+
 test('nobody else is there: a guest, a hosted install, an unknown app, no row', async (t) => {
   for (const [options, at] of [[{ role: 'guest' }, '/apps/at/email'], [{ state: { listStatus: 404 } }, '/apps/at/email'], [{}, '/apps/at/notes'], [{ rows: [] }, '/apps/at/email']] as Array<[Options, string]>) {
     const { page } = await open(t, { ...options, at });
@@ -514,10 +532,12 @@ test('an owner sets it up: the address, what to type, a check, and then it is th
   assert.match(await dialog(page).innerText(), /The name must lead to your server, and your proxy must pass it on to Email\. How: the guide/);
   assert.match(await dialog(page).innerText(), /Email is told which member is looking\. It gets nothing else from Deft unless that member allows it\./);
   assert.equal(await dialog(page).getByRole('button', { name: /^Add it/ }).count(), 0, 'first the check');
-  await field.fill('https://api.team.example');
-  await field.press('Enter');
-  await dialog(page).getByText(/^This is an address of Deft itself\./).waitFor();
-  assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).count(), 0);
+  for (const its of ['https://api.team.example', 'https://live.team.example']) {
+    await field.fill(its);
+    await field.press('Enter');
+    await dialog(page).getByText(/^This is an address of Deft itself\./).waitFor();
+    assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).count(), 0);
+  }
   await field.fill(` ${EMAIL()}/ `);
   assert.equal(await dialog(page).getByRole('region', { name: 'What to type on your server' }).innerText(), [
     'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`, 'echo DEFT_API_URL=https://api.team.example >> .env',
@@ -633,6 +653,7 @@ test('an answer that comes late does not bring back what somebody else has remov
   let_go();
   await dialog(page).waitFor({ state: 'detached' });
   await card(page).getByText('Not added yet').waitFor();
+  assert.equal(await card(page).getByText(/^Email is at/).count(), 0);
 });
 
 test('the window looks at Deft’s own address first', async (t) => {
