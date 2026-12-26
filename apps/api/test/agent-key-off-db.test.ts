@@ -83,10 +83,10 @@ async function listed(agent: Agent, hash: string, maker: string) {
   return id;
 }
 /** A key from before keys had their own table: its hash is on the agent's row. */
-async function olderKey(agent: Agent): Promise<Key> {
+async function olderKey(agent: Agent, maker = maya): Promise<Key> {
   const raw = `deft_${randomBytes(24).toString('hex')}`, hash = await bcrypt.hash(raw, 4);
   await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${hash} WHERE id = ${agent.id}`);
-  return { id: await listed(agent, hash, maya), raw };
+  return { id: await listed(agent, hash, maker), raw };
 }
 const shown = async (id: string, viewer = owner) =>
   ((await ok(as(viewer, 'GET', '/api/api-keys'))) as unknown as Array<Record<string, any>>).find((key) => key.id === id);
@@ -358,3 +358,116 @@ test("a key can be ended while its agent is paused, deleted or without its owner
   assert.equal(await use(leftKey.raw), 401);
   assert.equal((await put({ is_active: true })).body.code, 'OWNER_LEFT');
 });
+
+/** An agent whose live connection has its own key. */
+async function connectedAgent(name: string, createdBy: string) {
+  const agent = await ws.agent(name, createdBy);
+  await ok(as(maya, 'POST', `/api/agent-employees/${agent.id}/regenerate-channel-token`, {}));
+  return agent;
+}
+/** The two changes that end the keys a person made. */
+const departures: Record<string, (person: string) => ReturnType<typeof as>> = {
+  removed: (person) => as(owner, 'DELETE', `/api/members/${person}`, {}),
+  'made a guest': (person) => as(owner, 'PATCH', `/api/members/${person}`, { role: 'guest' }),
+};
+const pageOf = async (agent: Agent) => {
+  const { is_active } = await ok(as(owner, 'GET', `/api/agent-employees/${agent.id}`));
+  const { mcp_token_masked } = await ok(as(owner, 'GET', `/api/agent-employees/${agent.id}/developer`));
+  const { checks } = (await as(owner, 'POST', `/api/agent-employees/${agent.id}/onboarding-preflight`, {})).body;
+  return { on: is_active, has: checks.find((check: { key: string }) => check.key === 'deft_credentials').status === 'pass', masked: mcp_token_masked };
+};
+const endingKeys = async (person: string) => {
+  const { active_mcp_tokens, active_api_keys } = (await ok(as(owner, 'GET', `/api/members/${person}/offboarding-preview`))).revoke_now;
+  return active_mcp_tokens + active_api_keys;
+};
+
+for (const [how, leave] of Object.entries(departures)) {
+  test(`${how}: an older key they made for somebody else's agent ends, and the agent stays on`, async () => {
+    for (const switched of [true, false]) {
+      const lena = await ws.person('Lena', 'admin');
+      const agent = await connectedAgent(`Plover ${how} ${switched}`, maya);
+      const key = await olderKey(agent, lena);
+      await db.execute(sql`UPDATE api_keys SET is_active = ${switched} WHERE id = ${key.id}`);
+      assert.equal((await rowsOf(sql`SELECT 1 FROM mcp_tokens WHERE agent_employee_id = ${agent.id}`)).length, 0);
+      mcpTokenVerificationCacheForTests.clear();
+      assert.deepEqual([await use(key.raw), await use(key.raw)], [200, 200]);
+      assert.ok(mcpTokenVerificationCacheForTests.stats().hits > 0, 'the check is remembered');
+      assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
+      const counted = await endingKeys(lena);
+      await ok(leave(lena));
+      assert.equal(await use(key.raw), 401);
+      assert.deepEqual([(await shown(key.id))!.is_active, (await shown(key.id))!.agent_key], [false, true]);
+      assert.deepEqual(await pageOf(agent), { on: true, has: false, masked: null });
+      assert.equal(counted, 1, 'counted once');
+    }
+  });
+
+  test(`${how}: a key they made for somebody else's agent ends, and its page shows none`, async () => {
+    const lena = await ws.person('Lena', 'admin');
+    const agent = await connectedAgent(`Dunlin ${how}`, maya);
+    const key = await newKey(lena, agent);
+    assert.equal(await use(key.raw), 200);
+    assert.equal(await endingKeys(lena), 1);
+    await ok(leave(lena));
+    assert.equal(await use(key.raw), 401);
+    assert.deepEqual(await pageOf(agent), { on: true, has: false, masked: null });
+  });
+
+  test(`${how}: keys that somebody else made go on working`, async () => {
+    const lena = await ws.person('Lena', 'admin');
+    const older = await connectedAgent(`Knot ${how}`, maya), present = await connectedAgent(`Ruff ${how}`, maya);
+    // Lena made a key for both agents first; Maya's replaced it.
+    const [replacedOlder, replacedPresent] = [await olderKey(older, lena), await newKey(lena, present)];
+    const olderOne = await olderKey(older, maya), presentOne = await newKey(maya, present);
+    const beside = await connectedAgent(`Sanderling ${how}`, maya);
+    const hers = await newKey(lena, beside);
+    const { raw: other } = await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: beside.id, createdBy: maya, bcryptRounds: 4 });
+    const elsewhere = await createAgentAccessWorkspace('Elsewhere');
+    try {
+      const boss = await elsewhere.person('Boss', 'owner');
+      await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${elsewhere.orgId}, ${lena}, 'admin', true)`);
+      const far = await elsewhere.agent('Far', boss);
+      const raw = `deft_${randomBytes(24).toString('hex')}`, hash = await bcrypt.hash(raw, 4);
+      await db.execute(sql`UPDATE agent_employees SET mcp_token_hash = ${hash} WHERE id = ${far.id}`);
+      await db.execute(sql`INSERT INTO api_keys (id, org_id, agent_employee_id, name, key_hash, key_prefix, permissions, created_by)
+        VALUES (${randomUUID()}, ${elsewhere.orgId}, ${far.id}, 'Key', ${hash}, 'deft_test', ARRAY['read:tasks'], ${lena})`);
+      const working = async () => [await use(olderOne.raw), await use(presentOne.raw), await use(other), await use(raw)];
+      assert.deepEqual(await working(), [200, 200, 200, 200]);
+      await ok(leave(lena));
+      assert.deepEqual(await working(), [200, 200, 200, 200]);
+      assert.deepEqual([await use(replacedOlder.raw), await use(replacedPresent.raw), await use(hers.raw)], [401, 401, 401]);
+      for (const agent of [older, present, beside]) assert.deepEqual(await pageOf(agent), { on: true, has: true, masked: '********' });
+    } finally {
+      await elsewhere.drop();
+    }
+  });
+
+  test(`${how}: an older key of their own agent ends`, async () => {
+    for (const inList of [true, false]) {
+      const lena = await ws.person('Lena', 'admin');
+      const agent = await connectedAgent(`Curlew ${how} ${inList}`, lena);
+      const key = await olderKey(agent, lena);
+      if (!inList) await db.execute(sql`DELETE FROM api_keys WHERE id = ${key.id}`);
+      assert.equal(await use(key.raw), 200);
+      assert.equal(await endingKeys(lena), 1);
+      await ok(leave(lena));
+      assert.equal(await use(key.raw), 401);
+      assert.deepEqual(await pageOf(agent), { on: false, has: false, masked: null });
+    }
+  });
+
+  test(`${how}: a key made or replaced at the same moment meets no deadlock`, async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const lena = await ws.person('Lena', 'admin');
+      const agents = [await connectedAgent(`Avocet ${how} ${round}`, maya), await connectedAgent(`Godwit ${how} ${round}`, maya)];
+      const older = [await olderKey(agents[0]!, lena), await olderKey(agents[1]!, lena)];
+      const make = (by: string, agent: Agent) => as(by, 'POST', `/api/agent-employees/${agent.id}/regenerate-token`, { mcp_app_scopes: [], mcp_resource_scopes: [] });
+      const [left, hers, mine, ended] = await Promise.all([leave(lena), make(lena, agents[0]!), make(maya, agents[1]!), end(older[round % 2]!.id, owner)]);
+      const answers = JSON.stringify([left, hers.status, mine.status, ended]);
+      assert.deepEqual([left.status, mine.status, ended.status], [200, 200, 200], `round ${round}: ${answers}`);
+      assert.ok([200, 403].includes(hers.status), `round ${round}: ${answers}`);
+      assert.deepEqual([await use(older[0]!.raw), await use(older[1]!.raw), await use(mine.body.api_key)], [401, 401, 200], `round ${round}`);
+      if (hers.status === 200) assert.equal(await use(hers.body.api_key), 401, `round ${round}`);
+    }
+  });
+}
