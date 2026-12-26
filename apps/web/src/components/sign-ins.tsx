@@ -8,6 +8,7 @@ import { LoadFailed } from '@/components/load-failed';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { thisBrowserPush } from '@/lib/browser-push';
+import { appPushAccount, deftApp, thisAppPush, withThisAppPush } from '@/lib/deft-app';
 import { bringIntoView, read, send } from '@/lib/settings-request';
 import { formatDateTime } from '@/lib/time';
 
@@ -29,14 +30,14 @@ const muted = 'text-[var(--on-surface-variant)]';
 /** With more than this many other sign-ins the button for all of them stands above the list. */
 const MANY = 5;
 
-/** What happens to the notifications of one browser that is signed out: they are kept in the workspace it was signed in to. */
+/** What happens to the notifications of one browser that is signed out: it ends them itself, once Deft is open there. */
 const pushStays = (workspace: string | null) => (workspace
-  ? `Notifications of ${workspace} in that browser go on until you remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”.`
-  : 'Notifications there go on until you remove that browser under Availability & notifications.');
+  ? `Notifications of ${workspace} in that browser can go on until Deft is next opened there. To stop them now, remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”.`
+  : 'Notifications there can go on until Deft is next opened in that browser. To stop them now, remove it under Availability & notifications.');
 
 /** Settings -> Profile -> Security: where the person is signed in, and signing out there. */
 export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => void }) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const [signIns, setSignIns] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
@@ -73,7 +74,7 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
   const others = otherRows.length;
   const elsewhere = [...new Set(otherRows.flatMap((row) => row.workspace ?? []))];
   const everyPushStays = elsewhere.length
-    ? 'Notifications there go on until you remove those browsers under Availability & notifications in each workspace.'
+    ? 'Notifications there can go on until Deft is next opened in those browsers. To stop them now, remove them under Availability & notifications in each workspace.'
     : pushStays(null);
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
@@ -82,12 +83,26 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
     setBusy(true);
     setDone('');
     setProblem('');
+    const app = deftApp();
+    let named = 'signIn' in what ? undefined : what.push;
+    const endOthers = (push: typeof named) => {
+      named = push;
+      return send(api.post('/api/auth/sign-ins/end-others', push === undefined ? {} : { this_browser_push: push }));
+    };
     const answer = 'signIn' in what
       ? await send(api.delete(`/api/auth/sign-ins/${what.signIn.id}`))
-      : await send(api.post('/api/auth/sign-ins/end-others', what.push === undefined ? {} : { this_browser_push: what.push }));
+      // The phone may have renewed its subscription since the question was asked.
+      : await (app && what.push !== undefined ? withThisAppPush(app, appPushAccount(user, org), endOthers) : endOthers(what.push));
+    // Signed out before it could be sent.
+    if (!answer) {
+      setBusy(false);
+      return;
+    }
     // Already over: it leaves the list, which is what was asked for.
     if (answer.ok || answer.code === 'NOT_FOUND') {
-      if (answer.ok) setDone('signIn' in what ? 'Signed out there.' : 'Signed out everywhere else.');
+      // The question said that the notifications everywhere else stop.
+      if (answer.ok) setDone('signIn' in what ? 'Signed out there.'
+        : `Signed out everywhere else.${what.push !== undefined && named === undefined ? ` ${everyPushStays}` : ''}`);
       // Gone at once, also when the list cannot be loaded again.
       setSignIns((list) => list && { ...list, rows: list.rows.filter((row) => ('signIn' in what ? row.id !== what.signIn.id : row.current)) });
       void load();
@@ -102,7 +117,8 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
   const askEverywhereElse = async () => {
     if (preparing) return;
     setPreparing(true);
-    const push = await thisBrowserPush();
+    const app = deftApp();
+    const push = await (app ? thisAppPush(app, appPushAccount(user, org)) : thisBrowserPush());
     setPreparing(false);
     setAsking({ push });
   };
@@ -157,14 +173,14 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
 
       <div className={`mt-4 space-y-2 text-[12px] leading-5 ${muted}`}>
         {others > 0 && <p>
-          Signing out one browser doesn’t stop its notifications, because Deft doesn’t know which are its own.
+          After you sign out one browser, its notifications can go on until Deft is next opened there.
           {otherRows.some((row) => !row.workspace) && <>
-            {' '}Remove it under{' '}
+            {' '}To stop them now, remove it under{' '}
             <button type="button" onClick={onOpenNotifications} className={linkClass}>Availability & notifications</button>.
           </>}
         </p>}
         {elsewhere.map((workspace) => <p key={workspace} className="[overflow-wrap:anywhere]">
-          Notifications of {workspace} go on until you remove that browser under Availability & notifications in that workspace, or choose “Sign out everywhere else”.
+          Notifications of {workspace} can go on until Deft is next opened in that browser. To stop them now, remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”.
         </p>)}
         <p>
           AI connections, API keys and agents stay connected. End them in{' '}

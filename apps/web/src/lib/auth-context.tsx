@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, isSameWebSession, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, readStoredAccessToken, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { beginSignIn, endBrowserPush, revokeWebSessionBestEffort } from './browser-push';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
@@ -20,9 +21,11 @@ import { readSignInResponse, STORAGE_REFUSED } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { parseMailSettings, type MailSettings } from './mail-settings';
 import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker';
+import { appPushAccount, deftApp, endAppSession, forgetAppDevice } from './deft-app';
 import { forgetReturnAddress, keepReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
 
 export { safePostLoginDestination } from './return-address';
+export { revokeWebSessionBestEffort } from './browser-push';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -109,8 +112,6 @@ type LogoutOptions = {
   destination?: string;
 };
 
-const LOGOUT_TIMEOUT_MS = 3000;
-
 export class AuthRequestGeneration {
   private value = 0;
 
@@ -193,28 +194,6 @@ export function isCurrentRefreshStorageEvent(eventValue: string | null, storedVa
   return eventValue === storedValue;
 }
 
-export async function revokeWebSessionBestEffort(
-  refreshToken: string,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs = LOGOUT_TIMEOUT_MS,
-): Promise<void> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-  try {
-    await fetchImpl(`${apiUrl}/api/auth/logout`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-      signal: controller.signal,
-    });
-  } catch {
-    // Local logout has already completed; server revocation is best effort.
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 /** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
 export const AuthContext = createContext<AuthContextType | null>(null);
 export function useAuth() {
@@ -259,7 +238,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // passes through here. When a session was signed in, it drops every cached answer too, without fetching again: the
   // keys that aren't session-scoped (the Drive screens' /api/drives…, among others) would otherwise show the person
   // who signs in next, in the same tab, what was cached for the one before (DOCS-UI final review I6, rule C4).
-  const clearSessionCacheScope = useCallback(() => {
+  // The phone app forgets its keys here as well; Sign out does more than that (forgetAppDevice) and says so.
+  const clearSessionCacheScope = useCallback((signingOut = false) => {
+    if (!signingOut) void endAppSession();
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
     // A 401/403 from /me (removed from the workspace) ends the session without clearTokens. A sign-out, here or in
@@ -272,11 +253,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [mutateCache]);
 
   /** Nothing of the session shown until now stays on the page. */
-  const leaveSession = useCallback(() => {
+  const leaveSession = useCallback((signingOut = false) => {
     shownSession.current = null;
     sessionCacheEpoch.current += 1;
     disconnectSocket();
-    clearSessionCacheScope();
+    clearSessionCacheScope(signingOut);
     setUser(null);
     setOrg(null);
     setPaused(null);
@@ -351,6 +332,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           api.useStoredTokens(null, null);
           leaveSession();
         } else {
+          // The refused sign-in is still stored.
+          void endBrowserPush(null, { next: readStoredAccessToken() ?? readStoredRefreshToken() });
           clearSessionCacheScope();
           setUser(null);
           setOrg(null);
@@ -489,6 +472,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /** Stores the session of a sign-in that worked. A browser that refuses to keep it says so in words of its own. */
   const keepSession = (accessToken: string, refreshToken: string) => {
+    beginSignIn(accessToken);
     try {
       api.setTokens(accessToken, refreshToken);
     } catch {
@@ -497,13 +481,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  /** Whoever was signed in in this browser is signed out here: the person who signs in now has a step to go. */
+  const endSignInBefore = (options?: { keepDrafts: boolean }) => {
+    void endBrowserPush(readStoredRefreshToken());
+    api.clearTokens(options);
+    leaveSession();
+  };
+
+  // The window leaves the session it showed, but what is stored is replaced only by a sign-in that worked: a mistyped
+  // password ends nobody's notifications, and this window goes on with whoever is stored (ownSignIn).
   const login = (email: string, password: string) => ownSignIn(async () => {
     setConnectionInterrupted(false);
     // A sign-in ends any unfinished two-step setup in this tab.
     clearEnrolToken();
     const generation = authGeneration.current.advance();
     // Drafts wait: /me says whose they are (fetchMe).
-    api.clearTokens({ keepDrafts: true });
     leaveSession();
     setLoading(true);
     try {
@@ -518,11 +510,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         if (pending.status === 'enrolment_required') {
+          endSignInBefore({ keepDrafts: true });
           storeEnrolToken(pending.token);
           // Keeps an outside client's OAuth pop-up opener (lib/oauth-popup-marker.ts).
           router.push(`/two-step-setup${oauthMarkerQuery()}`);
           return;
         }
+        // Until the code is in, this window asks for nobody.
+        shownSession.current = storedSessionIdentity();
         return pending;
       }
       keepSession(data.accessToken, data.refreshToken);
@@ -554,6 +549,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!authGeneration.current.isCurrent(generation)) return;
     // A recovery code: no session yet. A new authenticator comes first.
     if ('token' in session) {
+      endSignInBefore({ keepDrafts: true });
       storeEnrolToken(session.token, session.reason);
       router.push(`/two-step-setup${oauthMarkerQuery()}`);
       return;
@@ -570,7 +566,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setConnectionInterrupted(false);
     clearEnrolToken();
     const generation = authGeneration.current.advance();
-    api.clearTokens();
     leaveSession();
     setLoading(true);
     try {
@@ -583,11 +578,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const pending = readTwoStepPending(data);
       if (pending) {
         setLoading(false);
+        endSignInBefore();
         storeEnrolToken(pending.token);
         keepReturnAddress('/setup-ai');
         router.push('/two-step-setup');
         return;
       }
+      clearSessionLocalData();
       keepSession(data.accessToken, data.refreshToken);
       await fetchMe();
       if (!authGeneration.current.isCurrent(generation)) return;
@@ -610,13 +607,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearEnrolToken();
     forgetReturnAddress();
     const refreshToken = readStoredRefreshToken();
+    const app = deftApp();
+    const accessToken = app ? readStoredAccessToken() : null;
+    // Before the identity check has answered, the stored session says whose it is.
+    const account = app ? appPushAccount(user, org) ?? storedSessionIdentity()?.split(':').slice(0, 2).join(':') ?? null : null;
     authGeneration.current.advance();
+    // Before the tokens go: another tab that sees them go ends the subscription too.
+    const ended = app ? undefined : endBrowserPush(refreshToken, { session: options.revokeServer !== false });
     api.clearTokens();
-    leaveSession();
+    leaveSession(true);
     router.replace(options.destination ?? '/login');
-    if (refreshToken && options.revokeServer !== false) {
-      await revokeWebSessionBestEffort(refreshToken);
-    }
+    if (!app) return ended;
+    // The page is signed out by now. In the phone app the session's last request removes this device, for a few
+    // seconds at most, before the server ends the session.
+    await forgetAppDevice(app, { account, accessToken, refreshToken });
+    if (refreshToken && options.revokeServer !== false) await revokeWebSessionBestEffort(refreshToken);
   };
 
   const replaceUser = useCallback((nextUser: User) => {

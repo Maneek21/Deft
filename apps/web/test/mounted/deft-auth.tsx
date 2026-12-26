@@ -54,9 +54,11 @@ const useOrg = LIVE ? useLiveOrg : () => org;
 if (LIVE) (window as { __deftChangeUser?: (change: object) => void }).__deftChangeUser = (change) => replaceUser({ ...user, ...change });
 
 export function useAuth(): ReturnType<typeof realUseAuth> {
+  const shownOrg = useOrg();
   return {
     user: usePerson(),
-    org: useOrg(),
+    // A test sets this for a session whose workspace is not known.
+    org: typeof window !== 'undefined' && (window as { __deftTestNoOrg?: boolean }).__deftTestNoOrg ? null : shownOrg,
     paused: null,
     loading: false,
     // A test that has another person sign in names their session.

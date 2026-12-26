@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { AlertTriangle, Bell, CheckCircle2, History } from 'lucide-react';
@@ -63,6 +63,11 @@ const fetchWorkIntents = (url: string): Promise<{ intents: WorkIntent[] }> => ke
   return response.json() as Promise<{ intents: WorkIntent[] }>;
 });
 
+const watchVisibility = (changed: () => void) => {
+  document.addEventListener('visibilitychange', changed);
+  return () => document.removeEventListener('visibilitychange', changed);
+};
+
 export default function InboxPage() {
   const params = useSearchParams();
   const pathname = usePathname();
@@ -109,7 +114,7 @@ export default function InboxPage() {
   });
   const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
     .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
-  const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null } | null>(null);
+  const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null; stop: AbortController } | null>(null);
   const openedAt = useRef<{ lane: AttentionLane; reads: number } | null>(null);
   const readsNow = useRef(reads);
   // Which tab's "Mark seen" failed, said on that tab only. A late answer to an earlier press says nothing any more.
@@ -122,25 +127,40 @@ export default function InboxPage() {
     { refreshInterval: 30_000, revalidateOnFocus: true, onSuccess: () => listWorked(workFeed(), 'intents') },
   );
 
+  // Behind another tab or app nobody sees the list: what arrives there stays unseen, or its alert would not be sent.
+  const onScreen = useSyncExternalStore(watchVisibility, () => document.visibilityState === 'visible', () => false);
+  // The same behind another list or another page, and for the next person.
+  useEffect(() => () => {
+    autoSeen.current?.stop.abort();
+    autoSeen.current = null;
+  }, [lane, sessionCacheScope]);
   useEffect(() => {
     readsNow.current = reads;
+    // Coming back is opening the page again. A request still waiting, say for a renewed session, would mark what
+    // arrives from now on.
+    if (!onScreen) {
+      autoSeen.current?.stop.abort();
+      autoSeen.current = null;
+      openedAt.current = null;
+      return;
+    }
     const last = autoSeen.current;
     if (lane && openedAt.current?.lane !== lane) openedAt.current = { lane, reads };
     if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
+    const sent = { lane, failedAt: null as number | null, stop: new AbortController() };
     if (!items.some((item) => item.state === 'open_unseen')) {
       // The list was read and nothing in it is new: what comes from now on stays new until it is pressed, or the page is opened again.
-      if (reads > (openedAt.current?.reads ?? reads)) autoSeen.current = { lane, failedAt: null };
+      if (reads > (openedAt.current?.reads ?? reads)) autoSeen.current = sent;
       if (isReading || autoSeen.current?.lane === lane) return;
       // Back within two seconds the list is there and not read again. A read of an older one starts in the next frame.
       // A timer, since a hidden tab draws no frames.
-      const timer = setTimeout(() => { autoSeen.current = { lane, failedAt: null }; }, 100);
+      const timer = setTimeout(() => { autoSeen.current = sent; }, 100);
       return () => clearTimeout(timer);
     }
-    const sent: { lane: AttentionLane; failedAt: number | null } = { lane, failedAt: null };
     autoSeen.current = sent;
     // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
-    markAllSeen(lane).catch(() => { sent.failedAt = readsNow.current; });
-  }, [error, isLoading, isReading, items, lane, markAllSeen, reads]);
+    markAllSeen(lane, sent.stop.signal).catch(() => { sent.failedAt = readsNow.current; });
+  }, [error, isLoading, isReading, items, lane, markAllSeen, onScreen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());
