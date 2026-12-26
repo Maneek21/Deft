@@ -28,12 +28,14 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { boundedTextIdSchema } from '../lib/input-text.js';
+import { boundedTextIdSchema, storableJson } from '../lib/input-text.js';
 import crypto from 'node:crypto';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import { acceptsTriggerSql } from '../lib/agent-trigger-authority.js';
+import { currentDailyUsage } from '../lib/agent-daily-limit.js';
+import { webhookCallCanWait } from '../lib/agent-webhook-waiting.js';
 import { agentWebhooks, agentEmployees } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { encrypt, decrypt } from '../lib/encryption.js';
@@ -284,8 +286,7 @@ publicAgentWebhookRoutes.post(
     } catch {
       // Not JSON.
     }
-    // The database holds no NUL.
-    const payload = json ? json.value : rawBody ? rawBody.replaceAll('\u0000', '') : {};
+    const payload = json ? storableJson(json.value) : rawBody ? storableJson(rawBody) : {};
 
     // What a schedule's run is given, read before the transaction below holds the webhook, and only for a schedule that is on.
     let read: OutsideData | null | undefined;
@@ -295,7 +296,7 @@ publicAgentWebhookRoutes.post(
     // A "Post messages only" employee is never woken (lib/agent-posting-only.ts);
     // the webhook still answers as before, so its sender sees no difference.
     const [wakeable] = await db
-      .select({ id: agentEmployees.id })
+      .select({ is_active: agentEmployees.is_active, used: currentDailyUsage.daily_action_count, limit: agentEmployees.max_daily_actions })
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, hook.agent_employee_id),
@@ -304,6 +305,10 @@ publicAgentWebhookRoutes.post(
         acceptsTriggerSql({ kind: 'webhook', webhookSlug: slug }),
       ))
       .limit(1);
+    // A paused employee, or one at its limit for the day, gets the call later. When no more can wait, the sender is told
+    // so and can send it again.
+    const room = !wakeable || (wakeable.is_active && wakeable.used < wakeable.limit)
+      || await webhookCallCanWait(hook.org_id, hook.agent_employee_id, wakeable.limit);
     // Serialize acceptance with disabling the hook. A takeover either
     // sees the queued delivery and closes it, or this request sees it off.
     const accepted = await db.transaction(async tx => {
@@ -311,9 +316,10 @@ publicAgentWebhookRoutes.post(
         .set({ last_fired_at: new Date(), fire_count: sql`${agentWebhooks.fire_count} + 1` })
         .where(and(eq(agentWebhooks.id, hook.id), eq(agentWebhooks.org_id, hook.org_id), eq(agentWebhooks.enabled, true)))
         .returning({ id: agentWebhooks.id });
-      if (!live) return false;
+      if (!live) return 'off';
       // A webhook that a schedule uses posts that schedule's prompt instead (lib/agent-schedules.ts).
-      if (await queueWebhookRuns(tx, hook, outside)) return true;
+      if (await queueWebhookRuns(tx, hook, outside)) return 'yes';
+      if (!room) return 'full';
       if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
         employee_id: hook.agent_employee_id,
         org_id: hook.org_id,
@@ -325,9 +331,13 @@ publicAgentWebhookRoutes.post(
         },
         goal: `An external webhook "${hook.label ?? slug}" just fired. Process the payload using your webhook playbook.`,
       }, { executor: tx });
-      return true;
+      return 'yes';
     });
-    if (!accepted) return c.json({ error: 'Webhook disabled', code: 'DISABLED' }, 410);
+    if (accepted === 'off') return c.json({ error: 'Webhook disabled', code: 'DISABLED' }, 410);
+    if (accepted === 'full') {
+      c.header('Retry-After', '3600');
+      return c.json({ error: 'The agent is paused or at its limit for today, and no more calls can wait for it. Send this one again later.', code: 'AGENT_QUEUE_FULL' }, 429);
+    }
 
     return c.json({ accepted: true, webhook_id: hook.id, auth_method: authMethod });
   } catch (err) {

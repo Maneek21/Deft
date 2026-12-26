@@ -170,7 +170,10 @@ test('dispatch with HMAC accepts a bare hex signature (no sha256= prefix)', asyn
 test('a signed body that is not JSON reaches the agent as text', async () => {
   const { body } = await createHook();
   const slug = body.webhook.slug;
-  for (const [sent, given] of [['status=paid&order=41', 'status=paid&order=41'], ['{"a":\u0000', '{"a":'], ['', {}], ['[1,2]', [1, 2]]] as const) {
+  for (const [sent, given] of [['status=paid&order=41', 'status=paid&order=41'], ['{"a":\u0000', '{"a":'], ['', {}], ['[1,2]', [1, 2]],
+    // JSON may name signs that the database cannot store. The rest of the call arrives.
+    [String.raw`{"na\u0000me":"A\u0000da \ud83d","list":["\udc00x",{"smile":"\ud83d\ude00"},null,1.5,true],"path":"C:\\u0000"}`,
+      { name: 'Ada \ufffd', list: ['\ufffdx', { smile: '\u{1f600}' }, null, 1.5, true], path: String.raw`C:\u0000` }]] as const) {
     await db.execute(sql`DELETE FROM job_queue WHERE name = 'employee-trigger' AND data->'context'->>'webhook_slug' = ${slug}`);
     const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
       method: 'POST', headers: { 'x-deft-webhook-signature': sign(sent, body.hmac_key) }, body: sent,
@@ -179,6 +182,41 @@ test('a signed body that is not JSON reaches the agent as text', async () => {
     const { rows } = await db.execute<{ payload: unknown }>(sql`SELECT data->'context'->'payload' AS payload FROM job_queue
       WHERE name = 'employee-trigger' AND data->'context'->>'webhook_slug' = ${slug}`);
     assert.deepEqual(rows.map((row) => row.payload), [given]);
+  }
+});
+
+test('when no more calls can wait for a paused agent or one at its limit, the sender is told to send again', async () => {
+  const { body } = await createHook();
+  const slug = body.webhook.slug;
+  const call = async (order: number) => {
+    const payload = JSON.stringify({ order });
+    const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
+      method: 'POST', headers: { 'x-deft-webhook-signature': sign(payload, body.hmac_key) }, body: payload,
+    });
+    return { status: res.status, again: res.headers.get('retry-after'), code: ((await res.json()) as { code?: string }).code };
+  };
+  const waiting = async () => (await db.execute<{ orders: number[] }>(sql`SELECT coalesce(jsonb_agg((data->'context'->'payload'->>'order')::int ORDER BY created_at), '[]') AS orders
+    FROM job_queue WHERE name = 'employee-trigger' AND status = 'pending' AND data->'context'->>'webhook_slug' = ${slug}`)).rows[0]!.orders;
+  const agent = (values: Partial<typeof agentEmployees.$inferInsert>) => db.update(agentEmployees).set(values).where(eq(agentEmployees.id, testEmployeeId));
+  const [before] = await db.select({ limit: agentEmployees.max_daily_actions }).from(agentEmployees).where(eq(agentEmployees.id, testEmployeeId));
+  const full = { status: 429, again: '3600', code: 'AGENT_QUEUE_FULL' };
+  try {
+    await agent({ is_active: false, max_daily_actions: 2 });
+    assert.equal((await call(1)).status, 200);
+    // The worker has looked at the first one and left its note.
+    await db.execute(sql`UPDATE job_queue SET error = ${`waits while agent ${testEmployeeId} is paused`} WHERE name = 'employee-trigger' AND data->'context'->>'webhook_slug' = ${slug}`);
+    assert.equal((await call(2)).status, 200);
+    assert.deepEqual(await call(3), full);
+    assert.deepEqual(await waiting(), [1, 2], 'the two that were accepted are kept');
+
+    await agent({ is_active: true, daily_action_count: 2, daily_action_reset_at: new Date() });
+    assert.deepEqual(await call(4), full);
+    // Under its limit it takes everything.
+    await agent({ daily_action_count: 0 });
+    assert.equal((await call(5)).status, 200);
+    assert.deepEqual(await waiting(), [1, 2, 5]);
+  } finally {
+    await agent({ is_active: true, daily_action_count: 0, max_daily_actions: before!.limit });
   }
 });
 

@@ -7,4 +7,13 @@ export const boundedTextIdSchema = z.string().min(1).max(200)
 
 // PostgreSQL text cannot store NUL. Newlines and tabs remain valid content.
 export const postgresTextSchema = z.string().refine(value => !value.includes('\u0000'), 'Text must not contain NUL');
+
+/** A parsed JSON value as PostgreSQL can store it: without NUL, and with the replacement sign for half a character. */
+export function storableJson(value: unknown): unknown {
+  if (typeof value === 'string') return value.replaceAll('\u0000', '').replace(/\p{Surrogate}/gu, '\ufffd');
+  if (Array.isArray(value)) return value.map(storableJson);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, held]) => [storableJson(key), storableJson(held)]));
+}
+
 export const projectNameSchema = z.string().min(1);
