@@ -56,12 +56,21 @@ function RingCard({
   const pausedRef = useRef(false);
   const soundPlayedRef = useRef(false);
 
+  const shownRef = useRef(false);
+  useEffect(() => {
+    shownRef.current = true;
+    return () => { shownRef.current = false; };
+  }, []);
+
   // Play sound + browser notification on mount
   useEffect(() => {
-    if (!soundPlayedRef.current) {
-      soundPlayedRef.current = true;
-      void ringForCall(ring, place, phoneRings);
-    }
+    if (soundPlayedRef.current) return;
+    soundPlayedRef.current = true;
+    void (async () => {
+      if (await phoneRings?.().catch(() => false)) return;
+      // Dismissed, over, or signed out while the phone and the server were asked.
+      if (shownRef.current) await ringForCall(ring, place);
+    })();
   }, [ring, place, phoneRings]);
 
   // Its time runs only while Join can be seen: in a full column it may have to wait (components/bottom-notices.tsx).

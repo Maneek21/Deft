@@ -272,9 +272,10 @@ export async function appPushRings(account: string | null): Promise<boolean> {
   const app = deftApp();
   const own = readOwnDevice();
   if (!app || !own || own.off || own.account !== account) return false;
-  const { permission, subscription } = await pushState(app);
+  const [{ permission, subscription }, server, me] = await within(Promise.all([
+    pushState(app), serverPush(), api.get('/api/auth/me').then((response) => (response.ok ? response.json() : null)),
+  ]), RING_MS);
   if (permission !== 'granted' || subscription?.endpoint !== own.endpoint) return false;
-  const [server, me] = await within(Promise.all([serverPush(), api.get('/api/auth/me').then((response) => (response.ok ? response.json() : null))]), RING_MS);
   const wants = me?.user?.notification_preferences?.push;
   return Boolean(server?.public_key && server.devices?.some((device) => device.endpoint_hash === own.hash) && wants?.enabled && wants.chat !== false);
 }

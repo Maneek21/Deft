@@ -757,15 +757,21 @@ test('a call rings by the phone\'s own alert only where the server sends one her
   f.server.state.status = 'fail';
   assert.equal(await appPushRings('ana:org'), false, 'the server does not say');
   f.server.state.status = 'ok';
-  f.server.state.holdStatus = [];
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const late = assert.rejects(appPushRings('ana:org'));
-  while (!f.server.state.holdStatus.length) await new Promise((resolve) => { setImmediate(resolve); });
-  t.mock.timers.tick(3_000);
-  t.mock.timers.reset();
-  await late;
-  f.server.state.holdStatus.forEach((resolve) => resolve());
-  f.server.state.holdStatus = null;
+  const call = app.call;
+  for (const silent of ['the server', 'the app']) {
+    const held: Array<() => void> = [];
+    if (silent === 'the server') f.server.state.holdStatus = held;
+    else app.call = async (method, params) => { await new Promise<void>((resolve) => { held.push(resolve); }); return call(method, params); };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const late = assert.rejects(appPushRings('ana:org'), undefined, `${silent} takes too long`);
+    while (!held.length) await new Promise((resolve) => { setImmediate(resolve); });
+    t.mock.timers.tick(3_000);
+    t.mock.timers.reset();
+    await late;
+    f.server.state.holdStatus = null;
+    app.call = call;
+    held.forEach((resolve) => resolve());
+  }
   f.server.rows.length = 0;
   assert.equal(await appPushRings('ana:org'), false, 'removed');
 });
