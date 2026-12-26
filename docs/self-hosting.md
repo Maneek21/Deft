@@ -221,8 +221,8 @@ The empty `DEFT_APP_BIND_HOST` lets other devices reach ports 3000 and 3001. Kee
 it at `127.0.0.1` if a reverse proxy on the same server handles visitors. See
 [Who can reach the web and API ports](#who-can-reach-the-web-and-api-ports).
 
-Copy buttons, the microphone, calls and browser notifications work only over
-`https` (or on `localhost`), so we recommend `https` with a
+The microphone, calls and browser notifications work only over `https` (or on
+`localhost`), so we recommend `https` with a
 [reverse proxy](./self-hosting-vps-domain-https.md#3-reverse-proxy).
 
 Official images default this source offer to the exact upstream release. If

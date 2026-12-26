@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { copyOrShow } from '@/lib/copy-text';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { AGENT_BRIDGE_FILE, OWN_AGENT_PROGRAM, agentSetupCode, agentStartCommand, type OwnAgent } from '@/lib/agent-bridge-setup';
 
@@ -23,7 +24,6 @@ export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_
   const [system, setSystem] = useState<System>('mac-linux');
   const [origin, setOrigin] = useState('');
   const [copied, setCopied] = useState<'code' | 'command' | null>(null);
-  const [copyFailed, setCopyFailed] = useState(false);
   // Read after the first render: the server does not know the visitor's computer.
   useEffect(() => {
     setOrigin(window.location.origin);
@@ -38,13 +38,7 @@ export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_
   const program = OWN_AGENT_PROGRAM[agent.kind];
   const command = agentStartCommand(agent, origin, system === 'windows', file);
   const copy = async (what: 'code' | 'command', value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(what);
-      setCopyFailed(false);
-    } catch {
-      setCopyFailed(true);
-    }
+    if (await copyOrShow(value)) setCopied(what);
   };
 
   if (!file) {
@@ -87,6 +81,16 @@ export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_
       </li>
       <li>
         <p>{keys ? 'When it asks, paste this setup code. It holds this agent’s keys, so keep it private.' : 'When it asks for a setup code, make one here and paste it.'}</p>
+        {keys && (
+          <input
+            type="text"
+            readOnly
+            value={agentSetupCode(agent, keys)}
+            aria-label="Setup code"
+            onFocus={(event) => event.currentTarget.select()}
+            className="deft-input mt-2 w-full font-mono"
+          />
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {keys && (
             <button type="button" ref={copyRef} onClick={() => copy('code', agentSetupCode(agent, keys))} className="deft-btn deft-btn-primary">
@@ -99,7 +103,6 @@ export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_
       </li>
       <li>Leave that window open. {agent.name} answers while it runs. Next time, the same command starts without asking.</li>
     </ol>
-    {copyFailed && <p role="alert" className="mt-3 text-sm text-[var(--danger)]">Could not copy. Allow this page to use the clipboard and try again.</p>}
     </div>
   );
 }

@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
 import { emailedFrom, INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
@@ -915,7 +916,7 @@ export default function MembersPage() {
 
   const copyShareLink = async () => {
     if (!shareLink) return;
-    await navigator.clipboard.writeText(shareLink.url);
+    if (!(await copyOrShow(shareLink.url))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };

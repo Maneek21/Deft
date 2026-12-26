@@ -31,6 +31,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { useToast } from './toast';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { taskDue, type TaskDue } from '@/lib/task-due';
 import { Checkbox } from '@/components/controls/checkbox';
 import { FocusFirst } from '@/components/focus-first';
@@ -251,7 +252,7 @@ function BoardVariant({
   const due = taskDue(task.due_date, task.status);
   const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
 
-  const copyLink = () => navigator.clipboard.writeText(`${window.location.origin}/tasks?task=${task.project_prefix}-${task.number}`);
+  const copyLink = () => { void copyOrShow(`${window.location.origin}/tasks?task=${task.project_prefix}-${task.number}`); };
 
   const handleCardClick = () => {
     if (selectionMode && onToggleSelect) {

@@ -276,7 +276,7 @@ uploadRoutes.post(
         return row;
       });
     } catch (error) {
-      await discardUnrecordedFile(user.org_id, storageKey).catch(() => undefined);
+      await discardUnrecordedFile(user.org_id, storageKey, error).catch(() => undefined);
       throw error;
     }
 

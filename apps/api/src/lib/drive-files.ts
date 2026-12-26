@@ -33,6 +33,7 @@ import { docFolders, drives, type DocRole } from '@deft/db/documents';
 import { driveFileFavorites, driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
 import { attachmentDerivatives, auditLog, files, orgMembers, users } from '@deft/db/schema';
 import type { AttachmentProcessingResult } from './attachment-processor.js';
+import { connectionGone } from './database-connection-errors.js';
 import { db } from './db.js';
 import { driveFileRoleFor, folderLinkRoleFor, roleAtLeast, visibleDriveCondition, visibleDriveFileCondition } from './document-access.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
@@ -755,9 +756,12 @@ async function deleteDriveFileRowsInTx(tx: Tx, orgId: string, fileId: string): P
 /**
  * Deletes the stored bytes of `key` unless a `files` row names them: a write
  * can commit and still be answered as failed, and then its row needs them.
- * Throws, with the bytes kept, when that can't be read.
+ * Throws, with the bytes kept, when that can't be read. `failure` is why the
+ * write failed: after a lost connection its row can still appear a moment
+ * later, so the bytes are kept.
  */
-export async function discardUnrecordedFile(orgId: string, key: string): Promise<void> {
+export async function discardUnrecordedFile(orgId: string, key: string, failure?: unknown): Promise<void> {
+  if (connectionGone(failure)) return;
   const [recorded] = await db.select({ id: files.id }).from(files).where(and(eq(files.org_id, orgId), eq(files.storage_key, key))).limit(1);
   if (!recorded) await localFileStore.delete(key);
 }

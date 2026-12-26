@@ -3,6 +3,7 @@
 import { useState, useEffect, useId, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
@@ -251,32 +252,32 @@ function CreateAgentForm() {
     router.push(`/settings/agent-employees/${mcpModal.employeeId}/developer`);
   };
 
-  const handleCopyMcpKey = () => {
+  const handleCopyMcpKey = async () => {
     if (mcpModal) {
-      navigator.clipboard.writeText(mcpModal.apiKey);
+      if (!(await copyOrShow(mcpModal.apiKey))) return;
       setCopiedKey(true);
       setTimeout(() => setCopiedKey(false), 2000);
     }
   };
 
-  const handleCopyMcpUrl = () => {
+  const handleCopyMcpUrl = async () => {
     if (!mcpModal) return;
-    navigator.clipboard.writeText(mcpModal.mcpUrl);
+    if (!(await copyOrShow(mcpModal.mcpUrl))) return;
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 2000);
   };
 
-  const handleCopyChannelKey = () => {
+  const handleCopyChannelKey = async () => {
     if (mcpModal?.channelKey) {
-      navigator.clipboard.writeText(mcpModal.channelKey);
+      if (!(await copyOrShow(mcpModal.channelKey))) return;
       setCopiedChannelKey(true);
       setTimeout(() => setCopiedChannelKey(false), 2000);
     }
   };
 
-  const handleCopyChannelUrl = () => {
+  const handleCopyChannelUrl = async () => {
     if (!mcpModal) return;
-    navigator.clipboard.writeText(mcpModal.channelUrl);
+    if (!(await copyOrShow(mcpModal.channelUrl))) return;
     setCopiedChannelUrl(true);
     setTimeout(() => setCopiedChannelUrl(false), 2000);
   };
@@ -310,16 +311,16 @@ function CreateAgentForm() {
   // @claude and @codex are started with one command and a setup code; the separate keys below it are for anything else.
   const ownAgent = ownAgentKind(selectedRuntimeId);
 
-  const handleCopyMcpConfig = () => {
+  const handleCopyMcpConfig = async () => {
     if (!mcpConfig) return;
-    navigator.clipboard.writeText(mcpConfig);
+    if (!(await copyOrShow(mcpConfig))) return;
     setCopiedConfig(true);
     setTimeout(() => setCopiedConfig(false), 2000);
   };
 
-  const handleCopyChannelEnv = () => {
+  const handleCopyChannelEnv = async () => {
     if (!channelEnv) return;
-    navigator.clipboard.writeText(channelEnv);
+    if (!(await copyOrShow(channelEnv))) return;
     setCopiedConfig(true);
     setTimeout(() => setCopiedConfig(false), 2000);
   };

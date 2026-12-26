@@ -15,6 +15,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { AppDialog } from './overlay-primitives';
 
 type Receipt = {
@@ -109,13 +110,9 @@ export function ReceiptViewer({ actionId, isOpen, onClose }: Props) {
 
   const copyAsJson = async () => {
     if (!receipt) return;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify({ receipt, verified }, null, 2));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // ignore
-    }
+    if (!(await copyOrShow(JSON.stringify({ receipt, verified }, null, 2)))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
   const decisionStyle = receipt

@@ -18,6 +18,7 @@ import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@d
 import { stripHtml } from '@/lib/strip-html';
 import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
@@ -1973,7 +1974,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   icon: <Link2 size={14} aria-hidden="true" />,
                   onSelect: () => {
                     const url = `${window.location.origin}/tasks?task=${taskPrefix}-${task.number}`;
-                    navigator.clipboard.writeText(url);
+                    void copyOrShow(url);
                   },
                 },
                 { label: 'Delete', icon: <Trash2 size={14} aria-hidden="true" />, danger: true, separatorBefore: true, onSelect: () => onDelete?.(taskId) },

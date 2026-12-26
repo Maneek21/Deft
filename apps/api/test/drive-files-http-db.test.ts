@@ -35,10 +35,11 @@ import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { driveFileDisk } from '../src/lib/drive-file-store.js';
 import { discardUnrecordedFile, purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
+import { createMcpDriveUploadService } from '../src/lib/mcp-drive-upload.js';
 import { issueEmployeeToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
@@ -402,6 +403,48 @@ test('a disk that is full is said in the words of a chat upload', { skip: !url &
   const drive = await upload(who.member, driveId, 'notes.txt');
   assert.deepEqual([drive.status, drive.body.code], [413, 'WORKSPACE_STORAGE_FULL'], JSON.stringify(drive.body));
   assert.deepEqual(drive.body, await chat.json());
+});
+
+test('a file whose record is unsure because the connection broke keeps its bytes; after any other failure they go', { skip: !url && SKIP }, async (t) => {
+  const driveId = await privateDrive();
+  const deleted: string[] = [];
+  const remove = localFileStore.delete.bind(localFileStore);
+  t.mock.method(localFileStore, 'delete', async (key: string) => { deleted.push(key); await remove(key); });
+  const sync = driveFileDisk.syncDirectory;
+  let stored = 0;
+  t.mock.method(driveFileDisk, 'syncDirectory', async (dir: string) => { stored += 1; await sync(dir); });
+  let failure = new Error('stand-in');
+  const broken = t.mock.method(db, 'transaction', async () => { throw failure; });
+  const chat = async () => {
+    const form = new FormData();
+    form.set('file', new File([TEXT], 'notes.txt', { type: 'text/plain' }));
+    return (await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form })).status;
+  };
+  const drive = async () => (await upload(who.member, driveId, 'notes.txt')).status;
+  const actor = { id: who.member.id, org_id: fx!.orgId };
+  const service = createMcpDriveUploadService({ driveFilesEnabled: () => true, precheckUpload: async () => undefined, signingSecret: () => 'made-up-secret-of-32-characters-x' });
+  const agent = async () => {
+    const ticket = await service.prepare({ actor, mode: 'create', drive_id: driveId, name: 'notes.txt', mime_type: 'text/plain', size_bytes: Buffer.byteLength(TEXT) });
+    await service.receive(ticket.upload_id, ticket.upload_token, Buffer.from(TEXT), 'text/plain');
+    return service.finalize({ actor, upload_id: ticket.upload_id }).then(() => 201, (error) => { assert.equal(error, failure); return 500; });
+  };
+  for (const send of [drive, chat, agent]) {
+    for (const [error, kept] of [
+      [new Error('Failed query: commit', { cause: new Error('Connection terminated unexpectedly') }), true],
+      [new Error('Failed query: commit', { cause: Object.assign(new Error('read ETIMEDOUT'), { code: 'ETIMEDOUT' }) }), true],
+      [new Error('Failed query: commit', { cause: Object.assign(new Error('write ECONNABORTED'), { code: 'ECONNABORTED' }) }), true],
+      [new Error('Failed query: commit', { cause: new Error('Query read timeout') }), true],
+      [new Error('Failed query: insert', { cause: Object.assign(new Error('stand-in'), { code: '23514' }) }), false],
+    ] as const) {
+      failure = error;
+      deleted.length = stored = 0;
+      assert.ok(await send() >= 500);
+      assert.ok(stored > 0, 'the bytes were stored');
+      assert.equal(deleted.length, kept ? 0 : 1, `${send.name}: ${String((error.cause as Error).message)}`);
+    }
+  }
+  broken.mock.restore();
+  assert.equal((await upload(who.member, driveId, 'notes.txt')).status, 201);
 });
 
 test('stored bytes stay while a record names them', { skip: !url && SKIP }, async () => {

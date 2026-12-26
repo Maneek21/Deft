@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import {
   BULK_INVITE_MAX_ADDRESSES,
   buildInviteMailtoHref,
@@ -116,7 +117,6 @@ export function BulkInvitePanel({
   const [sending, setSending] = useState(false);
   const [results, setResults] = useState<BulkInviteRowResult[]>([]);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
-  const [copyErrorEmail, setCopyErrorEmail] = useState<string | null>(null);
   const [reissuingEmail, setReissuingEmail] = useState<string | null>(null);
   const [reissueError, setReissueError] = useState('');
 
@@ -210,7 +210,6 @@ export function BulkInvitePanel({
     setSending(true);
     setResults([]);
     setCopiedEmail(null);
-    setCopyErrorEmail(null);
     setReissueError('');
     setStep('results');
 
@@ -242,16 +241,11 @@ export function BulkInvitePanel({
   };
 
   const handleCopyRowLink = async (email: string, url: string) => {
-    setCopyErrorEmail(null);
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedEmail(email);
-      setTimeout(() => {
-        setCopiedEmail((current) => (current === email ? null : current));
-      }, 1500);
-    } catch {
-      setCopyErrorEmail(email);
-    }
+    if (!(await copyOrShow(url))) return;
+    setCopiedEmail(email);
+    setTimeout(() => {
+      setCopiedEmail((current) => (current === email ? null : current));
+    }, 1500);
   };
 
   const handleRecoverLink = async (row: BulkInviteRowResult) => {
@@ -303,7 +297,6 @@ export function BulkInvitePanel({
     setConfirmedPlan(null);
     setResults([]);
     setCopiedEmail(null);
-    setCopyErrorEmail(null);
     setReissueError('');
     setStep('input');
   };
@@ -677,12 +670,6 @@ export function BulkInvitePanel({
                         )}
                       </div>
                     </div>
-                  )}
-
-                  {copyErrorEmail === row.email && (
-                    <p className="mt-1 text-[11px]" style={{ color: 'var(--warning)' }}>
-                      Clipboard blocked — select the link field above to copy it.
-                    </p>
                   )}
 
                   {row.status === 'created_link_recoverable' && row.pendingInviteId && (

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import ConfirmDialog from '@/components/confirm-dialog';
@@ -142,7 +143,7 @@ function OutboundSection() {
 
   const copy = async () => {
     if (!feedUrl) return;
-    await navigator.clipboard.writeText(feedUrl);
+    if (!(await copyOrShow(feedUrl))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };

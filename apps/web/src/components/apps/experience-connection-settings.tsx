@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, isSameWebSession } from '@/lib/api';
 import { APP_CONNECTION_PENDING_KEY, connectionBegin, type PendingAppConnection } from '@/lib/app-connection-flow';
 import { useAuth } from '@/lib/auth-context';
+import { secureAddressNeeded } from '@/lib/secure-address';
 import type { ExistingAccountReview } from '@/lib/app-connection-reattachment';
 import { ExperienceExistingAccountReview } from './experience-existing-account-review';
 import { ExperienceConnectionStatus } from './experience-connection-status';
@@ -30,12 +31,14 @@ export function ExperienceConnectionSettings(props: SettingsProps) {
   const [initialRevision,setInitialRevision]=useState(0),[discoveredRecords,setDiscoveredRecords]=useState(false);
   const appOwnedRecords=props.appOwnedRecords??discoveredRecords;
   if (!user || !org || !sessionCacheScope || user.role === 'guest') return null;
+  // Without https, GenericConnectionSettings says so. What reads the kind of records does not run then, so the settings for one kind wait.
+  const insecure=!!secureAddressNeeded('Account connections need'),unknownRecords=insecure&&props.appOwnedRecords===undefined;
   return <div key={`${sessionCacheScope}/${props.installationId}`} className="space-y-4">
-    {props.appOwnedRecords!==false&&<ExperienceInitialConnectConsent {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope} onRecords={setDiscoveredRecords} onConfigured={()=>setInitialRevision(value=>value+1)}/>}
+    {!insecure&&props.appOwnedRecords!==false&&<ExperienceInitialConnectConsent {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope} onRecords={setDiscoveredRecords} onConfigured={()=>setInitialRevision(value=>value+1)}/>}
     <GenericConnectionSettings key={initialRevision} {...props} appOwnedRecords={appOwnedRecords} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>
-    <ExperienceConsentContinuation {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>
+    {!insecure&&<ExperienceConsentContinuation {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>}
     {appOwnedRecords&&<ExperienceConnectionForms {...props} ownerId={user.id} orgId={org.id} sessionScope={sessionCacheScope}/>}
-    <LegacyConnectionSettingsGate appOwnedRecords={appOwnedRecords}>{(user.role === 'member' || !props.sessionId) && <OwnerConnectionSettings {...props} ownerId={user.id} orgId={org.id}/>}</LegacyConnectionSettingsGate>
+    <LegacyConnectionSettingsGate appOwnedRecords={appOwnedRecords||unknownRecords}>{(user.role === 'member' || !props.sessionId) && <OwnerConnectionSettings {...props} ownerId={user.id} orgId={org.id}/>}</LegacyConnectionSettingsGate>
   </div>;
 }
 
@@ -51,6 +54,7 @@ function GenericConnectionSettings(props:SettingsProps&{ownerId:string;orgId:str
     document.addEventListener('visibilitychange',hidden);
     void (async()=>{
       if(!anchor||!current())return;setContext(null);setReuseReview(null);setReusePending(false);setNotice('Checking account connections…');
+      const insecure=secureAddressNeeded('Account connections need');if(insecure)throw Error(insecure);
       const sessionTag=await appConnectionSessionTag(props.sessionScope);if(!current())return;
       const ports={identity:{installationId:props.installationId,experienceKey:props.experienceKey,ownerId:props.ownerId,orgId:props.orgId,sessionTag},storage:sessionStorage,current,includeUpgrades:props.appOwnedRecords===true,fetch:(path:string,init:RequestInit)=>api.fetch(path,init)};
       const client=createAppConnectionSessionFlow(ports);

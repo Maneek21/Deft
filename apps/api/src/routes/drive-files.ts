@@ -199,7 +199,7 @@ async function receive<T>(c: Context, header: { size: number; name: string; type
     }));
     return await record({ storageKey, size: streamed.size, declaredMimeType: header.type.split(';', 1)[0]!.trim().toLowerCase(), processing });
   } catch (error) {
-    await discardUnrecordedFile(c.get('user').org_id, storageKey).catch(() => undefined);
+    await discardUnrecordedFile(c.get('user').org_id, storageKey, error).catch(() => undefined);
     throw error;
   }
 }

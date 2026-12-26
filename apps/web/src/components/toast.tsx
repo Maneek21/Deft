@@ -7,8 +7,8 @@ import { useAuth } from '@/lib/auth-context';
 export type ToastInput = {
   message: string;
   tone?: 'info' | 'error';
-  /** One thing to do about it. When it fails, the toast says so and stays, to try again. */
-  action?: { label: string; run: () => Promise<void> };
+  /** One thing to do about it. When it fails, the toast says so and stays, to try again; when it answers `'stay'`, it stays as it was. */
+  action?: { label: string; run: () => Promise<void | 'stay'> };
   /** Another way out, beside `action`. */
   second?: { label: string; run: () => void };
   /** Takes the place of a toast already on screen with the same name, so that pressing a button again does not stack them. */
@@ -114,8 +114,8 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
     setState('running');
     mark(id, { kept: true });
     try {
-      await action.run();
-      close(byKeyboard);
+      if ((await action.run()) === 'stay') setState('ready');
+      else close(byKeyboard);
     } catch (error) {
       const said = (error as { message?: unknown } | null)?.message;
       setReason(typeof said === 'string' ? said : '');

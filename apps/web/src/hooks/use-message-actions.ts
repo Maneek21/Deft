@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { reminderTime, type ReminderChoice } from '@/lib/message-reminders';
 import { messageTaskText } from '@/lib/message-task-text';
 import { resolveNativeReference } from '@/lib/native-mentions';
@@ -61,13 +62,9 @@ export function useMessageActions(spaceId: string, threadId?: string) {
   };
 
   const copyMessageLink = async (msg: { id: string }) => {
-    try {
-      const thread = threadId ? `&thread=${threadId}` : '';
-      await navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}${thread}`);
-      toast({ message: 'Message link copied' });
-    } catch {
-      toast({ message: "Couldn't copy the link. Try again.", tone: 'error' });
-    }
+    const thread = threadId ? `&thread=${threadId}` : '';
+    const copied = await copyOrShow(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}${thread}`);
+    if (copied) toast({ message: 'Message link copied' });
   };
 
   return { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink };

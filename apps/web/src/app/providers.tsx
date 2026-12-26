@@ -1,6 +1,7 @@
 'use client';
 
 import { ThemeProvider } from '@/components/theme-provider';
+import { CopyByHand } from '@/components/copy-by-hand';
 import { AuthProvider } from '@/lib/auth-context';
 import { LinkTokenBoundary } from '@/lib/use-link-token';
 import { useEffect } from 'react';
@@ -34,7 +35,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <LinkTokenBoundary>
-      <ThemeProvider><AuthProvider>{children}</AuthProvider></ThemeProvider>
+      <ThemeProvider><AuthProvider>{children}<CopyByHand /></AuthProvider></ThemeProvider>
     </LinkTokenBoundary>
   );
 }

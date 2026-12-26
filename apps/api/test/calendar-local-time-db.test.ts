@@ -503,6 +503,7 @@ test('an agent finds an all-day event by its day, single or repeating, however t
         ['2027-03-16T00:00', '2027-03-16T00:00', both],
         // An end before the start is no time at all.
         ['2027-03-16T03:00', '2027-03-15T03:00', []],
+        ['2027-03-16T22:00', '2027-03-16T10:00', []],
       ] as const) {
         const exact = (time?: string) => time && new Date(time + offset).toISOString();
         assert.deepEqual(await found(since, until), wanted, `${zone} ${since} ${until}, local`);
