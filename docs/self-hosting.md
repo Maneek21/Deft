@@ -1449,9 +1449,10 @@ reports `0.3.0-preview.172` as the release and `0.3.0-preview.172.23` for both
 nothing saved was lost. But 171.6 drops some of the work 172 leaves waiting, so
 take these steps first, on 172:
 
-1. Turn **Personal agents** off and pause the ones that are connected. Pause
-   the agents that a schedule or a webhook starts, too; calls to a paused
-   agent's webhooks are lost on 171.6.
+1. Turn **Personal agents** off and pause the ones that are connected. Don't
+   pause other agents for this: 171.6 drops webhook calls to an agent that is
+   paused or at its daily limit. If calls already wait for such an agent,
+   resume it or raise its limit first; the query in step 3 does not show them.
 2. Turn off the task rules made for one project. On 171.6 they work in every
    project.
 3. Choose a moment when nobody works, and leave 172 running for a minute. Then
@@ -1476,7 +1477,9 @@ Until you are on 172 again:
   who made it.
 - Event reminders and agent schedules do not run. Task rules that start when a
   task is made or assigned do not run either, and no rule sends to a web
-  address.
+  address. Reminders missed meanwhile come once, late.
+- A webhook that starts a schedule gives its agent only the call itself,
+  without the schedule's prompt and without a message in the room.
 - Figma, YouTube and Loom in a document show "Image not available". They stay
   in the document.
 - Keys and webhooks that ended stay ended.

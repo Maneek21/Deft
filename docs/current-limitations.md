@@ -86,7 +86,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse, read and search public channels before they join, and join to post. Guests cannot. Use a private channel for anything the whole team should not see.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
-- Deft sends no email. Invites and password recovery are links an admin generates and shares.
+- Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
 
 ## MCP and external tools
 
