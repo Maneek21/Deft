@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { ResourceRefV2 } from '@deft/shared/resources-v2';
 import { api, isSameWebSession } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { appApiError } from '@/lib/apps';
 import { PageHeader } from '@/components/page-header';
@@ -203,8 +204,8 @@ function SharedResourceView({grantId}:{grantId:string}) {
     // Safari allows a copy only during the press itself, so the clipboard is asked at once and gets the text when it is there.
     try{const text=reference();text.catch(()=>{});
       // An older browser has no ClipboardItem and gets the text when it is there.
-      const copy=typeof ClipboardItem==='undefined'?text.then(t=>t.text()).then(t=>navigator.clipboard.writeText(t)):navigator.clipboard.write([new ClipboardItem({'text/plain':text})]);copy.catch(()=>{});await text;await copy;
-      if(current(request,session))setError('Generic reference copied. Every viewer must have current access.');
+      const copy=typeof ClipboardItem==='undefined'?text.then(t=>t.text()).then(copyOrShow):navigator.clipboard.write([new ClipboardItem({'text/plain':text})]).then(()=>true,async()=>copyOrShow(await(await text).text()));copy.catch(()=>{});await text;
+      if(await copy&&current(request,session))setError('Generic reference copied. Every viewer must have current access.');
     }catch(e){if(current(request,session))setError(e instanceof Error?e.message:'Citation unavailable.');}
     finally{if(current(request,session))setBusy(false);}
   };

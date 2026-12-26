@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
@@ -498,14 +499,9 @@ export default function DeveloperPage() {
 
   const copy = async (label: string, value: string | null | undefined) => {
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopyHint(`Copied ${label}`);
-      setTimeout(() => setCopyHint(null), 1500);
-    } catch {
-      setCopyHint('Copy failed — select manually');
-      setTimeout(() => setCopyHint(null), 2000);
-    }
+    if (!(await copyOrShow(value))) return;
+    setCopyHint(`Copied ${label}`);
+    setTimeout(() => setCopyHint(null), 1500);
   };
 
   if (accessEnded) return <AgentAccessEnded />;

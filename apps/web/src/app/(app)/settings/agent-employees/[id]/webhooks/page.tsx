@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
@@ -103,14 +104,9 @@ export default function WebhooksPage() {
   };
 
   const copy = async (label: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopyHint(`Copied ${label}`);
-      setTimeout(() => setCopyHint(null), 1500);
-    } catch {
-      setCopyHint('Copy failed — select manually');
-      setTimeout(() => setCopyHint(null), 2000);
-    }
+    if (!(await copyOrShow(value))) return;
+    setCopyHint(`Copied ${label}`);
+    setTimeout(() => setCopyHint(null), 1500);
   };
 
   return (

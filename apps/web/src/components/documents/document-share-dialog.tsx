@@ -37,6 +37,7 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { Building, Hash, Link2, Lock, User } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
@@ -252,15 +253,11 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   );
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/d/${encodeURIComponent(documentId)}`);
-      setCopied(true);
-      setNote({ tone: 'done', text: 'Link copied.', quiet: true });
-      if (copiedTimer.current) clearTimeout(copiedTimer.current);
-      copiedTimer.current = setTimeout(() => setCopied(false), COPIED_FOR_MS);
-    } catch {
-      setNote({ tone: 'error', text: 'Could not copy the link.' });
-    }
+    if (!(await copyOrShow(`${window.location.origin}/d/${encodeURIComponent(documentId)}`))) return;
+    setCopied(true);
+    setNote({ tone: 'done', text: 'Link copied.', quiet: true });
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), COPIED_FOR_MS);
   };
 
   const muted = { color: 'var(--on-surface-variant)' } as const;

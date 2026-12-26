@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { copyOrShow } from '@/lib/copy-text';
 
 /**
  * Phase 8 — CopyOnce component.
@@ -25,14 +26,10 @@ export function CopyOnce({
   const [revealed, setRevealed] = useState(true);
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setRevealed(false);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error('copy failed', err);
-    }
+    if (!(await copyOrShow(value))) return;
+    setCopied(true);
+    setRevealed(false);
+    setTimeout(() => setCopied(false), 2000);
   }
 
   return (

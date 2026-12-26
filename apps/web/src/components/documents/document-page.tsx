@@ -62,6 +62,7 @@ import { FileText } from 'lucide-react';
 import type { Editor, JSONContent } from '@tiptap/core';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
@@ -777,12 +778,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   };
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/d/${encodedId}`);
-      setMessage({ tone: 'info', text: 'Link copied.' });
-    } catch {
-      setMessage({ tone: 'warn', text: 'Could not copy the link.' });
-    }
+    if (await copyOrShow(`${window.location.origin}/d/${encodedId}`)) setMessage({ tone: 'info', text: 'Link copied.' });
   };
 
   // ⋯ › Save as template / Remove from templates (design 3.2, 3.11): the existing is_template field (M1).

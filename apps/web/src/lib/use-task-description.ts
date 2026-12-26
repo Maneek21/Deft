@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { hasTaskDescription, taskDescriptionBlocks, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
+import { copyOrShow } from '@/lib/copy-text';
 import { hasUnsavedDescription } from './task-detail-updates';
 import { taskDescriptionPreview } from './editor/task-description';
 import {
@@ -12,26 +13,7 @@ import {
 } from './task-description-save';
 
 async function copyDescription(html: string) {
-  const text = taskDescriptionText(html) || html;
-  if (navigator.clipboard?.writeText) {
-    try { return await navigator.clipboard.writeText(text); } catch { /* Try a selected text field below. */ }
-  }
-  // Clipboard access can be missing on a self-hosted site over HTTP.
-  const previous = document.activeElement;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.readOnly = true;
-  field.className = 'pointer-events-none fixed left-0 top-0 opacity-0';
-  document.body.appendChild(field);
-  try {
-    field.select();
-    if (document.execCommand('copy')) return;
-  } catch { /* The browser may block both ways of copying. */ }
-  finally {
-    field.remove();
-    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
-  }
-  throw new Error('Your browser blocked copying. Allow copying and try again.');
+  if (!(await copyOrShow(taskDescriptionText(html) || html))) throw new Error('Your browser blocked copying. Allow copying and try again.');
 }
 
 const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
