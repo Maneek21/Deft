@@ -8,10 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces, tasks } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
+import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
@@ -123,4 +124,18 @@ test('someone invited back has a direct message with Defty again', options, asyn
   assert.equal(await deftyDms(), 0);
   await inviteBack(person);
   assert.equal(await deftyDms(), 1);
+});
+
+test('the next copy of a repeating task goes to nobody when its assignee has left', options, async () => {
+  const [gone, stays] = [await ws.person('Gil'), await ws.person('Sia')];
+  const next = async (assigneeId: string) => {
+    const id = await ws.task(owner, { assigneeId });
+    const [task] = await db.update(tasks).set({ recurrence: 'weekly', status: 'done' }).where(eq(tasks.id, id)).returning();
+    const made = await spawnNextRecurringTaskIfNeeded({ task: task!, nextStatus: 'done', actorUserId: owner });
+    const [copy] = await db.select({ assignee_id: tasks.assignee_id }).from(tasks).where(eq(tasks.id, made.nextTaskId!));
+    return copy!.assignee_id;
+  };
+  await remove(gone);
+  assert.equal(await next(gone), null);
+  assert.equal(await next(stays), stays);
 });

@@ -1,6 +1,6 @@
 import { mayAssign, type AssigneeOptions } from './resolve-assignee.js';
-import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
-import { taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
+import { and, desc, eq, getTableColumns, lt, or, sql } from 'drizzle-orm';
+import { orgMembers, taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
 import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
@@ -57,8 +57,9 @@ export type SpawnNextRecurringTaskResult = {
  * reviewed agent writes, and bulk updates so closing a recurring task creates
  * exactly one next occurrence regardless of which surface closed it.
  *
- * It keeps its assignee, except someone's personal agent when nobody on its
- * owner's side finished this one: then nobody has given it the next.
+ * It keeps its assignee, except someone who has left the workspace, and
+ * someone's personal agent when nobody on its owner's side finished this one:
+ * then nobody has given it the next.
  *
  * An agent assigned to it is not told: told now, it would start work that is
  * due later, and one that closes its own task would run through the series.
@@ -79,7 +80,10 @@ export async function spawnNextRecurringTaskIfNeeded(
     // reopening it and closing it again, makes one next occurrence. Never
     // generate a next occurrence from a soft-deleted source task.
     const [recurringTask] = await tx
-      .select()
+      .select({
+        ...getTableColumns(tasks),
+        assignee_left: sql<boolean>`EXISTS (SELECT 1 FROM ${orgMembers} seat WHERE seat.org_id = tasks.org_id AND seat.user_id = tasks.assignee_id AND NOT seat.is_active)`,
+      })
       .from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.is_deleted, false)))
       .for('no key update');
@@ -118,7 +122,7 @@ export async function spawnNextRecurringTaskIfNeeded(
     if (nextNumber === null) return { created: false, nextTaskId: null };
 
     const assigneeId = recurringTask.assignee_id;
-    const stays = assigneeId && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
+    const stays = assigneeId && !recurringTask.assignee_left && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,
