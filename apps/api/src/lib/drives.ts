@@ -23,7 +23,7 @@
 // with a replacement, handed to the replacement as a private drive
 // (endDriveAccessOnDepartureInTx, handOverPersonalDriveInTx; spec 5.2, F6).
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, notExists, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { docFolderLinks, documents, documentShares, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
 import { auditLog, users } from '@deft/db/schema';
 import { db } from './db.js';
@@ -48,6 +48,21 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
     .where(and(eq(documents.org_id, orgId), eq(documents.drive_id, driveId), eq(documents.is_deleted, false)))
     .orderBy(documents.id);
   return rows.map((row) => row.id);
+}
+
+/**
+ * Locks, in id order, the drives with a grant or a share that names `userId`,
+ * before those end for someone invited back. A sub-page made meanwhile takes
+ * its page's shares over (lib/documents.ts) under the same lock: it is either
+ * there to be cleaned too, or it waits and takes over none.
+ */
+export async function lockNamedDrivesInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.select({ id: drives.id }).from(drives).where(and(eq(drives.org_id, orgId), or(
+    exists(tx.select({ id: driveMembers.id }).from(driveMembers)
+      .where(and(eq(driveMembers.drive_id, drives.id), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId)))),
+    exists(tx.select({ id: documentShares.id }).from(documentShares).innerJoin(documents, eq(documents.id, documentShares.document_id))
+      .where(and(eq(documents.drive_id, drives.id), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId)))),
+  ))).orderBy(drives.id).for('update');
 }
 
 /**

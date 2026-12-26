@@ -720,6 +720,39 @@ test('a returning member’s frozen drive stays frozen when an admin removes the
   assert.equal(await driveRoleFor(member2, fx.orgId, drive), 'full');
 });
 
+test('a sub-page made while someone is invited back does not keep their old share', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, owner } = fx.people;
+  const back = await person('Back Meanwhile');
+  const drive = await fx.insertDrive({ kind: 'private', name: 'Staff files' });
+  const page = await fx.insertDocument({ driveId: drive, title: 'Page' });
+  await fx.share(page, { user: back }, 'edit');
+  await fx.share(page, { user: member }, 'view');
+  await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, back]);
+  const { rows: [{ email }] } = await fx.client.query('SELECT email FROM users WHERE id = $1', [back]);
+  const subPage = randomUUID();
+  const holder = await lockHolder();
+  try {
+    // As lib/documents.ts makes a sub-page: the drive locked, the page's shares copied, not yet committed.
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM drives WHERE id = $1 FOR UPDATE', [drive]);
+    await holder.query(`INSERT INTO documents (id, org_id, drive_id, parent_document_id, title, content_json, content_text, size_bytes)
+      SELECT $1, org_id, drive_id, id, 'Sub-page', content_json, '', size_bytes FROM documents WHERE id = $2`, [subPage, page]);
+    await holder.query(`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role, shared_by)
+      SELECT gen_random_uuid()::text, org_id, $1, principal_type, principal_id, role, shared_by FROM document_shares WHERE document_id = $2`, [subPage, page]);
+    const invited = fx.request(owner, 'POST', '/api/members/invite', { email, role: 'member' });
+    await waitForLockWaiters(1, 'the invitation waits for the drive');
+    await holder.query('COMMIT');
+    assert.equal((await invited).status, 201);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+    await fx.client.query('DELETE FROM invites WHERE org_id = $1', [fx.orgId]);
+  }
+  assert.deepEqual([await documentRoleFor(back, fx.orgId, page), await documentRoleFor(back, fx.orgId, subPage)], [null, null]);
+  assert.deepEqual([await documentRoleFor(member, fx.orgId, page), await documentRoleFor(member, fx.orgId, subPage)], ['view', 'view']);
+});
+
 test('two removals naming each other as replacement never answer 500: one commits, the other is retried and refused', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { admin, owner } = fx.people;

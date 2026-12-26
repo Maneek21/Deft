@@ -64,6 +64,7 @@ import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAcce
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
   canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, endNamedDocumentAccessInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  lockNamedDrivesInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
 import { endMemberFileLinksInTx, fileLinksEnabled, stayingLinks, type StayingLink } from '../lib/drive-file-links.js';
@@ -1671,6 +1672,7 @@ memberRoutes.post('/invite', async (c) => {
       if (locked?.account) {
         await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
         // Whoever comes back is named again. This also covers older departures.
+        await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
         await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
         await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
       }
