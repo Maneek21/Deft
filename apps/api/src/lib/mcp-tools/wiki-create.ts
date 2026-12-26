@@ -26,7 +26,7 @@ import {
 } from '../agent-approval.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
-import { requestSpaceId } from './request-space.js';
+import { requestPlaces, textRoom } from './request-space.js';
 import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
@@ -994,7 +994,7 @@ export async function executeWikiUpdate(
       sourceUserId = sourceUserId ?? shadowUserId;
       // An update that names no source has its text from where it was asked, not from the page's own room.
       const textSpaceId = args.source_space_id || args.source_message_id?.trim()
-        ? sourceSpaceId : await requestSpaceId(tx, ctx, opts?.actionId) ?? sourceSpaceId;
+        ? sourceSpaceId : await textRoom(tx, ctx.org_id, await requestPlaces(tx, ctx, opts?.actionId), sourceSpaceId) ?? sourceSpaceId;
 
       // Where a page came from is set once, when it is made; an update only
       // adds a citation (below). A company page's origin room decides which

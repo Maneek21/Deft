@@ -16,6 +16,7 @@ import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { closeDb } from '../src/lib/db.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { executeMemoryUpdate } from '../src/lib/mcp-tools/memory-update.js';
+import { loadRoomReads } from '../src/lib/mcp-tools/room-reads.js';
 import { executeWikiCreate, executeWikiUpdate, wikiCreate, wikiUpdateProposalTarget } from '../src/lib/mcp-tools/wiki-create.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
@@ -31,7 +32,7 @@ const q = (text: string, values: unknown[] = []) => fx.client.query(text, values
 /** What the agent works on: a request from `room`, or none. */
 const asked = (room: string | null, trust = 'autonomous') => ({
   org_id: fx.orgId, employee_id: defty.employeeId, trust_level: trust,
-  ...(room ? { room: { request: { id: randomUUID(), space_id: room, message_id: null, task_id: null, document_id: null, actor_user_id: fx.people.member }, lookups: 'all' } } : {}),
+  ...(room ? { room: { requests: [{ space_id: room }], lookups: 'all' } } : {}),
 }) as any;
 
 async function page(room: string | null, extra: { scope?: string; space?: string } = {}): Promise<{ id: string; slug: string }> {
@@ -59,6 +60,41 @@ async function waiting(action: string, params: Record<string, unknown>, room: st
   return id;
 }
 
+type Asked = { room: string } | { task: string } | { document: string };
+/** A request the workspace's own agent has in hand: from a room, a task or a document comment. */
+async function inHand(from: Asked, claimed = true): Promise<string> {
+  const event = randomUUID(), employee = (await q('SELECT id FROM agent_employees WHERE user_id = $1', [fx.people.agentUser])).rows[0].id;
+  const [kind, source, room, payload] = 'room' in from ? ['message', randomUUID(), from.room, {}]
+    : 'task' in from ? ['task', from.task, null, { task_id: from.task }] : ['document_comment', randomUUID(), null, { document_id: from.document }];
+  if ('room' in from) await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please note that down.')", [source, fx.orgId, room, fx.people.member]);
+  await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status, claim_owner, claim_token, claimed_at, lease_expires_at)
+    VALUES ($1, $2, $3, 'message.created', $4, $5, $6, $7, $8, $1, 'delivered', $9, $9, now(), now() + interval '5 minutes')`,
+  [event, fx.orgId, employee, kind, source, room, fx.people.member, JSON.stringify(payload), claimed ? 'worker' : null]);
+  return event;
+}
+/** What the workspace's own agent works on now, as a call of a tool gets it. */
+async function working(named?: string) {
+  const [employee] = (await q('SELECT id FROM agent_employees WHERE user_id = $1', [fx.people.agentUser])).rows;
+  const ctx = { org_id: fx.orgId, employee_id: employee.id as string, ...(named ? { named_event_id: named } : {}) };
+  return { ...ctx, trust_level: 'autonomous', room: await loadRoomReads(ctx) } as any;
+}
+/** A task that names the guest, or only members. */
+async function task(guest: boolean): Promise<string> {
+  const id = randomUUID(), project = randomUUID();
+  await q("INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Work', $3)", [project, fx.orgId, id.slice(0, 5).toUpperCase()]);
+  await q("INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by) VALUES ($1, $2, $3, 1, 'Work', $4, $5)", [id, fx.orgId, project, guest ? fx.people.guest : null, fx.people.member]);
+  return id;
+}
+async function documentFor(guest: boolean): Promise<string> {
+  const id = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Notes' });
+  if (guest) await fx.share(id, { user: fx.people.guest }, 'view');
+  return id;
+}
+const CHANGES = [
+  ['wiki_update', (target: { id: string }) => ({ page_id: target.id, patch: { content: `New text ${randomUUID()}.` } }), executeWikiUpdate],
+  ['memory_update', (target: { slug: string }) => ({ slug: target.slug, patch: { body: `New text ${randomUUID()}.` } }), executeMemoryUpdate],
+] as const;
+
 async function plan(room: string): Promise<string> {
   const id = randomUUID();
   await q("INSERT INTO agent_plans (id, org_id, user_id, conversation_id, title, steps, status) VALUES ($1, $2, $3, $4, 'Plan', '[]', 'executing')", [id, fx.orgId, fx.people.member, room]);
@@ -84,7 +120,7 @@ after(async () => {
   if (skip) return;
   if (fx) {
     await q('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)', [fx.orgId]);
-    for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_plans', 'agent_channel_events', 'work_intents', 'wiki_citations', 'wiki_ops_log', 'wiki_pages', 'messages']) {
+    for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_plans', 'agent_channel_events', 'work_intents', 'wiki_citations', 'wiki_ops_log', 'wiki_pages', 'messages', 'tasks', 'projects']) {
       await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]).catch((err) => { if (err.code !== '42P01') throw err; });
     }
     await fx.teardown();
@@ -142,6 +178,70 @@ test('an approved update has its text from the room it was asked for in, not fro
       assert.equal((await lastEntry(target.id)).source_space_id, room, name);
       assert.equal(await guestReads(target.slug), reads, name);
     }
+  }
+});
+
+test('text asked for in a task or a document comment is not of the page\'s room, unless its guests can open that', { skip }, async () => {
+  for (const [name, args, change] of CHANGES) {
+    for (const guest of [false, true]) {
+      for (const from of [{ task: await task(guest) }, { document: await documentFor(guest) }]) {
+        const label = `${name}, ${Object.keys(from)[0]}, ${guest ? 'open to the guest' : 'of members'}`;
+        const place = guest ? fx.spaces.team : Object.values(from)[0];
+        const now = await page(fx.spaces.team);
+        const event = await inHand(from);
+        worked(await change(args(now) as any, await working(), { skipReceipt: true }));
+        assert.equal((await lastEntry(now.id)).source_space_id, place, label);
+        assert.equal(await guestReads(now.slug), guest, label);
+
+        // One that waits says so on its card, and does it once it is approved.
+        const later = await page(fx.spaces.team);
+        const id = await waiting(name, args(later), null, 'pending');
+        await q('UPDATE agent_actions SET channel_event_id = $2 WHERE id = $1', [id, event]);
+        assert.equal((await guestReaders(id))?.reads, guest, `${label}: the card`);
+        worked(await change(args(later) as any, asked(null), { skipReceipt: true, actionId: id }));
+        assert.equal(await guestReads(later.slug), guest, `${label}: approved`);
+        assert.equal((await fx.request(fx.people.member, 'GET', `/api/wiki/${later.slug}`)).status, 200, label);
+        await q('DELETE FROM agent_actions WHERE id = $1', [id]);
+        await q('DELETE FROM agent_channel_events WHERE id = $1', [event]);
+      }
+    }
+  }
+});
+
+test('with several requests in hand and none named, the text may be from any of them', { skip }, async () => {
+  for (const [name, args, change] of CHANGES) {
+    for (const [label, from, names, place] of [
+      ['two of another room', [{ room: staff }, { room: staff }], null, staff],
+      ['one of each', [{ room: fx.spaces.team }, { room: staff }], null, staff],
+      ['one of the room, one of a task of members', [{ room: fx.spaces.team }, { task: await task(false) }], null, 'task'],
+      ['two of the page\'s room', [{ room: fx.spaces.team }, { room: fx.spaces.team }], null, fx.spaces.team],
+      ['one of each, the page\'s room named', [{ room: fx.spaces.team }, { room: staff }], 0, fx.spaces.team],
+      ['one of each, the other named', [{ room: fx.spaces.team }, { room: staff }], 1, staff],
+    ] as Array<[string, Asked[], number | null, string]>) {
+      const target = await page(fx.spaces.team);
+      const events: string[] = [];
+      for (const one of from) events.push(await inHand(one));
+      worked(await change(args(target) as any, await working(names === null ? undefined : events[names]), { skipReceipt: true }));
+      const expected = place === 'task' ? (from[1] as { task: string }).task : place;
+      assert.equal((await lastEntry(target.id)).source_space_id, expected, `${name}: ${label}`);
+      assert.equal(await guestReads(target.slug), place === fx.spaces.team, `${name}: ${label}`);
+      await q('DELETE FROM agent_channel_events WHERE id = ANY($1)', [events]);
+    }
+  }
+});
+
+test('what Defty writes is of the chat it was asked in, on its card and in the page\'s log', { skip }, async () => {
+  for (const [name, room, reads] of [['the page\'s room', fx.spaces.team, true], ['another room', staff, false]] as const) {
+    const message = randomUUID();
+    await q("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'Please change that page.')", [message, fx.orgId, room, fx.people.member]);
+    const target = await page(fx.spaces.team);
+    const params = { slug: target.slug, title: target.slug, content: 'New text.', type: 'concept', source_message_id: message };
+    assert.equal((await guestReaders(await waiting('wiki_write', params, null)))?.reads, reads, `${name}: the card`);
+    const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.member, room, 'quick', { source: 'native' });
+    assert.ok(written.success, JSON.stringify(written));
+    assert.equal((await lastEntry(target.id)).source_space_id, room, name);
+    assert.equal(await guestReads(target.slug), reads, name);
+    assert.equal((await fx.request(fx.people.member, 'GET', `/api/wiki/${target.slug}`)).status, 200, name);
   }
 });
 

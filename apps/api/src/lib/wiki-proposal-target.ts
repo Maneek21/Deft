@@ -20,6 +20,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   agentActions,
+  messages,
   wikiLinks,
   wikiOpsLog,
   wikiPages,
@@ -29,7 +30,7 @@ import { db } from './db.js';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
-import { requestSpaceId } from './mcp-tools/request-space.js';
+import { requestPlaces, textRoom } from './mcp-tools/request-space.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
@@ -330,8 +331,12 @@ export async function executeWikiWriteAction(input: {
           }
         }
 
-        // The step of a plan names the room its text came from (request-space.ts), so the page's guests are held to it.
-        const asked = await requestSpaceId(tx, { org_id: orgId }, actionId);
+        // The text is from the chat Defty was asked in: where the plan of a step was made, or the room of the message
+        // that asked for it. The page's guests are held to it (request-space.ts), and the card says so (wiki-guest-readers.ts).
+        const [message] = typeof params.source_message_id === 'string' && params.source_message_id.trim() ? await tx.select({ space_id: messages.space_id })
+          .from(messages).where(and(eq(messages.id, params.source_message_id.trim()), eq(messages.org_id, orgId))).limit(1) : [];
+        const asked = await textRoom(tx, orgId, [...(message ? [message] : []), ...await requestPlaces(tx, { org_id: orgId }, actionId)],
+          locked.space_id ?? locked.origin_space_id);
         await tx.insert(wikiOpsLog).values({
           org_id: orgId,
           operation: 'update',

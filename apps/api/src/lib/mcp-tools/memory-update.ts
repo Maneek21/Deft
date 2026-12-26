@@ -35,7 +35,7 @@ import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { PERSONAL_NOTES_REFUSAL } from './personal-access.js';
-import { requestSpaceId } from './request-space.js';
+import { requestPlaces, textRoom } from './request-space.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 type Executor = Pick<typeof db, 'select'>;
@@ -234,6 +234,7 @@ export async function executeMemoryUpdate(
       // Every change is in the page's log, with the room its text came from: where the agent was asked, else the
       // page's own (as wiki_update does). For a page with new readers the history starts here (firstReadableWikiVersionSql,
       // which tells this entry from one of wiki_update by the source message it does not name).
+      const pageRoom = page.origin_space_id ?? page.space_id;
       await tx.insert(wikiOpsLog).values({
         org_id: ctx.org_id,
         operation: 'update',
@@ -247,7 +248,7 @@ export async function executeMemoryUpdate(
           ],
           previous_version: page.version,
           version: page.version + 1,
-          source_space_id: await requestSpaceId(tx, ctx, opts?.actionId) ?? page.origin_space_id ?? page.space_id,
+          source_space_id: await textRoom(tx, ctx.org_id, await requestPlaces(tx, ctx, opts?.actionId), pageRoom) ?? pageRoom,
         },
         performed_by: shadowUserId,
       });

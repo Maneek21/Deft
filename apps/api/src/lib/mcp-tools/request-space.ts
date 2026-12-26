@@ -1,10 +1,15 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { agentActions, agentChannelEvents } from '@deft/db/schema';
 import type { db } from '../db.js';
-import type { ToolContext } from './types.js';
+import { documentCommentAudience, taskAudience } from '../defty-audience.js';
+import type { RequestPlace, ToolContext } from './types.js';
 
 /** On agent_channel_events: the room a request came from. A blank column never hides the room the payload names. */
 export const requestSpaceSql = sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`;
+/** Its document, when it came from a comment. A decision on what a comment asked for names the comment alone, so its document is looked up; '' when that is gone. */
+export const requestDocumentSql = sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${agentChannelEvents.payload}->>'document_id'), ''), (
+    SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${agentChannelEvents.source_id} AND comment.org_id = ${agentChannelEvents.org_id}), '') END`;
+export const requestTaskSql = sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`;
 
 /**
  * On agent_actions, with its request (agent_channel_events) joined when there is one: the room the action was asked for
@@ -14,16 +19,49 @@ export const requestSpaceSql = sql<string | null>`coalesce(nullif(btrim(${agentC
 export const askedSpaceSql = sql<string | null>`coalesce(CASE WHEN ${agentActions.plan_id} IS NOT NULL THEN ${agentActions.conversation_id} END, ${requestSpaceSql})`;
 export const requestOfAction = and(eq(agentChannelEvents.id, agentActions.channel_event_id), eq(agentChannelEvents.org_id, agentActions.org_id));
 
+export const askedPlace = { space_id: askedSpaceSql, document_id: requestDocumentSql, task_id: requestTaskSql };
+
 /**
- * The room an agent was asked in: of the one request it works on, or, for a
- * proposal that runs once it is approved, of the request it was made for.
- * Null when there is none, or it came from a task or a document.
+ * Where an agent was asked: every request this call may be for, or, for a
+ * proposal that runs once it is approved, the request it was made for.
  */
-export async function requestSpaceId(
+export async function requestPlaces(
   executor: Pick<typeof db, 'select'>, ctx: Pick<ToolContext, 'org_id' | 'room'>, actionId?: string | null,
-): Promise<string | null> {
-  if (!actionId) return ctx.room?.request?.space_id ?? null;
-  const [asked] = await executor.select({ space_id: askedSpaceSql }).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
+): Promise<readonly RequestPlace[]> {
+  if (!actionId) return ctx.room?.requests ?? [];
+  return executor.select(askedPlace).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
     .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, ctx.org_id))).limit(1);
-  return asked?.space_id ?? null;
+}
+
+/**
+ * The room that text asked for in `places` is from, for the log of a page whose
+ * guests read it through `pageRoom` (wiki-visibility.ts). With several places it
+ * may be from any of them, so one that is not the page's room is named first. A
+ * task or a document is no room: it is named by its own id, which no guest is a
+ * member of, unless every guest of the page's room can open it. Null when
+ * nobody asked for it.
+ */
+export async function textRoom(
+  executor: Pick<typeof db, 'execute'>, orgId: string, places: readonly RequestPlace[], pageRoom: string | null,
+): Promise<string | null> {
+  let own: string | null = null;
+  for (const { space_id: room, document_id: document = null, task_id: task = null } of places) {
+    const from = room ?? (document !== null ? document || 'document' : task);
+    if (from === null) continue;
+    // eslint-disable-next-line no-await-in-loop -- the first place that is not the page's room answers
+    if (from !== pageRoom && !(room === null && pageRoom !== null && await guestsOfRoomRead(executor, orgId, pageRoom, document, task))) return from;
+    own = pageRoom;
+  }
+  return own;
+}
+
+/** Whether the room has guests and all of them can open the document, or else the task. */
+async function guestsOfRoomRead(executor: Pick<typeof db, 'execute'>, orgId: string, room: string, document: string | null, task: string | null): Promise<boolean> {
+  const guests = (await executor.execute<{ user_id: string }>(sql`SELECT seat.user_id FROM space_members seat
+    JOIN org_members person ON person.user_id = seat.user_id AND person.org_id = ${orgId} AND person.is_active = true
+      AND person.role NOT IN ('owner', 'admin', 'member')
+    WHERE seat.space_id = ${room}`)).rows;
+  if (guests.length === 0) return false;
+  const { readerIds } = document !== null ? await documentCommentAudience(orgId, document, '', executor) : await taskAudience(orgId, task!, '', executor);
+  return guests.every(({ user_id }) => readerIds.includes(user_id));
 }

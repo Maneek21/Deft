@@ -4,7 +4,8 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, messages, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
-import { askedSpaceSql, requestOfAction } from './mcp-tools/request-space.js';
+import { askedPlace, requestOfAction, textRoom } from './mcp-tools/request-space.js';
+import type { RequestPlace } from './mcp-tools/types.js';
 import { readFrozenTarget } from './wiki-proposal-target.js';
 import { orgWikiPageTakesRoomTextSql } from './wiki-visibility.js';
 
@@ -24,7 +25,7 @@ export async function guestReadersOfWaiting(orgId: string, actions: readonly Wai
   if (waiting.length === 0) return found;
   const [cited, asked] = await Promise.all([
     roomsOfMessages(orgId, waiting.map((row) => text(record(row.params).source_message_id))),
-    roomsAskedIn(orgId, waiting.map((row) => row.id)),
+    placesAskedIn(orgId, waiting.map((row) => row.id)),
   ]);
   for (const row of waiting) {
     const params = record(row.params);
@@ -40,11 +41,15 @@ export async function guestReadersOfWaiting(orgId: string, actions: readonly Wai
     const page = await pageOf(orgId, row, params);
     // A room named in the change says nothing here: a page of the whole workspace is in none (executeWikiUpdate).
     if (!page?.room || (text(patch.scope) ?? page.scope) !== 'org') continue;
-    // An agent's text is from where it was asked. What Defty writes in a chat names no such room: it is the text of the
-    // person who reads it on the card and approves it.
-    const written = row.action === 'wiki_write' ? params : patch;
-    const from = TEXT_FIELDS.some((field) => Object.hasOwn(written, field)) ? source ?? asked.get(row.id) ?? page.room : page.room;
-    if (page.only) found.set(row.id, { space_id: page.room, reads: from === page.room });
+    if (!page.only) continue;
+    // The same answer as the page's log gets once the change is made. An agent's text is from the source it names, else
+    // from where it was asked; Defty's is from the chat it was asked in (wiki-proposal-target.ts).
+    const defty = row.action === 'wiki_write';
+    const named = source ? [{ space_id: source }] : [];
+    const places = defty ? [...named, ...asked.get(row.id) ?? []] : source ? named : asked.get(row.id) ?? [];
+    // eslint-disable-next-line no-await-in-loop -- as above
+    const from = TEXT_FIELDS.some((field) => Object.hasOwn(defty ? params : patch, field)) ? await textRoom(db, orgId, places, page.room) : null;
+    found.set(row.id, { space_id: page.room, reads: (from ?? page.room) === page.room });
   }
   if (found.size === 0) return found;
   const guests = new Set((await db.execute<{ space_id: string }>(sql`SELECT DISTINCT seat.space_id FROM space_members seat
@@ -77,8 +82,8 @@ async function roomsOfMessages(orgId: string, ids: Array<string | null>): Promis
   return new Map(rows.map((row) => [row.id, row.space_id]));
 }
 
-async function roomsAskedIn(orgId: string, actionIds: string[]): Promise<Map<string, string>> {
-  const rows = await db.select({ id: agentActions.id, space_id: askedSpaceSql }).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
+async function placesAskedIn(orgId: string, actionIds: string[]): Promise<Map<string, RequestPlace[]>> {
+  const rows = await db.select({ id: agentActions.id, ...askedPlace }).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
     .where(and(eq(agentActions.org_id, orgId), inArray(agentActions.id, actionIds)));
-  return new Map(rows.flatMap((row) => row.space_id ? [[row.id, row.space_id] as const] : []));
+  return new Map(rows.map((row) => [row.id, [row]]));
 }
