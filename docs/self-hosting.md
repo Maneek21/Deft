@@ -1187,8 +1187,10 @@ An unread notice stays, unless its Inbox entry was closed more than a year ago: 
 well. A few old records that still have a use stay as well, such as the notice of a mention in a
 document comment: it keeps an edit of that comment from telling the person again.
 Messages, tasks and their history, documents, files, Knowledge pages, approvals, the audit log and
-the record of what each agent did are never deleted by this. A backup made earlier still holds the
-older rows.
+the record of what each agent did are never deleted by this.
+
+The 12 months are fixed: no setting changes them. A backup made earlier still holds the older rows,
+so make one before you upgrade if you want to keep them.
 
 ## Backups
 
