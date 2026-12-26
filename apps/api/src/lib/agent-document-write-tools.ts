@@ -114,6 +114,8 @@ export const EMPLOYEE_EDIT_REFUSAL = 'This agent edits documents through its own
 /** An edit whose `read_id` is unknown, too old, or of another document. */
 const READ_NOT_KEPT_COPY = 'The read this edit names is no longer kept. Read the document again, then send the edit with the new read_id.';
 
+/** An edit that replaces or deletes, with no read of the document to compare it with. */
+const NOT_READ_COPY = 'This edit does not say which version of the document it was made from, so people\'s newer words could be lost. Read the document again, then send the edit with the read_id you get.';
 /** The most operations one edit may carry. */
 const MAX_EDIT_OPS = 200;
 /** The longest summary kept (it names the agent version). */
@@ -461,9 +463,9 @@ export async function decideDocumentEdit(i: {
   const content = await liveDocumentJson(i.orgId, call.documentId);
   if (!content) return { kind: 'refuse', reply: { error: 'This document can\'t be edited right now', code: 'INVALID_CONTENT' } };
   const read = withAgentRead({
-    reader: i.reader ?? deftyReader(i.askerId, null), orgId: i.orgId, documentId: call.documentId, readId: call.readId, ops: call.ops, current: content,
+    reader: i.reader ?? deftyReader(i.askerId, null), orgId: i.orgId, documentId: call.documentId, readId: call.readId, ops: call.ops,
   });
-  if (!read) return { kind: 'refuse', reply: { error: READ_NOT_KEPT_COPY, code: 'READ_AGAIN' } };
+  if (!read) return { kind: 'refuse', reply: { error: call.readId === null ? NOT_READ_COPY : READ_NOT_KEPT_COPY, code: 'READ_AGAIN' } };
   const preview = applyOpsToJson(content, read.ops);
   if (preview.missingBlockIds.length > 0) {
     return { kind: 'refuse', reply: {

@@ -109,6 +109,7 @@ const { createPlanInputForStorage } = await import('../src/lib/agent-plans.js');
 /** The module itself, for test seams that may not exist yet (RED runs against older code). */
 const writeTools = await import('../src/lib/agent-document-write-tools.js') as Record<string, any>;
 const readTools = await import('../src/lib/agent-document-tools.js');
+const { deftyReader } = await import('../src/lib/document-agent-reads.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -212,8 +213,19 @@ type Call = { id?: string; name: string; input: Record<string, unknown> };
  * iteration), then answers. Returns the tool results the model was given,
  * by tool_use id, and the trigger's id.
  */
+/** Defty read the document earlier in this conversation: an edit that replaces words it never read is refused. */
+async function deftyRead(asker: string, conversationId: string, documentId: unknown): Promise<void> {
+  if (typeof documentId === 'string') await readTools.readDocumentForAgent(fx.orgId, asker, documentId, undefined, deftyReader(asker, conversationId));
+}
+
+const readByCall = new Set<string>();
 async function askDefty(i: { asker: string; spaceId: string; content: string; turns: Call[][]; answer?: string }) {
   const triggerId = await postMessage(i.spaceId, i.asker, i.content);
+  // Not where the test has Defty read it by its own call.
+  for (const { name, input } of i.turns.flat()) {
+    if (name === 'read_document') readByCall.add(String(input.document_id));
+    if (name === 'edit_document' && !readByCall.has(String(input.document_id))) await deftyRead(i.asker, i.spaceId, input.document_id);
+  }
   providerCalls.length = 0;
   const turns = i.turns.map((calls) => calls.map((call) => ({ ...call, id: call.id ?? `toolu_m7_${randomUUID().slice(0, 8)}` })));
   nextResponses = [
@@ -689,6 +701,7 @@ test('fix round 1 (I1): a forged ops_omitted on a real edit stores no operation 
   ];
   const dm = (await ensureDeftyDm(fx.orgId, member))!;
   const triggerId = await postMessage(dm, member, 'Tidy the plan');
+  await deftyRead(member, dm, doc.id);
   const result = await runAgentQuery({
     content: 'Tidy the plan', orgId: fx.orgId, userId: member, orgName: 'M7 org', conversationId: dm, sourceMessageId: triggerId,
     askerMessageText: 'Tidy the plan', spaceContext: { type: 'dm', name: 'dm' }, skipVerification: true, durableNotes: false, maxIterations: 2,
@@ -1954,6 +1967,7 @@ test('confirm C1: an edit holds no connection in a transaction while it decides 
   assert.equal((await editActions(doc.id)).length, 1, 'one action');
   assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'one write');
   // A refusal after the claim settles the claim with it (confirm 2, S-F3): a block that isn't there.
+  await deftyRead(member, dm, doc.id);
   const missing = await writeTools.runDocumentEditCall({
     orgId: fx.orgId, askerId: member, background: false,
     input: { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' },
@@ -2132,6 +2146,7 @@ test('confirm 2 S-F3: a claim is owned and never deleted; a call that lost it wr
 
   // A refusal leaves an executed claim, which a retry replays.
   const missingInput = { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' };
+  await deftyRead(member, dm, doc.id);
   const refused = await once(`toolu_m7_s3d_${run}`, undefined, missingInput);
   assert.equal(refused.reply.code, 'BLOCK_NOT_FOUND', text(refused));
   const refusedRows = (await editActions(doc.id)).filter((row) => row.id !== claim.id);

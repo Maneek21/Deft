@@ -288,6 +288,7 @@ test('an MCP note tool\'s replay never serves stored content: it reads the note 
   await fx.share(doc, { user: member }, 'edit');
   const phrase = token('update');
   const args = { note_id: doc, content: `<p>${phrase}</p>`, idempotency_key: `m7c4-update-${run}` };
+  await (await import('../src/lib/mcp-tools/documents.js')).noteShownTo(ctx, doc);
   const first = await humanNoteUpdate(args, ctx);
   assert.notEqual(first.isError, true, text(first));
   assert.ok(text(first).includes(phrase), 'the caller gets the note as it is now');

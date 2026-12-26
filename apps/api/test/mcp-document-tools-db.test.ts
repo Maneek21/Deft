@@ -162,8 +162,26 @@ async function answer(result: Promise<{ content: Array<{ text: string }>; isErro
   return { isError: isError === true, content: parsed, text: body };
 }
 
-const person = (tool: string, args: Record<string, unknown>, ctx = personCtx(fx.people.member)) => answer(HUMAN_TOOLS[tool]!(args, ctx) as any);
-const employee = (tool: string, args: Record<string, unknown>, ctx = employeeCtx()) => answer(ALL_TOOLS[tool]!({ ...args, caller_employee_slug: ctx.employee_slug }, ctx as any) as any);
+type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
+const alreadyRead = new Set<string>();
+/** An agent reads a document before its first edit of it: an edit that replaces words it never read is refused. */
+async function readBeforeEdit(who: string, call: Call, tool: string, args: Record<string, unknown>): Promise<void> {
+  if (tool === 'document_get' || tool === 'note_get') alreadyRead.add(`${who} ${args.document_id ?? args.note_id}`);
+  const [read, id] = tool === 'document_edit' ? ['document_get', args.document_id] as const : tool === 'note_update' ? ['note_get', args.note_id] as const : [null, null];
+  if (!read || typeof id !== 'string' || alreadyRead.has(`${who} ${id}`)) return;
+  alreadyRead.add(`${who} ${id}`);
+  await call(read, read === 'document_get' ? { document_id: id } : { note_id: id });
+}
+const person = async (tool: string, args: Record<string, unknown>, ctx = personCtx(fx.people.member)) => {
+  const call: Call = async (name, input) => HUMAN_TOOLS[name]!(input, ctx);
+  await readBeforeEdit(ctx.user_id, call, tool, args);
+  return answer(call(tool, args) as any);
+};
+const employee = async (tool: string, args: Record<string, unknown>, ctx = employeeCtx()) => {
+  const call: Call = async (name, input) => ALL_TOOLS[name]!({ ...input, caller_employee_slug: ctx.employee_slug }, ctx as any);
+  await readBeforeEdit(ctx.employee_id, call, tool, args);
+  return answer(call(tool, args) as any);
+};
 
 async function editActions(documentId: string): Promise<any[]> {
   const { rows } = await fx.client.query(`SELECT * FROM agent_actions WHERE org_id = $1 AND action = 'edit_document'

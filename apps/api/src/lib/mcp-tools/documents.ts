@@ -69,7 +69,7 @@ import { agentActions, agentChannelEvents, agentEmployees, messages, taskComment
 import { documentCommentReplies, documentComments } from '@deft/db/documents';
 import { db } from '../db.js';
 import { stoppedAgentMessage } from '../agent-tool-policy.js';
-import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
+import { ASKER_INACTIVE_ERROR, readDocumentForAgent, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
 import { canHoldDocumentAccess } from '../document-access.js';
 import { employeeReader, personReader } from '../document-agent-reads.js';
@@ -299,6 +299,11 @@ const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${c
 
 /** The person's client, as a reader of documents (lib/document-agent-reads.ts). */
 const readerOf = (ctx: HumanToolContext) => personReader(ctx.user_id, clientOf(ctx));
+
+/** The caller was just answered with the note: that counts as reading it (lib/document-agent-reads.ts). */
+export async function noteShownTo(ctx: HumanToolContext, documentId: string): Promise<void> {
+  await readDocumentForAgent(ctx.org_id, ctx.user_id, documentId, undefined, readerOf(ctx));
+}
 
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {

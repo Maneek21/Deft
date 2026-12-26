@@ -74,6 +74,8 @@ const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.j
 const { documentRoutes } = await import('../src/routes/documents.js');
 const { ALL_TOOLS } = await import('../src/lib/mcp-tools/index.js');
 const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
+const { readDocumentForAgent } = await import('../src/lib/agent-document-tools.js');
+const { deftyReader, employeeReader } = await import('../src/lib/document-agent-reads.js');
 const writeTools = await import('../src/lib/agent-document-write-tools.js');
 
 const url = safeTestDatabaseUrl();
@@ -226,6 +228,8 @@ async function askDefty(i: { asker: string; spaceId: string; content: string; it
   providerCalls.length = 0;
   const id = `toolu_ge_${randomUUID().slice(0, 8)}`;
   const name = i.item.kind === 'document' ? 'edit_document' : 'write_sheet_cells';
+  // Read earlier in the conversation: an edit that replaces words nobody read is refused.
+  if (i.item.kind === 'document') await readDocumentForAgent(fx.orgId, i.asker, i.item.id, undefined, deftyReader(i.asker, i.spaceId));
   nextResponses = [
     { content: [{ type: 'tool_use', id, name, input: editInput(i.item, i.body) }], stop_reason: 'tool_use' },
     { content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' },
@@ -262,6 +266,7 @@ async function assertSuggested(item: Item, reply: { content: any; isError: boole
 async function landingsOf(item: Item, who: { agentEmployeeId?: string; agentUserId?: string; personOwnCall?: boolean } = {}): Promise<Array<[string, string]>> {
   const { member } = fx.people;
   const decide = item.kind === 'document' ? writeTools.decideDocumentEdit : writeTools.decideSheetEdit;
+  if (item.kind === 'document') await readDocumentForAgent(fx.orgId, member, item.id, undefined, deftyReader(member, null));
   const decided = await decide({ orgId: fx.orgId, askerId: member, background: false, input: editInput(item, 'Beta new'), askerMessageText: 'just do it', ...who });
   assert.notEqual(decided.kind, 'refuse', text(decided));
   const before = (decided as { landing: { landing: string; reason: string } }).landing;
@@ -456,6 +461,7 @@ async function askEmployee(item: Item, i: { content?: string; body?: string; tru
   await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, source, action, params, approval_tier, approval_status)
     VALUES ($1, $2, $3, $4, $5, 'mention', 'chat_mention', $6::jsonb, 'auto', 'pending')`,
   [workItemId, fx.orgId, fx.people.member, employeeId, messageId, JSON.stringify({ message_id: messageId, space_id: fx.spaces.team })]);
+  if (item.kind === 'document') await readDocumentForAgent(fx.orgId, fx.people.agentUser, item.id, undefined, employeeReader(employeeId));
   return answer(ALL_TOOLS[EDIT_TOOL[item.kind]]!({ ...editInput(item, i.body ?? 'Beta new'), work_item_id: workItemId, caller_employee_slug: employeeSlug }, {
     org_id: fx.orgId, employee_id: employeeId, employee_slug: employeeSlug, trust_level: i.trust ?? 'standard', token_id: `guest-edits-employee-${run}`,
     scopes: ['read:modules', 'read:workspace', 'write:workspace'],
@@ -563,6 +569,7 @@ test('a person\'s own AI app edits such a document as their setting says', { ski
   const room = await insertRoom([member, guest]);
   for (const kind of ['document', 'spreadsheet'] as const) {
     const own = await insertItem(kind, { driveId: await memberDrive([room]) });
+    if (kind === 'document') await HUMAN_TOOLS.document_get!({ document_id: own.id }, personCtx());
     const byPerson = await answer(HUMAN_TOOLS[EDIT_TOOL[kind]]!({ ...editInput(own, 'Beta by the person'), idempotency_key: randomUUID() }, personCtx()) as any);
     assert.deepEqual([byPerson.content.landing, byPerson.content.reason], ['direct', 'mode_direct'], byPerson.text);
     assert.equal(await bodyOf(own), 'Beta by the person');
