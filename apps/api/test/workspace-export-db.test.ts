@@ -7,7 +7,9 @@
  */
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import fileSystem, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import test, { after, before } from 'node:test';
@@ -101,6 +103,30 @@ test('the archive is verifiable: SHA256SUMS lists every other file with its hash
     const count = summary.path.endsWith('.jsonl') ? rows(exported, summary.path).length : 1;
     assert.equal(summary.records, count, summary.path);
   }
+});
+
+test('an export that is kept as a folder is on disk when it is written, or is not complete', { skip }, async (t) => {
+  const openFile = fileSystem.promises.open;
+  let opened: { path: string; complete: boolean }[] = [], broken = false;
+  const mocked = t.mock.method(fileSystem.promises, 'open', async (...args: Parameters<typeof openFile>) => {
+    const path = String(args[0]), complete = existsSync(join(path, 'SHA256SUMS'));
+    opened.push({ path, complete });
+    if (broken && complete) throw Object.assign(new Error('stand-in EIO'), { code: 'EIO' });
+    return openFile(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  const scope = { kind: 'workspace' as const };
+  const kept = await runExport({ scope, onDisk: true });
+  assert.ok(opened.some(({ path }) => path === join(kept.root, 'data')), 'the folders in it');
+  assert.deepEqual(opened.filter(({ path }) => path === kept.root).map(({ complete }) => complete), [false, true], 'before it is marked as complete, and after');
+  opened = [];
+  const packed = await runExport({ scope });
+  assert.deepEqual(opened.filter(({ path }) => path === packed.root), [], 'a folder that is packed into a file is not');
+  broken = true;
+  await assert.rejects(runExport({ scope, onDisk: true }), /EIO/);
+  assert.equal(existsSync(join(scratch, `export-${counter}`, 'manifest.json')), true);
+  assert.equal(existsSync(join(scratch, `export-${counter}`, 'SHA256SUMS')), false);
 });
 
 test('nothing from another workspace reaches the archive, in any scope', { skip }, async () => {

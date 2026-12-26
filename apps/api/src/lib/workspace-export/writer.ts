@@ -222,14 +222,16 @@ export class ArchiveWriter {
         try { await copy.sync(); } finally { await copy.close(); }
       });
     }
-    await rm(partial, { force: true });
-    if (this.onDisk) await this.orUnpublish(() => syncDirectory(this.root));
+    await this.orUnpublish(async () => {
+      await rm(partial, { force: true });
+      if (this.onDisk) await syncDirectory(this.root);
+    });
   }
 
-  /** Takes SHA256SUMS away again when it may not be on disk. */
-  private async orUnpublish(sync: () => Promise<void>): Promise<void> {
+  /** Takes SHA256SUMS away again when the export cannot be finished after all. */
+  private async orUnpublish(finish: () => Promise<void>): Promise<void> {
     try {
-      await sync();
+      await finish();
     } catch (error) {
       await rm(join(this.root, 'SHA256SUMS'), { force: true }).catch(() => undefined);
       throw error;
