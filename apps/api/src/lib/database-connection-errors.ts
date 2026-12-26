@@ -39,14 +39,14 @@ export function isDatabaseFailure(error: unknown): boolean {
   return false;
 }
 
-/** A driver or server error saying the connection itself is gone, not that the statement failed. */
+/** The connection is gone, or the driver stopped waiting for its answer: what became of the statement is not known. A connection that never opened (ECONNREFUSED) is not one. */
 export function connectionGone(error: unknown): boolean {
   const seen = new Set<unknown>();
   while (error instanceof Error && !seen.has(error)) {
     seen.add(error);
     const code = (error as Error & { code?: unknown }).code;
-    if (typeof code === 'string' && /^(57P0[1-3]|08|ECONNRESET|EPIPE|ETIMEDOUT)/.test(code)) return true;
-    if (/connection terminated|client (?:has encountered a connection error and is|was closed and is) not queryable/i.test(error.message)) return true;
+    if (typeof code === 'string' && /^(57P0[1-3]|08|ECONNRESET|ECONNABORTED|ENETRESET|EPIPE|ETIMEDOUT)/.test(code)) return true;
+    if (/connection terminated|query read timeout|client (?:has encountered a connection error and is|was closed and is) not queryable/i.test(error.message)) return true;
     error = error.cause;
   }
   return false;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test, { mock } from 'node:test';
-import { isDatabaseFailure } from '../src/lib/database-connection-errors.js';
+import { connectionGone, isDatabaseFailure } from '../src/lib/database-connection-errors.js';
 
 let advisory: FakePool;
 class FakePool extends EventEmitter {
@@ -37,6 +37,15 @@ test('storage outages are recognized through wrapped causes', () => {
     new Error('Connection terminated unexpectedly')]) {
     assert.equal(isDatabaseFailure(new Error('query failed', { cause })), true);
   }
+});
+
+test('a lost connection leaves open what became of a statement; one that never opened, or a refused statement, does not', () => {
+  const wrapped = (cause: Error) => new Error('query failed', { cause });
+  for (const cause of [...['08006', '57P01', 'ECONNRESET', 'ECONNABORTED', 'ENETRESET', 'EPIPE', 'ETIMEDOUT'].map(failure),
+    new Error('Connection terminated unexpectedly'), new Error('Query read timeout')]) {
+    assert.equal(connectionGone(wrapped(cause)), true, `${(cause as { code?: string }).code ?? cause.message}`);
+  }
+  for (const code of ['ECONNREFUSED', '57014', '23505', '53300']) assert.equal(connectionGone(wrapped(failure(code))), false, code);
 });
 
 function lockClient(unlockError?: Error | false) {
