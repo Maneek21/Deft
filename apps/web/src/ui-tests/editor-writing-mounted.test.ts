@@ -67,6 +67,53 @@ async function open(content: string, transform: (body: any) => unknown = () => (
 const cursorAt = (page: any, text: string) => page.locator('.ProseMirror p', { hasText: text }).click().then(() => page.keyboard.press('End'));
 
 
+/** What each entry leaves in the editor, or sends. */
+const DOES: Record<string, string> = {
+  'Heading 1': 'heading1', 'Heading 2': 'heading2', 'Heading 3': 'heading3', 'Bullet list': 'bulletList', 'Numbered list': 'orderedList', Quote: 'blockquote',
+  Divider: 'horizontalRule', 'Code block': 'codeBlock', Callout: 'callout', Toggle: 'details', Summarize: 'summarize', 'Translate to English': 'translate',
+  'Make it formal': 'tone-formal', 'Make it casual': 'tone-casual', Expand: 'expand',
+};
+
+test('the / menu puts in what it shows, by pointer and by key, and leaves nothing out', async () => {
+  const { page, sent, menu, keys } = await open('<p></p>', () => ({ output: 'Answer' }));
+  await page.locator('.ProseMirror').click();
+  const show = async (query: string): Promise<string[]> => {
+    // A list that opens under the pointer marks what is there.
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => (window as any).editor.chain().setContent('<p>Some words</p><p></p>').focus('end').run());
+    await keys.type(`/${query}`);
+    await menu.first().waitFor();
+    return menu.evaluateAll((buttons: HTMLElement[]) => buttons.map((button) => button.querySelector('div > div')!.textContent!));
+  };
+  const did = async (label: string) => {
+    if (sent.length) return sent.splice(0)[0].action;
+    return page.evaluate((expected: string) => {
+      const found: string[] = [];
+      (window as any).editor.state.doc.descendants((node: any) => { found.push(node.type.name + (node.type.name === 'heading' ? node.attrs.level : '')); });
+      return found.includes(expected) ? expected : found.join();
+    }, DOES[label]);
+  };
+  const all = await show('');
+  assert.deepEqual([...all].sort(), Object.keys(DOES).sort(), 'the full menu has every command');
+  for (const query of ['', 't', 'i', 'to']) {
+    const shown = await show(query);
+    for (let index = 0; index < shown.length; index += 1) for (const by of ['pointer', 'keys']) {
+      await keys.press('Escape');
+      assert.deepEqual(await show(query), shown);
+      if (by === 'pointer') await menu.nth(index).click();
+      else {
+        for (let step = 0; step < index; step += 1) await keys.press('ArrowDown');
+        assert.equal(await page.locator('.deft-menu-surface .deft-option-chosen').innerText().then((text: string) => text.split('\n')[0]), shown[index]);
+        await keys.press('Enter');
+      }
+      await menu.first().waitFor({ state: 'detached' });
+      await page.waitForTimeout(30);
+      assert.equal(await did(shown[index]!), DOES[shown[index]!], `"/${query}", ${shown[index]}, by ${by}`);
+    }
+  }
+  await page.close();
+});
+
 test('AI text goes in where the / was typed, and takes nothing away', async () => {
   let answer: () => void = () => {};
   const { page, sent, blocks, keys } = await open('<p>One</p><p></p><p>Two</p>', async () => {

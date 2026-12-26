@@ -61,7 +61,7 @@ export const SlashMenu = Extension.create<SlashMenuOptions>({
           const selFrom = ed.state.selection.from;
           const slashFrom = Math.max(0, selFrom - 1 - query.length);
           const isStart = isAtStartOfDoc(ed.state, slashFrom);
-          return filterCommands(all, query, surface, { isStartOfMessage: isStart }).slice(0, 12);
+          return filterCommands(all, query, surface, { isStartOfMessage: isStart });
         },
         command: ({ editor, range, props }) => {
           const ctx: SlashCommandContext = {
