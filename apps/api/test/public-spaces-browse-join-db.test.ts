@@ -159,6 +159,8 @@ test('a member browses only the unjoined public spaces of their own org, with co
   }
   assert.equal((await browse(U.member, '?limit=1')).json.spaces.length, 1);
   assert.equal((await browse(U.member, '?limit=0')).status, 400);
+  const paged = await browse(U.member, '?limit=1&offset=1');
+  assert.deepEqual(paged.json.spaces.map((s: any) => s.id), res.json.spaces.slice(1, 2).map((s: any) => s.id), 'the next page goes on where the first ended');
 });
 
 test('guests, agents, deactivated users and other orgs cannot browse or join', async () => {

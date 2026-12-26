@@ -75,6 +75,7 @@ import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
+import { ensureDeftyDm } from '../lib/ensure-defty-membership.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -82,6 +83,7 @@ import { jsonBody } from '../lib/request-body.js';
 import { AssigneeRefusedError, assertStillAssignable } from '../lib/resolve-assignee.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
+  type LockedMembership,
 } from '../lib/membership-guard.js';
 
 const INVITE_TTL = '7d';
@@ -169,8 +171,9 @@ function decodeInviteClaims(token: string): InviteClaims | null {
   return decoded as InviteClaims;
 }
 
-function inviteStatus(row: { accepted_at: Date | string | null; expires_at: Date | string | null }) {
-  if (row.accepted_at) return 'accepted';
+function inviteStatus(row: { accepted_at: Date | string | null; expires_at: Date | string | null; is_in: boolean }) {
+  // Someone invited back who still has a password is in at once and only signs in (routes/invites.ts readInvite).
+  if (row.accepted_at || row.is_in) return 'accepted';
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return 'expired';
   return 'pending';
 }
@@ -790,6 +793,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
   };
 }
 
+/** The same for one person, from the rows a change has locked: their invitation is not renewed or withdrawn. */
+const isIn = (locked: LockedMembership | null) => Boolean(locked?.membership?.is_active && locked.account?.password_hash && locked.account.email_verified);
+
 async function listOrgInvites(orgId: string) {
   const rows = await db.select({
     id: invites.id,
@@ -802,6 +808,8 @@ async function listOrgInvites(orgId: string) {
     expires_at: invites.expires_at,
     created_at: invites.created_at,
     updated_at: invites.updated_at,
+    is_in: sql<boolean>`EXISTS (SELECT 1 FROM users invited JOIN org_members seat ON seat.user_id = invited.id AND seat.org_id = ${invites.org_id} AND seat.is_active
+      WHERE invited.email = ${invites.email} AND invited.password_hash IS NOT NULL AND invited.email_verified)`,
   })
     .from(invites)
     .leftJoin(users, eq(invites.invited_by, users.id))
@@ -1259,7 +1267,7 @@ memberRoutes.get('/invites/email-status', async (c) => {
       return adminForbidden(c, err);
     }
 
-    // Pending, as inviteStatus says it.
+    // Open links, also of somebody who is in already: the page says whether the email to them arrived.
     const pending = await db.select({ id: invites.id, token: invites.token }).from(invites).where(and(
       eq(invites.org_id, user.org_id),
       isNull(invites.accepted_at),
@@ -1737,7 +1745,7 @@ memberRoutes.post('/invite', async (c) => {
         invited_by: currentUser.id,
         expires_at: expiresAtDate ?? undefined,
       });
-      return { userId, inviteToken, expiresAtDate, notice };
+      return { userId, inviteToken, expiresAtDate, notice, signsIn: Boolean(locked?.account?.password_hash) };
     })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
@@ -1757,6 +1765,10 @@ memberRoutes.post('/invite', async (c) => {
     }
     await finishMembershipNotice(added.notice);
     await joinDefaultSpaces(currentUser.org_id, added.userId);
+    // Someone who has a password accepts nothing: their chat with Defty is made now, not in routes/invites.ts.
+    if (added.signsIn && !(await afterCommitStep(() => ensureDeftyDm(currentUser.org_id, added.userId)))) {
+      console.error('[members] making the chat with Defty after an invitation failed');
+    }
 
     // The invitation stands whatever comes of its email.
     const mail = await sendInviteMail({
@@ -1818,7 +1830,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
         .where(and(eq(invites.org_id, currentUser.org_id), eq(invites.id, inviteId)))
         .for('update');
       if (!invite) return { failure: 'NOT_FOUND' as const };
-      if (invite.accepted_at) return { failure: 'INVITE_ACCEPTED' as const };
+      if (invite.accepted_at || isIn(locked)) return { failure: 'INVITE_ACCEPTED' as const };
       if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership) return { failure: 'INVITE_INVALID' as const };
       const refusal = await authorizeMembershipOperation(tx, {
         orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId, resultingRole: locked.membership.role,
@@ -1892,7 +1904,8 @@ memberRoutes.delete('/invites/:id', async (c) => {
         .where(and(eq(invites.org_id, currentUser.org_id), eq(invites.id, inviteId)))
         .for('update');
       if (!invite) return { failure: 'NOT_FOUND' as const };
-      if (invite.accepted_at) return { failure: 'INVITE_ACCEPTED' as const };
+      // A very old invitation has no address, so the list does not say its person is in: it can be taken off.
+      if (invite.accepted_at || (invite.email && isIn(locked))) return { failure: 'INVITE_ACCEPTED' as const };
       if (locked?.membership) {
         const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId });
         if (refusal) return { failure: 'GUARD' as const, error: refusal };
@@ -1906,7 +1919,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       if (userId && locked) {
         const user = locked.account;
         const membership = locked.membership;
-        if (user && membership?.is_active && !user.password_hash && membership.role !== 'owner') {
+        if (user && membership?.is_active && !isIn(locked) && membership.role !== 'owner') {
           const linksThatStay = await stayingLinks(tx, currentUser.org_id, userId);
           await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: userId, locked, change: { isActive: false } });
           await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, membership.id));
