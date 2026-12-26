@@ -14,7 +14,8 @@ import { createRequire } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { injectPublicEnv } from '../../../../scripts/inject-public-env.mjs';
 import { BROWSER_ARGS, serve, standIn } from './stand-in';
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -80,8 +81,7 @@ async function main() {
     cpSync(path.join(web, '.next'), path.join(root, '.next'), { recursive: true, filter: (from) => !/[\\/]\.next[\\/](cache|dev)$/.test(from) });
     for (const file of ['package.json', 'next.config.ts']) cpSync(path.join(web, file), path.join(root, file));
     for (const folder of ['node_modules', 'public']) symlinkSync(path.join(web, folder), path.join(root, folder), 'junction');
-    const { injectPublicEnv } = await import(pathToFileURL(path.join(repo, 'scripts/inject-public-env.mjs')).href);
-    await injectPublicEnv(path.join(root, '.next'), env);
+    await injectPublicEnv(path.join(root, '.next'), { ...env, NODE_ENV: 'production' });
     const secrets = { JWT_SECRET: 'whole-way-secret-only-here', JWT_REFRESH_SECRET: 'whole-way-refresh-secret-only-here' };
     const apiUp = run('the API', [process.execPath, '--import', 'tsx', 'src/server.ts'], path.join(repo, 'apps/api'), { ...env, ...secrets, API_PORT: String(apiPort) });
     const webUp = run('the web app', [process.execPath, require.resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', String(webPort)], root, { ...env, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' });
