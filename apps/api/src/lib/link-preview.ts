@@ -160,13 +160,15 @@ const DESCRIPTION_MAX_CHARS = 1_000;
 const ADDRESS_MAX_CHARS = 2_048;
 
 /** A preview is stored on its message and sent with it: a page's own texts are cut, and an address too long to be one is left out. */
-function boundedLinkPreview(preview: LinkPreview): LinkPreview {
-  const text = (value: string | null, max: number) => (value === null ? null : cutText(value.replaceAll('\0', ''), max));
+function boundedLinkPreview(preview: LinkPreview): LinkPreview | null {
+  const text = (value: string | null, max: number) => cutText(value?.replaceAll('\0', '') ?? '', max) || null;
   const address = (value: string | null) => (value !== null && value.length <= ADDRESS_MAX_CHARS ? text(value, ADDRESS_MAX_CHARS) : null);
+  const [title, description] = [text(preview.title, TITLE_MAX_CHARS), text(preview.description, DESCRIPTION_MAX_CHARS)];
+  if (!title && !description) return null;
   return {
     url: preview.url,
-    title: text(preview.title, TITLE_MAX_CHARS),
-    description: text(preview.description, DESCRIPTION_MAX_CHARS),
+    title,
+    description,
     image: address(preview.image),
     favicon: address(preview.favicon),
     siteName: text(preview.siteName, TITLE_MAX_CHARS),

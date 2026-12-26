@@ -121,3 +121,10 @@ test('a preview keeps the start of a page’s texts, and no address too long to 
   assert.equal(preview?.description, 'D'.repeat(1_000));
   assert.equal(preview?.image, null);
 });
+
+test('a page whose texts hold nothing that can be stored has no preview', async (t) => {
+  const usual = pageBody;
+  t.after(() => { pageBody = usual; });
+  pageBody = '<html><head><title>\0\0</title></head></html>';
+  assert.equal(await fetchLinkPreview('http://pub.test/page'), null);
+});
