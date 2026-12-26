@@ -1471,13 +1471,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [loadReferences]);
 
   // Load comments
-  const loadComments = useCallback(async () => {
+  const loadComments = useCallback(async (background = false) => {
     if (!commentIdentity.sessionScope || commentIdentityRef.current !== commentIdentity) return;
-    setCommentState(previous => ({ identity: commentIdentity, rows: previous.identity === commentIdentity ? previous.rows : [], status: 'loading' }));
+    if (!background) setCommentState(previous => ({ identity: commentIdentity, rows: previous.identity === commentIdentity ? previous.rows : [], status: 'loading' }));
     const outcome = await loadScopedTaskComments<Comment>(commentIdentity, () => commentIdentityRef.current,
       () => api.get(`/api/tasks/${commentIdentity.taskId}/comments`),
       rows => setCommentState({ identity: commentIdentity, rows, status: 'loaded' }));
-    if (outcome === 'error' && commentIdentityRef.current === commentIdentity) {
+    if (!background && outcome === 'error' && commentIdentityRef.current === commentIdentity) {
       setCommentState(previous => ({ identity: commentIdentity, rows: previous.identity === commentIdentity ? previous.rows : [], status: 'error' }));
     }
   }, [commentIdentity]);
@@ -1488,6 +1488,29 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     commentEntryRef.current = { identity: commentIdentity, tab: activeTab };
     if (taskCommentsNeedRefresh(previous?.identity ?? null, previous?.tab ?? null, commentIdentity, activeTab)) loadComments();
   }, [activeTab, commentIdentity, loadComments]);
+
+  // Someone else commented, or may have while the connection was lost.
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
+    if (!token) return;
+    const socket = getSocket(token);
+    const onCommented = (payload: { id: string; changed_fields?: string[] }) => {
+      if (payload.id === taskId && !access.current.refused) void loadComments(true);
+    };
+    // An agent's comment is told with the task's other changes.
+    const onUpdated = (payload: { id: string; changed_fields?: string[] }) => {
+      if (payload.changed_fields?.includes('comment_added')) onCommented(payload);
+    };
+    const onBack = () => { if (!access.current.refused) void loadComments(true); };
+    socket.on('task:commented', onCommented);
+    socket.on('task:updated', onUpdated);
+    socket.on('presence:init', onBack);
+    return () => {
+      socket.off('task:commented', onCommented);
+      socket.off('task:updated', onUpdated);
+      socket.off('presence:init', onBack);
+    };
+  }, [taskId, loadComments]);
 
   const commentDraftIdentityRef = useRef<TaskCommentIdentity | null>(null);
   useEffect(() => {

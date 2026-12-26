@@ -2687,6 +2687,22 @@ test('a read that is older than the last save is not taken for another person', 
   assert.deepEqual(errors, []);
 });
 
+test('a comment someone else writes shows in the open task, at once and after the connection was lost', async (t) => {
+  const { page, panel } = await open(t, { at: AT_T4, answers: { 'GET /api/tasks/t4/comments': [] } }).then((opened) => ({ ...opened, panel: panelOf(opened.page) }));
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const said = (id: string, words: string) => ({ id, content: `<p>${words}</p>`, user_id: 'u-mei', user_name: 'Mei Lin Zhang', user_avatar: null, user_kind: 'human', created_at: '2026-12-01T10:00:00.000Z' });
+  await panel.getByRole('tab', { name: /Comments/ }).click();
+  await panel.getByText('No comments yet').waitFor();
+  const told = (rows: unknown[], event: string, payload: unknown) => page.evaluate(([list, name, body]: any[]) => {
+    (window as any).__deftTestData.answers = { 'GET /api/tasks/t4/comments': list };
+    (window as any).__deftDeliver(name, body);
+  }, [rows, event, payload]);
+  await told([said('c1', 'The proof is in the post')], 'task:commented', { id: 't4', project_id: 'p1' });
+  await panel.getByText('The proof is in the post').waitFor({ timeout: 3000 });
+  await told([said('c1', 'The proof is in the post'), said('c2', 'It came back')], 'presence:init', []);
+  await panel.getByText('It came back').waitFor({ timeout: 3000 });
+});
+
 test('the choice between two descriptions fits a phone and both themes', async (t) => {
   for (const width of [390, 820, 1190]) {
     const { page } = await open(t, { width, at: AT_T4, keeps: true });

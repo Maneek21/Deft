@@ -803,6 +803,8 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
       return inserted;
     });
     await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: taskId, user_id: ctx.user_id, action: 'commented' });
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    emitOrgTaskEvent(ctx.org_id, 'task:commented', { id: taskId, project_id: task.project_id });
     const mentionedAgentUserIds = await extractMentionedAgentUserIds({
       orgId: ctx.org_id,
       content,

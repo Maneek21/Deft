@@ -268,6 +268,23 @@ test('a changed description is told to whoever has the task open, with identifie
   }
 });
 
+test('a new comment is told to whoever has the task open, with identifiers only and no list event', async () => {
+  const taskId = await createRestrictedTask();
+  const harness = await socketHarness({ other: principal(OTHER, `w2a5a-comment-${stamp}`) });
+  try {
+    const other = await harness.open('other');
+    const posted = await callTasks(OWNER, 'POST', `/api/tasks/${taskId}/comments`, { content: SECRET_COMMENT });
+    assert.equal(posted.status, 201, posted.text);
+    await waitFor(() => other.events.some((e) => e.event === 'task:commented'), 'task:commented delivered');
+    const event = other.events.find((e) => e.event === 'task:commented')!;
+    assertIdentifierOnly('task:commented', event.data);
+    assert.deepEqual(event.data, { id: taskId, project_id: PROJECT });
+    assert.equal(other.events.some((e) => e.event === 'task:updated'), false, 'lists are not read again for it');
+  } finally {
+    await harness.close();
+  }
+});
+
 test('W2-a5a-1: task:bulk_updated carries task ids and changed field names, not values', async () => {
   const taskId = await createRestrictedTask();
   const harness = await socketHarness({ other: principal(OTHER, `w2a5a-bulk-${stamp}`) });
