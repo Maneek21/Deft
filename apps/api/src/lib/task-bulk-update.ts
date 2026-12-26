@@ -107,7 +107,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
   if (targetTasks.some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
 
-  const things = orderedThings(updates);
+  const things = order ? orderedThings(updates) : [];
   /** Whether this person made something later of everything that would change in a task. */
   const outdated = (id: string) => order !== undefined && things.length > 0
     && Object.values(updates).filter((value) => value !== undefined).length === things.length
