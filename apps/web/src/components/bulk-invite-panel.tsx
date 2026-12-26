@@ -87,8 +87,10 @@ export type BulkInvitePreflight = {
 
 type BulkInvitePanelProps = {
   existingActiveEmails: string[];
-  /** The open invitations of the workspace: whoever has one is no member yet. */
-  pendingInvites?: readonly PendingInviteRef[];
+  /** The invitations of the workspace, newest first: whoever has an open one is no member yet. */
+  invites?: readonly PendingInviteRef[];
+  /** An owner can send every invitation again, others not one of somebody who is or was an admin. */
+  viewerIsOwner?: boolean;
   seatStatus: BulkInviteSeatStatus | null;
   onRefreshPreflight: () => Promise<BulkInvitePreflight | null>;
   onRefreshDirectory: () => Promise<PendingInviteRef[]>;
@@ -102,7 +104,8 @@ type BulkInvitePanelProps = {
 
 export function BulkInvitePanel({
   existingActiveEmails,
-  pendingInvites = [],
+  invites = [],
+  viewerIsOwner = false,
   seatStatus,
   onRefreshPreflight,
   onRefreshDirectory,
@@ -235,7 +238,7 @@ export function BulkInvitePanel({
       );
       try {
         const latestPending = await onRefreshDirectory();
-        const reconciled = reconcileUncertainInvites(sentResults, latestPending);
+        const reconciled = reconcileUncertainInvites(sentResults, latestPending, viewerIsOwner);
         setResults(reconciled);
         onEmailed?.(reconciled.flatMap((row) => (row.status === 'invited' && row.pendingInviteId ? [{ id: row.pendingInviteId, emailed: row.emailed }] : [])));
       } catch {
@@ -510,7 +513,7 @@ export function BulkInvitePanel({
                           className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                           style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}
                         >
-                          {openInviteTo(r.email, pendingInvites) ? 'Already invited' : 'Already a member'} · 0 seats
+                          {openInviteTo(r.email, invites) ? 'Already invited' : 'Already a member'} · 0 seats
                         </span>
                       ) : (
                         <span

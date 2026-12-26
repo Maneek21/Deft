@@ -1709,3 +1709,56 @@ test('Connect an agent: a saved template is chosen first, and choosing the progr
   enter(page, field, '');
   await page.until('the start again', () => !page.all('input').some((input) => input.value === 'Checks every release'));
 });
+
+test('Bulk invite: an invitation that ran out can get a fresh link, and one that only the owner can send again shows no button', async () => {
+  const member = (id: string, email: string) => ({ id, name: email.split('@')[0], email, kind: 'human', role: 'member', is_active: true, lifecycle_status: 'pending', expertise_tags: [], stats: {}, agent: null });
+  const invites = [
+    { id: 'i-late', email: 'late@example.test', role: 'member', user_id: 'late', status: 'expired', expires_at: '2020-01-01T00:00:00Z', owner_only: false },
+    { id: 'i-ada', email: 'ada@example.test', role: 'admin', user_id: 'ada', status: 'pending', expires_at: null, owner_only: true },
+  ];
+  for (const role of ['admin', 'owner'] as const) {
+    const page = await show(MEMBERS_PAGE, {
+      role,
+      api: (method, at) => {
+        if (at === '/api/members/directory') return { body: { members: [member('late', 'late@example.test'), member('ada', 'ada@example.test')], invites, summary: {} } };
+        if (at === '/api/members/seats') return { body: { hosted: false } };
+        if (at.endsWith('/detail')) return { status: 500, body: {} };
+        if (at === '/api/members/invite') return { status: 201, body: { invite_url: 'http://127.0.0.1/invite#token=n', expires_at: null } };
+        return method === 'GET' ? { body: {} } : undefined;
+      },
+    });
+    await page.click('Bulk invite');
+    const field: any = await page.until('the field', () => page.document.querySelector('[data-testid="bulk-invite-panel"] textarea'));
+    enter(page, field, 'late@example.test ada@example.test new@example.test');
+    await page.click(/^Review/);
+    await page.until('the review', () => page.document.querySelector('[data-testid="bulk-invite-send-btn"]:not([disabled])'));
+    assert.equal(page.all('li').filter((line) => line.textContent.includes('Already invited')).length, 2);
+    await page.click(/^Send 1 invite/);
+    const row = (name: string): any => page.document.querySelector(`[data-testid="bulk-invite-row-${name}@example.test"]`);
+    await page.until('the results', () => row('late')?.textContent.includes('Get fresh link'));
+    assert.ok(row('ada').textContent.includes('Already invited'));
+    assert.equal(row('ada').textContent.includes('Get fresh link'), role === 'owner', role);
+  }
+});
+
+test('Inviting one person: another address clears what was said about a fresh link', async () => {
+  const page = await show(MEMBERS_PAGE, {
+    api: (method, at, body) => {
+      if (at === '/api/members/directory') return { body: { members: [], invites: [], summary: {} } };
+      if (at === '/api/members/seats') return { body: { hosted: false } };
+      if (at === '/api/members/invite') return { status: 409, body: { error: 'Already invited as a guest, and not here yet.', code: 'ALREADY_INVITED', invite_id: (body as { email: string }).email } };
+      if (at.endsWith('/reissue')) return { status: 500, body: { error: 'Failed to reissue invite' } };
+      return method === 'GET' ? { body: {} } : undefined;
+    },
+  });
+  await page.click(/Invite teammate/);
+  const field: any = await page.until('the form', () => page.document.querySelector('input[type="email"]'));
+  enter(page, field, 'robin@example.test');
+  await page.click('Generate');
+  await page.click('Send the invitation again');
+  await page.until('the reason', () => page.text().includes('Failed to reissue invite'));
+  enter(page, field, 'ruben@example.test');
+  await page.click('Generate');
+  await page.until('the answer for the other address', () => page.button('Send the invitation again'));
+  assert.ok(!page.text().includes('Failed to reissue invite'));
+});
