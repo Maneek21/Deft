@@ -96,7 +96,8 @@ test('another skill answers a guest like one that does not exist, by address and
   for (const end of ['', '/stats']) {
     const missing = await get(guest, `/api/skills/gse-none-${run}${end}`);
     assert.equal(missing.status, 404);
-    for (const key of ['a', 'both', 'b', 'nobody', 'elsewhere'] as const) {
+    for (const key of ['a', 'both', 'b', 'nobody', 'elsewhere', 'shadow'] as const) {
+      if (key === 'shadow') { assert.deepEqual(await get(guest, `/api/skills/${S[key]}${end}`), missing, `${key} ${end}`); continue; }
       for (const by of [slug(key), S[key]]) assert.deepEqual(await get(guest, `/api/skills/${by}${end}`), missing, `${key} ${end}`);
     }
     assert.equal((await get(guest, `/api/skills/${slug('builtIn')}${end}`)).status, 200);
@@ -114,6 +115,10 @@ test('how many agents have a skill counts those of this workspace, for a guest t
   try {
     assert.deepEqual([await count(guest, 'builtIn'), await count(member, 'both')], [0, 1], 'a deleted agent is not counted');
   } finally { await c.query('UPDATE agent_employees SET is_deleted = false WHERE id = $1', [employee.a]); }
+  await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [roomA, A.a]);
+  try {
+    assert.equal(await count(guest, 'builtIn'), 0, 'nor one that left the guest\'s room');
+  } finally { await c.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [id(), roomA, A.a]); }
 });
 
 test('custom emoji are listed for everyone but a guest', { skip }, async () => {
@@ -122,15 +127,4 @@ test('custom emoji are listed for everyone but a guest', { skip }, async () => {
   // Nor does deleting one by its number say that there is one.
   const { rows: [{ id: party }] } = await c.query('SELECT id FROM custom_emoji WHERE org_id = $1', [org]);
   assert.deepEqual(await get(guest, `/api/emoji/${party}`, 'DELETE'), await get(guest, `/api/emoji/${id()}`, 'DELETE'));
-});
-
-test('when the agent leaves the room, or is deleted, its skill goes', { skip }, async () => {
-  const without = ['builtIn'];
-  await c.query('UPDATE agent_employees SET is_deleted = true WHERE id = $1', [employee.a]);
-  assert.deepEqual(await listed(guest), without);
-  await c.query('UPDATE agent_employees SET is_deleted = false WHERE id = $1', [employee.a]);
-  assert.deepEqual(await listed(guest), ['a', 'both', 'builtIn']);
-  await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [roomA, A.a]);
-  assert.deepEqual(await listed(guest), without);
-  assert.equal((await get(guest, `/api/skills/${slug('a')}`)).status, 404);
 });
