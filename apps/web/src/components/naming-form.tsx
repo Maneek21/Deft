@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 type Visibility = 'org' | 'private';
 type Naming = { name: string; handle: string; description: string | null; visibility?: Visibility };
@@ -14,11 +14,13 @@ const VISIBILITY_NOTES: Record<Visibility, string> = {
  * Changes the name, handle and description of a team or a mention group, and who can see a team. Only what was changed
  * is sent. `onSave` answers with the reason when it was refused; the form then stays, with what was typed.
  */
-export function NamingForm({ label, initial, handleNote, onSave, onCancel }: {
+export function NamingForm({ label, initial, handleNote, refuseHandle, onSave, onCancel }: {
   label: string;
   initial: Naming;
   /** What another handle means, said once the handle is no longer the old one. */
   handleNote?: string;
+  /** Why another handle cannot be taken, or null. */
+  refuseHandle?: (handle: string) => string | null;
   onSave: (changes: Partial<Naming>) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -28,9 +30,11 @@ export function NamingForm({ label, initial, handleNote, onSave, onCancel }: {
   const [handle, setHandle] = useState(before.handle);
   const [description, setDescription] = useState(before.description ?? '');
   const [visibility, setVisibility] = useState(before.visibility);
-  // The keyboard goes back to the button that opened the form.
+  // After Save or Cancel the keyboard goes back to the button that opened the form, unless it is somewhere else by then.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
-  useEffect(() => () => opener?.focus(), [opener]);
+  const done = useRef(false);
+  useEffect(() => () => { if (done.current && document.activeElement === document.body) opener?.focus(); }, [opener]);
+  const cancel = () => { done.current = true; onCancel(); };
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState('');
 
@@ -43,12 +47,16 @@ export function NamingForm({ label, initial, handleNote, onSave, onCancel }: {
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (Object.keys(changes).length === 0) return onCancel();
+    if (Object.keys(changes).length === 0) return cancel();
+    const refused = !name.trim() ? 'Enter a name.' : changes.handle ? refuseHandle?.(changes.handle) : null;
+    if (refused) return setRefusal(refused);
     setSaving(true);
     setRefusal('');
+    done.current = true;
     const reason = await onSave(changes);
     // Without a reason it was saved, and whoever opened the form closes it.
     if (reason) {
+      done.current = false;
       setRefusal(reason);
       setSaving(false);
     }
@@ -58,7 +66,7 @@ export function NamingForm({ label, initial, handleNote, onSave, onCancel }: {
     <form
       aria-label={label}
       onSubmit={save}
-      onKeyDown={(event) => { if (event.key === 'Escape' && !saving) onCancel(); }}
+      onKeyDown={(event) => { if (event.key === 'Escape' && !saving) cancel(); }}
       className="grid gap-3 sm:grid-cols-2"
     >
       <label className="block min-w-0">
@@ -95,7 +103,7 @@ export function NamingForm({ label, initial, handleNote, onSave, onCancel }: {
       {refusal && <p role="alert" className="rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)] sm:col-span-2">{refusal}</p>}
       <div className="flex gap-2 sm:col-span-2">
         <button type="submit" disabled={saving} className="deft-btn deft-btn-primary deft-btn-sm">{saving ? 'Saving…' : 'Save'}</button>
-        <button type="button" disabled={saving} onClick={onCancel} className="deft-btn deft-btn-ghost deft-btn-sm">Cancel</button>
+        <button type="button" disabled={saving} onClick={cancel} className="deft-btn deft-btn-ghost deft-btn-sm">Cancel</button>
       </div>
     </form>
   );

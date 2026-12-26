@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AtSign, Check, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import { groupHandleRefusal } from '@deft/shared/native-mentions';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
@@ -135,6 +136,8 @@ export default function GroupsPage() {
 
   const handleCreate = async () => {
     if (!name.trim() || !handle.trim()) return;
+    const refusal = groupHandleRefusal(handle);
+    if (refusal) return failed('Could not create the group.', refusal);
     setSaving(true);
     try {
       const res = await api.post('/api/groups', {
@@ -177,7 +180,8 @@ export default function GroupsPage() {
     if (!saved.ok) return saved.reason;
     // The answer is the group alone: its members and their number stay.
     setGroups((prev) => prev.map((group) => group.id === id ? { ...group, ...saved.data } : group));
-    setEditingGroupId(null);
+    // Another group's form may be open by now.
+    setEditingGroupId((current) => current === id ? null : current);
     return null;
   };
 
@@ -311,6 +315,7 @@ export default function GroupsPage() {
                     <NamingForm
                       label={`Edit ${group.name}`}
                       initial={group}
+                      refuseHandle={groupHandleRefusal}
                       handleNote={`@${group.handle} will no longer notify this group.`}
                       onSave={(changes) => handleEdit(group.id, changes)}
                       onCancel={() => setEditingGroupId(null)}

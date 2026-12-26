@@ -1780,3 +1780,56 @@ test('tags: an older name is found as typed and in its new form, and is not offe
     assert.equal(Boolean(page.button(/Create/)), offered, typed);
   }
 });
+
+test('mention groups: @here and @all are refused in both forms, and so is a name of spaces', async () => {
+  const words = '@here and @all already tell everyone in a channel.';
+  const page = await show(GROUPS, { api: (_method, at) => at === '/api/groups' ? { body: [GROUP, { ...GROUP, id: 'g-old', name: 'Older', handle: 'all' }] } : undefined });
+  await page.click('Edit Press crew');
+  enter(page, await page.until('the handle', () => labelled(page, 'Handle')), 'all');
+  await page.click('Save');
+  await page.until('the refusal', () => page.all('[role="alert"]').some((alert) => alert.textContent.includes(words)));
+  enter(page, labelled(page, 'Handle'), 'press');
+  enter(page, labelled(page, 'Name'), '   ');
+  await page.click('Save');
+  await page.until('the word about the name', () => page.all('[role="alert"]').some((alert) => alert.textContent.includes('Enter a name.')));
+  await page.click('Create');
+  enter(page, await page.until('the new form', () => page.document.querySelector('input[placeholder="Group name"]')), 'Here');
+  await page.click(/Create group/);
+  await page.until('the refusal of the new one', () => page.text().split(words).length > 1);
+  assert.equal(page.calls.filter((call) => call.method !== 'GET').length, 0, 'nothing was sent');
+  await page.click('Edit Older');
+  enter(page, await page.until('the older one', () => labelled(page, 'Name')?.value === 'Older' && labelled(page, 'Name')), 'Older crew');
+  await page.click('Save');
+  await page.until('the request', () => page.calls.some((call) => call.method === 'PATCH'));
+  assert.equal(JSON.stringify(page.calls.find((call) => call.method === 'PATCH')!.body), JSON.stringify({ name: 'Older crew' }));
+});
+
+test('mention groups: a save closes its own form only, and the focus goes back after Save or Cancel alone', async () => {
+  let let_go = () => {};
+  const wait = new Promise<void>((resolve) => { let_go = resolve; });
+  const other = { ...GROUP, id: 'g-two', name: 'Second crew', handle: 'second' };
+  const page = await show(GROUPS, {
+    api: (method, at, body) => at === '/api/groups' ? { body: [GROUP, other] }
+      : method === 'PATCH' ? { body: { ...GROUP, ...(body as object) }, ...(at.endsWith(GROUP.id) && { wait }) } : undefined,
+  });
+  const press = async (name: string) => { (await page.until(name, () => page.button(name)) as any).focus(); await page.click(name); };
+  const focused = () => page.document.activeElement as any;
+  await press('Edit Press crew');
+  enter(page, await page.until('the form', () => labelled(page, 'Name')), 'Press desk');
+  await page.click('Save');
+  await press('Edit Second crew');
+  await page.until('the second form', () => labelled(page, 'Name')?.value === 'Second crew');
+  labelled(page, 'Description').focus();
+  let_go();
+  await page.until('the first is saved', () => page.text().includes('Press desk'));
+  assert.equal(labelled(page, 'Name')?.value, 'Second crew', 'the other form stays');
+  assert.equal(focused(), labelled(page, 'Description'), 'and keeps the focus');
+  await page.click('Cancel');
+  await page.until('it closes', () => !labelled(page, 'Name'));
+  await page.until('the focus is back', () => focused() === page.button('Edit Second crew'));
+  await press('Edit Press desk');
+  await page.until('the form again', () => labelled(page, 'Name')?.value === 'Press desk');
+  await page.click('Edit Second crew');
+  await page.until('the other', () => labelled(page, 'Name')?.value === 'Second crew');
+  assert.notEqual(focused(), page.button('Edit Press desk'), 'a form that was only replaced takes no focus');
+});
