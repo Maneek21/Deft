@@ -4010,6 +4010,54 @@ test('two cards moved at the same time stay where they were dropped when the sec
   assert.deepEqual(errors, []);
 });
 
+test('after moves that overlapped the board shows the order of the server, read once, and one move alone reads nothing', async (t) => {
+  const drags = {
+    'of cards with places of their own': { own: true, first: ['t4', 't2'], second: ['t3', 't4'] },
+    'the second making room among cards without': { own: false, first: ['t4', 't3'], second: ['t3', 't2'] },
+    'the first further down, the second making room for it': { own: false, first: ['t2', 't3'], second: ['t4', 't3'] },
+  };
+  type Case = { refused: number[]; answers: number[]; unread?: boolean };
+  const cases: Case[] = [[], [1], [2], [1, 2]].flatMap((refused) => [[1, 2], [2, 1]].map((answers) => ({ refused, answers })));
+  cases.push({ refused: [1], answers: [1, 2], unread: true }, { refused: [2], answers: [2, 1], unread: true }, { refused: [], answers: [1] }, { refused: [1], answers: [1] });
+  for (const [name, { own, first, second }] of Object.entries(drags)) for (const { refused, answers, unread } of cases) {
+    await t.test(`${name}, refused: ${refused.join(' and ') || 'none'}, answered: ${answers.join(' then ')}${unread ? ', list not read' : ''}`, async (at) => {
+      const id = (drag: number) => (drag === 1 ? first : second)[0]!;
+      const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: own ? number * 16 : 0 }));
+      const { page, errors } = await open(at, { keeps: true, tasks });
+      await card(page, 't4').waitFor();
+      await page.waitForTimeout(300);
+      await page.evaluate(([no, lost]: any[]) => {
+        const w = window as any;
+        w.__go = {};
+        const server = w.__deftApiOverride;
+        // The server does each change as it arrives; only its answers are late.
+        w.__deftApiOverride = (method: string, bare: string, full: string) => {
+          if (method !== 'PATCH') return lost && full.startsWith('/api/projects/p1/tasks?') ? { status: 500, body: {} } : server(method, bare, full);
+          const one = bare.split('/').pop()!;
+          const said = no.includes(one) ? { status: 500, body: { error: 'Unavailable' } } : structuredClone(server(method, bare, full));
+          return new Promise((resolve) => { w.__go[one] = () => resolve(said); });
+        };
+      }, [refused.map(id), unread]);
+      const before = (await boardReads(page)).length;
+      for (const [one, onto] of [first, second].slice(0, answers.length)) {
+        await dropOn(page, one!, onto!);
+        await page.waitForFunction((card: string) => (window as any).__go[card], one);
+      }
+      const dropped = await titlesIn(page, 'todo');
+      for (const drag of answers) {
+        await page.evaluate((one: string) => (window as any).__go[one](), id(drag));
+        await page.waitForTimeout(200);
+        if (refused.length === 0) assert.deepEqual(await titlesIn(page, 'todo'), dropped, `answer ${drag}`);
+      }
+      await page.waitForTimeout(500);
+      const onTheServer = await page.evaluate(() => (window as any).__deftTestData.tasks.toSorted((a: any, b: any) => a.sort_order - b.sort_order || a.number - b.number).map((row: any) => row.id));
+      assert.deepEqual(await titlesIn(page, 'todo'), onTheServer);
+      assert.deepEqual(await boardReads(page, before), answers.length > 1 ? ['all'] : []);
+      assert.deepEqual(errors, []);
+    });
+  }
+});
+
 test('the board of My Tasks shows the main person of a task, and a subtask moves to another column without a place', async (t) => {
   const mine = { assignee_id: 'u-priya', sort_order: 0 };
   const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, parent_task_id: 't9' }, { ...task(3, 'Print run on Press 2', 'in_progress'), ...mine }, { ...task(7, 'Spot-check colour', 'in_progress'), ...mine }];
