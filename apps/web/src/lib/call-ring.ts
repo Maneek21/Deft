@@ -135,11 +135,13 @@ export function answerCallWorker(): () => void {
 /**
  * Rings for a call once in this browser: a chime, and an alert when Deft is not in front. The server sends an alert of
  * the same call (apps/api/src/lib/web-push.ts) with the same tag. Both are shown by public/deft-sw.js's registration,
- * so one takes the other's place without a sound, and the worker is told that a page has rung already.
+ * so one takes the other's place without a sound, and the worker is told that a page has rung already. In the phone app
+ * nothing can be told: where the phone rings by itself (`phoneRings`, lib/deft-app.ts), the page does not.
  */
-export async function ringForCall(call: Pick<HuddleRing, 'huddle_id' | 'space_id' | 'created_by_name'>, place: string | null): Promise<void> {
+export async function ringForCall(call: Pick<HuddleRing, 'huddle_id' | 'space_id' | 'created_by_name'>, place: string | null, phoneRings?: () => Promise<boolean>): Promise<void> {
   const tag = `huddle-${call.huddle_id}`;
   await onceInThisBrowser(call.huddle_id, async () => {
+    if (await phoneRings?.().catch(() => false)) return true;
     const worker = await navigator.serviceWorker?.getRegistration('/deft-sw.js').catch(() => undefined);
     if ((await worker?.getNotifications({ tag }).catch(() => []))?.length) return true;
     const hasRung = () => worker?.active?.postMessage({ type: 'deft-call-rang', tag, person: sessionHolder() });

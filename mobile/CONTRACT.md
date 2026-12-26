@@ -71,7 +71,7 @@ The Deft server keeps sending ordinary Web Push (RFC 8030, VAPID RFC 8292, `aes1
 2. `POST {relay}/v1/devices` with `{ platform: 'apns' | 'fcm', token, sandbox?: boolean, application_server_key }` answers `201 { endpoint }`.
 3. The endpoint is `{relay}/v1/push/{sealed}`: the fields of step 2, sealed with a key only the relay has (AEAD, with a key id so keys can be rotated). The relay stores nothing about devices.
 4. The server posts the encrypted message to the endpoint. The relay checks the VAPID token (ES256 signature, `aud` is the relay's origin, `exp` at most 24 hours ahead, key equal to the sealed `application_server_key`), then passes the body on unread.
-5. The phone decrypts and shows it. The plain text is Deft's existing push payload: `{ title, body, tag, url }`. A tap opens `url` on the saved server, same origin only.
+5. The phone decrypts and shows it. The plain text is Deft's existing push payload: `{ title, body, tag, url }`. A tap opens `url` on the saved server, same origin only. A call also rings in an open page; there the page leaves the sound to this notification when the phone gets one.
 
 To Apple: `{ aps: { alert: { title: 'Deft', body: 'Open Deft to review.' }, 'mutable-content': 1, sound: 'default' }, d: '<base64url body>' }`; a notification service extension replaces the text. If the phone has no keys (it was not unlocked since it started), the general text stays. If its keys do not fit, the message was for somebody who used the phone before: the general text stands in the list without a sound, because iOS lets an app drop a notification only with a special permission. To Google: a high-priority data message `{ d }`; the app shows the notification itself, and nothing when its keys do not fit.
 

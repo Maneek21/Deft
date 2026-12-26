@@ -727,6 +727,28 @@ test('what names this phone\'s row to the server is sent while no renewal can ch
   assert.deepEqual(named, [sha(before), undefined], 'sent once, without the hash: every row stays');
 });
 
+test('a call rings by the phone\'s own alert only where the server sends one here', async (t) => {
+  const { appPushRings } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  const on = { enabled: true, chat: true };
+  assert.equal(await appPushRings('ana:org', on), false, 'not turned on here');
+  await f.click('Enable');
+  assert.equal(await appPushRings('ana:org', on), true);
+  assert.equal(await appPushRings('ana:org', { enabled: true }), true, 'chat alerts are on until somebody turns them off');
+  for (const wants of [undefined, { enabled: false, chat: true }, { enabled: true, chat: false }]) assert.equal(await appPushRings('ana:org', wants), false);
+  assert.equal(await appPushRings('ana:two', on), false, 'another workspace');
+  assert.equal(await appPushRings('ben:org', on), false);
+  app.permission = 'denied';
+  assert.equal(await appPushRings('ana:org', on), false, 'turned off in the phone\'s settings');
+  app.permission = 'granted';
+  app.tokenChanged();
+  assert.equal(await appPushRings('ana:org', on), false, 'no address right now');
+  await f.changed();
+  assert.equal(await appPushRings('ana:org', on), true);
+});
+
 for (const how of ['its turn comes', 'the wait is over']) test(`what one person asked for is not sent as the next one: ${how}`, async (t) => {
   const { withThisAppPush } = await import('@/lib/deft-app');
   const app = fakeApp();

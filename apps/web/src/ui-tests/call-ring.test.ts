@@ -121,6 +121,17 @@ test('the server first: the page does not ring again', async () => {
   assert.deepEqual([heard(), alerts.size], [['worker'], 1]);
 });
 
+test('in the phone app the phone rings by itself where its alerts are on, and else the page', async () => {
+  focused = true;
+  worker = false;
+  await ringForCall(ring, '#yard', async () => true);
+  assert.deepEqual([heard(), alerts.size], [[], 0]);
+  await ringForCall({ ...ring, huddle_id: 'h2' }, '#yard', async () => false);
+  assert.deepEqual([heard(), alerts.size], [['chime'], 0]);
+  await ringForCall({ ...ring, huddle_id: 'h3' }, '#yard', async () => { throw new Error('the app does not say'); });
+  assert.deepEqual([heard(), alerts.size], [['chime', 'chime'], 0]);
+});
+
 test('three tabs ring once, and the next call rings again', async () => {
   await Promise.all([1, 2, 3].map(() => ringForCall(ring, '#yard')));
   assert.deepEqual([heard(), alerts.size], [['chime'], 1]);

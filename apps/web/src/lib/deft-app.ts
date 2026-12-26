@@ -261,6 +261,18 @@ export function appPushStatus(app: DeftApp, account: string | null, devices: Pus
   });
 }
 
+/**
+ * Whether a call of this person rings on this phone by the server's alert, which has a sound of its own, also while the
+ * page is open. A browser's worker hears that the page has rung already (lib/call-ring.ts); the phone does not.
+ */
+export async function appPushRings(account: string | null, wants: { enabled?: boolean; chat?: boolean } | undefined): Promise<boolean> {
+  const app = deftApp();
+  const own = readOwnDevice();
+  if (!app || !own || own.off || own.account !== account || !wants?.enabled || wants.chat === false) return false;
+  const { permission, subscription } = await pushState(app);
+  return permission === 'granted' && subscription?.endpoint === own.endpoint;
+}
+
 /** Asks for permission, makes this phone's subscription and saves it. Rejects with the app's error or the server's. */
 export function enableAppPush(app: DeftApp, account: string, applicationServerKey: string): Promise<void> {
   const session = readStoredAccessToken();

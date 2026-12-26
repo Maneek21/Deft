@@ -15,12 +15,14 @@ const CARD: CSSProperties = { background: 'var(--card-bg)', border: '1px solid v
 const CLOSE = 'deft-icon-button -mr-3 -mt-3 min-h-[44px] min-w-[44px] flex-shrink-0';
 
 export function HuddleRingToast({
-  rings, spaces, busy, onJoin, onDismiss,
+  rings, spaces, busy, phoneRings, onJoin, onDismiss,
 }: {
   rings: HuddleRing[];
   /** The chats this person has: they tell a channel from a direct message. */
   spaces: Spaces;
   busy: boolean;
+  /** In the phone app: whether the phone rings for a call by itself. */
+  phoneRings?: () => Promise<boolean>;
   onJoin: (spaceId: string) => void;
   onDismiss: (ringId: string) => void;
 }) {
@@ -33,18 +35,19 @@ export function HuddleRingToast({
       aria-live="polite"
     >
       {rings.map((ring) => (
-        <RingCard key={ring.id} ring={ring} place={huddlePlace(ring, spaces)} busy={busy} onJoin={onJoin} onDismiss={onDismiss} />
+        <RingCard key={ring.id} ring={ring} place={huddlePlace(ring, spaces)} busy={busy} phoneRings={phoneRings} onJoin={onJoin} onDismiss={onDismiss} />
       ))}
     </div>
   );
 }
 
 function RingCard({
-  ring, place, busy, onJoin, onDismiss,
+  ring, place, busy, phoneRings, onJoin, onDismiss,
 }: {
   ring: HuddleRing;
   place: string | null;
   busy: boolean;
+  phoneRings?: () => Promise<boolean>;
   onJoin: (spaceId: string) => void;
   onDismiss: (ringId: string) => void;
 }) {
@@ -57,9 +60,9 @@ function RingCard({
   useEffect(() => {
     if (!soundPlayedRef.current) {
       soundPlayedRef.current = true;
-      void ringForCall(ring, place);
+      void ringForCall(ring, place, phoneRings);
     }
-  }, [ring, place]);
+  }, [ring, place, phoneRings]);
 
   // Its time runs only while Join can be seen: in a full column it may have to wait (components/bottom-notices.tsx).
   useEffect(() => {
