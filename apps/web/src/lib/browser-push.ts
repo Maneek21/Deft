@@ -151,6 +151,9 @@ onSessionHeld((person) => {
   void keepOnlyPushOf(person);
 });
 
+/** One tab at a time turns notifications on, or ends those of the person before. */
+const oneTabAtATime = <T>(run: () => Promise<T>): Promise<T> => (navigator.locks ? navigator.locks.request('deft-browser-push', run) as Promise<T> : run());
+
 /** Whether the server says that the subscription is not this person's, in any workspace. Fails when it does not say. */
 async function isSomebodyElses(hash: string): Promise<boolean> {
   const response = await api.fetch('/api/push/status', { requestTimeoutMs: 10_000 });
@@ -166,10 +169,12 @@ async function keepOnlyPushOf(person: string): Promise<void> {
     if (push === null || sessionHolder() !== person || !await isSomebodyElses(push.hash)) return;
     // One that is being turned on in another tab reaches the server a moment after the browser has it.
     await wait(2000);
-    // Asked only while this person is signed in: with nobody there, the refusal would be taken for the end of a sign-in.
-    if (sessionHolder() !== person || !await isSomebodyElses(push.hash) || sessionHolder() !== person || (await readPush(navigator.serviceWorker))?.hash !== push.hash) return;
-    void endBrowserPush(null, { next: storedToken() });
-    await work;
+    await oneTabAtATime(async () => {
+      // Asked only while this person is signed in: with nobody there, the refusal would be taken for the end of a sign-in.
+      if (sessionHolder() !== person || !await isSomebodyElses(push.hash) || sessionHolder() !== person || (await readPush(navigator.serviceWorker))?.hash !== push.hash) return;
+      void endBrowserPush(null, { next: storedToken() });
+      await work;
+    });
   } catch {
     // Asked again with the next sign-in check.
     if (checkedFor === person) checkedFor = undefined;
@@ -187,13 +192,15 @@ async function ownSubscription({ pushManager }: ServiceWorkerRegistration, appli
 }
 
 /** Turns notifications on in this browser for the person signed in. A conflict is looked into once. */
-export async function subscribeBrowserPush(registration: ServiceWorkerRegistration, key: Uint8Array<ArrayBuffer>, deviceName: string): Promise<void> {
-  for (let again = true; ; again = false) {
-    const subscription = await ownSubscription(registration, key);
-    held = { subscription, hash: await endpointHash(subscription) };
-    const response = await api.post('/api/push/subscribe', { endpoint: subscription.endpoint, keys: subscription.toJSON().keys, device_name: deviceName });
-    if (response.ok) return;
-    const refusal = await response.json().catch(() => ({}));
-    if (!again || refusal.code !== 'SUBSCRIPTION_CONFLICT') throw new Error(refusal.error || 'Could not register this browser');
-  }
+export function subscribeBrowserPush(registration: ServiceWorkerRegistration, key: Uint8Array<ArrayBuffer>, deviceName: string): Promise<void> {
+  return oneTabAtATime(async () => {
+    for (let again = true; ; again = false) {
+      const subscription = await ownSubscription(registration, key);
+      held = { subscription, hash: await endpointHash(subscription) };
+      const response = await api.post('/api/push/subscribe', { endpoint: subscription.endpoint, keys: subscription.toJSON().keys, device_name: deviceName });
+      if (response.ok) return;
+      const refusal = await response.json().catch(() => ({}));
+      if (!again || refusal.code !== 'SUBSCRIPTION_CONFLICT') throw new Error(refusal.error || 'Could not register this browser');
+    }
+  });
 }

@@ -542,3 +542,19 @@ test('what still runs after a log out stops when the next person has signed in',
   assert.equal((await f.kept()).push, NEW);
   assert.equal(f.state.rows.get(hashOf(NEW)), 'ben');
 });
+
+test('a subscription that takes long to reach the server is not ended by a tab opened meanwhile', async (t) => {
+  const f = await open(t, { user: null, rows: {} });
+  await f.ended();
+  await f.page.evaluate(() => (window as any).__auth.login('ana', 'x'));
+  await f.signedIn('ana');
+  f.state.slow['/api/push/subscribe'] = 5000;
+  await enable(f.page);
+  await f.page.waitForFunction((endpoint: string) => localStorage.getItem('test-push') === endpoint, NEW);
+  const other = await f.tab();
+  await f.signedIn('ana', other);
+  await f.page.getByText('Browser notifications enabled').waitFor();
+  await settle(other);
+  assert.equal((await f.kept()).push, NEW);
+  assert.deepEqual([...f.state.rows], [[hashOf(NEW), 'ana']]);
+});
