@@ -254,6 +254,68 @@ test('nudge-check: an employee kept to some projects is not asked about a task o
   });
 });
 
+test('nudge-check: a reminder that waited is not given to an employee kept to other projects since', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const keptTo = (projectIds: string[]) => c.query('UPDATE agent_employees SET project_ids = $2 WHERE id = $1', [f.employeeId, projectIds]);
+    const given = async () => (await c.query("SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1 AND action = 'trigger_dispatch'", [f.orgId])).rows[0].n;
+    try {
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [f.agentUserId]);
+      await handleNudgeCheck({ data: {} } as any);
+      const waiting = (await c.query("SELECT id, data FROM job_queue WHERE name = 'employee-trigger' AND data->>'employee_id' = $1", [f.employeeId])).rows;
+      assert.equal(waiting.length, 1);
+      await keptTo([uniqueId('proj-nudge-pc')]);
+      await handleEmployeeTrigger(waiting[0] as any);
+      assert.equal(await given(), 0);
+      await keptTo([f.projectId]);
+      await handleEmployeeTrigger(waiting[0] as any);
+      assert.equal(await given(), 1, 'its own project');
+    } finally {
+      await teardownFixture(c, f);
+    }
+  });
+});
+
+test('nudge-check: of two subscribed employees, the one that may see the task is asked', async () => {
+  const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
+
+  await withClient(async (c) => {
+    const f = await seedFixture(c);
+    const secondUserId = uniqueId('agent-user-nudge-pc');
+    const nudged = async () => (await c.query('SELECT nudge_type, user_id FROM agent_nudges WHERE org_id = $1 ORDER BY 1', [f.orgId])).rows.map((row) => [row.nudge_type, row.user_id]);
+    const keptTo = (userId: string, projectIds: string[]) => c.query('UPDATE agent_employees SET project_ids = $2 WHERE user_id = $1', [userId, projectIds]);
+    try {
+      await c.query(`INSERT INTO users (id, email, name, is_agent) VALUES ($1, $1 || '@test.local', 'Second Agent PM', true)`, [secondUserId]);
+      await c.query(`UPDATE users SET kind = 'agent' WHERE id = ANY($1)`, [[f.agentUserId, secondUserId]]);
+      await c.query(`INSERT INTO agent_employees
+          (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_byoa, is_active, trigger_subscriptions, created_by, created_at)
+        SELECT $2, org_id, $3, 'Second Agent PM', $2, role, system_prompt, trust_level, is_byoa, is_active, trigger_subscriptions, $3, created_at + interval '1 minute'
+        FROM agent_employees WHERE id = $1`, [f.employeeId, uniqueId('emp-nudge-pc'), secondUserId]);
+      await c.query(`UPDATE tasks SET due_date = now() - interval '5 days' WHERE id = $1`, [f.taskId]);
+      const elsewhere = [uniqueId('proj-nudge-pc')];
+      for (const [first, second, asked] of [
+        [elsewhere, [f.projectId], secondUserId],
+        [[f.projectId], elsewhere, f.agentUserId],
+        [[], [], f.agentUserId], // both may: the one that was there first, on every pass
+        [elsewhere, elsewhere, f.humanUserId],
+      ] as const) {
+        await keptTo(f.agentUserId, [...first]);
+        await keptTo(secondUserId, [...second]);
+        await c.query('DELETE FROM agent_nudges WHERE org_id = $1', [f.orgId]);
+        for (let pass = 0; pass < 2; pass += 1) await handleNudgeCheck({ data: {} } as any);
+        assert.deepEqual(await nudged(), [['overdue', asked], ['stalled', asked]]);
+      }
+    } finally {
+      await c.query(`DELETE FROM job_queue WHERE data->>'org_id' = $1`, [f.orgId]);
+      await teardownFixture(c, f);
+      await c.query('DELETE FROM users WHERE id = $1', [secondUserId]);
+    }
+  });
+});
+
 test('nudge-check: what an agent was asked does not keep the reminder of a person back', async () => {
   const { handleNudgeCheck } = await import('../src/workers/handlers/nudge-check.js');
 

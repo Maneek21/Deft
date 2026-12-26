@@ -34,7 +34,17 @@ import { noticeNamesGuestHiddenTaskSql } from '../../lib/native-mention-visibili
 const NUDGE_STALLED_KIND = 'event:task-stalled';
 const NUDGE_OVERDUE_KIND = 'event:task-overdue';
 
-export async function findNudgeEmployee(orgId: string, triggerKind: string) {
+/**
+ * The employee that is asked about this kind of trigger: of those subscribed,
+ * the one that has been there longest. With a task, only one that may see it,
+ * in the projects it is kept to (none named: all of them). For an employee
+ * that is a guest of the workspace these are the tasks of its projects and the
+ * tasks that name it (task-visibility.ts). A restricted task's nudge never
+ * goes to an employee: the trigger's title and goal are stored on an agent
+ * action that the workspace's agent activity lists. For any other task the
+ * nudge goes to the person instead, as when no employee is subscribed.
+ */
+export async function findNudgeEmployee(orgId: string, triggerKind: string, taskId?: string) {
   const [row] = await db
     .select()
     .from(agentEmployees)
@@ -43,34 +53,19 @@ export async function findNudgeEmployee(orgId: string, triggerKind: string) {
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         employeeNotPostingOnlyCondition(),
-        acceptsTriggerSql({ kind: triggerKind }),
+        acceptsTriggerSql({
+          kind: triggerKind,
+          ...(taskId ? { context: sql`jsonb_build_object('task_id', ${taskId}::text)` } : {}),
+        }),
         sql`${triggerKind} = ANY(${agentEmployees.trigger_subscriptions})`,
+        taskId ? sql`exists (select from ${tasks} where ${tasks.id} = ${taskId} and ${tasks.org_id} = ${agentEmployees.org_id}
+          and ${unrestrictedTaskCondition()} and ${visibleTaskSql(agentEmployees.user_id)}
+          and (cardinality(coalesce(${agentEmployees.project_ids}, ARRAY[]::text[])) = 0 or ${tasks.project_id} = any(${agentEmployees.project_ids})))` : undefined,
       ),
     )
+    .orderBy(agentEmployees.created_at, agentEmployees.id)
     .limit(1);
   return row ?? null;
-}
-
-/**
- * A subscribed employee hears only about tasks it may see, in the projects it
- * is kept to (none named: all of them). For an employee that is a guest of the
- * workspace these are the tasks of its projects and the tasks that name it
- * (task-visibility.ts). A restricted task's nudge never
- * goes to an employee: the trigger's title and goal are stored on an agent
- * action that the workspace's agent activity lists. For any other task the
- * nudge goes to the person instead, as when no employee is subscribed.
- */
-async function employeeMaySeeTask(taskId: string, employee: { id: string; user_id: string }, triggerKind: string): Promise<boolean> {
-  const [row] = await db.select({ id: tasks.id }).from(tasks)
-    .where(and(eq(tasks.id, taskId), visibleTaskSql(employee.user_id), unrestrictedTaskCondition(),
-      sql`exists (select from ${agentEmployees} where ${agentEmployees.org_id} = ${tasks.org_id}
-        and ${agentEmployees.id} = ${employee.id}
-        and (cardinality(coalesce(${agentEmployees.project_ids}, ARRAY[]::text[])) = 0 or ${tasks.project_id} = any(${agentEmployees.project_ids}))
-        and ${acceptsTriggerSql({
-          kind: triggerKind, context: sql`jsonb_build_object('task_id', ${taskId}::text)`,
-        })})`))
-    .limit(1);
-  return Boolean(row);
 }
 
 // Task 3.11 — proactive agent comment on a task, authored by the given
@@ -234,8 +229,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       if (!stalledEmpByOrg.has(task.org_id)) {
         stalledEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND));
       }
-      const subscribed = stalledEmpByOrg.get(task.org_id);
-      if (subscribed && await employeeMaySeeTask(task.id, subscribed, NUDGE_STALLED_KIND)) {
+      const subscribed = stalledEmpByOrg.get(task.org_id) && await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND, task.id);
+      if (subscribed) {
         // Once in 24 hours, as for a person.
         if (await nudgedSince(task.id, 'stalled', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
         const invocation: TriggerInvocation = {
@@ -295,8 +290,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       if (!overdueEmpByOrg.has(task.org_id)) {
         overdueEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND));
       }
-      const subscribed = overdueEmpByOrg.get(task.org_id);
-      if (subscribed && await employeeMaySeeTask(task.id, subscribed, NUDGE_OVERDUE_KIND)) {
+      const subscribed = overdueEmpByOrg.get(task.org_id) && await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND, task.id);
+      if (subscribed) {
         // Once in 24 hours, as for a person.
         if (await nudgedSince(task.id, 'overdue', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
         const invocation: TriggerInvocation = {

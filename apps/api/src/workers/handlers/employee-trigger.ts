@@ -11,7 +11,7 @@ import { logId } from '../../lib/log-metadata.js';
  * Phase 9: every employee is BYOA. We never push into a runtime; we
  * record the invitation and let the agent decide when to wake.
  */
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, inArray, or, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
@@ -81,7 +81,7 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   const [employee] = await db
     .select({
       id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
-      is_active: agentEmployees.is_active,
+      is_active: agentEmployees.is_active, project_ids: agentEmployees.project_ids,
       daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
     })
     .from(agentEmployees)
@@ -145,12 +145,14 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
 
   // A stalled or overdue task's trigger names the task. It is stored on an
   // agent action that the workspace's agent activity lists, so it is queued
-  // only while the task is unrestricted and the employee may see it, checked
-  // now and not only when the nudge was enqueued (lib/task-visibility.ts).
+  // only while the task is unrestricted and the employee may see it, in the
+  // projects it is kept to, checked now and not only when the nudge was
+  // enqueued (lib/task-visibility.ts, nudge-check.ts).
   if ((trigger_kind === 'event:task-stalled' || trigger_kind === 'event:task-overdue') && typeof context?.task_id === 'string') {
     const [current] = await db.select({ id: tasks.id }).from(tasks).where(and(
       eq(tasks.id, context.task_id), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false),
       unrestrictedTaskCondition(), visibleTaskSql(employee.user_id),
+      employee.project_ids?.length ? inArray(tasks.project_id, employee.project_ids) : undefined,
     )).limit(1);
     if (!current) return;
   }
