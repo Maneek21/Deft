@@ -28,6 +28,7 @@ jobs:
           - { group: restart, count: 3000, first: 400001 }
           - { group: inline, count: 3000, first: 400001 }
           - { group: inline, count: 3000, first: 410001 }
+          - { group: keys, count: 3000, first: 400001 }
           - { group: failing, count: 2800, first: 400001 }
           - { group: quiet, count: 5000, first: 400001 }
           - { group: cases, count: 1, first: 1 }
