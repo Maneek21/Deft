@@ -155,7 +155,7 @@ type OffboardingPreview = {
     groups: Array<{ id: string; name: string; handle: string }>;
     secondary_task_assignments: number;
     /** The agents they own, which pause. */
-    agents?: Array<{ id: string; name: string; owner_only?: boolean }>;
+    agents?: Array<{ id: string; name: string; owner_only?: boolean; personal?: boolean }>;
     active_mcp_tokens: number;
     active_api_keys: number;
     active_channel_keys?: number;
@@ -195,16 +195,18 @@ function endingKeyCount({ revoke_now: keys }: OffboardingPreview): number {
   return keys.active_mcp_tokens + keys.active_api_keys + (keys.active_channel_keys ?? 0);
 }
 
-function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }>, workspaceOwner: boolean): string {
+function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean; personal?: boolean }>, workspaceOwner: boolean): string {
   const list = new Intl.ListFormat('en', { type: 'conjunction' });
-  const message = (ownerOnly: boolean) => {
-    const names = agents.filter(agent => Boolean(!workspaceOwner && agent.owner_only) === ownerOnly).map(agent => agent.name);
-    if (!names.length) return '';
-    const them = names.length === 1 ? 'it' : 'them';
-    const next = ownerOnly ? `Only the workspace owner can take ${them} over.` : `You can take ${them} over from the agents list.`;
-    return `${list.format(names)} will pause. ${next}`;
-  };
-  return [message(false), message(true)].filter(Boolean).join(' ');
+  const message = (some: typeof agents, next: (them: string) => string) => (some.length === 0 ? ''
+    : `${list.format(some.map(agent => agent.name))} will pause. ${next(some.length === 1 ? 'it' : 'them')}`);
+  const shared = agents.filter(agent => !agent.personal);
+  const ownerOnly = (agent: { owner_only?: boolean }) => Boolean(!workspaceOwner && agent.owner_only);
+  return [
+    message(shared.filter(agent => !ownerOnly(agent)), them => `You can take ${them} over from the agents list.`),
+    message(shared.filter(ownerOnly), them => `Only the workspace owner can take ${them} over.`),
+    // Nobody takes over somebody's own Claude or Codex.
+    message(agents.filter(agent => agent.personal), them => `You can delete ${them} from the agents list.`),
+  ].filter(Boolean).join(' ');
 }
 
 function becomingGuestText({ leaves_as_guest: room }: OffboardingPreview): string {

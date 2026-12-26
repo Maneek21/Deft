@@ -12,6 +12,7 @@ import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@d
 import { closeDb, db } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
+import { PERSONAL_AGENT_MARK } from '../src/lib/personal-agent-rule.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { calendarFeedDueSql } from '../src/workers/handlers/ics-sync.js';
 import { sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
@@ -154,4 +155,13 @@ test('someone invited back has a direct message with Defty again', options, asyn
   assert.equal(await deftyDms(), 0);
   await inviteBack(person);
   assert.equal(await deftyDms(), 1);
+});
+
+test('the removal preview says which of their agents are personal ones', options, async () => {
+  const person = await ws.person('Lena');
+  const own = await ws.agent('Claude (Lena)', person);
+  await ws.agent('Robin', person);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify({ [PERSONAL_AGENT_MARK]: 'claude' })}::jsonb WHERE id = ${own.id}`);
+  const preview = await request('GET', `/members/${person}/offboarding-preview`);
+  assert.deepEqual(preview.body.revoke_now.agents.map((agent: { name: string; personal?: true }) => [agent.name, agent.personal === true]), [['Claude (Lena)', true], ['Robin', false]]);
 });
