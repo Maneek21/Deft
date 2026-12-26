@@ -9,12 +9,13 @@ import type { AddressInfo } from 'node:net';
 import { Hono } from 'hono';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { jobQueue, nativeCreateRequests, notifications, orgMembers, orgs, projects, projectSpaces, spaceMembers, spaces, taskActivity, taskComments, tasks, users } from '@deft/db/schema';
+import { agentChannelEvents, agentEmployees, jobQueue, nativeCreateRequests, notifications, orgMembers, orgs, projects, projectSpaces, spaceMembers, spaces, taskActivity, taskComments, tasks, users } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 
 const run = randomUUID().slice(0, 8);
 const org = randomUUID(), writer = randomUUID(), assignee = randomUUID(), named = randomUUID(), guest = randomUUID();
+const agentA = randomUUID(), agentB = randomUUID(), employeeA = randomUUID(), employeeB = randomUUID();
 const room = randomUUID(), project = randomUUID(), task = randomUUID(), otherTask = randomUUID();
 let server: ServerType;
 let base = '';
@@ -25,6 +26,11 @@ before(async () => {
     .map(([id, name]) => ({ id: id!, name: name!, email: `${id}@test.local` })));
   await db.insert(orgMembers).values([writer, assignee, named].map((id) => ({ org_id: org, user_id: id, role: 'member' as const })));
   await db.insert(orgMembers).values({ org_id: org, user_id: guest, role: 'guest' });
+  await db.insert(users).values([[agentA, 'Agent A'], [agentB, 'Agent B']].map(([id, name]) => ({ id: id!, name: name!, email: `${id}@test.local`, kind: 'agent' as const, is_agent: true })));
+  await db.insert(orgMembers).values([agentA, agentB].map((id) => ({ org_id: org, user_id: id, role: 'member' as const })));
+  await db.insert(agentEmployees).values([[employeeA, agentA, 'Agent A'], [employeeB, agentB, 'Agent B']].map(([id, userId, name]) => ({
+    id: id!, org_id: org, user_id: userId!, name: name!, slug: `replay-${id}`, role: 'custom' as const, system_prompt: 'Test', is_byoa: true, is_active: true, runtime_kind: 'hermes', created_by: writer,
+  })));
   await db.insert(projects).values({ id: project, org_id: org, name: 'Replay', prefix: 'CRP', created_by: writer });
   await db.insert(tasks).values([task, otherTask].map((id, i) => ({
     id, org_id: org, project_id: project, number: i + 1, title: `Task ${i + 1}`, created_by: writer, assignee_id: assignee,
@@ -55,9 +61,9 @@ after(async () => {
   await db.delete(projectSpaces).where(eq(projectSpaces.project_id, project));
   await db.delete(spaceMembers).where(eq(spaceMembers.space_id, room));
   await db.delete(spaces).where(eq(spaces.id, room));
-  for (const table of [notifications, taskComments, taskActivity, tasks, projects, nativeCreateRequests, orgMembers]) await db.delete(table).where(eq(table.org_id, org));
+  for (const table of [agentChannelEvents, agentEmployees, notifications, taskComments, taskActivity, tasks, projects, nativeCreateRequests, orgMembers]) await db.delete(table).where(eq(table.org_id, org));
   await db.delete(orgs).where(eq(orgs.id, org));
-  await db.delete(users).where(inArray(users.id, [writer, assignee, named, guest]));
+  await db.delete(users).where(inArray(users.id, [writer, assignee, named, guest, agentA, agentB]));
   await closeDb();
 });
 
@@ -217,4 +223,92 @@ test('a comment sent again by someone who can no longer open the task is not fou
   assert.equal((await send(shared, '<p>From a guest</p>', key, { user: guest })).status, 404);
   assert.equal((await send(shared, '<p>From a guest</p>', undefined, { user: guest })).status, 404);
   assert.deepEqual(await written(shared), before);
+});
+
+const assign = async (taskId: string, to: string | null) => {
+  const answer = await fetch(`${base}/tasks/${taskId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assignee_id: to }) });
+  assert.equal(answer.status, 200, await answer.clone().text());
+};
+/** Who heard of the comment as the assignee of its task: the people, and the agents that were woken. */
+const heard = async (commentId: string, taskId: string) => {
+  const events = await db.select({ employee: agentChannelEvents.agent_employee_id }).from(agentChannelEvents)
+    .where(and(eq(agentChannelEvents.org_id, org), eq(agentChannelEvents.kind, 'task.commented'), sql`${agentChannelEvents.payload}->>'comment_id' = ${commentId}`));
+  const people = await db.select({ user: notifications.user_id }).from(notifications)
+    .where(and(eq(notifications.type, 'task_updated'), sql`${notifications.metadata}->>'task_id' = ${taskId}`));
+  return { agents: events.map((row) => row.employee), people: people.map((row) => row.user) };
+};
+/** As the server leaves it when it stops before it tells the assignee. */
+const untold = async (commentId: string, taskId: string) => {
+  await db.delete(agentChannelEvents).where(and(eq(agentChannelEvents.org_id, org), sql`${agentChannelEvents.payload}->>'comment_id' = ${commentId}`));
+  await db.delete(notifications).where(and(eq(notifications.type, 'task_updated'), sql`${notifications.metadata}->>'task_id' = ${taskId}`));
+};
+
+for (const [name, from, to] of [
+  ['one agent to another', agentA, agentB], ['nobody to a person', null, assignee], ['its writer to a person', writer, assignee], ['nobody to an agent', null, agentB], ['one person to another', named, assignee],
+] as const) {
+  test(`a comment sent again after its task went from ${name} says nothing of it to the new one`, async () => {
+    for (const lost of [false, true]) {
+      const taskId = await makeTask({ assignee_id: from }), key = randomUUID();
+      const first = await send(taskId, '<p>Before you</p>', key);
+      assert.equal(first.status, 201);
+      if (lost) await untold(first.body.id, taskId);
+      const before = await heard(first.body.id, taskId);
+      if (!lost) assert.deepEqual(before.agents, from === agentA ? [employeeA] : []);
+      await assign(taskId, to);
+      for (let i = 0; i < 2; i += 1) assert.equal((await send(taskId, '<p>Before you</p>', key)).status, 201);
+      assert.deepEqual(await heard(first.body.id, taskId), before);
+      // The next comment is for the new one.
+      const next = await send(taskId, '<p>For you</p>', randomUUID());
+      const after = await heard(next.body.id, taskId);
+      if (to === agentB) assert.deepEqual(after.agents, [employeeB]);
+      else assert.equal(after.people.filter((id) => id === to).length, 1);
+    }
+  });
+}
+
+test('an agent that heard of a comment is not woken again by it, and no other one in its place', async () => {
+  const taskId = await makeTask({ assignee_id: agentA }), key = randomUUID();
+  const { body } = await send(taskId, '<p>Once</p>', key);
+  assert.deepEqual((await heard(body.id, taskId)).agents, [employeeA]);
+  await send(taskId, '<p>Once</p>', key);
+  assert.deepEqual((await heard(body.id, taskId)).agents, [employeeA]);
+  // A change of assignee that left no line in the activity.
+  await db.update(tasks).set({ assignee_id: agentB }).where(eq(tasks.id, taskId));
+  await send(taskId, '<p>Once</p>', key);
+  assert.deepEqual((await heard(body.id, taskId)).agents, [employeeA]);
+});
+
+test('an assignee who was not told of a comment is told once when it is sent again', async () => {
+  for (const to of [assignee, agentA]) {
+    // Given to them before the comment, by a change of its own; other changes after it do not count.
+    const taskId = await makeTask(), key = randomUUID();
+    await assign(taskId, to);
+    const { body } = await send(taskId, '<p>Still yours</p>', key);
+    const all = await heard(body.id, taskId);
+    assert.deepEqual(all, to === agentA ? { agents: [employeeA], people: [agentA] } : { agents: [], people: [assignee] });
+    await untold(body.id, taskId);
+    await db.insert(taskActivity).values([{ action: 'priority_changed', field: 'priority' }, { action: 'agent_handoff_queued', field: 'assignee_id' }].map((line) => ({ org_id: org, task_id: taskId, user_id: writer, ...line })));
+    await Promise.all(Array.from({ length: 3 }, () => send(taskId, '<p>Still yours</p>', key)));
+    assert.deepEqual(await heard(body.id, taskId), all);
+  }
+});
+
+test('a named agent hears of a comment sent again also when the task has another assignee since', async () => {
+  const taskId = await makeTask({ assignee_id: assignee }), key = randomUUID(), content = '<p>@Agent A please look</p>';
+  const { body } = await send(taskId, content, key);
+  assert.deepEqual((await heard(body.id, taskId)).agents, [employeeA]);
+  await untold(body.id, taskId);
+  await assign(taskId, agentB);
+  await send(taskId, content, key);
+  assert.deepEqual(await heard(body.id, taskId), { agents: [employeeA], people: [] });
+});
+
+test('the assignee hears of a comment sent again also when it names another agent, who heard of it', async () => {
+  const taskId = await makeTask({ assignee_id: agentB }), key = randomUUID(), content = '<p>@Agent A please look</p>';
+  const { body } = await send(taskId, content, key);
+  const all = [employeeA, employeeB].sort();
+  assert.deepEqual((await heard(body.id, taskId)).agents.sort(), all);
+  await db.delete(agentChannelEvents).where(eq(agentChannelEvents.agent_employee_id, employeeB));
+  await send(taskId, content, key);
+  assert.deepEqual((await heard(body.id, taskId)).agents.sort(), all);
 });
