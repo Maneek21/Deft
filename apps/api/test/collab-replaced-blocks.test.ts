@@ -41,7 +41,7 @@ function shown(json: JSONContent): string {
 /** A server document and pages that hold a copy each. */
 function open(content: JSONContent[], pages = 2, isTaken?: (client: number) => boolean) {
   const server = jsonToYDoc({ type: 'doc', content });
-  const blocks = new ReplacedBlocks(server, server.getXmlFragment('default'), isTaken);
+  let blocks = new ReplacedBlocks(server, server.getXmlFragment('default'), isTaken);
   const start = Y.encodeStateAsUpdate(server);
   const docs = Array.from({ length: pages }, (_, i) => {
     const d = new Y.Doc();
@@ -55,7 +55,9 @@ function open(content: JSONContent[], pages = 2, isTaken?: (client: number) => b
     Y.applyUpdate(server, update);
     return blocks.after(frame, 'keep', allow);
   };
-  return { server, blocks, docs: docs as [Y.Doc, Y.Doc, Y.Doc], take, shown: () => shown(yDocToJson(server)) };
+  /** The server knows nothing but the document any more. */
+  const restart = () => { blocks = new ReplacedBlocks(server, server.getXmlFragment('default'), isTaken); };
+  return { server, blocks, restart, docs: docs as [Y.Doc, Y.Doc, Y.Doc], take, shown: () => shown(yDocToJson(server)) };
 }
 
 const found = (d: Y.Doc, id: string): Y.XmlElement => {
@@ -122,14 +124,18 @@ test('text the sender of a replacement didn\'t know moves along, credited to the
   assert.deepEqual(repair.texts.map((one) => one.user), ['u1']);
 });
 
-test('bold text, links, mentions and line breaks keep what they are; a code block takes them as text', () => {
-  for (const [kind, expected] of [['heading', 'heading#a(one*bold*[link]@u-1↵ two)'], ['codeBlock', 'codeBlock#a(oneboldlink[[deft:person:u-1]]\n two)']] as const) {
-    const doc = open([p('a', 'one two')]);
+test('bold text, links, mentions and line breaks keep what they are; a code block takes them as text; none cuts a text in two', () => {
+  for (const [kind, text, expected] of [
+    ['heading', 'one', 'heading#a(one*bold*[link]@u-1↵ two)'],
+    ['heading', 'one two', 'heading#a(one*bold*[link]  two)'],
+    ['codeBlock', 'one two', 'codeBlock#a(oneboldlink[[deft:person:u-1]]\n two)'],
+  ] as const) {
+    const doc = open([p('a', text)]);
     const [ana, ben] = doc.docs;
     const typed = change(ben, () => {
       const el = found(ben, 'a');
       const t = run(ben, 'a');
-      t.delete(3, 4);
+      if (text.length > 3) t.delete(3, 4);
       t.insert(3, 'bold', { bold: {} });
       t.insert(7, 'link', { link: { href: 'https://example.com/' } });
       const tag = new Y.XmlElement('nativeMention');
@@ -140,7 +146,7 @@ test('bold text, links, mentions and line breaks keep what they are; a code bloc
     doc.take(replace(ana, 'a', kind), ana);
     const repair = doc.take(typed, ben)!;
     assert.equal(doc.shown(), expected);
-    assert.equal(repair.mentions.length, kind === 'heading' ? 2 : 0);
+    assert.equal(repair.mentions.length, text === 'one' ? 2 : 0);
   }
 });
 
@@ -328,7 +334,7 @@ test('text that Yjs held back is credited to whoever sent it', () => {
   assert.deepEqual(repair.texts.map((one) => one.user), ['u2', 'u1']);
 });
 
-test('an object in a text that a mention cuts stays, once, and so does every block', () => {
+test('an object in a text that a mention would cut stays, once, and so does every block', () => {
   const doc = open([p('a', 'one two')]);
   const [ana, ben] = doc.docs;
   const tag = new Y.XmlElement('nativeMention');
@@ -345,7 +351,8 @@ test('an object in a text that a mention cuts stays, once, and so does every blo
   assert.equal(doc.server.getXmlFragment('default').length, 1);
   const inside = block!.toArray().map((one) => (one instanceof Y.XmlText ? one.toDelta().map((part: { insert: unknown }) => part.insert) : [(one as Y.XmlElement).nodeName])).flat();
   assert.equal(inside.filter((one) => typeof one === 'object').length, 1);
-  assert.equal(inside.filter((one) => one === 'nativeMention').length, 1);
+  assert.equal(inside.filter((one) => one === 'nativeMention').length, 0);
+  assert.equal(inside.filter((one) => typeof one === 'string').join(''), 'one two');
 });
 
 /** A mention of `id`, or a line break. */
@@ -427,7 +434,7 @@ test('after an error at any write, what the document had is still there, and not
     return { doc, last, page: ben, deleted: '三四五六' };
   });
   assert.ok(writes >= 8, `${writes} writes`);
-  // A mention that goes into the middle of a text, whose end goes behind it.
+  // A mention behind text that takes the place of what was there, with text behind it that its sender didn't know.
   failing(t, () => {
     const doc = open([p('a', '七'), p('z', 'end')], 3);
     const [ana, ben] = doc.docs;
@@ -442,28 +449,29 @@ test('after an error at any write, what the document had is still there, and not
   });
 });
 
-test('a text of hundreds of pieces and line breaks moves whole', () => {
-  const doc = open([p('a', 'end'), p('z', 'end')]);
-  const [ana, ben] = doc.docs;
-  const typed = change(ben, () => {
-    const content: Array<Y.XmlText | Y.XmlElement> = [];
-    for (let i = 0; i < 400; i += 1) {
-      content.push(new Y.XmlText(`<${i}>`));
-      if (i < 350) content.push(new Y.XmlElement('hardBreak'));
-    }
-    found(ben, 'a').insert(0, content);
-  });
-  doc.take(replace(ana, 'a', 'heading'), ana);
-  Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
-  // Each letter of the heading is a piece of its own.
-  doc.take(change(ana, () => { for (let i = 0; i < 900; i += 1) run(ana, 'a').insert(0, 'x', i % 2 ? { bold: {} } : {}); }), ana);
-  const started = performance.now();
-  const repair = doc.take(typed, ben);
-  assert.ok(performance.now() - started < 3_000);
-  assert.equal(repair?.error, null);
-  const shownNow = doc.shown();
-  for (let i = 0; i < 400; i += 1) assert.equal(shownNow.split(`<${i}>`).length, 2, `piece ${i}`);
-  assert.equal(shownNow.split('↵').length - 1, 350);
+test('a text of hundreds of pieces and line breaks moves whole, in order', () => {
+  for (const isBehind of [false, true]) {
+    const doc = open([p('a', 'end'), p('z', 'end')]);
+    const [ana, ben] = doc.docs;
+    const typed = change(ben, () => {
+      const content: Array<Y.XmlText | Y.XmlElement> = [];
+      for (let i = 0; i < 300; i += 1) {
+        content.push(new Y.XmlText(`<${i}>`));
+        if (i < 250) content.push(new Y.XmlElement('hardBreak'));
+      }
+      found(ben, 'a').insert(isBehind ? 1 : 0, content);
+    });
+    doc.take(replace(ana, 'a', 'heading'), ana);
+    Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
+    // Each letter of the heading is a piece of its own.
+    doc.take(change(ana, () => { for (let i = 0; i < 900; i += 1) run(ana, 'a').insert(0, 'x', i % 2 ? { bold: {} } : {}); }), ana);
+    const started = performance.now();
+    const repair = doc.take(typed, ben);
+    assert.ok(performance.now() - started < 3_000);
+    assert.equal(repair?.error, null);
+    const all = Array.from({ length: 300 }, (_, i) => `<${i}>${i < 250 ? (isBehind ? '↵' : ' ') : ''}`).join('');
+    assert.ok(doc.shown().endsWith(`x${isBehind ? `end${all}` : `${all}end`}) | paragraph#z(end)`));
+  }
 });
 
 test('the bound that is asked for covers what is written', () => {
@@ -1037,4 +1045,331 @@ test('a replaced block with bold words that its page joined to another replaced 
   doc.take(replace(ana, 'b', 'heading'), ana);
   doc.take(late, ben);
   assert.equal(doc.shown(), 'heading#a(Alpha ) | heading#b(one *two* three) | paragraph#c(Charlie)');
+});
+
+/** Puts a mention or line break into the text of the block `id` as the editor does: what stood behind it goes and comes again, after `more`, in a text of its own. */
+const putInto = (d: Y.Doc, id: string, at: number, node: 'mention' | 'break', more = '') => change(d, () => {
+  const t = run(d, id);
+  const rest = t.toString().slice(at);
+  if (rest) t.delete(at, rest.length);
+  const all: Array<Y.XmlElement | Y.XmlText> = [node === 'mention' ? tagOf('u-1') : new Y.XmlElement('hardBreak')];
+  if (more + rest) all.push(new Y.XmlText(more + rest));
+  found(d, id).insert(1, all);
+});
+/** Takes it out again: the text behind it goes, and comes again at the end of the one before. */
+const takeOut = (d: Y.Doc, id: string) => change(d, () => {
+  const rest = (found(d, id).get(2) as Y.XmlText).toString();
+  found(d, id).delete(1, 2);
+  run(d, id).insert(run(d, id).length, rest);
+});
+/** Does `make` with the last text in the block `id`. */
+const atEnd = (d: Y.Doc, id: string, make: (last: Y.XmlText) => void) => change(d, () => { const el = found(d, id); make(el.get(el.length - 1) as Y.XmlText); });
+
+test('a mention or line break put into a replaced text: the words behind it are there once, and gone when somebody deletes them', () => {
+  const steps: Array<[string, (ana: Y.Doc) => Uint8Array, string, string]> = [
+    // What Ana does next, and the block with a mention and with a line break, in whose place a space stays.
+    ['works elsewhere', (ana) => change(ana, () => run(ana, 'z').insert(0, 'the ')), 'heading#a(Hello world)', 'heading#a(Hello  world)'],
+    ['deletes the words', (ana) => atEnd(ana, 'a', (last) => last.delete(last.length - 6, 6)), 'heading#a(Hello)', 'heading#a(Hello )'],
+    ['types behind them', (ana) => atEnd(ana, 'a', (last) => last.insert(last.length, ' dear')), 'heading#a(Hello world dear)', 'heading#a(Hello  world dear)'],
+    ['types in them', (ana) => atEnd(ana, 'a', (last) => last.insert(last.length - 3, 'X')), 'heading#a(Hello woXrld)', 'heading#a(Hello  woXrld)'],
+    ['changes the kind back', (ana) => replace(ana, 'a', 'paragraph'), 'paragraph#a(Hello world)', 'paragraph#a(Hello  world)'],
+    ['makes it code', (ana) => replace(ana, 'a', 'codeBlock'), 'codeBlock#a(Hello world)', 'codeBlock#a(Hello  world)'],
+  ];
+  for (const node of ['mention', 'break'] as const) {
+    // Whether " world" was there before the replacement or Ana typed it after, and whether she has what Ben sent.
+    for (const isOld of [true, false]) {
+      for (const hasSeen of [true, false]) {
+        for (const [what, act, withMention, withBreak] of steps) {
+          const doc = open([p('a', isOld ? 'Hello world' : 'Hello'), p('z', 'end')]);
+          const [ana, ben] = doc.docs;
+          const put = putInto(ben, 'a', 5, node);
+          doc.take(replace(ana, 'a', 'heading'), ana);
+          if (!isOld) doc.take(change(ana, () => run(ana, 'a').insert(5, ' world')), ana);
+          if (hasSeen) {
+            doc.take(put, ben);
+            Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
+          }
+          const next = act(ana);
+          if (!hasSeen) doc.take(put, ben);
+          doc.take(next, ana);
+          assert.equal(doc.shown().split(' | ')[0], node === 'mention' ? withMention : withBreak, `${node}, ${isOld ? 'old' : 'new'} words, ${hasSeen ? 'seen' : 'unseen'}, Ana ${what}`);
+        }
+      }
+    }
+  }
+});
+
+test('words typed around a mention that cuts a replaced text are kept in their place, whichever arrives first', () => {
+  for (const isLate of [true, false]) {
+    for (const isUndone of [true, false]) {
+      const doc = open([p('a', 'Hello world'), p('z', 'end')]);
+      const [ana, ben] = doc.docs;
+      const made = replace(ana, 'a', 'heading');
+      const sent = [putInto(ben, 'a', 5, 'mention', ' dear'), atEnd(ben, 'a', (last) => last.insert(last.length, '!')), change(ben, () => run(ben, 'a').insert(0, 'Oh, '))];
+      if (isUndone) sent.push(takeOut(ben, 'a'));
+      if (isLate) doc.take(made, ana);
+      for (const update of sent) doc.take(update, ben);
+      if (!isLate) doc.take(made, ana);
+      assert.equal(doc.shown(), 'heading#a(Oh, Hello dear world!) | paragraph#z(end)', `${isLate ? 'late' : 'before'}${isUndone ? ', undone' : ''}`);
+      // Ben goes on in the old block; what he deletes there goes here too, once and nothing else.
+      if (!isLate) continue;
+      doc.take(atEnd(ben, 'a', (last) => last.delete(last.length - 7, 6)), ben);
+      assert.equal(doc.shown(), 'heading#a(Oh, Hello dear!) | paragraph#z(end)');
+    }
+  }
+});
+
+test('a mention typed as "@an" and then chosen goes along at either end of a text, and leaves no letters behind', () => {
+  for (const [at, expected] of [[0, 'heading#a(@u-1,  Hello world)'], [11, 'heading#a(Hello world @u-1)']] as const) {
+    for (const isLate of [true, false]) {
+      const doc = open([p('a', 'Hello world'), p('z', 'end')]);
+      const [ana, ben] = doc.docs;
+      const made = replace(ana, 'a', 'heading');
+      const sent = [...(at === 0 ? '@an' : ' @an')].map((letter, i) => change(ben, () => run(ben, 'a').insert(at + i, letter)));
+      sent.push(change(ben, () => {
+        if (at === 0) {
+          // The editor keeps the text there is, in front of the mention or behind it.
+          run(ben, 'a').delete(0, 3);
+          run(ben, 'a').insert(0, ' ');
+          found(ben, 'a').insert(0, [tagOf('u-1')]);
+        } else {
+          run(ben, 'a').delete(12, 3);
+          found(ben, 'a').insert(1, [tagOf('u-1')]);
+        }
+      }));
+      if (isLate) doc.take(made, ana);
+      for (const update of sent) doc.take(update, ben);
+      if (!isLate) doc.take(made, ana);
+      assert.equal(doc.shown(), `${expected} | paragraph#z(end)`, `at ${at}, ${isLate ? 'late' : 'before'}`);
+    }
+  }
+});
+
+/** Two texts next to each other in a block would be written anew by every page that sees them. */
+function assertNoTwoTexts(d: Y.Doc, message?: string): void {
+  const visit = (parent: Y.XmlFragment | Y.XmlElement) => {
+    const inside = parent.toArray().filter((one) => !(one instanceof Y.XmlText && one.length === 0));
+    inside.forEach((one, i) => {
+      assert.ok(!(one instanceof Y.XmlText && inside[i + 1] instanceof Y.XmlText), message);
+      if (one instanceof Y.XmlElement) visit(one);
+    });
+  };
+  visit(d.getXmlFragment('default'));
+}
+
+test('a mention or line break that everybody had, taken out while somebody replaces the block: what stood behind it is there once', () => {
+  const steps: Array<[string, ((ben: Y.Doc) => Uint8Array) | null, string]> = [
+    ['takes it out', null, 'heading#a(Hello* world!)'],
+    ['and types behind it', (ben) => change(ben, () => run(ben, 'a').insert(11, ' dear')), 'heading#a(Hello* world dear!)'],
+    ['and deletes the words', (ben) => change(ben, () => run(ben, 'a').delete(5, 6)), 'heading#a(Hello!)'],
+  ];
+  for (const sign of [mention('u-1'), { type: 'hardBreak' }]) {
+    for (const isLate of [true, false]) {
+      for (const [what, more, expected] of steps) {
+        const doc = open([p('a', 'Hello', sign, ' world'), p('z', 'end')], 3);
+        const [ana, ben, cy] = doc.docs;
+        const made = replace(ana, 'a', 'heading');
+        // What a third person types in the text that goes with it.
+        const late = atEnd(cy, 'a', (last) => last.insert(6, '!'));
+        const sent = [takeOut(ben, 'a'), ...(more ? [more(ben)] : [])];
+        if (isLate) doc.take(made, ana);
+        for (const update of sent) doc.take(update, ben);
+        if (!isLate) doc.take(made, ana);
+        doc.take(late, cy);
+        const how = `${sign.type}, ${isLate ? 'late' : 'before'}, Ben ${what}`;
+        // With text on both sides it stays, as it does where nothing is moved.
+        const name = sign.type === 'hardBreak' ? '↵' : '@u-1';
+        const got = doc.shown().split(' | ')[0]!;
+        // Without the words it is at the end, where it may go, and nothing says on which side of it "!" was typed.
+        if (what === 'and deletes the words') assert.equal(got.replace(name, ''), expected, how);
+        else assert.equal(got, expected.replace('*', name), how);
+        assertNoTwoTexts(doc.server, how);
+      }
+    }
+  }
+});
+
+test('a line break between typed words becomes a space where it would cut a text, and goes when its page takes it out', () => {
+  const doc = open([p('a', 'Hello world'), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(putInto(ben, 'a', 5, 'break', 'dear'), ben);
+  assert.equal(doc.shown(), 'heading#a(Hello dear world) | paragraph#z(end)');
+  doc.take(takeOut(ben, 'a'), ben);
+  assert.equal(doc.shown(), 'heading#a(Hellodear world) | paragraph#z(end)');
+});
+
+test('text next to an emoji that somebody changed into a similar one leaves both whole', () => {
+  // 😀 and 😃 begin with the same unit, 😀 and 🨀 end with the same one.
+  for (const other of ['\u{1f603}', '\u{1fa00}']) {
+    for (const at of [1, 3]) {
+      const doc = open([p('a', 'a\u{1f600}b')]);
+      const [ana, ben] = doc.docs;
+      doc.take(change(ana, () => {
+        const made = new Y.XmlElement('heading');
+        made.setAttribute('id', 'a');
+        made.insert(0, [new Y.XmlText(`a${other}b`)]);
+        ana.getXmlFragment('default').delete(0, 1);
+        ana.getXmlFragment('default').insert(0, [made]);
+      }), ana);
+      doc.take(change(ben, () => run(ben, 'a').insert(at, 'X')), ben);
+      // It isn't the emoji that was there, so nothing says on which side of it the letter goes.
+      assert.equal(doc.shown(), `heading#a(aX${other}b)`);
+    }
+  }
+});
+
+test('text that arrives when the memory is full goes to its place, and the memory is given back after', () => {
+  const doc = open([p('a', `one two ${'x'.repeat(REMEMBERED_BYTES / 2 - 2_000)}`), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  const before = doc.blocks.bytes;
+  assert.ok(before > REMEMBERED_BYTES * 0.9, `${before}`);
+  doc.take(change(ben, () => run(ben, 'a').insert(3, ` more${' and more'.repeat(400)}`)), ben);
+  assert.match(doc.shown(), /^heading#a\(one more( and more){400} two x+\)/);
+  assert.ok(doc.blocks.bytes < before / 2, `${doc.blocks.bytes} bytes after`);
+});
+
+test('a document can give its memory back at any time: what is typed next is as Yjs leaves it, and what is replaced next is kept', () => {
+  const doc = open([p('a', 'one two'), p('b', 'three'), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(change(ben, () => { run(ben, 'z').delete(0, 1); run(ben, 'z').insert(0, 'E'); }), ben);
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  assert.ok(doc.blocks.spare > 1_000 && doc.blocks.spare === doc.blocks.bytes);
+  doc.blocks.drop();
+  assert.deepEqual([doc.blocks.spare, doc.blocks.bytes], [0, 0]);
+  doc.take(change(ben, () => run(ben, 'a').insert(3, ' lost')), ben);
+  assert.equal(doc.shown(), 'heading#a(one two) | paragraph#b(three) | paragraph#z(End)');
+  doc.take(replace(ana, 'b', 'heading'), ana);
+  // Not in the middle of a repair, which asks for room while it knows where things go.
+  const repair = doc.take(change(ben, () => run(ben, 'b').insert(5, ' four')), ben, {}, () => {
+    assert.equal(doc.blocks.spare, 0);
+    doc.blocks.drop();
+    return true;
+  });
+  assert.equal(repair?.error, null);
+  assert.equal(doc.shown(), 'heading#a(one two) | heading#b(three four) | paragraph#z(End)');
+  assert.ok(doc.blocks.spare > 0);
+});
+
+test('an attribute that JSON can\'t hold breaks nothing', () => {
+  const doc = open([p('a', 'one two'), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  const typed = change(ben, () => {
+    const tag = tagOf('u-1');
+    tag.setAttribute('label', 5n as unknown as string);
+    found(ben, 'a').setAttribute('note', 7n as unknown as string);
+    found(ben, 'a').insert(1, [tag, new Y.XmlText(' three')]);
+    run(ben, 'a').insert(3, ' more', { constructor: {}, bold: {} });
+  });
+  doc.take(typed, ben);
+  const repair = doc.take(replace(ana, 'a', 'heading'), ana);
+  assert.equal(repair?.error, null);
+  const texts = found(doc.server, 'a').toArray().map((one) => (one instanceof Y.XmlText ? one.toDelta().map((part: { insert: string }) => part.insert).join('') : '@'));
+  assert.deepEqual(texts, ['one more two', '@', ' three']);
+  assert.deepEqual((found(doc.server, 'a').get(0) as Y.XmlText).toDelta()[1].attributes, { bold: {} });
+});
+
+test('a new item that moves is credited to each person who typed in it', () => {
+  const doc = open([list('l', p('a', 'one')), p('z', 'end')], 3);
+  const [ana, ben, cy] = doc.docs;
+  doc.take(change(ben, () => {
+    const item = new Y.XmlElement('listItem');
+    const inner = new Y.XmlElement('paragraph');
+    inner.setAttribute('id', 'n');
+    inner.insert(0, [new Y.XmlText('new')]);
+    item.insert(0, [inner]);
+    found(ben, 'l').insert(1, [item]);
+  }), ben);
+  Y.applyUpdate(cy, Y.encodeStateAsUpdate(doc.server));
+  doc.take(change(cy, () => run(cy, 'n').insert(3, 'er')), cy);
+  const again = (name: string) => change(ana, () => {
+    const made = new Y.XmlElement(name);
+    made.setAttribute('id', 'l');
+    made.insert(0, found(ana, 'l').toArray().map((one) => (one as Y.XmlElement).clone()));
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('default').insert(0, [made]);
+  });
+  const repair = doc.take(again('orderedList'), ana)!;
+  assert.equal(doc.shown(), 'orderedList#l(listItem(paragraph#a(one)), listItem(paragraph#n(newer))) | paragraph#z(end)');
+  assert.deepEqual([...new Set(repair.texts.map((one) => one.user))].sort(), ['u1', 'u2']);
+  // Also when somebody replaces the new list again without having seen the item.
+  const next = doc.take(again('bulletList'), ana)!;
+  assert.equal(doc.shown(), 'bulletList#l(listItem(paragraph#a(one)), listItem(paragraph#n(newer))) | paragraph#z(end)');
+  assert.deepEqual([...new Set(next.texts.map((one) => one.user))].sort(), ['u1', 'u2']);
+});
+
+test('a mention at the end of a block goes when somebody deletes it there, and one deleted in a new item leaves one text', () => {
+  const doc = open([p('a', 'Hello', mention('u-1')), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  const out = change(ben, () => found(ben, 'a').delete(1, 1));
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(out, ben);
+  assert.equal(doc.shown(), 'heading#a(Hello) | paragraph#z(end)');
+  const items = open([list('l', p('a', 'one')), p('z', 'end')]);
+  const [cy, dee] = items.docs;
+  items.take(change(dee, () => {
+    const item = new Y.XmlElement('listItem');
+    const inner = new Y.XmlElement('paragraph');
+    inner.setAttribute('id', 'n');
+    inner.insert(0, [new Y.XmlText('new'), tagOf('u-1'), new Y.XmlText(' item')]);
+    item.insert(0, [inner]);
+    found(dee, 'l').insert(1, [item]);
+  }), dee);
+  items.take(change(dee, () => found(dee, 'n').delete(1, 1)), dee);
+  items.take(change(cy, () => {
+    const made = new Y.XmlElement('orderedList');
+    made.setAttribute('id', 'l');
+    made.insert(0, found(cy, 'l').toArray().map((one) => (one as Y.XmlElement).clone()));
+    cy.getXmlFragment('default').delete(0, 1);
+    cy.getXmlFragment('default').insert(0, [made]);
+  }), cy);
+  assert.equal(items.shown(), 'orderedList#l(listItem(paragraph#a(one)), listItem(paragraph#n(new item))) | paragraph#z(end)');
+  assertNoTwoTexts(items.server);
+});
+
+test('a block with a mention and a line break that becomes code is a copy of it: what others delete and write is right there too', () => {
+  const doc = open([p('a', 'one', mention('u-1'), ' two', { type: 'hardBreak' }, 'three'), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  // The editor leaves the mention out, and the line break is one in the text.
+  doc.take(change(ana, () => {
+    const made = new Y.XmlElement('codeBlock');
+    made.setAttribute('id', 'a');
+    made.insert(0, [new Y.XmlText('one two\nthree')]);
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('default').insert(0, [made]);
+  }), ana);
+  doc.take(change(ben, () => {
+    // Ben takes the line break out, and "one".
+    found(ben, 'a').delete(3, 2);
+    (found(ben, 'a').get(2) as Y.XmlText).insert(4, 'three');
+    run(ben, 'a').delete(0, 3);
+  }), ben);
+  doc.take(atEnd(ben, 'a', (last) => last.insert(9, '!')), ben);
+  assert.equal(doc.shown(), 'codeBlock#a( twothree!) | paragraph#z(end)');
+});
+
+test('words written anew around a mention are there once also when the server started again since, or gets the replacement as a whole', () => {
+  type Step = (ben: Y.Doc) => Uint8Array;
+  const more: Step = (ben) => atEnd(ben, 'a', (last) => last.insert(last.length, ' dear'));
+  const cases: Array<[string, boolean, Step[], string]> = [
+    ['puts it in', false, [(ben) => putInto(ben, 'a', 5, 'mention')], 'Hello world'],
+    ['puts it in and types', false, [(ben) => putInto(ben, 'a', 5, 'mention', ' big'), more], 'Hello big world dear'],
+    ['takes it out', true, [(ben) => takeOut(ben, 'a')], 'Hello@u-1 world'],
+    ['takes it out and types', true, [(ben) => takeOut(ben, 'a'), more], 'Hello@u-1 world dear'],
+    ['only types', true, [more], 'Hello@u-1 world dear'],
+    ['types the last word again', false, [(ben) => putInto(ben, 'a', 5, 'mention'), (ben) => atEnd(ben, 'a', (last) => last.insert(last.length, ' world'))], 'Hello world world'],
+  ];
+  for (const [what, hasMention, steps, expected] of cases) {
+    for (const isRestarted of [true, false]) {
+      for (const whole of [true, false]) {
+        const doc = open([p('a', 'Hello', ...(hasMention ? [mention('u-1')] : []), ' world'), p('z', 'end')]);
+        const [ana, ben] = doc.docs;
+        for (const step of steps) doc.take(step(ben), ben);
+        if (isRestarted) doc.restart();
+        doc.take(replace(ana, 'a', 'heading'), ana, { whole });
+        assert.equal(doc.shown(), `heading#a(${expected}) | paragraph#z(end)`, `Ben ${what}${isRestarted ? ', restarted' : ''}${whole ? ', as a whole' : ''}`);
+      }
+    }
+  }
 });

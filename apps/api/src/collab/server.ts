@@ -655,7 +655,8 @@ function createCollabServer(): CollabServer {
    * frame that passed without a copy left its charge, an upper bound, on the
    * estimate: before answering yes, those documents are measured
    * (liveBound), one after another until the budget is met. `need` is read
-   * again after each.
+   * again after each. Last, when that is enough, documents forget the blocks
+   * that were replaced in them, the one that takes the most for it first.
    */
   const overBudget = (need: () => number): boolean => {
     const over = () => memoryEstimate() + need() > COLLAB_LIMITS.memoryBudgetBytes;
@@ -665,6 +666,12 @@ function createCollabServer(): CollabServer {
       if (!document) continue;
       testState.sheetMeasurements += 1;
       slot.size.rebase(liveBound(document, slot.kind), slot.size.covered());
+      if (!over()) return false;
+    }
+    const kept = [...docs.values()].flatMap(({ replaced }) => (replaced && replaced.spare > 0 ? [{ replaced, bytes: replaced.spare }] : []));
+    if (memoryEstimate() + need() - kept.reduce((sum, { bytes }) => sum + bytes, 0) > COLLAB_LIMITS.memoryBudgetBytes) return true;
+    for (const { replaced } of kept.sort((a, b) => b.bytes - a.bytes)) {
+      replaced.drop();
       if (!over()) return false;
     }
     return true;
