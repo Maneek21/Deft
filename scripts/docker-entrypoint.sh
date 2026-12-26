@@ -15,19 +15,15 @@ stop_children() {
   if [ -n "$api_pid" ]; then wait "$api_pid" 2>/dev/null || true; fi
 
   # The API has stored everything by now. The web server stores nothing, but waits as long as a proxy or a browser keeps a
-  # connection to it: longer than the 10 seconds a container gets to stop.
-  tries=20
-  while [ "$tries" -gt 0 ] && kill -0 "$web_pid" 2>/dev/null; do
-    sleep 0.1
-    tries=$((tries - 1))
-  done
-  kill -KILL "$web_pid" 2>/dev/null || true
+  # connection to it: longer than the 10 seconds a container gets to stop. So it gets two seconds more.
+  if [ -n "$web_pid" ]; then
+    (sleep 2; kill -KILL "$web_pid") >/dev/null 2>&1 &
+    limit_pid=$!
+    wait "$web_pid" 2>/dev/null || true
+    kill -TERM "$limit_pid" 2>/dev/null || true
+  fi
 
-  for child_pid in "$web_pid" "$sleep_pid"; do
-    if [ -n "$child_pid" ]; then
-      wait "$child_pid" 2>/dev/null || true
-    fi
-  done
+  if [ -n "$sleep_pid" ]; then wait "$sleep_pid" 2>/dev/null || true; fi
 }
 
 shutdown() {
@@ -81,10 +77,12 @@ web_pid=$!
 while :; do
   if ! kill -0 "$api_pid" 2>/dev/null; then
     if wait "$api_pid"; then child_status=0; else child_status=$?; fi
+    api_pid=''
     break
   fi
   if ! kill -0 "$web_pid" 2>/dev/null; then
     if wait "$web_pid"; then child_status=0; else child_status=$?; fi
+    web_pid=''
     break
   fi
   # Waiting for a background sleep lets TERM and INT run their trap at once.
