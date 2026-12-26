@@ -252,7 +252,8 @@ final class JourneyTests: XCTestCase {
     func test14Landscape() {
         app.activate()
         openPage("/inbox")
-        findOnPage("The oven is ready")
+        // Read messages leave this page; the mention stays until somebody answers it.
+        findOnPage("Is the rye ready?")
         turn(.landscapeLeft)
         picture("17-landscape")
         turn(.portrait)
@@ -275,7 +276,7 @@ final class JourneyTests: XCTestCase {
         app.buttons["Try again"].tap()
         waitForPage("the page it wanted") { self.path($0).hasPrefix("/inbox") }
         wait("the page instead of the message") { self.app.staticTexts["Deft can’t be reached"].exists ? nil : true }
-        findOnPage("The oven is ready")
+        findOnPage("Is the rye ready?")
     }
 
     func test16OfflineWithTheLargestText() {
@@ -681,8 +682,11 @@ final class JourneyTests: XCTestCase {
         let email = find(app.webViews.textFields.firstMatch)
         startTyping(in: email)
         email.typeText("robin@example.org")
-        // Nothing of it arrived: the simulator was not ready for keys yet.
-        if (email.value as? String)?.contains("robin") != true { email.typeText("robin@example.org") }
+        // The field can show its text late. Still nothing after a while: the simulator was not ready for keys yet.
+        let arrived = { (email.value as? String)?.contains("robin") == true }
+        let end = Date().addingTimeInterval(8)
+        while !arrived(), Date() < end { Thread.sleep(forTimeInterval: 0.5) }
+        if !arrived() { email.typeText("robin@example.org") }
         let password = find(app.webViews.secureTextFields.firstMatch)
         password.tap()
         password.typeText("made-up-pass-1\n")
