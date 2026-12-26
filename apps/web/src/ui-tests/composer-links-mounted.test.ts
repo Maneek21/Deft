@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { linkAddress } from '../lib/editor/link-address';
-import { mountComposer } from './composer-mount';
+import { LAPTOP, mountComposer, PHONE } from './composer-mount';
 
 // Links and marks in the message box.
 let composer: Awaited<ReturnType<typeof mountComposer>>;
@@ -40,13 +40,23 @@ for (const [typed, href] of [['https://example.com/a', 'https://example.com/a'],
   });
 }
 
-for (const [way, words] of [['Apply', 'See <a href="https://example.com">example.com</a> today'], ['Enter', 'See <a href="https://example.com">example.com</a> today'],
-  ['Cancel', 'See today'], ['Escape', 'See today']] as const) {
-  test(`what is typed right after ${way} goes on where the message was`, async (t) => {
-    const { page, keys, html } = await composer.open(t);
+// Some browsers give the editor the focus while the window is still open: the editor goes by the name of the browser.
+const ANDROID = { ...PHONE, userAgent: 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36' };
+const LINKED = 'See <a href="https://example.com">example.com</a> today';
+for (const [way, address, words, device, on] of [
+  ['Apply', 'example.com', LINKED, LAPTOP, 'a laptop'], ['Enter', 'example.com', LINKED, LAPTOP, 'a laptop'],
+  ['Cancel', 'example.com', 'See today', LAPTOP, 'a laptop'], ['Escape', 'example.com', 'See today', LAPTOP, 'a laptop'],
+  ['Apply', 'example.com', LINKED, ANDROID, 'a phone'], ['Cancel', 'example.com', 'See today', ANDROID, 'a phone'],
+  ['Apply', '', 'See today', ANDROID, 'a phone'], ['Enter', '', 'See today', ANDROID, 'a phone'],
+] as const) {
+  test(`what is typed right after ${way} ${address ? '' : 'without an address '}goes on where the message was, on ${on}`, async (t) => {
+    const { page, keys, html } = await composer.open(t, device);
     await keys.type('See ');
-    await page.getByTitle(/^Link/).filter({ visible: true }).click();
-    await page.getByLabel('Address').fill('example.com');
+    if (device === ANDROID) {
+      await page.getByRole('button', { name: 'Open composer actions' }).filter({ visible: true }).click();
+      await page.getByRole('button', { name: 'Link', exact: true }).filter({ visible: true }).click();
+    } else await page.getByTitle(/^Link/).filter({ visible: true }).click();
+    await page.getByLabel('Address').fill(address);
     // In one step with the closing: no frame and no timer of the page comes between the two.
     await page.evaluate(async (by) => {
       const field = document.activeElement as HTMLInputElement;
@@ -58,6 +68,8 @@ for (const [way, words] of [['Apply', 'See <a href="https://example.com">example
       document.execCommand('insertText', false, 'today');
     }, way);
     assert.equal(await html(), `<p>${words}</p>`);
+    // The editor's own focus comes a frame and a moment later, and leaves the cursor where it is.
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => setTimeout(done, 40)); }));
     await keys.type('!');
     assert.equal(await html(), `<p>${words}!</p>`);
   });
