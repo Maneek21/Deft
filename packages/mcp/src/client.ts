@@ -324,10 +324,16 @@ export class MCPClientManager {
     if (clearHealth) this.health.delete(connectionId);
   }
 
-  /** Closes the kept connection after a failure, unless it is one that somebody else made meanwhile. */
-  private async disconnectFailed(connectionId: string, failed: Client | undefined): Promise<void> {
+  /** Whether another connection than the one that failed is kept: somebody made it meanwhile, and the failure says nothing about it. */
+  private isReplaced(connectionId: string, failed: Client | undefined): boolean {
     const kept = this.pool.get(connectionId);
-    if (kept && kept.client !== failed) return;
+    return kept !== undefined && kept.client !== failed;
+  }
+
+  /** Counts a failure and closes the connection that failed. */
+  private async noteFailure(connectionId: string, failed: Client | undefined): Promise<void> {
+    if (this.isReplaced(connectionId, failed)) return;
+    this.recordFailure(connectionId);
     await this.disconnect(connectionId, false);
   }
 
@@ -389,8 +395,7 @@ export class MCPClientManager {
       result = await answerWithin(limit, (signal) => connected.listTools({}, { cacheMode: "refresh", timeout, signal }));
       this.clearFailures(config.connectionId);
     } catch (error) {
-      this.recordFailure(config.connectionId);
-      await this.disconnectFailed(config.connectionId, client);
+      await this.noteFailure(config.connectionId, client);
       throw error;
     }
 
@@ -472,7 +477,7 @@ export class MCPClientManager {
       const message = error instanceof Error ? error.message : "Unknown error";
 
       // Authentication failures are never retried and immediately enter backoff.
-      if (isAuthenticationError(message)) {
+      if (isAuthenticationError(message) && !this.isReplaced(config.connectionId, client)) {
         this.health.set(config.connectionId, {
           failureCount: 0,
           firstFailureAt: 0,
@@ -492,8 +497,7 @@ export class MCPClientManager {
         };
       }
 
-      this.recordFailure(config.connectionId);
-      await this.disconnectFailed(config.connectionId, client);
+      await this.noteFailure(config.connectionId, client);
       return {
         success: false,
         content: null,

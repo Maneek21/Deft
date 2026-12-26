@@ -254,6 +254,25 @@ test('an answer that fails to connect leaves the connection another one keeps, a
   assert.deepEqual(closed, ['kept']);
 });
 
+test('an older sign-in that is refused late says nothing about the connection made with the new one', async (t) => {
+  const manager = new MCPClientManager();
+  t.after(() => manager.shutdown());
+  const closed: string[] = [], told: string[] = [];
+  manager.setAuthErrorHandler((id) => told.push(id));
+  const renewed = { callTool: async () => ({ content: [] }), close: async () => { closed.push('renewed'); } };
+  let refuse = () => {};
+  (manager as any).connectFreshClient = () => new Promise((_, reject) => { refuse = () => reject(new Error('401 Unauthorized')); });
+  const late = manager.executeTool(connectionConfig, 'look', {});
+  await new Promise((resolve) => setImmediate(resolve));
+  (manager as any).connectFreshClient = async () => renewed;
+  assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true);
+  refuse();
+  const { success, error } = await late;
+  assert.deepEqual([success, error], [false, '401 Unauthorized']);
+  assert.deepEqual([closed, told], [[], []]);
+  assert.equal((await manager.executeTool(connectionConfig, 'look', {})).success, true, 'it is not made to wait either');
+});
+
 test('a tool server that never answers is given up after the limit, whichever way it hangs', async (t) => {
   const reply = (id: unknown, result: unknown) => JSON.stringify({ jsonrpc: '2.0', id, result });
   // One hangs at once, one after the handshake, and one lists page after page, each soon enough.
