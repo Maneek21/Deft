@@ -150,6 +150,9 @@ const NOTICES: Notice[] = [
   { name: 'visible task, hidden project named too', metadata: { task_id: T.visible.id, project_id: P.PS.id }, link: null, hiddenFromGuest: true },
   { name: 'unknown task id', metadata: { task_id: randomUUID() }, link: null, hiddenFromGuest: false },
   { name: 'unknown key', metadata: {}, link: `/tasks?task=${P.PS.prefix}-999`, hiddenFromGuest: false },
+  { name: 'hidden task by key link in small letters', metadata: {}, link: `/tasks?view=list&task=${key(T.hidden).toLowerCase()}`, hiddenFromGuest: true },
+  { name: 'key link with more digits than a number has', metadata: {}, link: `/tasks?task=${P.PS.prefix}-1234567890`, hiddenFromGuest: false },
+  { name: 'key link with no number', metadata: {}, link: `/tasks?task=${P.PS.prefix}-`, hiddenFromGuest: false },
   { name: 'names nothing', metadata: { reminder: 'x' }, link: null, hiddenFromGuest: false },
   { name: 'metadata not an object', metadata: ['task_id'], link: null, hiddenFromGuest: false },
   // Project and task references that resolve to nothing in this workspace name nothing.
@@ -334,6 +337,12 @@ test('a guest with 250 unread notices in a workspace of 4,000 tasks: each named 
     const pages = (plan['Plan']['Shared Hit Blocks'] ?? 0) + (plan['Plan']['Shared Read Blocks'] ?? 0);
     assert.ok(pages < 50_000, `the unread count touched ${pages} buffer pages`);
     assert.ok(plan['Execution Time'] < 5_000, `the unread count took ${plan['Execution Time']} ms`);
+    // The key in a link is taken apart once for a notice, not again for every project of the workspace: 3,000
+    // notices in a workspace of 20 projects took a second for that alone.
+    const parts = (node: Record<string, any>): Array<Record<string, any>> => [node, ...(node['Plans'] ?? []).flatMap(parts)];
+    const byPrefix = parts(plan['Plan']).filter((node) => node['Alias'] === 'ref_project');
+    assert.ok(byPrefix.length > 0, 'the projects are looked up by the prefix in the link');
+    assert.ok(byPrefix.every((node) => !/substring/i.test(JSON.stringify({ ...node, Plans: undefined }))), JSON.stringify(byPrefix));
   } finally {
     await c.query('RESET jit');
   }
