@@ -542,3 +542,33 @@ for (const first of ['the word that it is lost', 'the answer']) test(`leaving a 
   assert.equal(await room(page, 'design').count(), 0);
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
 });
+
+test('the last person in a room is told that nobody can add them again, also when agents are left; without the list nothing is asked', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-b' });
+  const people = (kinds: string[]) => page.evaluate((kinds: string[]) => {
+    (window as any).__deftTestData.people = [{ id: 'u-priya', name: 'Priya Shah', kind: 'human', avatar_url: null }, ...kinds.map((kind, n) => ({ id: `other-${n}`, name: `Other ${n}`, kind, avatar_url: null }))];
+  }, kinds);
+  const asks = async (words: string) => {
+    await page.getByTitle('View members').click();
+    await page.getByRole('button', { name: 'Leave space' }).click();
+    const question = page.getByRole('dialog', { name: 'Leave #design?' });
+    await question.getByText(words).waitFor();
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('dialog', { name: 'Members' }).getByRole('button', { name: 'Close' }).click();
+  };
+  const alone = 'You are the only one in it, so nobody could add you again.';
+  await people([]);
+  await asks(alone);
+  await people(['agent', 'system']);
+  await asks(alone);
+  await people(['agent', 'human']);
+  await asks('You can’t come back on your own: someone who is in it has to add you again.');
+  await page.evaluate(() => {
+    const w = window as any;
+    const answer = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (bare === '/api/spaces/space-b/members' ? { status: 500, body: {} } : answer(method, bare, full));
+  });
+  await page.getByTitle('View members').click();
+  await page.getByText('Could not load the members.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Leave space' }).count(), 0);
+});

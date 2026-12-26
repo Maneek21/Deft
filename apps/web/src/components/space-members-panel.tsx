@@ -204,6 +204,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
     }
   };
 
+  // An agent can add nobody.
+  const someoneElse = members.some((m) => m.id !== user?.id && m.kind !== 'agent' && m.kind !== 'system');
   const nonMembers = allMembers.filter(m => !members.some(mem => mem.id === m.id));
   const query = search.trim().toLowerCase();
   const searchScore = (member: Member) => {
@@ -432,7 +434,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
         title={`Leave #${spaceName}?`}
         message={spaceType === 'public' && canBrowsePublicSpaces(user?.role)
           ? 'You can join it again from Browse spaces.'
-          : members.length > 1 ? 'You can’t come back on your own: someone who is in it has to add you again.'
+          : someoneElse ? 'You can’t come back on your own: someone who is in it has to add you again.'
             : 'You are the only one in it, so nobody could add you again.'}
         confirmLabel="Leave"
         danger
