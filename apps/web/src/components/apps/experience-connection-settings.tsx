@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, isSameWebSession } from '@/lib/api';
 import { APP_CONNECTION_PENDING_KEY, connectionBegin, type PendingAppConnection } from '@/lib/app-connection-flow';
 import { useAuth } from '@/lib/auth-context';
+import { secureAddressNeeded } from '@/lib/secure-address';
 import type { ExistingAccountReview } from '@/lib/app-connection-reattachment';
 import { ExperienceExistingAccountReview } from './experience-existing-account-review';
 import { ExperienceConnectionStatus } from './experience-connection-status';
@@ -51,6 +52,7 @@ function GenericConnectionSettings(props:SettingsProps&{ownerId:string;orgId:str
     document.addEventListener('visibilitychange',hidden);
     void (async()=>{
       if(!anchor||!current())return;setContext(null);setReuseReview(null);setReusePending(false);setNotice('Checking account connections…');
+      const insecure=secureAddressNeeded('Account connections need');if(insecure)throw Error(insecure);
       const sessionTag=await appConnectionSessionTag(props.sessionScope);if(!current())return;
       const ports={identity:{installationId:props.installationId,experienceKey:props.experienceKey,ownerId:props.ownerId,orgId:props.orgId,sessionTag},storage:sessionStorage,current,includeUpgrades:props.appOwnedRecords===true,fetch:(path:string,init:RequestInit)=>api.fetch(path,init)};
       const client=createAppConnectionSessionFlow(ports);

@@ -6,6 +6,7 @@ import { api, isSameWebSession, SessionRefreshUnavailableError } from '@/lib/api
 import { PrivateStateAdoption, PrivateStateAdoptionContext } from './private-state-adoption';
 import type { ExperienceExposureStatus } from '@/lib/app-experience-session';
 import { recoveryDismissalKey, type RecoveryDismissalScope } from '@/lib/private-state-recovery-dismissal';
+import { secureAddressNeeded } from '@/lib/secure-address';
 
 type Recovery = { key: string; label: string; context: ReturnType<typeof PrivateStateAdoptionContext.parse> };
 
@@ -48,6 +49,8 @@ export function PrivateStateRecoveryGate({ sessionId, exposure, states, currentT
         if (context.groups.length) found.push({ ...state, context });
       }
       if (stamp !== generation.current) return;
+      const insecure = found.length ? secureAddressNeeded('Saved app data needs') : null;
+      if (insecure) { setError(insecure); return; }
       const key = found.length ? await recoveryDismissalKey(dismissalScope, currentTarget, found) : '';
       if (!ownerToken || !isSameWebSession(ownerToken, api.getAccessToken()) || stamp !== generation.current || controller.current?.signal.aborted || document.hidden || Date.parse(exposure.expires_at) <= Date.now()) return;
       dismissal.current = key;
