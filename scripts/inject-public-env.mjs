@@ -76,10 +76,19 @@ export async function injectPublicEnv(root, env = process.env) {
   return { filesChanged, replacementsMade };
 }
 
+/** The settings that name this computer itself: a browser on another one asks that computer, and finds no Deft. Null when none does. */
+export function ownComputerNotice(env = process.env) {
+  const own = Object.values(PUBLIC_ENV_PLACEHOLDERS).filter((key) => /^(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0)$/.test(new URL(env[key]).hostname));
+  return own.length === 0 ? null
+    : `${own.join(', ')} ${own.length === 1 ? 'names' : 'name'} this computer (localhost), so Deft opens only in a browser on it. For other computers set the address they use in .env and start again.`;
+}
+
 async function main() {
   const root = process.argv[2] || '/app/apps/web/.next';
   const result = await injectPublicEnv(root);
   console.log(`[public-env] injected ${result.replacementsMade} values across ${result.filesChanged} files`);
+  const notice = ownComputerNotice();
+  if (notice) console.log(`[public-env] ${notice}`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

@@ -3,7 +3,14 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { injectPublicEnv } from './inject-public-env.mjs';
+import { injectPublicEnv, ownComputerNotice } from './inject-public-env.mjs';
+
+test('says which addresses only a browser on this computer can use', () => {
+  const env = (app, api, ws) => ({ NEXT_PUBLIC_APP_URL: app, NEXT_PUBLIC_API_URL: api, NEXT_PUBLIC_WS_URL: ws });
+  assert.equal(ownComputerNotice(env('https://deft.example', 'https://deft.example', 'wss://deft.example')), null);
+  assert.match(ownComputerNotice(env('https://deft.example', 'http://localhost:3001', 'http://127.0.0.1:3001')), /^NEXT_PUBLIC_API_URL, NEXT_PUBLIC_WS_URL name this computer/);
+  assert.match(ownComputerNotice(env('https://deft.example', 'https://localhost.example', 'http://[::1]:3001')), /^NEXT_PUBLIC_WS_URL names this computer/);
+});
 
 test('injects public URLs into nested Next.js output', async () => {
   const root = await mkdtemp(join(tmpdir(), 'deft-public-env-'));
