@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, sql, type SQL } from 'drizzle-orm';
+import { eq, and, desc, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
@@ -1182,6 +1182,7 @@ async function executePlanUnlocked(
     }
 
     // Mark step running (announced only after the step's claim, below)
+    const interrupted = step.status === 'running';
     step.status = 'running';
     await updatePlanProgress(planId, steps, context, i);
 
@@ -1314,7 +1315,21 @@ async function executePlanUnlocked(
           const noProject = ownAction ? null : await noProjectForNewTask(orgId, userId, plan.agent_employee_id);
           if (noProject) throw new PlanApprovalBoundaryError(noProject);
         }
-        const execResult = priorDecision && priorDecision.key === null
+        // A worker that stopped in the middle of this step may have run it
+        // already. Module writes find their own outcome by their key.
+        const [ranBefore] = interrupted && !priorDecision && !isModuleWriteAction(step.tool)
+          ? await db.select({ id: agentActions.id, executed_at: agentActions.executed_at, result: agentActions.result, error: agentActions.error })
+            .from(agentActions).where(and(
+              eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
+              eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), isNull(agentActions.runtime_request_key),
+            )).orderBy(desc(agentActions.created_at)).limit(1)
+          : [];
+        if (ranBefore && !ranBefore.executed_at && !ranBefore.error) {
+          throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was interrupted and its execution outcome is unavailable`);
+        }
+        const execResult = ranBefore && !ranBefore.error
+          ? { actionId: ranBefore.id, success: true, result: ranBefore.result }
+          : priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
             error: priorDecision.error ?? 'Action requires human approval', approvalTier: priorDecision.tier }
