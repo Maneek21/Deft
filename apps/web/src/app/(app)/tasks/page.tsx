@@ -189,6 +189,9 @@ function openBoard(scope: string | null, board: string | null, paged: boolean): 
 /** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
 type OwnChanges = { row: Task; adds: Array<Partial<Task>>; last: Promise<unknown> };
 
+/** Where the marks and the moves stood when a read began. */
+type ReadBegan = { mark: number; sent: number };
+
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
 const FIRST_TABLE_PAGE: TablePageAt = { cursor: null, trail: [] };
@@ -549,10 +552,18 @@ export default function TasksPage() {
     const now = ids.filter((id) => !marks.isChanging(id));
     if (now.length > 0) readAgainRef.current(now);
   }, [marks]);
-  /** The rows of a read that began at `began` were shown, except those this person changed since. */
-  const rowsShown = useCallback((began: number, rows: readonly Task[]) => {
-    const again = marks.again(began, rows);
-    for (const row of rows) if (moves.current.places.has(row.id) && !again.includes(row.id)) placeKnown(row.id, row.sort_order, moves.current.sent);
+  /** Taken when a read begins: what was changed, and which moves were sent, before it. */
+  const beginRead = useCallback((): ReadBegan => ({ mark: marks.begin(), sent: moves.current.sent }), [marks]);
+  /** The rows of a read as they may be shown over `shown`: while moves are under way, their cards keep their places. */
+  const rowsOver = useCallback((began: ReadBegan, shown: readonly Task[], rows: readonly Task[]) => {
+    const { places } = moves.current;
+    const put = new Map(shown.filter((task) => places.has(task.id)).map((task) => [task.id, task.sort_order]));
+    return marks.rows(began.mark, shown, rows).map((row) => (put.has(row.id) ? { ...row, sort_order: put.get(row.id)! } : row));
+  }, [marks]);
+  /** The rows of a read were shown, except those this person changed since it began. */
+  const rowsShown = useCallback((began: ReadBegan, rows: readonly Task[]) => {
+    const again = marks.again(began.mark, rows);
+    for (const row of rows) if (moves.current.places.has(row.id) && !again.includes(row.id)) placeKnown(row.id, row.sort_order, began.sent);
     readAgain(again);
   }, [marks, placeKnown, readAgain]);
   /** What changed since the last read was told to nobody here: there was no connection. */
@@ -569,12 +580,12 @@ export default function TasksPage() {
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
     requestedTablePageRef.current = at;
-    const began = marks.begin();
+    const began = beginRead();
     const readIn = boardsGeneration();
     const token = localStorage.getItem('deft-access-token');
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
-      changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
+      changeList((now) => ({ tasks: rowsOver(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
       rowsShown(began, rows);
     };
     const current = () => request === taskLoadSeqRef.current
@@ -626,7 +637,7 @@ export default function TasksPage() {
     if (!current()) return null;
     show(data, true);
     return true;
-  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, rowsShown]);
+  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, beginRead, rowsOver, rowsShown]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
@@ -658,7 +669,7 @@ export default function TasksPage() {
       if (paged || board === null || (brought !== board && !(whole && onScreen === board))) return false;
       const wholeRead = taskLoadSeqRef.current;
       const session = api.getAccessToken();
-      const began = marks.begin();
+      const began = beginRead();
       // A whole read that began meanwhile has the changes too.
       const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
       const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
@@ -669,7 +680,7 @@ export default function TasksPage() {
         const rows = await res.json() as Task[];
         if (!current()) return true;
         changeList((now) => {
-          const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
+          const next = withChangedTasks(now.tasks, ids, rowsOver(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
           return next === now.tasks ? null : { tasks: next };
         });
         rowsShown(began, rows);
@@ -683,7 +694,7 @@ export default function TasksPage() {
     const reading = before.then(read);
     changedReadRef.current = { board, last: reading };
     return reading;
-  }, [board, isMyTasksView, personQuery, paged, changeList, marks, rowsShown]);
+  }, [board, isMyTasksView, personQuery, paged, changeList, beginRead, rowsOver, rowsShown]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
