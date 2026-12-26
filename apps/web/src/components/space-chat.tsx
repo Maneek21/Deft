@@ -100,7 +100,7 @@ import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { createReminderFromArgs } from '@/lib/reminder-command';
 import { REMINDER_CHOICES, type ReminderChoice } from '@/lib/message-reminders';
 import ConfirmDialog from './confirm-dialog';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 import { PART_MISSING } from '@/lib/load-part';
 import { ForwardDialog } from './forward-dialog';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
@@ -686,7 +686,8 @@ export function SpaceChat({
   // Said in passing, in the app's notice column, clear of the message box.
   const toast = useToast();
   const say = useCallback((message: string) => toast({ message }), [toast]);
-  const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
+  /** `once`: the name by which the message goes away when the same thing worked later. */
+  const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
@@ -1666,11 +1667,11 @@ export function SpaceChat({
     setMoreMenuId(null);
     // 404: the message is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done || deletedLive.current.has(id)) { dropPin(id); return; }
+    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
     )));
-    sayFailed("Couldn't delete the message. Try again.");
+    sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);
   };
 
   const handleReaction = async (msgId: string, emoji: string) => {
@@ -1786,10 +1787,11 @@ export function SpaceChat({
                     e.preventDefault();
                     const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
                     if (res?.ok) {
+                      withdrawToast(`channel-rename:${spaceId}`);
                       if (activeSpaceIdRef.current === spaceId) setRenamingSpace(false);
                       refreshSpaces();
                     } else if (activeSpaceIdRef.current === spaceId) {
-                      sayFailed("Couldn't rename this channel. Try again.");
+                      sayFailed("Couldn't rename this channel. Try again.", `channel-rename:${spaceId}`);
                     }
                   }
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }

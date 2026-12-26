@@ -5609,7 +5609,7 @@ const colleague = (page: any, change: object, tell = false) => page.evaluate(([f
   if (told) (window as any).__deftDeliver('task:updated', { id: 't4', changed_fields: Object.keys(fields) });
 }, [change, tell]);
 const patches = (page: any): Promise<Array<{ change: any; expected: any }>> => page.evaluate(() => (window as any).__patches ?? []);
-const useMine = (page: any) => messages(page).getByRole('button', { name: 'Use mine' });
+const pressUseMine = (page: any) => messages(page).getByRole('button', { name: 'Use mine' });
 
 test('a change that arrives after a newer one of the same field changes nothing and says nothing', async (t) => {
   for (const [kind, turn] of Object.entries(TURNS)) {
@@ -5663,10 +5663,10 @@ test('a field that a colleague changed keeps their value, the message names it, 
     assert.equal(await said.getByRole('button').count(), 2, 'one button beside Dismiss');
     // Changed once more: only the value that was named is replaced, so it is asked again.
     await colleague(page, then);
-    await useMine(page).click();
+    await pressUseMine(page).click();
     await said.getByText(asks).waitFor();
     assert.equal(await said.count(), 1);
-    await useMine(page).click();
+    await pressUseMine(page).click();
     await said.waitFor({ state: 'detached' });
     const held = await kept(page);
     for (const [field, value] of Object.entries(mine)) assert.deepEqual(held[field], value);
@@ -5686,7 +5686,7 @@ test('Try again over a title that somebody changed meanwhile asks first', async 
   await messages(page).getByText('The title was changed to “Trim on Friday” meanwhile, so “First” was not saved.').waitFor();
   assert.equal((await kept(page)).title, 'Trim on Friday');
   assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 0);
-  await useMine(page).click();
+  await pressUseMine(page).click();
   await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
   assert.equal((await kept(page)).title, 'First');
   assert.deepEqual(errors, []);

@@ -22,7 +22,7 @@ import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
-import { onUncaughtUnsentWrite, UNSENT_WRITE_MESSAGE } from '@/lib/unsent-write';
+import { onSlowWrite, onUncaughtUnsentWrite, SLOW_WRITE_MESSAGE, UNSENT_WRITE_MESSAGE } from '@/lib/unsent-write';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
 import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/space-sections';
@@ -70,7 +70,7 @@ import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
 import { NotificationToasts } from '@/components/notification-toasts';
-import { Toasts, useToast } from '@/components/toast';
+import { isToastShown, Toasts, useToast, withdrawToast } from '@/components/toast';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -220,7 +220,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(answerCallWorker, []);
   const showToast = useToast();
   // A change that did not reach the server never passes in silence, on any screen.
-  useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' })), [showToast]);
+  useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' }), { shown: () => isToastShown('unsent-write'), over: () => withdrawToast('unsent-write') }), [showToast]);
+  // Nor one that has no answer yet: said until it comes.
+  useEffect(() => onSlowWrite((waits) => { if (waits) showToast({ message: SLOW_WRITE_MESSAGE, tone: 'error', once: 'slow-write' }); else withdrawToast('slow-write'); }), [showToast]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
