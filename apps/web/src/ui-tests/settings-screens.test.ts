@@ -235,6 +235,19 @@ test('revoking a webhook asks in Deft’s own box, naming it and saying what sto
   await page.until('the webhook is revoked', () => page.calls.some((call) => call.method === 'DELETE' && call.path === '/api/agent-webhooks/h1'));
 });
 
+test('a new webhook shows the address of the API, not of the web app', async () => {
+  const hook = { id: 'h1', label: null, slug: 'abc', fire_count: 0, last_fired_at: null, created_at: '2026-12-01T00:00:00Z' };
+  const page = await show('app/(app)/settings/agent-employees/[id]/webhooks/page.tsx', {
+    params: { id: 'e1' },
+    api: (method, at) => at === '/api/agent-webhooks'
+      ? { body: method === 'POST' ? { hmac_key: 'key', webhook: hook, post_url: '/api/agent-webhooks/abc' } : { webhooks: [] } }
+      : at === '/api/agent-employees/e1' ? { body: { id: 'e1', name: 'Forge', management: { can_manage: true } } } : undefined,
+  });
+  await page.click('Create webhook');
+  await page.until('the address is shown', () => page.document.body.textContent.includes('/api/agent-webhooks/abc'));
+  assert.ok(page.document.body.textContent.includes('http://localhost:3001/api/agent-webhooks/abc'), page.document.body.textContent);
+});
+
 const agent = (id: string, name: string, extra: object = {}) => ({
   id, user_id: `u-${id}`, name, slug: id, role: 'custom', is_active: true, is_byoa: true, trust_level: 'standard', max_daily_actions: 50,
   daily_action_count: 0, avatar_url: null, created_at: '2026-12-01T00:00:00Z', last_heartbeat_at: null, last_mcp_call_at: null,

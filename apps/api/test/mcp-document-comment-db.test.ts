@@ -22,6 +22,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
 const { ALL_TOOLS } = await import('../src/lib/mcp-tools/index.js');
+const { GUEST_READS_COMMENT_COPY, publishAgentComment } = await import('../src/lib/document-comments.js');
 const { closeDb } = await import('../src/lib/db.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
 const { _getScheduledJobHandlerForTest } = await import('../src/workers/index.js');
@@ -420,4 +421,78 @@ test('fix round 1: an interrupted comment approval, settled as failed by recover
   const { rows: [kept] } = await fx.client.query('SELECT is_deleted, body_text FROM document_comments WHERE id = $1', [published.threadId]);
   assert.equal(kept.is_deleted, false);
   assert.ok(kept.body_text.includes(published.phrase), 'the published words stay');
+});
+
+// A guest reads the comments of a document they can open, so an agent's one
+// waits for a person there, whatever its trust, as its edit does.
+
+test('an employee\'s comment on a document a guest can open waits for a person, whatever its trust', { skip }, async () => {
+  const { admin, agentUser, guest } = fx.people;
+  for (const trust of ['standard', 'autonomous'] as const) {
+    const doc = await memberDocument(`guest-${trust}`);
+    await fx.share(doc.id, { user: agentUser }, 'comment');
+    await fx.share(doc.id, { user: guest }, 'view');
+    const phrase = token(`guest${trust}words`);
+    await setTrust(trust);
+    try {
+      const args = { document_id: doc.id, body_markdown: `Please tighten ${phrase}`, idempotency_key: `guest-${trust}-${run}` };
+      const queued = await employee(args, employeeCtx(trust));
+      assert.equal(queued.content.status, 'queued_for_approval', queued.text);
+      const again = await employee(args, employeeCtx(trust));
+      assert.equal(again.content.status, 'queued_for_approval', again.text);
+    } finally {
+      await setTrust('standard');
+    }
+    const [action, ...more] = await actionsOf(doc.id);
+    assert.deepEqual([more.length, action.approval_status], [0, 'pending'], trust);
+    const [thread] = await threadsOf(doc.id);
+    assert.equal(thread.is_deleted, true, `${trust}: hidden until somebody says yes`);
+    const seen = await (await fx.request(guest, 'GET', `/api/documents/${doc.id}/comments`)).text();
+    assert.ok(!seen.includes(phrase), `${trust}: the guest reads nothing of it`);
+
+    const approved = await fx.request(admin, 'POST', `/api/agent/actions/${action.id}/approve`);
+    assert.equal(approved.status, 200, await approved.clone().text());
+    const [published] = await threadsOf(doc.id);
+    assert.equal(published.is_deleted, false, `${trust}: shown after the yes`);
+    assert.ok(published.body_text.includes(phrase));
+  }
+});
+
+test('a comment nobody approved is not shown when a guest was given the document in between; its text goes', { skip }, async () => {
+  const { admin, agentUser, guest } = fx.people;
+  const lost = await queuedEmployeeComment('guest-in-between');
+  // As one let through by the agent's trust: decided, by nobody, and not shown yet.
+  const letThrough = (actionId: string, by: string | null) => fx.client.query(
+    `UPDATE agent_actions SET approval_status = 'approved', approved_at = clock_timestamp(), approved_by_user_id = $2 WHERE id = $1`, [actionId, by]);
+  await letThrough(lost.action.id, null);
+  await fx.share(lost.doc.id, { user: guest }, 'view');
+  const publish = (one: typeof lost) => publishAgentComment({ orgId: fx.orgId, actionId: one.action.id, params: one.action.params });
+  assert.deepEqual(await publish(lost), { success: false, result: { terminal_refusal: true }, error: GUEST_READS_COMMENT_COPY });
+  const [thread] = await threadsOf(lost.doc.id);
+  assert.deepEqual([thread.is_deleted, thread.body_text], [true, '']);
+  assert.ok(!text(thread).includes(lost.phrase));
+  assert.equal(await noticeCount(thread.id), 0, 'nobody told');
+  // The action says why, and so does the same request sent again.
+  assert.equal((await actionsOf(lost.doc.id))[0].error, GUEST_READS_COMMENT_COPY);
+  const again = await employee({ document_id: lost.doc.id, body_markdown: `Please tighten ${lost.phrase}`, idempotency_key: `guest-in-between-${run}` },
+    employeeCtx('standard'));
+  assert.ok(again.text.includes(GUEST_READS_COMMENT_COPY), again.text);
+
+  // Approved by a person it is shown, and without a guest as before.
+  const approved = await queuedEmployeeComment('guest-approved');
+  await letThrough(approved.action.id, admin);
+  await fx.share(approved.doc.id, { user: guest }, 'view');
+  assert.equal((await publish(approved)).success, true);
+  const alone = await queuedEmployeeComment('no-guest');
+  await letThrough(alone.action.id, null);
+  assert.equal((await publish(alone)).success, true);
+  assert.equal((await threadsOf(alone.doc.id))[0].author_user_id, agentUser);
+});
+
+test('a person\'s own comment on a document a guest can open is posted at once, as they asked', { skip }, async () => {
+  const { member, guest } = fx.people;
+  const doc = await memberDocument('person-guest');
+  await fx.share(doc.id, { user: guest }, 'view');
+  const made = await person({ document_id: doc.id, body_markdown: 'For all of us', idempotency_key: `pg-${run}` }, personCtx(member));
+  assert.equal(made.content.commented, true, made.text);
 });

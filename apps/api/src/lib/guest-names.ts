@@ -9,8 +9,8 @@
 //   who work for several customers are in several groups;
 // - a tag on something they can see;
 // - a label on a task they can see;
-// - a skill the workspace wrote when an agent in one of their rooms has it;
-//   built-in skills are the same in every workspace.
+// - a built-in skill, the same in every workspace, and none the workspace
+//   wrote, also when an agent in one of their rooms has it.
 //
 // Any other one is hidden as if it did not exist: lists and searches leave it
 // out, and by id it answers like a missing one. A name inside a message or a
@@ -21,7 +21,7 @@
 // `true`, so their statements stay as they are.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import {
-  agentEmployeeSkills, agentEmployees, icsSubscriptions, labels, skills, spaceMembers, spaces, tasks, taskLabels, teamMembers, teamResources, teams, userGroupMembers, userGroups,
+  agentEmployees, icsSubscriptions, labels, skills, spaceMembers, spaces, tasks, taskLabels, teamMembers, teamResources, teams, userGroupMembers, userGroups,
 } from '@deft/db/schema';
 import { fullWorkspaceViewSql, personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
@@ -44,15 +44,26 @@ export function teamNamedSql(viewer: PeopleViewer): SQL {
 }
 
 /**
+ * For a query over `teams`: the id of the team's room. Null for a guest who
+ * is in the team and not in its room. In plain names: a column would lose its
+ * table in the list of a one-table select.
+ */
+export function teamRoomSql(viewer: PeopleViewer | null): SQL<string | null> {
+  return viewer?.guest
+    ? sql<string | null>`(SELECT seat.space_id FROM space_members seat WHERE seat.space_id = teams.default_space_id AND seat.user_id = ${viewer.userId} LIMIT 1)`
+    : sql<string | null>`teams.default_space_id`;
+}
+
+/**
  * For a query over `team_resources`: false for a guest when it links an agent
  * that is in none of their rooms or a calendar feed that is not theirs: it is
  * left out as if it were not linked. True for every other one and everyone else.
  */
 export function linkedAgentOrFeedNamedSql(userId: string, orgId: string): SQL {
   return sql`(${teamResources.resource_type}::text NOT IN ('agent_employee', 'calendar_feed') OR ${fullWorkspaceViewSql(userId, sql`${orgId}`)}
-    OR EXISTS (SELECT 1 FROM ${agentEmployees} linked_agent WHERE linked_agent.id = ${teamResources.resource_id} AND linked_agent.org_id = ${orgId}
+    OR ${teamResources.resource_type}::text = 'agent_employee' AND EXISTS (SELECT 1 FROM ${agentEmployees} linked_agent WHERE linked_agent.id = ${teamResources.resource_id} AND linked_agent.org_id = ${orgId}
       AND ${personVisibleSql({ orgId, userId, guest: true }, sql`linked_agent.user_id`)})
-    OR EXISTS (SELECT 1 FROM ${icsSubscriptions} linked_feed WHERE linked_feed.id = ${teamResources.resource_id} AND linked_feed.org_id = ${orgId}
+    OR ${teamResources.resource_type}::text = 'calendar_feed' AND EXISTS (SELECT 1 FROM ${icsSubscriptions} linked_feed WHERE linked_feed.id = ${teamResources.resource_id} AND linked_feed.org_id = ${orgId}
       AND linked_feed.user_id = ${userId}))`;
 }
 
@@ -79,10 +90,7 @@ export function labelToAddSql(viewer: PeopleViewer): SQL {
     OR ${labelNamedSql(viewer)})` : ALL;
 }
 
-/** For a query over `skills`: the ones the caller may be told of. */
+/** For a query over `skills`: the ones the caller may be told of. For a guest the built-in ones, also when an agent in their rooms has others. */
 export function skillNamedSql(viewer: PeopleViewer): SQL {
-  return viewer.guest ? sql`(${skills.org_id} IS NULL OR ${skills.id} IN (SELECT named_skill_link.skill_id FROM ${agentEmployeeSkills} named_skill_link
-    JOIN ${agentEmployees} named_skill_agent ON named_skill_agent.id = named_skill_link.agent_employee_id
-    WHERE named_skill_agent.org_id = ${viewer.orgId} AND named_skill_agent.is_deleted = false
-      AND ${personVisibleSql(viewer, sql`named_skill_agent.user_id`)}))` : ALL;
+  return viewer.guest ? sql`(${skills.org_id} IS NULL AND ${skills.source} = 'bundled')` : ALL;
 }

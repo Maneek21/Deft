@@ -23,6 +23,7 @@ import {
   cellKey,
   createEmptySnapshot,
   encodeSheetYDoc,
+  evaluateSheet,
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   snapshotToYDoc,
@@ -36,7 +37,12 @@ import { COLLAB_LIMITS, setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src
 import { SIZE_WARNING_BYTES, writeStore } from '../src/collab/persistence.js';
 import { collabStateForTest, collabTestSeams } from '../src/collab/server.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
 import { writeDocument } from '../src/lib/document-writer.js';
+import { createDocument } from '../src/lib/documents.js';
+import { finishStoredValues } from '../src/lib/sheet-values.js';
+import { writeDocumentSpreadsheetsCsv } from '../src/lib/workspace-export/render.js';
+import { Snapshot } from '../src/lib/workspace-export/snapshot.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import {
@@ -263,23 +269,261 @@ test('a sheet stays live when one database write is refused, and its stored copi
   });
 });
 
-test('a sheet with a character the database cannot store stays live and keeps its changes', async (t) => {
+test('the character U+0000 is refused in a live change, and nobody else sees it', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheetFor(t, 'One odd character');
+    const col = sheet.client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).get(0);
+    const token = await tokenFor(fx!.people.admin, fx!.orgId);
+    for (const write of [
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.cells).set(sheet.a1, 'North\0wind'),
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.colMeta).set(col, { name: 'Na\0me', type: 'auto', width: 120 }),
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.colMeta).set(col, { name: 'Name', type: 'select', width: 120, options: [{ id: 'a', label: 'Op\0en' }] }),
+    ]) {
+      const other = connectCollab({ url: srv!.url, documentId: sheet.id, token });
+      try {
+        await other.waitSynced();
+        write(other.ydoc);
+        assert.equal((await other.waitClosed(3000)).code, 4413);
+      } finally {
+        other.destroy();
+      }
+    }
+    assert.equal(sheet.cells.get(sheet.a1), undefined);
+    assert.equal(sheet.client.ydoc.getMap<{ name: string }>(SHEET_YDOC_KEYS.colMeta).get(col)?.name, 'A');
+    sheet.cells.set(sheet.b1, 'Later');
+    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
+    assert.equal(sheet.client.closes.length, 0);
+  });
+});
+
+/** A sheet nobody has open whose stored state holds U+0000 in A2, B2 and the name of column A, as an earlier version could leave it. */
+async function sheetStoredWithNullCharacter(title: string) {
+  const created = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
+  const { document: { id } } = (await created.json()) as { document: { id: string } };
+  const doc = snapshotToYDoc(createEmptySnapshot(6, 3));
+  const rows = doc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+  const cols = doc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+  const cells = doc.getMap(SHEET_YDOC_KEYS.cells);
+  cells.set(cellKey(rows[1]!, cols[0]!), 'South\0wind');
+  cells.set(cellKey(rows[1]!, cols[1]!), '\0');
+  cells.set(cellKey(rows[2]!, cols[0]!), 'East');
+  doc.getMap(SHEET_YDOC_KEYS.colMeta).set(cols[0]!, { name: 'Wi\0nd', type: 'auto', width: 120 });
+  await writeStore(db, { documentId: id, orgId: fx!.orgId, kind: 'spreadsheet', state: Y.encodeStateAsUpdate(doc), derived: null, editedBy: null, editedAt: null });
+  doc.destroy();
+  return { id, a2: cellKey(rows[1]!, cols[0]!), b2: cellKey(rows[1]!, cols[1]!), a3: cellKey(rows[2]!, cols[0]!), rows, cols };
+}
+
+test('a sheet stored with U+0000 is read, opened, changed and sorted without it', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
   await withSheetsFlag('true', async () => {
     collabTestSeams.derivedEveryMs = 100;
     t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
-    const sheet = await openSheetFor(t, 'One odd character');
-    sheet.cells.set(sheet.a1, 'North\0wind');
-    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.a1) === 'North\0wind', 'the live state is stored', 10_000);
-    sheet.cells.set(sheet.b1, 'Later');
-    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
-    const read = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`);
-    assert.equal(read.status, 200);
-    assert.equal(((await read.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot.cells[sheet.b1], 'Later');
-    assert.equal(sheet.client.closes.length, 0);
-    // Without the character the copies follow.
-    sheet.cells.set(sheet.a1, 'Northwind');
-    await pollUntil(async () => (await sheet.stored()).snapshot_json.cells[sheet.a1] === 'Northwind', 'the copies are stored', 45_000);
+    const read = async (id: string) => {
+      const response = await fx!.request(fx!.people.member, 'GET', `/api/documents/${id}/sheet`);
+      assert.equal(response.status, 200);
+      return ((await response.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot;
+    };
+
+    const sorted = await sheetStoredWithNullCharacter('Sorted while closed');
+    assert.equal((await read(sorted.id)).cells[sorted.a2], 'Southwind');
+    const sort = await fx!.request(fx!.people.member, 'POST', `/api/documents/${sorted.id}/sheet/sort`, { col_id: sorted.cols[0], direction: 'asc', preserve_header_row: true });
+    assert.equal(sort.status, 200);
+    const after = await read(sorted.id);
+    assert.deepEqual([after.rows[1], after.rows[2]], [sorted.rows[2], sorted.rows[1]]);
+    assert.equal(after.colMeta[sorted.cols[0]!]!.name, 'Wind');
+
+    const changed = await sheetStoredWithNullCharacter('Changed while closed');
+    await writeDocument({
+      documentId: changed.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'import',
+      mutate: (ydoc) => {
+        const cells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+        assert.equal(cells.get(changed.a2), 'Southwind', 'what was read is what the sheet holds');
+        cells.set(changed.a3, 'West');
+      },
+    });
+    assert.deepEqual((await read(changed.id)).cells, { [changed.a2]: 'Southwind', [changed.a3]: 'West' });
+
+    const opened = await sheetStoredWithNullCharacter('Opened');
+    const client = connectCollab({ url: srv!.url, documentId: opened.id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+    t.after(() => client.destroy());
+    await client.waitSynced();
+    const cells = client.ydoc.getMap(SHEET_YDOC_KEYS.cells);
+    assert.equal(cells.get(opened.a2), 'Southwind');
+    assert.equal(cells.has(opened.b2), false);
+    cells.set(opened.a3, 'North');
+    await pollUntil(async () => {
+      const { rows: [row] } = await fx!.client.query('SELECT snapshot_json FROM document_spreadsheets WHERE document_id = $1', [opened.id]);
+      return row.snapshot_json.cells[opened.a3] === 'North' && row.snapshot_json.cells[opened.a2] === 'Southwind';
+    }, 'the stored copies follow', 20_000);
+    assert.equal(client.closes.length, 0);
+  });
+});
+
+test('what is stored and exported of TODAY() has the date of the workspace', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    t.after(() => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, org.timezone]));
+    // A zone with another date than UTC, at any hour.
+    const zone = new Date().getUTCHours() < 11 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati';
+    await fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+    const today = () => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+    const date = today();
+    const day = '=TEXT(TODAY(),"YYYY-MM-DD")';
+    const stored = async (id: string) => (await fx!.client.query(
+      'SELECT d.content_text, s.computed_json FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1', [id],
+    )).rows[0] as { content_text: string; computed_json: SheetComputedV1 };
+    const holds = async (id: string, how: string) => {
+      const row = await stored(id);
+      if (date !== today()) return; // midnight came in between
+      assert.ok(Object.values(row.computed_json.values).some((value) => value.d === date), `${how}: the stored values`);
+      assert.ok(row.content_text.includes(date), `${how}: the search text`);
+    };
+    const upload = { csv: `Day\n"${day.replaceAll('"', '""')}"\n`, has_header: true, import_formulas: true };
+
+    const created = await fx!.request(fx!.people.member, 'POST', '/api/documents/import-csv', { drive_id: fx!.workspaceDriveId, title: 'From a file', ...upload });
+    assert.equal(created.status, 201);
+    const { document: { id: fromFile } } = (await created.json()) as { document: { id: string } };
+    await holds(fromFile, 'a new sheet from a file');
+
+    const snapshot = createEmptySnapshot(2, 1);
+    snapshot.cells[cellKey(snapshot.rows[0]!, snapshot.cols[0]!)] = day;
+    const { id: made } = await createDocument({ orgId: fx!.orgId, userId: fx!.people.member, driveId: fx!.workspaceDriveId, kind: 'spreadsheet', title: 'Made', sheet: snapshot });
+    await holds(made, 'a new sheet with cells');
+
+    const sheet = await openSheetFor(t, 'Edited');
+    sheet.cells.set(sheet.a1, day);
+    await pollUntil(async () => (await stored(sheet.id)).computed_json.hasVolatile, 'the edit is stored', 20_000);
+    await holds(sheet.id, 'an open sheet');
+
+    const written = await openSheetFor(t, 'Written');
+    await writeDocument({
+      documentId: written.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'import',
+      mutate: (ydoc) => { ydoc.getMap(SHEET_YDOC_KEYS.cells).set(written.a1, day); },
+    });
+    await holds(written.id, 'a write');
+
+    const imported = await openSheetFor(t, 'Imported');
+    const res = await fx!.request(fx!.people.member, 'POST', `/api/documents/${imported.id}/sheet/import-csv`, { ...upload, mode: 'replace' });
+    assert.equal(res.status, 200, await res.clone().text());
+    await holds(imported.id, 'a file put into a sheet');
+
+    // Values cut off by the clock are finished later.
+    const cut = { ...evaluateSheet(snapshot), incomplete: 'time' };
+    await fx!.client.query('UPDATE document_spreadsheets SET computed_json = $2 WHERE document_id = $1', [made, JSON.stringify(cut)]);
+    await fx!.client.query("UPDATE documents SET content_text = '' WHERE id = $1", [made]);
+    await finishStoredValues(fx!.orgId, made);
+    assert.equal((await stored(made)).computed_json.incomplete, undefined);
+    await holds(made, 'finished values');
+
+    // Values stored on an earlier day are calculated again for a file of the whole workspace.
+    await fx!.client.query('UPDATE document_spreadsheets SET computed_json = $2 WHERE document_id = $1',
+      [made, JSON.stringify(evaluateSheet(snapshot, { now: new Date('2020-02-03T12:00:00Z') }))]);
+    const files = new Map<string, string>();
+    const reader = await Snapshot.open({ databaseUrl: url! });
+    try {
+      await writeDocumentSpreadsheetsCsv(reader, {
+        writeText: async (path: string, text: string) => { files.set(path, text); }, omit: async () => {},
+      } as unknown as Parameters<typeof writeDocumentSpreadsheetsCsv>[1], { orgId: fx!.orgId, scope: { kind: 'workspace' } });
+    } finally {
+      await reader.close();
+    }
+    if (date === today()) assert.equal(files.get(`spreadsheets/${made}.csv`)?.trim(), date);
+  });
+});
+
+test('TODAY() is the date in the workspace\'s time zone, open or closed, for people, files and agents', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheetFor(t, 'Dates');
+    sheet.cells.set(sheet.a1, '=TODAY()');
+    sheet.cells.set(sheet.b1, '=TEXT(TODAY(),"YYYY-MM-DD")');
+    await pollUntil(async () => (await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { populated_cell_count: number } })
+      .sheet.populated_cell_count === 2, 'the formulas are there');
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    t.after(() => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, org.timezone]));
+    // These two never have the same date.
+    const zones = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'];
+    const check = async () => {
+      for (const zone of zones) {
+        await fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+        const date = () => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+        const before = date();
+        const body = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { computed: SheetComputedV1 } };
+        const csv = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet/export.csv`)).text();
+        const agent = await readSheetRangeForAgent(fx!.orgId, fx!.people.member, { document_id: sheet.id, range: 'B1' });
+        const page = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}`)).json() as { document: { time_zone?: string } };
+        if (before !== date()) continue; // midnight came in between
+        assert.equal(body.sheet.computed.values[sheet.b1]?.d, before, zone);
+        assert.ok(csv.includes(before), `${zone}: ${csv}`);
+        assert.ok(JSON.stringify(agent.result).includes(before), zone);
+        assert.equal(page.document.time_zone, zone);
+      }
+    };
+    await check();
+    sheet.client.destroy();
+    await collabStateForTest().unloadIdle(5000);
+    await check();
+  });
+});
+
+test('an open sheet is stored in the time zone the workspace has now', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    const setZone = (zone: string) => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+    t.after(() => setZone(org.timezone));
+    // These two never have the same date.
+    const [first, second] = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'] as const;
+    const dateIn = (zone: string) => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+    await setZone(first);
+    const sheet = await openSheetFor(t, 'Zone');
+    const stored = async () => (await fx!.client.query(
+      'SELECT d.content_text, s.snapshot_json, s.computed_json FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1', [sheet.id],
+    )).rows[0] as { content_text: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 };
+    /** Types `text` next to the date, and gives what is stored once the text is. */
+    const edit = async (text: string) => {
+      sheet.cells.set(sheet.b1, text);
+      await pollUntil(async () => (await stored()).snapshot_json.cells[sheet.b1] === text, `${text} is stored`, 20_000);
+      return stored();
+    };
+    sheet.cells.set(sheet.a1, '=TEXT(TODAY(),"YYYY-MM-DD")');
+    const before = dateIn(first);
+    const opened = await edit('opened');
+    if (before === dateIn(first)) assert.equal(opened.computed_json.values[sheet.a1]?.d, before);
+
+    await setZone(second);
+    const date = dateIn(second);
+    const row = await edit('moved');
+    const body = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { computed: SheetComputedV1 } };
+    const csv = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet/export.csv`)).text();
+    if (date === dateIn(second)) {
+      assert.equal(row.computed_json.values[sheet.a1]?.d, date, 'the stored values');
+      assert.ok(row.content_text.includes(date), 'the search text');
+      assert.equal(body.sheet.computed.values[sheet.a1]?.d, date, 'the sheet that is read');
+      assert.ok(csv.includes(date), 'the exported file');
+    }
+
+    // The zone can't be read: the sheet is stored all the same, in the zone it has.
+    await setZone(first);
+    const select = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let refused = 0;
+    const mocked = t.mock.method(db, 'select', (...args: unknown[]) => {
+      if (Object.keys(args[0] ?? {}).join() === 'workspaceTimeZone') {
+        refused += 1;
+        throw new Error('no connection');
+      }
+      return select(...args);
+    });
+    const kept = await edit('kept');
+    mocked.mock.restore();
+    assert.ok(refused > 0);
+    if (date === dateIn(second)) assert.equal(kept.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
   });
 });
 

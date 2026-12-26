@@ -3,8 +3,10 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useId, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { addAtStart, draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, movedEnd, olderOnItsWay, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
+import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { newlineInCode } from '@tiptap/pm/commands';
+import { addAtStart, movedEnd, takeText } from '@/lib/composer-edits';
+import { draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, olderOnItsWay, onGivenBack, takeCameBack, takePlace, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
@@ -12,6 +14,9 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { linkAddress } from '@/lib/editor/link-address';
+import { sentHtml } from '@/lib/editor/sent-html';
+import { onTouchKeyboard } from '@/lib/editor/touch-keyboard';
 import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
 
 registerChatCommands();
@@ -58,6 +63,14 @@ const MentionNode = Node.create({
   },
   renderText({ node }) {
     return `<@${node.attrs.uuid}|${node.attrs.name}>`;
+  },
+});
+
+/** The shortcut the button names. The editor's own, Mod+Shift+S, goes on working. */
+const StrikeShortcut = Extension.create({
+  name: 'strikeShortcut',
+  addKeyboardShortcuts() {
+    return { 'Mod-Shift-x': () => this.editor.commands.toggleStrike() };
   },
 });
 import {
@@ -114,8 +127,10 @@ type Props = {
    * message does not go any more.
    */
   onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
-  /** `at`: as in `SendTurn`. */
-  onScheduleSend?: (isoTime: string, html: string, text: string, at: number) => Promise<void>;
+  /** The same for a message to be sent later. Nothing is ahead of it. */
+  onScheduleSend?: (isoTime: string, html: string, text: string, turn: SendTurn) => Promise<void>;
+  /** The person took the whole text out: what is written next is another message. */
+  onEmptied?: () => void;
   pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
@@ -143,8 +158,11 @@ type Props = {
   draftKey?: string | null;
 };
 
-/** `at` grows with each Send. */
-export type SendTurn = { at: number; come: () => Promise<void> };
+/**
+ * `at` grows with each Send. `doc`: what stood in the box whose draft is kept under `draftKey`. `kept`: call it when the
+ * message is kept for the page after this one, so that the draft leaves it out.
+ */
+export type SendTurn = { at: number; come: () => Promise<void>; doc: JSONContent; draftKey: string | null; kept: () => void };
 
 /** A message taken out of the box: on its way, or waiting for the one before it. */
 type Outgoing = {
@@ -161,6 +179,8 @@ type Outgoing = {
   alone?: boolean;
   /** Nothing holds it any more: until then it is part of the kept draft. */
   left: boolean;
+  /** Kept by itself (lib/kept-sends.ts), and not in the draft. */
+  kept?: boolean;
   /** Resolves once it was answered, or came back. */
   done: Promise<void>;
 };
@@ -193,6 +213,7 @@ export function RichComposer({
   placeholder,
   onSend,
   onScheduleSend,
+  onEmptied,
   pendingFiles,
   onRemovePendingFile,
   onFileSelect,
@@ -225,7 +246,7 @@ export function RichComposer({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // What this box sent that is not answered yet, in order. One is on its way at a time; the others wait.
   const lineRef = useRef<Outgoing[]>([]);
-  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left), []);
+  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left && !message.kept), []);
   // Where the text at the start of the box ends that came back, and is older than what is on its way.
   const olderEndRef = useRef(0);
   const flushDraft = useCallback(() => {
@@ -280,6 +301,7 @@ export function RichComposer({
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [formatSheetOpen, setFormatSheetOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkProblem, setLinkProblem] = useState(false);
   const linkFieldRef = useRef<HTMLInputElement>(null);
   // The text is where the person was, whichever button opened the dialog.
   const linkReturnRef = useRef<HTMLElement | null>(null);
@@ -307,13 +329,17 @@ export function RichComposer({
   useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
+  const onEmptiedRef = useRef(onEmptied);
+  onEmptiedRef.current = onEmptied;
+  // True while Send takes the text out, not the person.
+  const sendingTextRef = useRef(false);
   // Keep slash-command callback in a ref so the slash menu extension (baked
   // into the editor at mount) always sees the latest handler from props.
   const onSlashCommandRef = useRef(onSlashCommand);
   onSlashCommandRef.current = onSlashCommand;
   const slashOnlyRef = useRef(slashCommandsOnly);
   slashOnlyRef.current = slashCommandsOnly;
-  // True while the BlockSlashMenu popup is open — `editorProps.handleKeyDown`
+  // True while the / or @ popup has something to pick — `editorProps.handleKeyDown`
   // checks this to let Enter fall through to the Suggestion plugin so the
   // user's selected command actually fires.
   const slashMenuOpenRef = useRef(false);
@@ -357,10 +383,13 @@ export function RichComposer({
       }),
       Link.configure({
         openOnClick: false,
+        // As the link window writes it.
+        defaultProtocol: 'https',
         HTMLAttributes: { class: 'deft-link' },
       }),
       MentionNode,
       CodeBlock,
+      StrikeShortcut,
     ],
     editorProps: {
       attributes: {
@@ -403,25 +432,35 @@ export function RichComposer({
             return true;
           }
         }
-        // Don't send on Enter when autocomplete is open
-        if (event.key === 'Enter' && !event.shiftKey) {
-          // Slash menu (Suggestion plugin) handles Enter itself — don't
-          // swallow it, or the selected command never fires.
-          if (slashMenuOpenRef.current) {
-            return false;
-          }
-          if (autocompleteTakesKeysRef.current()) {
-            // # / @ autocomplete are React popups with document-level
-            // listeners — prevent ProseMirror's default but let the
-            // listener pick the highlighted option. Only while a popup is
-            // open AND has an option: after Escape, or with no matches,
-            // Enter sends.
+        // Enter sends, except where it means something else.
+        if (event.key === 'Enter') {
+          // It accepts a word of an input method.
+          if (event.isComposing || event.keyCode === 229) return true;
+          const chord = event.ctrlKey || event.metaKey;
+          const { $from } = view.state.selection;
+          const inCode = $from.parent.type.spec.code;
+          // The editor's own Shift+Enter would leave the code block.
+          if (event.shiftKey && !chord) return Boolean(inCode) && newlineInCode(view.state, view.dispatch);
+          if (!event.shiftKey) {
+            // The open / or @ list picks with Enter itself (Suggestion plugin).
+            if (slashMenuOpenRef.current) return false;
+            if (autocompleteTakesKeysRef.current()) {
+              // # / @ autocomplete are React popups with document-level
+              // listeners — prevent ProseMirror's default but let the
+              // listener pick the highlighted option. Only while a popup is
+              // open AND has an option: after Escape, or with no matches,
+              // Enter sends.
+              event.preventDefault();
+              return true;
+            }
+            // The next line of code, the next point (or the end of the list on an empty one), a new line on a phone.
+            // Ctrl or Cmd+Enter sends from there too.
+            const inList = Array.from({ length: $from.depth }, (_, depth) => $from.node(depth + 1)).some((node) => node.type.name === 'listItem');
+            if (!chord && (inCode || inList || onTouchKeyboard())) return false;
             event.preventDefault();
+            handleSend();
             return true;
           }
-          event.preventDefault();
-          handleSend();
-          return true;
         }
         // Don't handle arrow keys when autocomplete is open
         if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.shiftKey) {
@@ -437,12 +476,14 @@ export function RichComposer({
     },
     onFocus: () => setFocused(true),
     onBlur: () => setFocused(false),
-    onTransaction: ({ transaction }) => {
+    onTransaction: ({ editor, transaction }) => {
       olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping);
       if (closedMentionRef.current !== null) {
         const at = transaction.mapping.mapResult(closedMentionRef.current, 1);
         closedMentionRef.current = at.deletedAfter ? null : at.pos;
       }
+      // An empty box has one empty paragraph, of size 2.
+      if (transaction.docChanged && transaction.before.content.size > 2 && editor.isEmpty && !sendingTextRef.current) onEmptiedRef.current?.();
     },
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
@@ -564,16 +605,19 @@ export function RichComposer({
   const send = (isoTime?: string) => {
     if (!editor) return;
     const line = lineRef.current;
-    const html = editor.getHTML();
+    const html = sentHtml(editor.state);
     const text = editor.getText();
     const command = !isoTime && onSlashCommand ? commandIn(text, slashCommandsOnly) : null;
     const last = line.at(-1);
     // In the room's line it is behind the last one already, and need not wait for that one's answer itself.
     const inLine = Boolean(draftKey) && last?.key === draftKey && !last.scheduled;
     const place = takePlace(isoTime ? null : draftKey, inLine ? undefined : last?.done);
+    sendingTextRef.current = true;
+    const doc = takeText(editor);
+    sendingTextRef.current = false;
     const message: Outgoing = {
       key: draftKey, command: Boolean(command), scheduled: Boolean(isoTime), place, left: place.first, done: Promise.resolve(),
-      untold: mentionReachState.notes.map((note) => note.id), doc: takeText(editor),
+      untold: mentionReachState.notes.map((note) => note.id), doc,
     };
     line.push(message);
     keepUnsent();
@@ -592,8 +636,9 @@ export function RichComposer({
     };
     const deliver = async () => {
       const page = latestRef.current;
-      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, place.at);
-      if (!command) return page.onSend(html, text, { at: place.at, come });
+      const turn: SendTurn = { at: place.at, come, doc, draftKey, kept: () => { message.kept = true; keepUnsent(); } };
+      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, turn);
+      if (!command) return page.onSend(html, text, turn);
       await come();
       return latestRef.current.onSlashCommand?.(command.name, command.args);
     };
@@ -677,6 +722,7 @@ export function RichComposer({
     send(isoTime);
   };
 
+  const openLinkDialogRef = useRef(() => {});
   // Ctrl/Cmd+K with text selected in the composer is Link; anywhere else it stays Search. Heard in the capture
   // phase: Search listens on the same document, was set up first, and would otherwise open before this ran.
   useEffect(() => {
@@ -684,21 +730,33 @@ export function RichComposer({
       // Empty when either the editor or the browser says so: the editor takes the browser's selection a moment later.
       if (!editor?.isFocused || !isComposerLinkShortcut(e, editor.state.selection.empty || Boolean(window.getSelection()?.isCollapsed))) return;
       e.preventDefault();
-      const existing = editor.getAttributes('link').href;
-      setLinkUrl(existing || '');
-      setLinkDialogOpen(true);
+      openLinkDialogRef.current();
     }
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
   }, [editor]);
 
+  const openLinkDialog = () => {
+    setLinkUrl(editor?.getAttributes('link').href || '');
+    setLinkProblem(false);
+    setLinkDialogOpen(true);
+  };
+  openLinkDialogRef.current = openLinkDialog;
+
   const applyLink = () => {
     if (!editor) return;
-    if (linkUrl) {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: linkUrl }).run();
-    } else {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    const typed = linkUrl.trim();
+    const href = linkAddress(typed);
+    if (typed && !href) {
+      setLinkProblem(true);
+      return;
     }
+    const chain = editor.chain().focus();
+    if (!href) chain.extendMarkRange('link').unsetLink().run();
+    // Nothing to put it on: the address itself is the link.
+    else if (editor.state.selection.empty && !editor.isActive('link')) {
+      chain.insertContent([{ type: 'text', text: typed, marks: [{ type: 'link', attrs: { href } }] }, { type: 'text', text: ' ' }]).run();
+    } else chain.extendMarkRange('link').setLink({ href }).run();
     setLinkDialogOpen(false);
     setLinkUrl('');
   };
@@ -856,11 +914,7 @@ export function RichComposer({
 
           <ToolbarBtn
             active={editor.isActive('link')}
-            onClick={() => {
-              const existing = editor.getAttributes('link').href;
-              setLinkUrl(existing || '');
-              setLinkDialogOpen(true);
-            }}
+            onClick={openLinkDialog}
             title={shortcutHint('Link', 'Mod+K', isMac)}
           >
             <LinkIcon size={16} strokeWidth={1.7} />
@@ -1063,12 +1117,7 @@ export function RichComposer({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const existing = editor.getAttributes('link').href;
-                setLinkUrl(existing || '');
-                setFormatSheetOpen(false);
-                setLinkDialogOpen(true);
-              }}
+              onClick={() => { setFormatSheetOpen(false); openLinkDialog(); }}
               aria-label="Link"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
@@ -1270,11 +1319,7 @@ export function RichComposer({
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('link')}
-                onClick={() => {
-                  const existing = editor.getAttributes('link').href;
-                  setLinkUrl(existing || '');
-                  setLinkDialogOpen(true);
-                }}
+                onClick={openLinkDialog}
                 title={shortcutHint('Link', 'Mod+K', isMac)}
               >
                 <LinkIcon size={16} strokeWidth={1.7} />
@@ -1338,10 +1383,12 @@ export function RichComposer({
                       closeSchedule();
                     }}
                     // On a phone sideways the day and time are larger, and need the room.
-                    className="deft-menu-surface fixed z-50 w-64 py-1.5 [@media(pointer:coarse)_and_(max-height:500px)]:w-80"
+                    className="deft-menu-surface fixed z-50 w-64 overflow-y-auto py-1.5 [@media(pointer:coarse)_and_(max-height:500px)]:w-80"
                     style={{
                       top: schedulePos.top,
                       right: schedulePos.right,
+                      // On a phone sideways there is less room above the box than it needs: it scrolls.
+                      maxHeight: Math.max(0, schedulePos.top - 8),
                       transform: 'translateY(-100%)',
                       // Its translate comes before the grow, so the top of its own box is the edge at the button (motion 170).
                       '--motion-origin': 'top right',
@@ -1462,11 +1509,13 @@ export function RichComposer({
             id={linkFieldId}
             ref={linkFieldRef}
             value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
+            onChange={(e) => { setLinkUrl(e.target.value); setLinkProblem(false); }}
             placeholder="https://..."
             className="deft-input"
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyLink(); } }}
+            aria-invalid={linkProblem || undefined}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); applyLink(); } }}
           />
+          {linkProblem && <p role="alert" className="mt-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>This address can’t be a link.</p>}
         </AppDialog>
       )}
     </div>

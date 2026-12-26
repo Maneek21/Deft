@@ -20,11 +20,12 @@ import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
+import { onUncaughtUnsentWrite, UNSENT_WRITE_MESSAGE } from '@/lib/unsent-write';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
 import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/space-sections';
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
-import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
+import { canBrowsePublicSpaces, onMemberJoined, publicSpaceDetailsPath } from '@/lib/public-spaces';
 import {
   dropActiveSpace,
   dropSpaceCount,
@@ -202,6 +203,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
   const showToast = useToast();
+  // A change that did not reach the server never passes in silence, on any screen.
+  useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' })), [showToast]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -596,10 +599,18 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
         .catch(() => undefined);
       void swrMutate(isSpaceSectionsKey, (current: SpaceSection[] | undefined) => current && withChannelIn(current, spaceId, null)).catch(() => undefined);
-      if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
+      const leave = () => {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
-      }
+      };
+      if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) leave();
+      // Made a guest, they lost the public room too, and this page may still hold their old role: the server says.
+      else if (open) void api.get(publicSpaceDetailsPath(spaceId)).then((res) => {
+        if ((res.status !== 403 && res.status !== 404) || !lostSpaces.current.isLost(spaceId)) return;
+        const { pathname: path, search } = window.location;
+        const named = new URLSearchParams(search).get('space');
+        if (path.startsWith('/chat') && (named ? named === spaceId : !activeSpaceIdRef.current)) leave();
+      }).catch(() => undefined);
       // Also supersedes a list read that started before the loss.
       void loadSpaces();
     });

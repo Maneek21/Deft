@@ -1517,7 +1517,7 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
   try {
     const user = c.get('user');
     const slug = c.req.param('slug');
-    const versionNum = parseInt(c.req.param('version'));
+    const versionNum = Number(c.req.param('version'));
 
     const [page] = await db.select({ id: wikiPages.id })
       .from(wikiPages)
@@ -1526,6 +1526,9 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
 
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (!/^[1-9]\d*$/.test(c.req.param('version')) || versionNum > 2_147_483_647) {
+      return c.json({ error: 'Version not found', code: 'NOT_FOUND' }, 404);
     }
 
     const [version] = await db.select()

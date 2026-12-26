@@ -2,7 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { agentEmployees, spaceMembers } from '@deft/db/schema';
 import type { db } from './db.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
-import { cancelPendingScheduledMessagesForSpace } from './scheduled-message-cancel.js';
+import { cancelPendingScheduledMessages } from './scheduled-message-cancel.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -23,6 +23,6 @@ export async function takeSeatInTx(tx: Tx, input: { orgId: string; spaceId: stri
     inArray(spaceMembers.user_id, tx.select({ id: agentEmployees.user_id }).from(agentEmployees)
       .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, userId), personalAgentRowSql))),
   )).returning({ id: spaceMembers.user_id })).map((seat) => seat.id) : [];
-  await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
+  await cancelPendingScheduledMessages(tx, { orgId, spaceId, userId });
   return { removed, ownAgents };
 }

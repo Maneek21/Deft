@@ -5,7 +5,7 @@ import { AgentMentionHelp } from './agent-mention-help';
 import { api, isSameWebSession } from '@/lib/api';
 import { askForAccess } from '@/lib/agent-access';
 import {
-  broadcastMentionOptions, exactMentionFirst, findUnboundAiHandle, fitsMentionQuery, isWrittenOut, matchingMentionGroups, normalizedMemberAliases,
+  broadcastMentionOptions, exactMentionFirst, findUnboundAiHandle, fitsMentionQuery, isWholeBroadcast, isWrittenOut, matchingMentionGroups, normalizedMemberAliases,
   type AiHandle, type MentionGroup, type MentionSelection,
 } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
@@ -44,8 +44,8 @@ export type MentionPickerModel = {
   matchingGroups: MentionGroup[];
   specialOptions: Array<{ id: 'here' | 'all'; name: 'here' | 'all' }>;
   unboundAiHandle: AiHandle | null;
-  /** The order the sections stand in; @here and @all come after them. */
-  sections: Array<'humans' | 'agents' | 'groups'>;
+  /** The order the sections stand in; `channel` is @here and @all. */
+  sections: Array<'humans' | 'agents' | 'groups' | 'channel'>;
   allOptions: MentionSelection[];
 };
 
@@ -79,7 +79,7 @@ export function buildMentionPickerModel(params: {
 
   const foundGroups = peopleOnly || writtenOut ? [] : matchingMentionGroups(params.groups ?? [], query);
   // What is called exactly as typed stands first, as in the native list.
-  type Row = { section: MentionPickerModel['sections'][number]; member?: MentionMember; group?: MentionGroup };
+  type Row = { section: MentionPickerModel['sections'][number]; member?: MentionMember; group?: MentionGroup; name?: 'here' | 'all' };
   const ordered = exactMentionFirst<Row>([
     people.map((member) => ({ section: 'humans', member })), usable.map((member) => ({ section: 'agents', member })), foundGroups.map((group) => ({ section: 'groups', group })),
   ], query, (row) => (row.member ? namesOf(row.member) : groupNames(row.group!)));
@@ -95,10 +95,13 @@ export function buildMentionPickerModel(params: {
     : broadcastMentionOptions(query, { directMessage: noBroadcast })
       .map((name) => ({ id: name, name }));
 
-  const allOptions: MentionSelection[] = [
-    ...rows.map(({ member, group }): MentionSelection => (member ? { type: 'person', id: member.id, name: member.name } : { ...group!, type: 'group' })),
-    ...specialOptions.map((option) => ({ ...option, type: 'person' as const })),
-  ];
+  // One order for what is drawn and what the keys pick: written out in full, @here or @all stands above the rest, else below it.
+  const channel = specialOptions.map(({ name }): Row => ({ section: 'channel', name }));
+  const inOrder = isWholeBroadcast(query) ? [...channel, ...rows] : [...rows, ...channel];
+  const allOptions = inOrder.map(({ member, group, name }): MentionSelection => {
+    if (member) return { type: 'person', id: member.id, name: member.name };
+    return group ? { ...group, type: 'group' } : { type: 'person', id: name!, name: name! };
+  });
 
   return {
     humans,
@@ -107,7 +110,7 @@ export function buildMentionPickerModel(params: {
     matchingGroups,
     specialOptions,
     unboundAiHandle,
-    sections: [...new Set(rows.map((row) => row.section))],
+    sections: [...new Set(inOrder.map((row) => row.section))],
     allOptions,
   };
 }
@@ -393,7 +396,7 @@ export function MentionAutocomplete({
 
   if (allOptions.length === 0 && !unboundAiHandle && unavailableAgents.length === 0) return null;
 
-  const size = { humans: humans.length, agents: agents.length, groups: matchingGroups.length };
+  const size = { humans: humans.length, agents: agents.length, groups: matchingGroups.length, channel: specialOptions.length };
   /** Where a section begins in `allOptions`. */
   const start = (name: keyof typeof size) => sections.slice(0, sections.indexOf(name)).reduce((sum, before) => sum + size[before], 0);
   const drawn = {
@@ -452,7 +455,44 @@ export function MentionAutocomplete({
         </button>
       );
     }),
+    channel: () => specialOptions.map((opt, i) => {
+      const idx = start('channel') + i;
+      return (
+        <button
+          key={opt.id}
+          onClick={() => select({ type: 'person', id: opt.id, name: opt.name })}
+          type="button"
+          className={optionClass(selectedIndex === idx)}
+          onMouseEnter={() => setSelectedIndex(idx)}
+        >
+          <div
+            className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full"
+            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+          >
+            {opt.id === 'here' ? (
+              <AtSign size={12} strokeWidth={1.5} />
+            ) : (
+              <Users size={12} strokeWidth={1.5} />
+            )}
+          </div>
+          <span>@{opt.name}</span>
+          <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
+            {opt.id === 'here' ? 'Notify online' : 'Notify everyone'}
+          </span>
+        </button>
+      );
+    }),
   };
+  const drawSection = (name: keyof typeof size) => {
+    const before = sections[sections.indexOf(name) - 1];
+    return (
+      <Fragment key={name}>
+        {before && (name !== 'groups' || before === 'channel') && <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />}
+        {drawn[name]()}
+      </Fragment>
+    );
+  };
+  const channelLast = sections.at(-1) === 'channel';
 
   return (
     <div
@@ -466,12 +506,7 @@ export function MentionAutocomplete({
         '--motion-origin': side === 'below' ? 'top left' : 'bottom left',
       } as CSSProperties}
     >
-      {sections.map((name, i) => (
-        <Fragment key={name}>
-          {i > 0 && name !== 'groups' && <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />}
-          {drawn[name]()}
-        </Fragment>
-      ))}
+      {(channelLast ? sections.slice(0, -1) : sections).map(drawSection)}
       {unavailableAgents.map((agent) => (
         <div key={agent.id} aria-disabled="true" className="px-2 py-1.5 text-xs text-[var(--on-surface-variant)]">
           <span className="block truncate font-medium">{agent.name}</span>
@@ -479,36 +514,7 @@ export function MentionAutocomplete({
         </div>
       ))}
       {unboundAiHandle && members && <AgentMentionHelp handle={unboundAiHandle} members={members} onClose={onClose} />}
-      {specialOptions.length > 0 && (humans.length > 0 || agents.length > 0 || matchingGroups.length > 0) && (
-        <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
-      )}
-      {specialOptions.map((opt, i) => {
-        const idx = humans.length + agents.length + matchingGroups.length + i;
-        return (
-          <button
-            key={opt.id}
-            onClick={() => select({ type: 'person', id: opt.id, name: opt.name })}
-            type="button"
-            className={optionClass(selectedIndex === idx)}
-            onMouseEnter={() => setSelectedIndex(idx)}
-          >
-            <div
-              className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full"
-              style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
-            >
-              {opt.id === 'here' ? (
-                <AtSign size={12} strokeWidth={1.5} />
-              ) : (
-                <Users size={12} strokeWidth={1.5} />
-              )}
-            </div>
-            <span>@{opt.name}</span>
-            <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
-              {opt.id === 'here' ? 'Notify online' : 'Notify everyone'}
-            </span>
-          </button>
-        );
-      })}
+      {channelLast && drawSection('channel')}
     </div>
   );
 }

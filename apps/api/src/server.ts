@@ -14,11 +14,12 @@ import { startDocumentMentions } from './lib/document-mentions.js';
 import { startDocumentAuthorship } from './lib/document-authors.js';
 import { sweepStaleImportTempDirs } from './lib/document-import.js';
 import { startImportWorkerEntryCheck } from './lib/document-import-worker-runner.js';
+import { endLeftOverAgentKeysBeforeListen } from './lib/agent-keys-start.js';
 import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
 import { stopPasswordHashing } from './lib/password-hashing.js';
-import { applyUpstreamKeepAlive } from './lib/upstream-keep-alive.js';
+import { applyUpstreamKeepAlive, closeUpstreamServer } from './lib/upstream-keep-alive.js';
 
 // Hosted cells that send error events: an uncaught error is recorded and one
 // last batch sent before the process exits (it waits at most 2.5 seconds).
@@ -47,6 +48,8 @@ workerStartup.require();
 // Notes and canvases move into drives before the API listens, so it never
 // serves a half-moved workspace; skipped while paused (lib/drives-move/startup.ts).
 await moveNotesBeforeListen();
+// Agent keys end with the membership of the person who made them (lib/agent-keys-start.ts).
+await endLeftOverAgentKeysBeforeListen();
 await sweepStaleImportTempDirs();
 const server = serve({ fetch: app.fetch, port }, async (info) => {
   console.log(`Deft API running on http://localhost:${logNumber(info.port)}`);
@@ -188,9 +191,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   // The database closes only after that.
   const collabStopped = getCollabServer().destroy({ retryUntil: Date.now() + 12_000 });
   const socketClosed = getIO()?.close() ?? Promise.resolve();
-  const httpClosed = new Promise<void>((resolve) => {
-    httpServer.close(() => resolve());
-  });
+  const httpClosed = closeUpstreamServer(httpServer);
   const forceHttpClose = setTimeout(() => {
     httpServer.closeAllConnections?.();
   }, 10_000);

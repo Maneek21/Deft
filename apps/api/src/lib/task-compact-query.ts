@@ -2,6 +2,7 @@ import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { nameOrderSql } from './name-order.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -34,7 +35,7 @@ function date(value: string | undefined): Date | null {
 function orderExpression(field: string): SQL {
   switch (field) {
     case 'number': return sql`${tasks.number}`;
-    case 'title': return sql`lower(${tasks.title})`;
+    case 'title': return sql`lower(${nameOrderSql(tasks.title)})`;
     case 'status': return sql`${tasks.status}`;
     case 'priority': return sql`case ${tasks.priority} when 'p0' then 0 when 'p1' then 1 when 'p2' then 2 else 3 end`;
     case 'assignee': return sql`lower(${users.name})`;
