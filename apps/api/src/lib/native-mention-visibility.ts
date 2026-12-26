@@ -382,7 +382,8 @@ function noticeAccessSql(
  * `task_ids` or `blocking_deps` arrays, or by a `/tasks?task=` link holding a key (`PREFIX-N`,
  * any prefix) or a task id. Also true when it names a project the guest may
  * not see (project-visibility.ts): the project of a named task, a metadata
- * key ending in `project_id`, or a `/tasks?project=` link. Always false for
+ * key ending in `project_id`, or a `/tasks?project=` link; or a mention in an
+ * update of a project whose updates they may not read. Always false for
  * an owner, admin or member.
  *
  * One lookup (a scalar subquery), no IN or EXISTS: PostgreSQL plans this on
@@ -421,7 +422,9 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
     LIMIT 1), false)
     -- A notice may also name a project directly: a metadata key ending in
     -- project_id (or projectId), or a /tasks?project= link. Hidden when the
-    -- guest may not see that project (project-visibility.ts).
+    -- guest may not see that project (project-visibility.ts). A mention in an
+    -- update of the project is read as the updates are (readsProjectUpdatesSql):
+    -- there a task of the project does not count.
     OR COALESCE((
       SELECT true FROM (
           SELECT named_project.value AS project_id FROM jsonb_each_text(${object}) named_project
@@ -430,7 +433,7 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
         ) noticed_ref
       -- A lookup by the project's key, not a join: a join let the planner
       -- test every project of the workspace (and scan its tasks) per notice.
-      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'))} IS NOT TRUE
+      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'), sql`${metadata}->>'project_update_id' IS NULL`)} IS NOT TRUE
         FROM projects noticed_named_project
         WHERE noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}), false)
       LIMIT 1), false)))`;

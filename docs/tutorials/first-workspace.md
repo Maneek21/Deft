@@ -99,12 +99,7 @@ An import is saved whole or not at all: if it is interrupted, nothing is added a
 
 ## 4. Invite a teammate
 
-Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly: a self-hosted Deft sends no email. A hosted workspace also emails the link to them.
-
-On a hosted workspace, ask everyone to confirm their email address in **Settings → Profile**. Deft emails a link that lasts 24 hours. With a confirmed address a person can:
-
-- use **Forgot password** on the sign-in page to get a reset link that lasts 60 minutes. Everyone else still asks an owner or admin for a recovery link. Two-step verification is still asked for afterwards.
-- get one email when direct messages or mentions have waited for more than 4 hours and they have not been in Deft. They get no more until they have been back, and never more than one in 24 hours. Do Not Disturb and quiet hours delay it. **Email me about messages I missed** in **Settings → Profile → Availability & notifications** turns it off, and so does the link in the email.
+Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly; Deft does not email it for you.
 
 Everyone can see where they are signed in under **Settings → Profile → Security → Where you're signed in**: each sign-in with its date and time, **This browser** on the current one, and the workspace's name when it is another one. **Sign out** ends one of them and **Sign out everywhere else** ends all but the current one, at once. Signing out everywhere else also stops browser notifications in the other browsers. Signing out one does not, because Deft does not know which notifications belong to it: remove that browser under **Availability & notifications**, in the workspace it was signed in to. AI connections, API keys and agents stay connected; end those on their own pages.
 
