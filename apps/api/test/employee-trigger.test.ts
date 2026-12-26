@@ -349,6 +349,31 @@ test('7. no more webhook calls wait than the employee may do in a day, and none 
   assert.equal((await webhookRows(BUDGET_EMP_ID)).length, before, 'none of them was handed out');
 });
 
+test('9. a webhook call for a paused employee waits in the queue; other triggers and a removed employee do not', async () => {
+  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
+  const set = (change: string) => withClient((c) => c.query(`UPDATE agent_employees SET ${change} WHERE id = $1`, [BUDGET_EMP_ID]));
+  await addHook('phase9-hook', BUDGET_EMP_ID);
+  await usedToday(0);
+  const before = (await webhookRows(BUDGET_EMP_ID)).length;
+  await set('is_active = false');
+  try {
+    assert.equal(await runCall('test-job-9', BUDGET_EMP_ID, 'phase9-hook'), 'waits');
+    await handleEmployeeTrigger({
+      id: 'test-job-9-standup', name: 'employee-trigger',
+      data: { employee_id: BUDGET_EMP_ID, org_id: ORG_ID, trigger_kind: 'cron:standup', context: {}, goal: 'standup' },
+    } as any);
+    assert.equal((await webhookRows(BUDGET_EMP_ID)).length, before);
+    await set('is_active = true');
+    assert.equal(await runCall('test-job-9', BUDGET_EMP_ID, 'phase9-hook'), 'done');
+    assert.equal((await webhookRows(BUDGET_EMP_ID)).length, before + 1);
+    await set('is_active = false, is_deleted = true');
+    assert.equal(await runCall('test-job-9-removed', BUDGET_EMP_ID, 'phase9-hook'), 'done');
+    assert.equal((await webhookRows(BUDGET_EMP_ID)).length, before + 1);
+  } finally {
+    await set('is_active = true, is_deleted = false');
+  }
+});
+
 test('8. a call that could not be stored fails its job, so the queue tries again', async () => {
   const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
   // PostgreSQL stores no NUL character, so this write is refused.

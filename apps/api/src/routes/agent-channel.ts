@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, gt, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
 import { closeExpiredRequests } from '../lib/agent-work-lease.js';
 import { logId } from '../lib/log-metadata.js';
@@ -2020,26 +2020,50 @@ agentChannelRoutes.post('/reply', async (c) => {
   }
   if (!claim) {
     claimedFrom = null;
-    const [insertedClaim] = await db
-      .insert(agentChannelDeliveryAttempts)
-      .values({
-        org_id: principal.org_id,
-        agent_employee_id: principal.employee_id,
-        event_id: event.id,
-        direction: 'inbound_reply',
-        idempotency_key: idempotencyKey,
-        status: 'started',
-        request_json: requestJson,
-      })
-      .onConflictDoNothing({
-        target: [
-          agentChannelDeliveryAttempts.org_id,
-          agentChannelDeliveryAttempts.agent_employee_id,
-          agentChannelDeliveryAttempts.idempotency_key,
-        ],
-      })
-      .returning();
-    claim = insertedClaim;
+    const inserted = await db.transaction(async (tx) => {
+      // One delivery has one answer. Another one under its own key can arrive at
+      // the same moment: this lock lets one through. A connection test has one key.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-reply:${event.id}`}, 0))`);
+      const [other] = event.source_kind === 'certification' ? [] : await tx.select({ status: agentChannelDeliveryAttempts.status }).from(agentChannelDeliveryAttempts).where(and(
+        eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
+        eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
+        eq(agentChannelDeliveryAttempts.event_id, event.id),
+        eq(agentChannelDeliveryAttempts.direction, 'inbound_reply'),
+        ne(agentChannelDeliveryAttempts.idempotency_key, idempotencyKey),
+        or(
+          and(eq(agentChannelDeliveryAttempts.status, 'started'), gt(agentChannelDeliveryAttempts.updated_at, leaseExpiredBefore)),
+          and(eq(agentChannelDeliveryAttempts.status, 'completed'), sql`${agentChannelDeliveryAttempts.created_at} >= (
+            SELECT coalesce(asked.claimed_at, asked.acked_at) FROM agent_channel_events asked WHERE asked.id = ${event.id})`),
+        ),
+      )).limit(1);
+      if (other) return { other };
+      const [row] = await tx
+        .insert(agentChannelDeliveryAttempts)
+        .values({
+          org_id: principal.org_id,
+          agent_employee_id: principal.employee_id,
+          event_id: event.id,
+          direction: 'inbound_reply',
+          idempotency_key: idempotencyKey,
+          status: 'started',
+          request_json: requestJson,
+        })
+        .onConflictDoNothing({
+          target: [
+            agentChannelDeliveryAttempts.org_id,
+            agentChannelDeliveryAttempts.agent_employee_id,
+            agentChannelDeliveryAttempts.idempotency_key,
+          ],
+        })
+        .returning();
+      return { row };
+    });
+    if (inserted.other) {
+      return inserted.other.status === 'completed'
+        ? errorResponse(c, 409, 'DELIVERY_ALREADY_SETTLED', 'This request already has an answer')
+        : errorResponse(c, 409, 'IDEMPOTENCY_IN_PROGRESS', 'Another answer to this request is being posted');
+    }
+    claim = inserted.row;
   }
 
   if (!claim) {
