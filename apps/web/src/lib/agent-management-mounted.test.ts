@@ -230,6 +230,24 @@ test('agents list: whose agent it is and who can use it; no switch or bin for so
   }
 });
 
+test('agents list: an agent whose keys have all ended says whom to ask to somebody who may not open its Developer page', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    for (const viewer of ['member', 'admin', 'owner'] as const) {
+      const scout = { ...employee('scout', 'Scout', false, viewer), certification_status: 'verified', has_key: false };
+      const tab = await mount(browser, fleet, viewer, {}, (pathname) => (pathname === '/api/agent-employees' ? [scout] : pathname.startsWith('/api/') ? [] : undefined));
+      await tab.getByText('Needs a new key').first().waitFor();
+      const ask = tab.getByText('none of its keys works any more, so ask a workspace owner or admin to make a new one');
+      const make = tab.getByText('make a new one on its Developer page');
+      assert.deepEqual([await ask.count(), await make.count()], viewer === 'member' ? [1, 0] : [0, 1], viewer);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('agent overview limits actions to managers and requires a current owner for cloning and raising trust', async (t) => {
   const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });

@@ -34,7 +34,7 @@ import { LoadFailed } from '@/components/load-failed';
 import { PersonalAgentsSwitch } from '@/components/personal-agents-switch';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
-import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
+import { agentEmployeeLifecycle, NEEDS_KEY, type AgentEmployeeHealth, type AgentEmployeeLifecycle } from '@/lib/agent-employee-status';
 import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, ownsWithoutManaging, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView, send } from '@/lib/settings-request';
 import { formatRelative } from '@/lib/time';
@@ -139,7 +139,8 @@ function AgentDetails({ href, children }: { href: string | null; children: React
   return href ? <Link href={href} className={className}>{children}</Link> : <div className={className}>{children}</div>;
 }
 
-function listAdvice(emp: AgentEmployee, canOpen: boolean, detail: string) {
+function listAdvice(emp: AgentEmployee, canOpen: boolean, { label, detail }: AgentEmployeeLifecycle) {
+  if (label === NEEDS_KEY && !canOpen) return 'none of its keys works any more, so ask a workspace owner or admin to make a new one';
   const state = emp.program_status?.state;
   if (!state) return detail;
   // On, and still paused: the workspace has members' own agents off.
@@ -369,7 +370,7 @@ export default function AgentEmployeesPage() {
                       {lifecycle.label}
                     </span>
                     <span className="min-w-0 text-[11px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {listAdvice(emp, canOpenDeveloper && !membersOwn, lifecycle.detail)}
+                      {listAdvice(emp, canOpenDeveloper && !membersOwn, lifecycle)}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
