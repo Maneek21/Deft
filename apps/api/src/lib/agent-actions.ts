@@ -3355,10 +3355,9 @@ export async function executeAction(
 
         const currentTags: string[] = decision.tags ?? [];
         if (currentTags.includes('implemented')) {
-          return {
-            success: true,
-            result: { decision_id: decisionId, implemented_at: decision.updated_at, already_implemented: true },
-          };
+          const result = { decision_id: decisionId, implemented_at: decision.updated_at, already_implemented: true };
+          await db.update(agentActions).set({ result, executed_at: new Date() }).where(eq(agentActions.id, actionId));
+          return { success: true, result };
         }
 
         const now = new Date();

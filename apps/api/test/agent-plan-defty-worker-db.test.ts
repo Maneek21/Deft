@@ -708,6 +708,32 @@ test('a step that ran before the plan stopped is not run a second time', { skip:
   assert.deepEqual([retried.plan.status, retried.tasks.length], ['completed', 1], JSON.stringify(retried.plan));
 });
 
+test('a plan goes on after a step that found its decision marked as implemented already', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const pageId = randomUUID();
+  await client.query(
+    `INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, tags)
+     VALUES ($1, $2, 'org', 'decision', $3, $3, 'Decided', ARRAY['implemented'])`, [pageId, orgId, `decision-${suffix}`]);
+  const planId = await createApprovedPlan(defty.employeeId, [
+    { id: 'mark', description: 'Mark the decision', tool: 'mark_decision_implemented', params: { decision_id: pageId } },
+    { id: 'after', description: 'List projects', tool: 'list_projects', params: {} },
+  ]);
+  const run = async () => {
+    await handlePlanExecutor(planJob(planId));
+    const plan = (await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId])).rows[0];
+    const actions = (await client.query('SELECT executed_at, result FROM agent_actions WHERE plan_id = $1', [planId])).rows;
+    assert.deepEqual([plan.status, plan.error, plan.steps.map((step: any) => step.status), actions.length], ['completed', null, ['completed', 'completed'], 1]);
+    assert.ok(actions[0].executed_at);
+    assert.equal(actions[0].result.already_implemented, true);
+  };
+  await run();
+  // As a restart finds it: the step begun, nothing of its outcome noted in the plan.
+  await client.query(
+    `UPDATE agent_plans SET status = 'approved', context = '{}'::jsonb, current_step = 0,
+       steps = (SELECT jsonb_agg(step - 'result' || '{"status":"running"}') FROM jsonb_array_elements(steps) step) WHERE id = $1`, [planId]);
+  await run();
+});
+
 test('a step of a paused plan that was begun keeps its tool and input, and every other step can be changed', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
   const title = `Begun step ${suffix}`, other = `Other step ${suffix}`;
