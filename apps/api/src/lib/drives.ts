@@ -23,8 +23,8 @@
 // with a replacement, handed to the replacement as a private drive
 // (endDriveAccessOnDepartureInTx, handOverPersonalDriveInTx; spec 5.2, F6).
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { docFolderLinks, documents, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
+import { and, eq, exists, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { docFolderLinks, documents, documentShares, driveMembers, drives, type DocRole, type DocShareRole, type DriveRow, type DriveSystemKey } from '@deft/db/documents';
 import { auditLog, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
@@ -46,6 +46,40 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
     .where(and(eq(documents.org_id, orgId), eq(documents.drive_id, driveId), eq(documents.is_deleted, false)))
     .orderBy(documents.id);
   return rows.map((row) => row.id);
+}
+
+/**
+ * Locks, in id order, the drives with a grant or a share that names `userId`,
+ * before those end for someone invited back. A sub-page made meanwhile takes
+ * its page's shares over (lib/documents.ts) under the same lock: it is either
+ * there to be cleaned too, or it waits and takes over none.
+ */
+export async function lockNamedDrivesInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.select({ id: drives.id }).from(drives).where(and(eq(drives.org_id, orgId), or(
+    exists(tx.select({ id: driveMembers.id }).from(driveMembers)
+      .where(and(eq(driveMembers.org_id, orgId), eq(driveMembers.drive_id, drives.id), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId)))),
+    exists(tx.select({ id: documentShares.id }).from(documentShares).innerJoin(documents, eq(documents.id, documentShares.document_id))
+      .where(and(eq(documentShares.org_id, orgId), eq(documents.drive_id, drives.id), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId)))),
+  ))).orderBy(drives.id).for('update');
+}
+
+/**
+ * Ends what names `userId` alone in the drives of `orgId`: their membership of
+ * drives, and the documents shared with them. Like rooms and teams, these are
+ * given again: someone invited back, perhaps with another role, starts
+ * without them. Access through a chat ended with the chat. Only the row on
+ * their own personal drive stays: the freeze ends what it gives, and a
+ * handover moves it.
+ */
+export async function endNamedDocumentAccessInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.delete(driveMembers).where(and(
+    eq(driveMembers.org_id, orgId), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, userId),
+    notExists(tx.select({ id: drives.id }).from(drives)
+      .where(and(eq(drives.id, driveMembers.drive_id), eq(drives.kind, 'personal'), eq(drives.owner_user_id, userId)))),
+  ));
+  await tx.delete(documentShares).where(and(
+    eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, userId),
+  ));
 }
 
 /**

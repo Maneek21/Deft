@@ -55,7 +55,8 @@ import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
-  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, endNamedDocumentAccessInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
+  lockNamedDrivesInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
 import { documents, drives } from '@deft/db/documents';
@@ -285,6 +286,16 @@ async function endWorkspaceAccess(
   return sessions.map(session => session.id);
 }
 
+/**
+ * Someone invited back leads no project or team until they are named again: a
+ * lead sees everything in it. It keeps their name while they are away.
+ */
+async function endLeadsInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  const updated_at = new Date();
+  await tx.update(projects).set({ lead_id: null, updated_at }).where(and(eq(projects.org_id, orgId), eq(projects.lead_id, userId)));
+  await tx.update(teams).set({ lead_user_id: null, updated_at }).where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, userId)));
+}
+
 async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
   if (notice) await syncNotificationToAttention(notice).catch(() => console.warn('[members] notice attention copy failed'));
 }
@@ -346,7 +357,7 @@ type Reassigned = { replacement_user_id: string | null; primary_open_tasks: numb
 /** The membership was gone or already inactive under the removal's locks (a removal that raced another). */
 class MemberAlreadyRemovedError extends Error {}
 
-/** How many times a removal transaction runs when PostgreSQL picks it as a deadlock victim. */
+/** How many times a removal's or an invitation's transaction runs when PostgreSQL picks it as a deadlock victim. */
 const REMOVAL_ATTEMPTS = 3;
 
 /** SQLSTATE 40P01 (deadlock_detected), on the error or a cause drizzle wraps it in. */
@@ -356,6 +367,18 @@ function isDeadlock(error: unknown): boolean {
     current = (current as { cause?: unknown }).cause;
   }
   return false;
+}
+
+/** Runs `run`, one whole transaction, again when PostgreSQL ended it to resolve a deadlock. */
+async function againAfterDeadlock<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 40)));
+    }
+  }
 }
 
 /**
@@ -1567,7 +1590,7 @@ memberRoutes.post('/invite', async (c) => {
 
     // The seat check and the membership write share one transaction (and, on
     // a hosted cell, one seat lock), so two invites cannot both take the last seat.
-    const added = await withSeatRetry(() => db.transaction(async (tx) => {
+    const added = await withSeatRetry(() => againAfterDeadlock(() => db.transaction(async (tx) => {
       // The one locked path (lib/membership-guard.ts): account, membership,
       // the owner-only rule (a person who is or was an owner or admin is the
       // owner's; an admin may grant admin to someone never privileged), then
@@ -1596,7 +1619,13 @@ memberRoutes.post('/invite', async (c) => {
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
       let notice = null;
-      if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+      if (locked?.account) {
+        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+        // Whoever comes back is named again. This also covers older departures.
+        await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
+        await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
+        await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
+      }
       if (locked?.account && locked.membership) {
         ({ generation, notice } = await recordMembershipChange(tx, {
           orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role },
@@ -1657,7 +1686,7 @@ memberRoutes.post('/invite', async (c) => {
         expires_at: expiresAtDate ?? undefined,
       });
       return { userId, inviteToken, expiresAtDate, notice };
-    }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
+    })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
