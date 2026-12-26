@@ -204,7 +204,9 @@ wikiRoutes.get('/', async (c) => {
       .orderBy(
         ...(useFullText && query
           ? [sql`ts_rank(search_vector, websearch_to_tsquery('english', ${query})) DESC`, desc(wikiWeightSql)]
-          : [desc(wikiWeightSql), desc(wikiPages.updated_at)])
+          : [desc(wikiWeightSql), desc(wikiPages.updated_at)]),
+        // One order for pages that are otherwise equal, or a list read page by page can leave one out.
+        desc(wikiPages.id),
       )
       .limit(limit)
       .offset(offset);

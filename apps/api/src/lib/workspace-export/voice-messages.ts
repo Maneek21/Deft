@@ -5,7 +5,7 @@ import { accessibleClipSql } from '../clip-visibility.js';
 import { copyStoredFile, NOT_COPIED, uploadFolders, type AttachmentOptions } from './attachments.js';
 import { col } from './datasets.js';
 import { exportableMessage, exportableProject, exportableTask } from './datasets-content.js';
-import { memberId, workspaceAuthor, type ExportContext } from './scope.js';
+import { memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
 import type { ArchiveWriter } from './writer.js';
 
@@ -13,7 +13,13 @@ import type { ArchiveWriter } from './writer.js';
 const FOLDER = 'clips';
 
 /** What a message that shows a voice message holds as its text: `[[clip:<id>:<state>]]`. */
-export const VOICE_MARKER = /\[\[clip:[^:\]]+:[^\]]+\]\]/g;
+const VOICE_MARKER = /\[\[clip:([^:\]]+):[^\]]+\]\]/g;
+
+/** A message's text without the markers of `held`, the voice messages shown with it. Any other text stays as it was written. */
+export function textWithoutVoices(content: string, held: readonly string[]): string {
+  if (held.length === 0 && content.trim().replace(VOICE_MARKER, '') === '' && content.trim() !== '') return 'Voice message (not in this export)';
+  return content.replace(VOICE_MARKER, (marker, id: string) => held.includes(id) ? '' : marker);
+}
 
 /** The recording's name in the archive; its format is the ending of the stored file. */
 export const voiceFileName = (storageKey: string) => `voice-message.${clipFormatOfFile(storageKey)}`;
@@ -39,10 +45,15 @@ export function voicesOfMessagesSql(ctx: ExportContext): SQL {
 
 /** `value` (a column that holds JSON) as a list, or an empty one for anything else. */
 const asList = (value: SQL) => sql`(CASE WHEN jsonb_typeof(${value}) = 'array' THEN ${value} ELSE '[]'::jsonb END)`;
+/** The texts of such a list. */
+const texts = (value: SQL) => sql`(SELECT coalesce(jsonb_agg(entry ORDER BY place), '[]') FROM jsonb_array_elements(${asList(value)}) WITH ORDINALITY AS listed(entry, place)
+  WHERE jsonb_typeof(entry) = 'string')`;
+const number = (value: SQL) => sql`CASE WHEN jsonb_typeof(${value}) = 'number' THEN ${value} END`;
 
 function voiceMessagesQuery(ctx: ExportContext): SQL {
   return sql`SELECT clips.id, clips.message_id,
-      (SELECT voice_space.id FROM spaces voice_space WHERE voice_space.id = clips.space_id AND voice_space.org_id = ${ctx.orgId}) AS space_id,
+      (SELECT voice_space.id FROM spaces voice_space WHERE voice_space.id = clips.space_id AND voice_space.org_id = ${ctx.orgId}
+        AND ${spaceReadable(ctx, col('voice_space.id'), col('voice_space.org_id'))}) AS space_id,
       -- What it was recorded for, when that is in the export too.
       CASE WHEN clips.context_type = 'task' AND ${exportableTask(ctx, col('clips.context_id'))} THEN clips.context_id END AS task_id,
       CASE WHEN clips.context_type = 'project' THEN (SELECT export_project.id FROM projects export_project
@@ -51,12 +62,12 @@ function voiceMessagesQuery(ctx: ExportContext): SQL {
       ${workspaceAuthor(ctx, col('clips.created_by'))} AS user_id, clips.duration_s, clips.mime_type, clips.file_size AS size_bytes,
       clips.file_key AS storage_key, clips.transcript,
       -- Only the parts Deft writes (workers/handlers/clip-process.ts), never the stored JSON as it is.
-      (SELECT jsonb_agg(jsonb_build_object('start', part->'start', 'end', part->'end', 'text', part->>'text', 'speaker', part->>'speaker') ORDER BY place)
+      (SELECT jsonb_agg(jsonb_build_object('start', ${number(sql`part->'start'`)}, 'end', ${number(sql`part->'end'`)}, 'text', part->>'text', 'speaker', part->>'speaker') ORDER BY place)
         FROM jsonb_array_elements(${asList(col('clips.segments'))}) WITH ORDINALITY AS timed(part, place)) AS segments,
-      CASE WHEN jsonb_typeof(clips.summary) = 'object' THEN jsonb_build_object('tldr', clips.summary->>'tldr', 'decisions', clips.summary->'decisions',
-        'actions', clips.summary->'actions', 'blockers', clips.summary->'blockers') END AS summary,
+      CASE WHEN jsonb_typeof(clips.summary) = 'object' THEN jsonb_build_object('tldr', clips.summary->>'tldr', 'decisions', ${texts(sql`clips.summary->'decisions'`)},
+        'actions', ${texts(sql`clips.summary->'actions'`)}, 'blockers', ${texts(sql`clips.summary->'blockers'`)}) END AS summary,
       clips.created_at,
-      EXISTS (SELECT 1 FROM clips other WHERE lower(other.file_key) = lower(clips.file_key) AND other.org_id <> clips.org_id) AS storage_shared
+      EXISTS (SELECT 1 FROM clips other WHERE lower(other.file_key) = lower(clips.file_key) AND other.org_id <> ${ctx.orgId}) AS storage_shared
     FROM clips WHERE ${exportableVoiceSql(ctx)} ORDER BY clips.created_at, clips.id`;
 }
 

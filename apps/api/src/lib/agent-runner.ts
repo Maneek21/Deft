@@ -815,6 +815,8 @@ export async function runAgentQuery(params: {
   // or the model+tokens footer.
   let lastResponseContent: Anthropic.ContentBlock[] | null = null;
   let answerCutOff = false;
+  /** The call of the newest answer whose end is missing: it was not carried out. */
+  let lastCallCutOff: string | null = null;
   let totalTokensIn = 0;
   let totalTokensOut = 0;
 
@@ -913,10 +915,12 @@ export async function runAgentQuery(params: {
     const cutOff = response.stop_reason === 'max_tokens';
     const lastBlock = response.content.at(-1);
     const cutOffCall = cutOff && lastBlock?.type === 'tool_use' ? lastBlock.id : null;
+    lastCallCutOff = cutOffCall;
 
-    // Declining an implicit turn makes no workspace claim that needs grounding.
-    if (params.followed && newText === 'NO_REPLY' && toolUseBlocks.length === 0) {
-      finalText = newText;
+    // Declining an implicit turn makes no workspace claim that needs grounding. An answer cut off before it said
+    // anything else is no reply either: nobody asked for one.
+    if (params.followed && toolUseBlocks.length === 0 && (newText === 'NO_REPLY' || (cutOff && 'NO_REPLY'.startsWith(newText)))) {
+      finalText = 'NO_REPLY';
       emitTaskProgress(iterations - 1, 'No reply needed', 'completed');
       break;
     }
@@ -1002,6 +1006,11 @@ export async function runAgentQuery(params: {
       if (tool.id === cutOffCall) {
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_CUT_OFF',
           error: 'This call reached the length limit of one answer and its end is missing, so nothing was done. Make it again with less in it, or split it into several smaller calls.' }) });
+        continue;
+      }
+      if (response.unreadable_calls?.includes(tool.id)) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_NOT_READABLE',
+          error: 'The input of this call was not a complete JSON object, so nothing was done. Make it again.' }) });
         continue;
       }
       if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {
@@ -1449,6 +1458,11 @@ export async function runAgentQuery(params: {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 
+  // The rounds ended on a call that was cut off, so nobody was told and nothing was done about it.
+  if (!finalText && lastCallCutOff) {
+    answerCutOff = true;
+    lastResponseContent = lastResponseContent?.filter((block) => block.type !== 'tool_use' || block.id !== lastCallCutOff) ?? null;
+  }
   if (answerCutOff && !sharedRefusalReply) {
     verifiedText = [verifiedText, ANSWER_CUT_OFF].filter(Boolean).join('\n\n');
     lastResponseContent = [...lastResponseContent ?? [], { type: 'text', text: ANSWER_CUT_OFF, citations: null }];

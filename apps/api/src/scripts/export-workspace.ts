@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { exportWorkspace } from '../lib/workspace-export/export.js';
-import { previousUploadsRoot } from '../lib/uploads-root.js';
+import { previousUploadsRoot, uploadsRoot } from '../lib/uploads-root.js';
 import { packTar } from '../lib/workspace-export/tar.js';
 import { assertArchivePath } from '../lib/workspace-export/writer.js';
 
@@ -82,10 +82,13 @@ async function deftVersion(): Promise<string | null> {
   }
 }
 
+/** Where this server's older recordings can be, when `uploads` is the folder it writes to. Files beside any other folder may be of another server. */
+export const olderUploads = (uploads: string) => uploads === uploadsRoot() ? previousUploadsRoot() : undefined;
+
 /** Runs the export; returns the path written. The key file is only checked to exist and be non-empty; it is never read. */
 export async function runCommand(options: CommandOptions): Promise<string> {
   if (options.workspaceKeyFile && !((await stat(options.workspaceKeyFile)).size > 0)) throw new UsageError('The workspace key file is empty.');
-  const common = { databaseUrl: options.databaseUrl, workspace: options.workspace, scope: options.scope, uploadsDir: options.uploads, previousUploadsDir: previousUploadsRoot(),
+  const common = { databaseUrl: options.databaseUrl, workspace: options.workspace, scope: options.scope, uploadsDir: options.uploads, previousUploadsDir: olderUploads(options.uploads),
     singleWorkspaceDatabase: options.singleWorkspaceDatabase === true, databaseSchema: options.databaseSchema,
     deftVersion: await deftVersion(), workspaceKeySupplied: Boolean(options.workspaceKeyFile) };
   if (options.folder) {

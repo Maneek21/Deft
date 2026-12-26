@@ -36,8 +36,8 @@ export async function privateDeftyModelTurn(options: {
     || result.content.some(block => block.type !== 'text' && block.type !== 'thinking' && block.type !== 'redacted_thinking')) {
     throw new Error('Private model output unavailable');
   }
-  const text = result.content.map(block => block.type === 'text' ? block.text : '').join('')
-    + (result.stop_reason === 'max_tokens' ? `\n\n${ANSWER_CUT_OFF}` : '');
+  const answer = result.content.map(block => block.type === 'text' ? block.text : '').join('');
+  const text = result.stop_reason === 'max_tokens' ? [answer, ANSWER_CUT_OFF].filter(Boolean).join('\n\n') : answer;
   PrivateDeftyPlaintext.parse({ role: 'assistant', text });
   if (Buffer.byteLength(canonicalCapabilityJson({ role: 'assistant', text })) > PRIVATE_DEFTY_LIMITS.output_bytes) {
     throw new RangeError('Private model output exceeds its whole bound');

@@ -397,8 +397,10 @@ export default function TeamsSettingsPage() {
     let answer = await read<any>(api.get(source.url));
     for (let page = 2; answer.ok; page++) {
       const batch = source.rows(answer.data);
+      const known = rows.size;
       for (const row of batch) rows.set(row.id, row);
-      if (!source.pageSize || batch.length < source.pageSize || page > 50) break;
+      // The end: a page that is not full, or one that brings nothing new.
+      if (!source.pageSize || batch.length < source.pageSize || rows.size === known) break;
       answer = await read<any>(api.get(`${source.url}&page=${page}`));
     }
     if (answer.ok) {

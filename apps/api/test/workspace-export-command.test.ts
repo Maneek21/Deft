@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { entryHeaders, packTar, paxRecord } from '../src/lib/workspace-export/tar.js';
-import { UsageError, parseCommand, runCommand } from '../src/scripts/export-workspace.js';
+import { UsageError, olderUploads, parseCommand, runCommand } from '../src/scripts/export-workspace.js';
+import { previousUploadsRoot, uploadsRoot } from '../src/lib/uploads-root.js';
 
 /** The operating system's own tar (Windows ships bsdtar as tar.exe; a Git Bash tar on PATH reads C: as a host). */
 const systemTar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
@@ -26,6 +27,11 @@ test('the command needs exactly one scope, and the whole workspace only by its e
   assert.throws(() => parseCommand([...base, '--whole-workspace'], {}), /DATABASE_URL/);
   assert.throws(() => parseCommand(['--workspace', 'w', '--whole-workspace'], env), /required/);
   assert.throws(() => parseCommand([...base, '--whole-workspace', '--scope', 'all'], env));
+});
+
+test('older recordings are looked for only when the folder is the one this server writes to', () => {
+  assert.equal(olderUploads(uploadsRoot()), previousUploadsRoot());
+  for (const other of [previousUploadsRoot(), join(tmpdir(), 'restored', 'uploads')]) assert.equal(olderUploads(other), undefined, other);
 });
 
 test('the tar file extracts with the system tar to exactly the folder, long and non-ASCII names included', async () => {

@@ -121,8 +121,8 @@ export const PLAIN_WORDS: Readonly<Record<string, string>> = {
     'Changes to a document that are still being saved.',
   'Records Deft keeps for its own work: the audit log, what somebody has read, requests for access to documents, imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.':
     'Records Deft keeps for its own work, such as those of imports, email it sent and downloads like this one.',
-  'Teams and groups for mentions, tags, task templates, the activity list of a task, who pinned a message, open suggestions in documents, links that join tasks, documents, drives, projects, decisions and messages, the sources of Knowledge pages, skills written for agents, custom emoji, and what a connected App keeps for itself.':
-    'Teams and groups for mentions, tags, task templates, who changed what on a task, who pinned a message, open suggestions in documents, links between things in Deft, the sources of Knowledge pages, skills written for agents, custom emoji, and what connected Apps keep for themselves.',
+  'Teams and groups for mentions, tags, task templates, the activity list of a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what a connected App keeps for itself.':
+    'Teams and groups for mentions, tags, task templates, who changed what on a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what connected Apps keep for themselves.',
   'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.':
     'Links from app records, such as Contacts, to other things in Deft.',
 };

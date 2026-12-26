@@ -127,6 +127,27 @@ test('a readable conversation has the text and the recording where Deft shows th
   assert.ok(!page.includes('spoken deleted'));
 });
 
+test('text that only looks like a voice message stays as it was written, and odd stored details are left out', { skip }, async () => {
+  const { a } = world;
+  const id = a.messages['voice-general'];
+  const before = (await client.query('SELECT content FROM messages WHERE id = $1', [id])).rows[0].content as string;
+  const clip = (await client.query('SELECT segments, summary, space_id FROM clips WHERE id = $1', [a.clips.general])).rows[0];
+  try {
+    await client.query(`UPDATE messages SET content = 'Deft writes [[clip:example:ready]] for ' || content WHERE id = $1`, [id]);
+    await client.query(`UPDATE clips SET segments = '[{"start":{"private":1},"end":2,"text":"a","speaker":"b","private":3}]', space_id = $2,
+      summary = '{"tldr":"short","decisions":"none","actions":["one",{"private":4},2],"private":5}' WHERE id = $1`, [a.clips.general, a.spaces.privateOthers]);
+    const own = await runExport({ scope: member(a.member) });
+    assert.ok((await own.read(`conversations/${a.spaces.general}.html`)).includes('Deft writes [[clip:example:ready]] for </div>'));
+    const row = own.voice('general')!;
+    assert.deepEqual(row.segments, [{ start: null, end: 2, text: 'a', speaker: 'b' }]);
+    assert.deepEqual(row.summary, { tldr: 'short', decisions: [], actions: ['one'], blockers: [] });
+    assert.equal(row.space_id, null, 'a room they are not in');
+  } finally {
+    await client.query('UPDATE messages SET content = $2 WHERE id = $1', [id, before]);
+    await client.query('UPDATE clips SET segments = $2, summary = $3, space_id = $4 WHERE id = $1', [a.clips.general, JSON.stringify(clip.segments), JSON.stringify(clip.summary), clip.space_id]);
+  }
+});
+
 test('without the files, as in a person’s own download, the text is there and each recording is named', { skip }, async () => {
   const own = await runExport({ scope: member(world.a.member), singleWorkspaceDatabase: false, filesLeftOutReason: 'Files are left out here.' });
   assert.ok(own.held.includes('general'));

@@ -41,7 +41,7 @@ docker compose run --rm --no-deps --entrypoint sh -v "$PWD/exports:/exports" def
 | Option | Meaning |
 |---|---|
 | `--workspace <id or slug>` | The one workspace to export. |
-| `--uploads <folder>` | Deft's uploads folder (`/app/uploads` in the container). |
+| `--uploads <folder>` | Deft's uploads folder (`/app/uploads` in the container). Files are taken from this folder only. One exception: when it is the `uploads` folder inside `apps/api`, voice messages from before `0.3.0-preview.169` are also looked for in the `uploads` folder of the installation. |
 | `--member <user id or email>` | Export only what this active person can see in Deft. Some calendar events, such as cancelled ones, are left out. |
 | `--whole-workspace` | Export everything, including every private space and direct message. It must be given explicitly. |
 | `--out <file.tar>` | The tar file to write: an ordinary file name ending in `.tar`, which also names the folder inside it. It must not exist, and the command never replaces a file that appears while it runs. Add `--folder` to write a folder instead. |
@@ -179,10 +179,10 @@ after switching them off.
 
 - Mail. The `mail/` folder is reserved; this release has no mail export.
 - Teams and groups for mentions, tags, task templates, a task's activity list,
-  who pinned a message, suggested edits that are still open, the links that join
-  tasks, documents, drives, projects, decisions and messages, the sources of
-  Knowledge pages, skills written for agents, custom emoji, and what a connected
-  App keeps for itself.
+  who pinned a message, suggested edits that are still open, the documents and
+  drives linked to tasks and projects, how messages, tasks and decisions refer
+  to each other, the sources of Knowledge pages, skills written for agents,
+  custom emoji, and what a connected App keeps for itself.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
   note it was moved from, once the document is deleted.

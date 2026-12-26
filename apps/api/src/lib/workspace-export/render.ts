@@ -13,7 +13,7 @@ import { documentMarkdownQuery, documentSpreadsheetCsvQuery } from './datasets-d
 import type { ExportManifest } from './format.js';
 import { spaceReadable, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
-import { VOICE_MARKER, voiceFileName, voicesOfMessagesSql } from './voice-messages.js';
+import { textWithoutVoices, voiceFileName, voicesOfMessagesSql } from './voice-messages.js';
 import { assertArchivePath, type ArchiveFile, type ArchiveWriter } from './writer.js';
 
 /** Escapes text for HTML. Content is always shown as text, never as markup. */
@@ -50,7 +50,7 @@ const LABELS: Record<string, string> = {
   'data/drive_files.jsonl': 'Files in drives', 'data/drive_file_versions.jsonl': 'Versions of files in drives',
 };
 
-const ATTACHMENTS_NOT_COPIED = 'Attachment files were not copied: they are copied only when the operator states that this database holds exactly one workspace (--single-workspace-database). Each file is still listed in data/files.jsonl, with the reason in omissions.jsonl.';
+const ATTACHMENTS_NOT_COPIED = 'Attachment files were not copied: they are copied only when the operator states that this database holds exactly one workspace (--single-workspace-database). Each file is still listed in data/files.jsonl, and each voice message in data/voice_messages.jsonl, with the reason in omissions.jsonl.';
 
 function scopeSentence(manifest: ExportManifest, memberName: string | null): string {
   return manifest.scope.kind === 'workspace'
@@ -269,7 +269,7 @@ export async function writeTranscripts(snapshot: Snapshot, writer: ArchiveWriter
         : `<li>${escapeHtml(file.filename)} <span class="muted">(not included; see omissions)</span></li>`);
     }
     // The marker of a voice message is for Deft's screens: its length, its recording and its words take its place.
-    const words = row.content?.replace(VOICE_MARKER, row.voices ? '' : 'Voice message (not in this export)') ?? null;
+    const words = row.content === null ? null : textWithoutVoices(row.content, (row.voices ?? []).map((voice) => voice.id));
     const voices = [];
     for (const voice of row.voices ?? []) {
       const path = archiveFileName(voice.id, voiceFileName(voice.storage_key));

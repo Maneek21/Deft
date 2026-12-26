@@ -609,8 +609,8 @@ test('teams: a list that did not come is not “everyone” or “none”', asyn
   assert.doesNotMatch(page.text(), /Everyone is on this team|No available projects/);
 });
 
-test('teams: the Knowledge picker holds every page, also past the first hundred', async () => {
-  const pages = Array.from({ length: 130 }, (_, n) => ({ id: `w${n}`, title: `Page ${n}` }));
+test('teams: the Knowledge picker holds every page, however many there are', async () => {
+  const pages = Array.from({ length: 5_130 }, (_, n) => ({ id: `w${n}`, title: `Page ${n}` }));
   const asked: string[] = [];
   const page = await show(TEAMS, {
     api: (_method, at, _body, full) => {
@@ -623,8 +623,8 @@ test('teams: the Knowledge picker holds every page, also past the first hundred'
       return at === '/api/teams' ? { body: TWO_TEAMS } : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') } : undefined;
     },
   });
-  await page.until('the second hundred', () => asked.length === 2);
-  assert.deepEqual(asked, ['?limit=100', '?limit=100&page=2']);
+  await page.until('the last hundred', () => asked.length === 52);
+  assert.deepEqual([asked[0], asked[1], asked.at(-1)], ['?limit=100', '?limit=100&page=2', '?limit=100&page=52']);
 });
 
 const GROUPS = 'app/(app)/settings/groups/page.tsx';

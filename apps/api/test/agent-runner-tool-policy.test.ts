@@ -191,6 +191,34 @@ test('a call that stopped at the length limit is not carried out; the ones befor
   assert.equal(counters.execute - before, 1);
 });
 
+test('a call cut off in the last round is told to the reader and is not shown as made', async () => {
+  const before = counters.execute;
+  nextResponses = [{ content: [{ type: 'text', text: 'Making the task now.' }, { type: 'tool_use', id: 'half', name: 'create_task', input: {} }], stop_reason: 'max_tokens' }];
+  const response = await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', maxIterations: 1 });
+  assert.equal(response.text, `Making the task now.\n\n${actualLlm.ANSWER_CUT_OFF}`);
+  assert.deepEqual(response.assistantBlocks?.map((block: any) => block.type), ['text', 'text']);
+  assert.equal(counters.execute, before);
+});
+
+test('a call whose details could not be read is refused; the others are carried out', async () => {
+  const before = counters.execute;
+  nextResponses = [
+    { content: [{ type: 'tool_use', id: 'half', name: 'search_messages', input: {} }, { type: 'tool_use', id: 'whole', name: 'search_tasks', input: { query: 'fair' } }], stop_reason: 'tool_use', unreadable_calls: ['half'] },
+    { content: [{ type: 'text', text: 'Here is what I found.' }], stop_reason: 'end_turn' },
+  ];
+  await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair' });
+  const results = (providerCalls.at(-1)!.messages.at(-1) as any).content.filter((block: any) => block.type === 'tool_result');
+  assert.deepEqual(results.map((block: any) => [block.tool_use_id, /CALL_NOT_READABLE/.test(JSON.stringify(block.content))]), [['half', true], ['whole', false]]);
+  assert.equal(counters.execute - before, 1);
+});
+
+test('in a conversation Defty follows, an answer cut off before it said anything is no reply', async () => {
+  for (const [said, answered] of [['', 'NO_REPLY'], ['NO_RE', 'NO_REPLY'], ['The fair is on', `The fair is on\n\n${actualLlm.ANSWER_CUT_OFF}`]] as const) {
+    nextResponses = [{ content: said ? [{ type: 'text', text: said }] : [], stop_reason: 'max_tokens' }];
+    assert.equal((await runAgentQuery({ ...standupLikeCall, content: 'Write a long plan for the fair', followed: true } as any)).text, answered, said);
+  }
+});
+
 test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async (t) => {
   // The whole list, App tools included, goes to a workspace with an App.
   await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${orgId}, 'Tool policy org', ${orgId})`);

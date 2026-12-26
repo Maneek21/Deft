@@ -30,6 +30,8 @@ export type AgentMessageResult = {
   content: Anthropic.ContentBlock[];
   stop_reason: string | null;
   usage: { input_tokens: number; output_tokens: number; cache_read?: number; cache_write?: number };
+  /** Calls whose details could not be read, by id. Their input is empty here: they are not carried out. */
+  unreadable_calls?: string[];
   /** The model the request was sent to, after any retired-id remap (see modelForCall). */
   model: string;
 };
@@ -270,7 +272,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   const data = await res.json();
   const choice = data.choices?.[0];
   return {
-    content: fromOpenAIMessage(choice?.message),
+    ...fromOpenAIMessage(choice?.message),
     stop_reason: mapFinishReason(choice?.finish_reason),
     usage: {
       input_tokens: data.usage?.prompt_tokens ?? 0,
@@ -367,8 +369,8 @@ async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAge
 
   const data = await res.json();
   return {
-    content: fromOllamaMessage(data.message),
-    stop_reason: (data.message?.tool_calls?.length ?? 0) > 0 ? 'tool_use' : mapFinishReason(data.done_reason),
+    ...fromOllamaMessage(data.message),
+    stop_reason: (data.message?.tool_calls?.length ?? 0) > 0 && data.done_reason !== 'length' ? 'tool_use' : mapFinishReason(data.done_reason),
     usage: {
       input_tokens: data.prompt_eval_count ?? 0,
       output_tokens: data.eval_count ?? 0,
@@ -534,20 +536,20 @@ function contentToString(c: any): string {
 
 // ─── Response translation ───
 
-function fromOpenAIMessage(message: any): Anthropic.ContentBlock[] {
+type ReadMessage = Pick<ProviderAgentResult, 'content' | 'unreadable_calls'>;
+
+function fromOpenAIMessage(message: any): ReadMessage {
   const blocks: any[] = [];
+  const unreadable: string[] = [];
   if (message?.content) blocks.push({ type: 'text', text: message.content });
   for (const tc of message?.tool_calls ?? []) {
-    let input: any = {};
-    try {
-      input = JSON.parse(tc.function?.arguments || '{}');
-    } catch {
-      input = {};
-    }
-    blocks.push({ type: 'tool_use', id: tc.id || `call_${blocks.length}`, name: tc.function?.name, input });
+    const id = tc.id || `call_${blocks.length}`;
+    const input = parsedArguments(tc.function?.arguments || '{}');
+    if (!input) unreadable.push(id);
+    blocks.push({ type: 'tool_use', id, name: tc.function?.name, input: input ?? {} });
   }
   if (blocks.length === 0) blocks.push({ type: 'text', text: '' });
-  return blocks as Anthropic.ContentBlock[];
+  return { content: blocks as Anthropic.ContentBlock[], ...(unreadable.length > 0 ? { unreadable_calls: unreadable } : {}) };
 }
 
 function fromResponsesOutput(data: any): Anthropic.ContentBlock[] {
@@ -575,24 +577,28 @@ function fromResponsesOutput(data: any): Anthropic.ContentBlock[] {
   return blocks as Anthropic.ContentBlock[];
 }
 
-function fromOllamaMessage(message: any): Anthropic.ContentBlock[] {
+function fromOllamaMessage(message: any): ReadMessage {
   const blocks: any[] = [];
+  const unreadable: string[] = [];
   if (message?.content) blocks.push({ type: 'text', text: message.content });
   (message?.tool_calls ?? []).forEach((tc: any, i: number) => {
     // Ollama returns arguments as an object (not a JSON string) and gives no id.
     const args = tc.function?.arguments;
-    const input = typeof args === 'string' ? safeParse(args) : args ?? {};
-    blocks.push({ type: 'tool_use', id: `call_${i}`, name: tc.function?.name, input });
+    const input = typeof args === 'string' ? parsedArguments(args || '{}') : args ?? {};
+    if (!input) unreadable.push(`call_${i}`);
+    blocks.push({ type: 'tool_use', id: `call_${i}`, name: tc.function?.name, input: input ?? {} });
   });
   if (blocks.length === 0) blocks.push({ type: 'text', text: '' });
-  return blocks as Anthropic.ContentBlock[];
+  return { content: blocks as Anthropic.ContentBlock[], ...(unreadable.length > 0 ? { unreadable_calls: unreadable } : {}) };
 }
 
-function safeParse(s: string): any {
+/** The details of a call, or null when they are not an object, as when their end is missing. */
+function parsedArguments(text: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(s);
+    const value: unknown = JSON.parse(text);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch {
-    return {};
+    return null;
   }
 }
 

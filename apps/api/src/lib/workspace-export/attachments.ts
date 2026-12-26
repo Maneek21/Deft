@@ -43,7 +43,7 @@ export function visibleFilesSql(ctx: ExportContext): SQL {
   return sql`SELECT * FROM (SELECT f.id, f.filename, f.mime_type, f.size_bytes, f.content_sha256, f.storage_key, f.processing_status,
       ${workspaceAuthor(ctx, col('f.uploaded_by'))} AS uploaded_by, f.created_at,
       EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
-        AND other.org_id <> f.org_id) AS storage_shared,
+        AND other.org_id <> ${ctx.orgId}) AS storage_shared,
       CASE
         WHEN ${isDriveFileVersionSql(ctx.orgId, col('f.id'))} THEN NULL
         WHEN typed.message_links + typed.task_links > 1 THEN 'ambiguous'
@@ -80,7 +80,7 @@ export function visibleDriveFileVersionsSql(ctx: ExportContext): SQL {
   return sql`SELECT f.id, f.filename, f.mime_type, f.size_bytes, f.content_sha256, f.storage_key, f.processing_status,
       ${workspaceAuthor(ctx, col('f.uploaded_by'))} AS uploaded_by, f.created_at,
       EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
-        AND other.org_id <> f.org_id) AS storage_shared,
+        AND other.org_id <> ${ctx.orgId}) AS storage_shared,
       'unattached' AS attached_as, NULL::text AS link_message_id, NULL::text AS link_task_id
     FROM files f
     WHERE f.org_id = ${ctx.orgId} AND ${exportedDriveFileVersionSql(ctx, col('f.id'))}
