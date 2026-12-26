@@ -5,6 +5,7 @@ import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
 import { isRichText, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { reserveTaskNumberRange } from './task-numbering.js';
+import { newTaskPlaceSql } from './task-place.js';
 import { newTaskChanges, startTaskRules } from './task-rules.js';
 import { AssigneeRefusedError, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { agentMayActOnEventSql } from './agent-channel-authority.js';
@@ -243,6 +244,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
         title,
         description: normalizeTaskDescriptionForStorage(params.description),
         status: 'backlog',
+        sort_order: newTaskPlaceSql(params.orgId, params.projectId),
         priority: normalizePriority(params.priority, 'p2'),
         assignee_id: params.assigneeId ?? null,
         created_by: params.createdBy,
@@ -272,6 +274,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
           title: subtask.title,
           description: subtask.description,
           status: 'backlog',
+          sort_order: newTaskPlaceSql(params.orgId, params.projectId),
           priority: subtask.priority,
           assignee_id: subtask.assigneeId,
           created_by: params.createdBy,

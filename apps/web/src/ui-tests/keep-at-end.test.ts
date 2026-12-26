@@ -102,3 +102,70 @@ test('a list that is not on the screen (the Docs tab) is left alone, and is at i
   keeper.resized();
   assert.equal(away(l), 0);
 });
+
+/** A message `below` the top of what the list holds. */
+const held = (l: ReturnType<typeof list>, message: { below: number }) => () => message.below - l.scrollTop;
+
+test('a message held in its place stands still while pictures above it load, until the person scrolls', () => {
+  const l = list(5000);
+  const keeper = createEndKeeper(() => l);
+  keeper.open(false);
+  const message = { below: 2000 };
+  l.scrollTop = 1800;
+  keeper.hold(held(l, message));
+  for (const picture of [240, 300]) {
+    message.below += picture;
+    l.scrollHeight += picture;
+    keeper.resized();
+    keeper.scrolled(); // what the list's own move is heard as
+    assert.equal(message.below - l.scrollTop, 200);
+  }
+  // The browser may keep the place itself: nothing is left to do.
+  message.below += 100; l.scrollHeight += 100; l.scrollTop += 100;
+  keeper.resized();
+  assert.equal(message.below - l.scrollTop, 200);
+  l.scrollTop -= 90; // by the scroll bar or the keyboard
+  keeper.scrolled();
+  const place = l.scrollTop;
+  message.below += 240; l.scrollHeight += 240;
+  keeper.resized();
+  assert.equal(l.scrollTop, place, 'nothing pulls the person back');
+});
+
+test('the wheel, a press, the end and a message that is gone each let go of what is held', () => {
+  for (const leave of [
+    (keeper: ReturnType<typeof createEndKeeper>) => keeper.wheeled(),
+    (keeper: ReturnType<typeof createEndKeeper>) => keeper.pressed(),
+    (keeper: ReturnType<typeof createEndKeeper>, message: { below: number }) => { message.below = NaN; },
+  ]) {
+    const l = list(5000);
+    const keeper = createEndKeeper(() => l);
+    const message = { below: 2000 };
+    l.scrollTop = 1800;
+    keeper.hold(() => (Number.isNaN(message.below) ? null : message.below - l.scrollTop));
+    leave(keeper, message);
+    message.below += 240; l.scrollHeight += 240;
+    keeper.resized();
+    assert.equal(l.scrollTop, 1800);
+  }
+  const l = list(5000);
+  const keeper = createEndKeeper(() => l);
+  l.scrollTop = 1800;
+  keeper.hold(held(l, { below: 2000 }));
+  keeper.toEnd();
+  l.scrollHeight += 240;
+  keeper.resized();
+  assert.equal(away(l), 0);
+});
+
+test('a person at the end is there also after pressing something, and not once they scrolled up', () => {
+  const l = list(2000);
+  const keeper = createEndKeeper(() => l);
+  keeper.open(true);
+  assert.equal(keeper.atEnd(), true);
+  keeper.pressed();
+  assert.equal(keeper.atEnd(), true);
+  l.scrollTop -= 60;
+  keeper.scrolled();
+  assert.equal(keeper.atEnd(), false);
+});

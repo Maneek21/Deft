@@ -461,6 +461,11 @@ export function SheetGrid({
     [stopFormulaPick, endTypingInCell, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
   );
 
+  // The page closes with a cell still open for typing (Back, a notice): no blur comes, so the text goes in here.
+  const commitRef = useRef(commitEdit);
+  useLayoutEffect(() => { commitRef.current = commitEdit; });
+  useLayoutEffect(() => () => commitRef.current(false, false), []);
+
   const cancelEdit = useCallback(() => {
     // Synchronous guards prevent the inline input's blur handler from committing the cancelled draft.
     cancellingRef.current = true;

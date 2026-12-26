@@ -1,4 +1,4 @@
-export type ChatEventMessage = { id: string; space_id?: string; parent_id?: string | null; metadata?: Record<string, unknown> | null };
+export type ChatEventMessage = { id: string; user_id?: string; space_id?: string; parent_id?: string | null; metadata?: Record<string, unknown> | null };
 
 // Commit identity from a layout effect, never from an interruptible render.
 export class ChatMessageEventScope {
@@ -16,12 +16,24 @@ export class ChatMessageEventScope {
   }
 }
 
+/** An agent's answer opens its thread only for the person who asked it, with the message the thread hangs on. */
+function askedHere(parent: ChatEventMessage, reply: ChatEventMessage, viewer: string | undefined): boolean {
+  const answers = reply.metadata?.reply_to_message_id;
+  return viewer !== undefined && parent.user_id === viewer && (typeof answers !== 'string' || answers === parent.id);
+}
+
 export function createChatMessageNewHandler<T extends ChatEventMessage>(ports: {
   visit: ReturnType<ChatMessageEventScope['capture']>;
   update: (updater: (previous: T[]) => T[]) => void;
   normalize: (message: T) => T;
   openThread: (parent: T) => void;
+  /** The person whose screen this is. */
+  viewer: string | undefined;
+  /** Whether they read at the end of the list. */
+  atEnd: () => boolean;
   scroll: () => void;
+  /** A message came below what they read. */
+  missed: (message: T) => void;
   schedule: (callback: () => void, delay: number) => unknown;
 }) {
   return (message: T) => {
@@ -30,13 +42,15 @@ export function createChatMessageNewHandler<T extends ChatEventMessage>(ports: {
       if (message.metadata?.is_agent_reply) ports.update(previous => {
         if (!ports.visit.isCurrent()) return previous;
         const parent = previous.find(item => item.id === message.parent_id);
-        if (parent) ports.schedule(() => { if (ports.visit.isCurrent()) ports.openThread(parent); }, 0);
+        if (parent && askedHere(parent, message, ports.viewer)) ports.schedule(() => { if (ports.visit.isCurrent()) ports.openThread(parent); }, 0);
         return previous;
       });
       return;
     }
     const normalized = ports.normalize(message);
+    const follow = ports.atEnd();
     ports.update(previous => !ports.visit.isCurrent() || previous.some(item => item.id === normalized.id) ? previous : [...previous, normalized]);
-    ports.schedule(() => { if (ports.visit.isCurrent()) ports.scroll(); }, 50);
+    if (follow) ports.schedule(() => { if (ports.visit.isCurrent()) ports.scroll(); }, 50);
+    else ports.missed(normalized);
   };
 }

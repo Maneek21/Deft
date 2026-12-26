@@ -1,13 +1,15 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, Check, Plus, Trash2, Users, X } from 'lucide-react';
+import { AtSign, Check, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import { groupHandleRefusal } from '@deft/shared/native-mentions';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { useToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
+import { NamingForm } from '@/components/naming-form';
 import { PersonAvatar } from '@/components/person-avatar';
 
 type GroupMember = {
@@ -61,6 +63,7 @@ export default function GroupsPage() {
   const membersRequest = useRef<Record<string, number>>({});
   const [creating, setCreating] = useState(false);
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [memberPicker, setMemberPicker] = useState<Record<string, string>>({});
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
@@ -133,6 +136,8 @@ export default function GroupsPage() {
 
   const handleCreate = async () => {
     if (!name.trim() || !handle.trim()) return;
+    const refusal = groupHandleRefusal(handle);
+    if (refusal) return failed('Could not create the group.', refusal);
     setSaving(true);
     try {
       const res = await api.post('/api/groups', {
@@ -168,6 +173,16 @@ export default function GroupsPage() {
     } else {
       failed('Could not delete the group.', deleted.reason);
     }
+  };
+
+  const handleEdit = async (id: string, changes: object): Promise<string | null> => {
+    const saved = await read<Group>(api.patch(`/api/groups/${id}`, changes));
+    if (!saved.ok) return saved.reason;
+    // The answer is the group alone: its members and their number stay.
+    setGroups((prev) => prev.map((group) => group.id === id ? { ...group, ...saved.data } : group));
+    // Another group's form may be open by now.
+    setEditingGroupId((current) => current === id ? null : current);
+    return null;
   };
 
   const handleExpand = async (groupId: string) => {
@@ -287,10 +302,26 @@ export default function GroupsPage() {
                       {group.member_count ?? group.members?.length ?? 0} members{group.description ? ` - ${group.description}` : ''}
                     </div>
                   </button>
+                  <button onClick={() => setEditingGroupId(editingGroupId === group.id ? null : group.id)} aria-expanded={editingGroupId === group.id} className="deft-icon-button" aria-label={`Edit ${group.name}`}>
+                    <Pencil size={14} strokeWidth={1.5} />
+                  </button>
                   <button onClick={() => setGroupToDelete(group)} className="deft-icon-button" aria-label={`Delete ${group.name}`}>
                     <Trash2 size={14} strokeWidth={1.5} />
                   </button>
                 </div>
+
+                {editingGroupId === group.id && (
+                  <div className="border-t border-[var(--ghost-border)] p-3">
+                    <NamingForm
+                      label={`Edit ${group.name}`}
+                      initial={group}
+                      refuseHandle={groupHandleRefusal}
+                      handleNote={`@${group.handle} will no longer notify this group.`}
+                      onSave={(changes) => handleEdit(group.id, changes)}
+                      onCancel={() => setEditingGroupId(null)}
+                    />
+                  </div>
+                )}
 
                 {expanded && (
                   <div className="border-t border-[var(--ghost-border)] p-3">

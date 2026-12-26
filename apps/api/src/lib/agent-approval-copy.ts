@@ -5,11 +5,15 @@ export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications u
 /** What Defty writes under a reply that has an approval card. */
 export const APPROVAL_CARD_COPY = `Use the approval card below this message to approve or dismiss it. ${APPROVAL_ALSO_LISTED_COPY}`;
 
+/** What it writes instead to a guest, who gets no card. */
+export const APPROVAL_BY_OTHERS_COPY = 'An owner or admin of this workspace has to approve it first.';
+
 /**
  * Every wording Defty has written about its approval card, matched exactly and removed once the approval is settled.
  * Replies already stored keep their old words, so a wording that changes stays in this list. The longer ones come first.
  */
 export const APPROVAL_CARD_COPIES: readonly string[] = [
+  APPROVAL_BY_OTHERS_COPY,
   APPROVAL_CARD_COPY,
   'Use the approval card below this message to approve or dismiss it. It is also mirrored in Inbox under Needs you.',
   APPROVAL_ALSO_LISTED_COPY,
@@ -24,8 +28,27 @@ const ALSO_THERE = new RegExp(String.raw`(?<=^|[.!?]\s+|\n)(?:You can also (?:ma
 /** The old name inside any other sentence. */
 const OLD_NAME = /\bInbox,?\s+(?:under|in)\s+(?:the\s+)?["']?Approvals["']?(?:\s+tab)?/gi;
 
-/** Defty's own words about where an approval waits give way to one wording: its card is under the message. */
-export function normalizeApprovalSurfaceCopy(text: string): string {
+/** A sentence that sends the reader to a card or to their notifications. */
+const POINTS_AT_CARD = /\b(?:(?:approval|action|proposal|review) cards?\b|approve\/reject|approve\s+(?:or|and)\s+(?:dismiss|reject)|below this message|here to finalize|cards? (?:below|above|under|beside|appears?|will appear|on this message)|(?:for|needs?|await\w*|pending) your approval|you (?:can|need to|have to|must|may) approve|once you approve|(?:Notifications|Inbox),?\s+(?:under|in))/i;
+
+// Defty is told to say that an owner or admin approves (agent-runner.ts), so its own words for that give way too.
+const OWNER_OR_ADMIN = String.raw`(?:an?|the)\s+(?:owner\s+or\s+(?:an?\s+)?admin|admin\s+or\s+(?:an?\s+)?owner)(?:\s+(?:of|in)\s+(?:this|the|your)\s+workspace)?`;
+const PROPOSED = String.raw`(?:it|this|that|them|(?:the|this|these)\s+(?:tasks?|messages?|actions?|changes?|requests?|proposals?|drafts?|documents?|reminders?|events?|comments?))`;
+const HAS_TO = String.raw`(?:has|have|needs?|will\s+(?:have|need))\s+to|must`;
+const OTHERS_APPROVE = String.raw`(?:${OWNER_OR_ADMIN}\s+(?:${HAS_TO})\s+approve\s+${PROPOSED}|${PROPOSED}\s+(?:${HAS_TO})\s+be\s+approved\s+by\s+${OWNER_OR_ADMIN}|${PROPOSED}\s+(?:needs?|requires?)\s+(?:the\s+)?approval\s+(?:from|by|of)\s+${OWNER_OR_ADMIN})(?:\s+first)?(?:\s+before\s+[^.!?\n]*)?`;
+const OTHERS_APPROVE_SENTENCE = new RegExp(String.raw`^\s*${OTHERS_APPROVE}\s*[.!]?\s*$`, 'i');
+const OTHERS_APPROVE_CLAUSE = new RegExp(String.raw`\s*[,;]?\s+(?:and|but|so)\s+${OTHERS_APPROVE}(?=\s*(?:[.!]|$))`, 'gi');
+
+/**
+ * Defty's own words about where an approval waits give way to one wording: its card is under the message. With
+ * `byOthers` the person who asked decides nothing and sees no card, so the reply says who does.
+ */
+export function normalizeApprovalSurfaceCopy(text: string, byOthers = false): string {
+  if (byOthers) {
+    const said = text.replace(SENT_AWAY, '').replace(ALSO_THERE, '').replace(OTHERS_APPROVE_CLAUSE, '').split(/(?<=[.!?])(?=\s)|(?=\n)/u)
+      .filter((sentence) => !POINTS_AT_CARD.test(sentence) && !OTHERS_APPROVE_SENTENCE.test(sentence)).join('').replace(/\n{3,}/g, '\n\n').trim();
+    return [said, APPROVAL_BY_OTHERS_COPY].filter(Boolean).join('\n\n');
+  }
   const normalized = text.replace(SENT_AWAY, APPROVAL_CARD_COPY).replace(ALSO_THERE, APPROVAL_ALSO_LISTED_COPY)
     .replace(OLD_NAME, 'Notifications, under Needs you');
   const mentionsInlineCard = /\b(?:approval card|approve\/reject (?:button|card)|approve or dismiss|below this message|here to finalize)\b/i.test(normalized);

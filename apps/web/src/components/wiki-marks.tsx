@@ -102,10 +102,10 @@ export function MemoryRouteBadge({ page }: { page: MemoryRoutablePage }) {
   return <span>{memoryRouteLabel(page)}</span>;
 }
 
-/** What to say when a save is refused: the server's own sentence for a text that is too long, else the screen's. */
+/** What to say when a save is refused: the server's own sentence for a text that is too long or missing, else the screen's. */
 export async function refusalWords(res: Response, otherwise: string): Promise<string> {
   const said = await res.json().catch(() => null);
-  return said?.code === 'TEXT_TOO_LONG' && typeof said.error === 'string' ? said.error : otherwise;
+  return ['TEXT_TOO_LONG', 'TEXT_REQUIRED'].includes(said?.code) && typeof said.error === 'string' ? said.error : otherwise;
 }
 
 /** A page's link count under its title in the Pages list: "1 link", "2 links" (170 retest). */

@@ -331,6 +331,8 @@ export function canUserInvokeAgent(params: {
   return false;
 }
 
+export const TEAM_LOSES_IT = 'People who could use this agent through a team no longer will.';
+
 /**
  * Computes a diff preview for switching access presets (and optional `project_ids`).
  * Omitting `nextProjectIds` strictly preserves existing `project_ids` — switching presets
@@ -373,7 +375,7 @@ export function previewAccessPresetTransition(
   }
 
   if (currentPolicy.preset === 'team' && normalizedNext.preset === 'private' && currentPolicy.allowed_team_ids.length > 0) {
-    warnings.push('People who could use this agent through a team no longer will.');
+    warnings.push(TEAM_LOSES_IT);
   }
 
   if (

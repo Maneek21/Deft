@@ -155,7 +155,8 @@ function mounted(name, run) {
 const A='root-birch', B='root-briar', C='root-crocus';
 const canon=id=>`/chat?space=s1&thread=${id}`;
 const alert=id=>`/chat?space=s1&message=reply-${id}&thread=${id}`;
-const home='/chat?space=s1', origin='http://127.0.0.1';
+// A thread opened by a reply button is a step of its own: Back returns to the address under it, here `seed`.
+const home='/chat?space=s1', seed=home+'&message=seed', origin='http://127.0.0.1';
 async function settle(p){await p.waitForTimeout(150);await flush(p);}
 async function reply(p,id=A){
  await p.getByRole('button',{name:id===A?'Reply in thread':'Reply to Briar',exact:true}).click();
@@ -182,25 +183,25 @@ async function noStaleCommits(p,id){
  assert.deepEqual(commits.filter(c=>c.panel&&new URL(c.url,origin).searchParams.get('thread')!==id&&c.text.includes('['+id+']')),[],'old panel hidden on first render of different address');
 }
 mounted('r5 reply then Back then Forward',async p=>{
- await navigate(p,home+'&message=seed');await reply(p);await reset(p);
- await back(p,home);await stableClosed(p,home);
+ await navigate(p,seed);await reply(p);await reset(p);
+ await back(p,seed);await stableClosed(p,seed);
  await forward(p,canon(A));await open(p,A);await at(p,canon(A));
 });
 mounted('r5 reply A then reply B then Back twice',async p=>{
- const prior=home+'&message=prior';await navigate(p,prior);await navigate(p,home+'&message=seed');
+ const prior=home+'&message=prior';await navigate(p,prior);await navigate(p,seed);
  await reply(p);await reply(p,B);await reset(p);
- await back(p,prior);await stableClosed(p,prior);await back(p,home);await stableClosed(p,home);
+ await back(p,seed);await stableClosed(p,seed);await back(p,prior);await stableClosed(p,prior);
 });
 mounted('r5 reply then link to same thread then Back twice',async p=>{
- await navigate(p,home+'&message=seed');await reply(p);
+ await navigate(p,seed);await reply(p);
  await navigate(p,alert(A));await open(p,A);
  await back(p,canon(A));await open(p,A);await reset(p);
- await back(p,home);await stableClosed(p,home);
+ await back(p,seed);await stableClosed(p,seed);
 });
 mounted('r5 reply then close panel then Back and Forward',async p=>{
- await navigate(p,home+'&message=seed');await reply(p);
- await p.keyboard.press('Escape');await at(p,home);await reset(p);
- await back(p,home);await stableClosed(p,home);await forward(p,home);await stableClosed(p,home);
+ await navigate(p,seed);await reply(p);
+ await p.keyboard.press('Escape');await at(p,seed);await reset(p);
+ await back(p,home);await stableClosed(p,home);await forward(p,seed);await stableClosed(p,seed);
 });
 for(const failure of ['success','network',500,404]) mounted(`r5 reply pending link threadless late ${failure}`,async p=>{
  await reply(p);await hold(p,B);await reset(p);
@@ -216,16 +217,16 @@ mounted('r5 reply pending newer link fails while still addressed',async p=>{
  assert.equal(await p.evaluate(()=>location.pathname+location.search),alert(B));
 });
 mounted('r5 reply another thread loads then Back',async p=>{
- await navigate(p,home+'&message=seed');await reply(p);
+ await navigate(p,seed);await reply(p);
  await navigate(p,alert(B));await open(p,B);await at(p,canon(B));
  await back(p,canon(A));await open(p,A);await reset(p);
- await back(p,home);await stableClosed(p,home);
+ await back(p,seed);await stableClosed(p,seed);
 });
 mounted('r5 reply pending link Back twice late failure',async p=>{
- await navigate(p,home+'&message=seed');await reply(p);await hold(p,B);
+ await navigate(p,seed);await reply(p);await hold(p,B);
  await navigate(p,alert(B));await held(p,B);await closed(p);
  await back(p,canon(A));await open(p,A);await reset(p);
- await back(p,home);await stableClosed(p,home);await release(p,B,true);await stableClosed(p,home);
+ await back(p,seed);await stableClosed(p,seed);await release(p,B,true);await stableClosed(p,seed);
 });
 mounted('r5 repeated quick pending navigation out of order completions',async p=>{
  await reply(p);await hold(p,B);await hold(p,C);await reset(p);
@@ -235,9 +236,9 @@ mounted('r5 repeated quick pending navigation out of order completions',async p=
  await release(p,C);await stableClosed(p,target);await release(p,B,true);await stableClosed(p,target);
 });
 mounted('r5 repeated Back Forward cycles',async p=>{
- await navigate(p,home+'&message=seed');await reply(p);
- for(let i=0;i<4;i++){await reset(p);await back(p,home);await stableClosed(p,home);await forward(p,canon(A));await open(p,A);}
- await reset(p);await back(p,home);await stableClosed(p,home);
+ await navigate(p,seed);await reply(p);
+ for(let i=0;i<4;i++){await reset(p);await back(p,seed);await stableClosed(p,seed);await forward(p,canon(A));await open(p,A);}
+ await reset(p);await back(p,seed);await stableClosed(p,seed);
 });
 mounted('r5 queued rapid links cannot resurrect reply thread',async p=>{
  await reply(p);await hold(p,B);await hold(p,C);
@@ -251,7 +252,7 @@ mounted('r5 queued rapid links cannot resurrect reply thread',async p=>{
  await reset(p);await release(p,C);await release(p,B);await stableClosed(p,target);
 });
 mounted('r5 own reply read completes after Back and stays closed',async p=>{
- await navigate(p,home+'&message=seed');await hold(p,A);await p.getByRole('button',{name:'Reply in thread',exact:true}).click();await panel(p).waitFor();await at(p,canon(A));await held(p,A);await reset(p);
- await back(p,home);await stableClosed(p,home);await release(p,A);await stableClosed(p,home);
+ await navigate(p,seed);await hold(p,A);await p.getByRole('button',{name:'Reply in thread',exact:true}).click();await panel(p).waitFor();await at(p,canon(A));await held(p,A);await reset(p);
+ await back(p,seed);await stableClosed(p,seed);await release(p,A);await stableClosed(p,seed);
 });
 

@@ -124,7 +124,7 @@ async function callSpaces(actorId: string, method: string, path: string, body?: 
   return { status: res.status, json, text };
 }
 
-test('W2-a6-X: space:created carries only the space id, and only to who can open the space', async () => {
+test('W2-a6-X: space:created carries only the space id, and only to the people in the space', async () => {
   const harness = await socketHarness({
     owner: { id: OWNER, org_id: ORG, email: `${OWNER}@test.local`, sid: `w2a6x-ws-owner-${stamp}`, exp },
     other: { id: OTHER, org_id: ORG, email: `${OTHER}@test.local`, sid: `w2a6x-ws-${stamp}`, exp },
@@ -148,7 +148,7 @@ test('W2-a6-X: space:created carries only the space id, and only to who can open
       assert.equal(created.status, 201, created.text);
       const id = created.json.id as string;
       ids[label] = id;
-      const told = label === 'private' ? owner : other;
+      const told = label === 'dm' ? other : owner;
       await waitFor(() => told.events.some((e) => e.event === 'space:created' && e.data?.id === id), `${label} space:created delivered`);
       const event = told.events.find((e) => e.event === 'space:created' && e.data?.id === id)!;
       assert.deepEqual(event.data, { id }, `${label}: payload is exactly { id }`);
@@ -169,7 +169,7 @@ test('W2-a6-X: space:created carries only the space id, and only to who can open
     await waitFor(() => ended(other.events).includes(ids.public!), 'public huddle:ended delivered to a member');
     assert.deepEqual(ended(other.events), [ids.dm, ids.public], 'who is not in the private space hears nothing of its call');
     const heard = other.events.filter((e) => e.event === 'space:created').map((e) => e.data.id);
-    assert.deepEqual(heard, [ids.dm, ids.public], 'who is not in the private space does not hear that it was made');
+    assert.deepEqual(heard, [ids.dm], 'who is not in a new space does not hear that it was made');
     assert.deepEqual(guest.events.filter((e) => ['space:created', 'huddle:ended'].includes(e.event)), [], 'a guest hears of none of them');
     // A guest who is in the space does.
     await withClient((c) => c.query('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [ids.private, GUEST]));

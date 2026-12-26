@@ -9,21 +9,13 @@ import { useRef, useState, type JSX } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import { Copy } from 'lucide-react';
 import { api } from '@/lib/api';
+import { copyText } from '@/lib/copy-text';
 import { driveWrite, fetchJson } from '@/lib/drive-actions';
 import { downloadsLabel, FILE_LINK_DAY_OPTIONS, fileLinksKey, linkMaker, whyNotWorking, type FileLink, type FileLinks, type MadeFileLink } from '@/lib/file-links';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { MenuSelect } from '@/components/controls/menu-select';
-
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** The link in a field, with Copy. */
 export function LinkField({ url }: { url: string }): JSX.Element {

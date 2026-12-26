@@ -9,7 +9,7 @@ export function NativeMentionTextarea(props: TextareaHTMLAttributes<HTMLTextArea
   const input = useRef<HTMLTextAreaElement>(null);
   const popup = useRef<NativeMentionPopupRef>(null);
   const request = useRef(0);
-  const [menu, setMenu] = useState<{ from: number; to: number; rect: DOMRect; items: NativeProjection[]; loading: boolean; error?: string } | null>(null);
+  const [menu, setMenu] = useState<{ from: number; to: number; words: string; rect: DOMRect; items: NativeProjection[]; loading: boolean; error?: string } | null>(null);
   const close = () => { ++request.current; setMenu(null); };
   return <><textarea {...props} ref={input}
     onChange={e => {
@@ -18,7 +18,7 @@ export function NativeMentionTextarea(props: TextareaHTMLAttributes<HTMLTextArea
       const match = nativeMentionsAvailable() && field.value.slice(0, field.selectionStart).match(/(?:^|\s)@([^\s@]*)$/);
       if (!match) { close(); return; }
       const revision = ++request.current;
-      const snapshot = { from: field.selectionStart - match[1]!.length - 1, to: field.selectionStart,
+      const snapshot = { from: field.selectionStart - match[1]!.length - 1, to: field.selectionStart, words: match[1]!,
         rect: field.getBoundingClientRect(), items: [] as NativeProjection[], loading: true };
       setMenu(snapshot);
       void searchNativeReferences(match[1]!).then(items => {
@@ -36,7 +36,7 @@ export function NativeMentionTextarea(props: TextareaHTMLAttributes<HTMLTextArea
     {menu && createPortal(<div className="fixed z-[100]" style={{
       left: Math.max(8, Math.min(menu.rect.left, window.innerWidth - 328)),
       top: Math.min(menu.rect.top + 32, window.innerHeight - 352) }}>
-      <NativeMentionPopup ref={popup} items={menu.items} loading={menu.loading} error={menu.error}
+      <NativeMentionPopup ref={popup} items={menu.items} words={menu.words} loading={menu.loading} error={menu.error}
         command={item => {
           const field = input.current;
           if (!field) return;

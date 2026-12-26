@@ -42,6 +42,7 @@ import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { workspaceTimezoneSchema } from '../lib/workspace-identity.js';
 import { reschedulePersonZone } from '../lib/event-reminders.js';
 import { isInstallPingOn, sendInstallPing } from '../lib/telemetry/install-ping.js';
+import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 
 export const authRoutes = new Hono();
 authRoutes.use('*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413) }));
@@ -450,7 +451,7 @@ authRoutes.get('/me', async (c) => {
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
     return c.json({
-      user: { ...user, role: payload.role, appearance },
+      user: { ...withoutEndedStatus(user), role: payload.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
       ...(mail ? { mail } : {}),
@@ -844,7 +845,7 @@ authRoutes.patch('/me', async (c) => {
 
     if (parsed.data.name !== undefined) await renamePersonalAgents(payload.id);
 
-    return c.json({ success: true, user: { ...updated, role: payload.role } });
+    return c.json({ success: true, user: { ...withoutEndedStatus(updated), role: payload.role } });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {

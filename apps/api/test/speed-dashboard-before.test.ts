@@ -1,7 +1,8 @@
 // GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), so speed-dashboard-db.test.ts can
 // compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word.
-// Three things are not the route's own: the calendar invitation read (the route imports it; here a stand-in does), the
-// order of the projects, and that the agent activity hands on who may read its content. The route as it was gave the
+// Its task lists follow the present rule: tasks shared with the person count, templates do not, a row says whether it
+// is a subtask, and equal rows have an order. Three more things are not the route's own: the calendar invitation read
+// (the route imports it; here a stand-in does), the order of the projects, and that the agent activity hands on who may read its content. The route as it was gave the
 // projects no order; it is given the present one, so that the bytes still agree. Without the answers handed on, the
 // facts would ask that rule in statements of their own, which the route as it was did not send.
 import {visibleCaptureActionSql} from '../src/lib/agent-action-visibility.js';
@@ -70,81 +71,89 @@ dashboardBeforeRoutes.get('/', async (c) => {
     const tomorrow = calendarDayInZone(viewerTz, 1, now);
     const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
-    // 1. Tasks due today (assigned to me)
+    // 1. Tasks due today (mine, alone or with others)
     const dueToday = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
       project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
-        eq(tasks.assignee_id, user.id),
+        sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
         sql`${dueDaySql} = ${today}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
-      .orderBy(tasks.priority);
+      .orderBy(tasks.priority, tasks.due_date, tasks.id);
 
-    // 2. Tasks due this week (assigned to me, excluding today)
+    // 2. Tasks due this week (mine, alone or with others, excluding today)
     const dueThisWeek = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
       project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
-        eq(tasks.assignee_id, user.id),
+        sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
         sql`${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
-      .orderBy(tasks.due_date, tasks.priority);
+      .orderBy(tasks.due_date, tasks.priority, tasks.id);
 
-    // 3. Overdue tasks (assigned to me)
+    // 3. Overdue tasks (mine, alone or with others)
     const overdue = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
       project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
-        eq(tasks.assignee_id, user.id),
+        sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
         overdueSql(today),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
-      .orderBy(tasks.priority);
+      .orderBy(tasks.priority, tasks.due_date, tasks.id);
 
-    // 4. In-progress tasks (assigned to me)
+    // 4. In-progress tasks (mine, alone or with others)
     const inProgress = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
       updated_at: tasks.updated_at,
       project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
-        eq(tasks.assignee_id, user.id),
+        sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
         eq(tasks.status, 'in_progress'),
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
       ))
-      .orderBy(tasks.priority);
+      .orderBy(tasks.priority, tasks.due_date, tasks.id);
 
     // 4b. My Work — all non-terminal tasks where caller is the primary
     //     assignee OR listed as an additional assignee (Phase 0.3). This is
@@ -154,18 +163,20 @@ dashboardBeforeRoutes.get('/', async (c) => {
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
       updated_at: tasks.updated_at, assignee_id: tasks.assignee_id,
       project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
         eq(tasks.org_id, user.org_id),
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
       ))
-      .orderBy(tasks.priority, tasks.due_date);
+      .orderBy(tasks.priority, tasks.due_date, tasks.id);
 
     // 5. Spaces with unread — get user's spaces and last_read info
     const userSpaces = await db.select({

@@ -17,6 +17,7 @@ import {
   Link2,
   Lock,
   MessageSquare,
+  Pencil,
   Plus,
   Search,
   Shield,
@@ -29,6 +30,7 @@ import {
 import { api } from '@/lib/api';
 import { bringIntoView, read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
+import { NamingForm } from '@/components/naming-form';
 import { priorityVisual } from '@/lib/task-visuals';
 import { useAuth } from '@/lib/auth-context';
 import { dueDateAsLocalDay } from '@/lib/due-date';
@@ -330,6 +332,7 @@ export default function TeamsSettingsPage() {
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState('');
   const [workingKey, setWorkingKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const [archiveConfirm, setArchiveConfirm] = useState<'archive' | 'restore' | null>(null);
   const [resourceOptions, setResourceOptions] = useState<Record<string, ResourceOption[]>>({});
   const [memberForm, setMemberForm] = useState<{ user_id: string; role: (typeof TEAM_ROLES)[number] }>({ user_id: '', role: 'member' });
@@ -433,6 +436,7 @@ export default function TeamsSettingsPage() {
   }, [showArchived]);
 
   useEffect(() => {
+    setEditing(false);
     loadTeamDetail(selectedId);
   }, [selectedId]);
 
@@ -595,6 +599,14 @@ export default function TeamsSettingsPage() {
     } finally {
       setWorkingKey(null);
     }
+  }
+
+  async function handleEditTeam(teamId: string, changes: object): Promise<string | null> {
+    const saved = await read<Team>(api.patch(`/api/teams/${teamId}`, changes));
+    if (!saved.ok) return saved.reason;
+    if (chosenTeam.current === teamId) setEditing(false);
+    await Promise.all([loadTeamDetail(teamId), loadTeams()]);
+    return null;
   }
 
   async function handleArchiveSelectedTeam(isArchived: boolean) {
@@ -826,6 +838,11 @@ export default function TeamsSettingsPage() {
                     </div>
                     <div className="min-w-0 flex flex-col gap-2 sm:w-[320px] sm:max-w-full">
                       {canManageSelectedTeam && (
+                        <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)} className="deft-btn deft-btn-secondary">
+                          <Pencil size={14} /> Edit team
+                        </button>
+                      )}
+                      {canManageSelectedTeam && (
                         archiveConfirm === (detail.team.is_archived ? 'restore' : 'archive') ? (
                           <div
                             className="rounded-md p-2"
@@ -877,6 +894,16 @@ export default function TeamsSettingsPage() {
                       </div>
                     </div>
                   </div>
+                  {editing && canManageSelectedTeam && (
+                    <div className="mt-4 border-t border-[var(--ghost-border)] pt-4">
+                      <NamingForm
+                        label={`Edit ${detail.team.name}`}
+                        initial={detail.team}
+                        onSave={(changes) => handleEditTeam(detail.team.id, changes)}
+                        onCancel={() => setEditing(false)}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {figuresFailed && (

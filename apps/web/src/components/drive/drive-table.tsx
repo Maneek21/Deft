@@ -17,6 +17,7 @@
 import { useMemo, useRef, useState, type DragEvent as ReactDragEvent, type JSX, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, MoreHorizontal, Star } from 'lucide-react';
+import { copyOrShow } from '@/lib/copy-text';
 import { AppDialog, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -127,12 +128,7 @@ export function DriveTable({
   };
 
   const copyLink = async (node: DriveTreeNode) => {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}${node.type === 'file' ? hrefOf(node) : `/d/${encodeURIComponent(node.id)}`}`);
-      setStatus('Link copied.');
-    } catch {
-      setStatus('Could not copy the link.');
-    }
+    if (await copyOrShow(`${window.location.origin}${node.type === 'file' ? hrefOf(node) : `/d/${encodeURIComponent(node.id)}`}`)) setStatus('Link copied.');
   };
 
   const starState = (node: DriveTreeNode) => (node.type === 'folder' || !isStarred ? null : isStarred(node.type, node.id));

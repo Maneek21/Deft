@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { isBlankHtml } from '@deft/shared/rich-text';
 import { tryChatWrite } from '@/lib/chat-write';
 
-/** The one message being edited in a room or a thread, its text, and saving it. */
-export function useMessageEdit(sayFailed: (message: string) => void) {
+/**
+ * The one message being edited in a room or a thread, its text, and saving it. `offerDelete` is asked instead of saving a
+ * message with nothing left in it.
+ */
+export function useMessageEdit(sayFailed: (message: string) => void, offerDelete: (id: string) => void) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setContent] = useState('');
   // The words as they are now, also before the page has drawn them: a save sends these.
@@ -28,8 +32,9 @@ export function useMessageEdit(sayFailed: (message: string) => void) {
   }, [editingId]);
 
   /** True once it is saved and the box is closed. */
-  const saveEdit = async (id: string): Promise<boolean> => {
+  const saveEdit = async (id: string, hasFiles: boolean): Promise<boolean> => {
     const content = contentNow.current;
+    if (!hasFiles && isBlankHtml(content)) { offerDelete(id); return false; }
     if (!content.trim()) return false;
     const attempt = ++editAttempt.current;
     setEditError(null);

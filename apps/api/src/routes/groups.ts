@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { eq, and, count, inArray } from 'drizzle-orm';
+import { groupHandleRefusal } from '@deft/shared/native-mentions';
 import { db } from '../lib/db.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { orgMembers, userGroups, userGroupMembers, users } from '@deft/db/schema';
@@ -8,6 +9,7 @@ import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membershi
 import type { AuthUser } from '../middleware/auth.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { groupNamedSql } from '../lib/guest-names.js';
+import { unlessHandleTaken } from '../lib/handle-taken.js';
 
 export const groupRoutes = new Hono();
 
@@ -155,6 +157,8 @@ groupRoutes.post('/', async (c) => {
   if (!HANDLE_REGEX.test(normalizedHandle)) {
     return c.json({ error: 'Handle must be lowercase alphanumeric with hyphens only', code: 'VALIDATION_ERROR' }, 400);
   }
+  const refusal = groupHandleRefusal(normalizedHandle);
+  if (refusal) return c.json({ error: refusal, code: 'VALIDATION_ERROR' }, 400);
 
   const memberIds = member_ids === undefined ? [] : await validateActiveOrgUserIds(user.org_id, member_ids);
   if (!memberIds) {
@@ -171,13 +175,15 @@ groupRoutes.post('/', async (c) => {
     return c.json({ error: 'Handle already taken', code: 'HANDLE_TAKEN' }, 409);
   }
 
-  const [group] = await db.insert(userGroups).values({
+  const saved = await unlessHandleTaken(db.insert(userGroups).values({
     org_id: user.org_id,
     name: name.trim(),
     handle: normalizedHandle,
     description: typeof description === 'string' && description.trim().length > 0 ? description.trim() : null,
     created_by: user.id,
-  }).returning();
+  }).returning());
+  if (!saved) return c.json({ error: 'Handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  const [group] = saved;
 
   // Add initial members if provided
   if (memberIds.length > 0) {
@@ -237,6 +243,10 @@ groupRoutes.patch('/:id', async (c) => {
       ))
       .limit(1);
 
+    // A group that has such a handle from before keeps it.
+    const refusal = existing?.id === id ? null : groupHandleRefusal(normalizedHandle);
+    if (refusal) return c.json({ error: refusal, code: 'VALIDATION_ERROR' }, 400);
+
     if (existing && existing.id !== id) {
       return c.json({ error: 'Handle already taken', code: 'HANDLE_TAKEN' }, 409);
     }
@@ -244,10 +254,12 @@ groupRoutes.patch('/:id', async (c) => {
     updates.handle = normalizedHandle;
   }
 
-  const [updated] = await db.update(userGroups)
+  const saved = await unlessHandleTaken(db.update(userGroups)
     .set(updates)
     .where(and(eq(userGroups.id, id), eq(userGroups.org_id, user.org_id)))
-    .returning();
+    .returning());
+  if (!saved) return c.json({ error: 'Handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  const [updated] = saved;
 
   if (!updated) {
     return c.json({ error: 'Group not found', code: 'NOT_FOUND' }, 404);

@@ -42,10 +42,10 @@ export function liveProjectSql(): SQL {
 /**
  * What a list of a person's tasks holds before anyone's name is on it: the
  * workspace's top-level tasks in live projects, no templates. Needs `projects`
- * joined on `tasks.project_id`.
+ * joined on `tasks.project_id`. `topLevel`: which tasks stand alone for one reader (`topLevelTaskForSql`).
  */
-export function listedTaskSql(orgId: string): SQL {
+export function listedTaskSql(orgId: string, topLevel: SQL = isNull(tasks.parent_task_id)): SQL {
   return and(
-    eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), eq(tasks.is_template, false), isNull(tasks.parent_task_id), liveProjectSql(),
+    eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), eq(tasks.is_template, false), topLevel, liveProjectSql(),
   )!;
 }

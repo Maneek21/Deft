@@ -12,8 +12,14 @@ export function taskSurfaceHref(search: Search, patch: Record<string, string | n
   if (!params.has('project') && params.get('view') !== 'my' && resolvedProjectId
     && !Object.prototype.hasOwnProperty.call(patch, 'project')) params.set('project', resolvedProjectId);
   // Only the list across projects can be another person's.
-  if (params.get('view') !== 'my') params.delete('person');
+  // The same for the way My Tasks is shown, which a project says in `view` itself.
+  if (params.get('view') !== 'my') { params.delete('person'); params.delete('layout'); }
   return `/tasks${params.size ? `?${params}` : ''}`;
+}
+
+/** What shows the tasks another way and keeps whose they are: `view=my` stays, and `layout` says how. */
+export function taskViewPatch(mine: boolean, view: string): Record<string, string | null> {
+  return mine ? { layout: view === 'board' ? null : view } : { view };
 }
 
 export function taskProjectHref(search: Search, projectId: string) {

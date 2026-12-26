@@ -188,7 +188,7 @@ import {
   MAX_FRAME_BYTES, MIN_RESERVED_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN, TIME_ZONE_WAIT_MS,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
@@ -1199,9 +1199,12 @@ function createCollabServer(): CollabServer {
       return 'underived';
     }
     if (due && slot.kind === 'spreadsheet') {
-      try {
-        slot.timeZone = (await readTimeZone(slot.orgId!)) ?? slot.timeZone;
-      } catch {
+      let read = false;
+      const zone = readTimeZone(slot.orgId!).then((now) => { read = true; return now; });
+      // Only for a moment: until the sheet is stored, its changes are in memory alone.
+      await settledBy([zone], Date.now() + TIME_ZONE_WAIT_MS);
+      if (read) slot.timeZone = (await zone) ?? slot.timeZone;
+      else {
         console.error('[collab] the time zone of a workspace could not be read; its sheet is stored in the one read before');
       }
     }

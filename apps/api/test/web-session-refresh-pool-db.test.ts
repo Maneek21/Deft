@@ -36,7 +36,8 @@ test('refresh completes with all other ordinary connections waiting on its sessi
       refresh_token_hash text, expires_at timestamptz, revoked_at timestamptz, created_at timestamptz DEFAULT now(), refresh_rotated_at timestamptz);
     CREATE TABLE ${namespace}.org_members (id text, org_id text, user_id text, role text, is_active boolean);
     CREATE TABLE ${namespace}.user_two_step (user_id text PRIMARY KEY, confirmed_at timestamptz);
-    CREATE TABLE ${namespace}.users (id text PRIMARY KEY, kind text NOT NULL DEFAULT 'human');`);
+    CREATE TABLE ${namespace}.users (id text PRIMARY KEY, email text, kind text NOT NULL DEFAULT 'human');
+    CREATE TABLE ${namespace}.invites (id text PRIMARY KEY, org_id text, email text, token text, accepted_by text, accepted_at timestamptz, created_at timestamptz);`);
   const database = drizzle(pool, { schema });
   const secret = 'disposable-refresh-pool-regression';
   mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { db: database } });

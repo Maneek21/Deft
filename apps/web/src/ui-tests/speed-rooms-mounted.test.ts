@@ -1426,6 +1426,7 @@ test('Leave space forgets the room, with no word from the server', async (t) => 
   const page = await open(t);
   await page.getByTitle('View members').click();
   await page.getByRole('button', { name: 'Leave space' }).click();
+  await page.getByRole('dialog', { name: /^Leave #/ }).getByRole('button', { name: 'Leave', exact: true }).click();
   await page.waitForFunction(() => (window as any).__deftApiCalls.some((call: any) => call.method === 'DELETE' && call.path === '/api/spaces/s1/members/me'));
   await leaveAndChange(page);
   assert.deepEqual(await keptOf(page, 's1'), []);
@@ -1436,6 +1437,7 @@ test('a refused Leave space forgets nothing', async (t) => {
   await page.evaluate(() => { const w = window as any; const real = w.__deftApiOverride; w.__deftApiOverride = (method: string, bare: string, full: string) => (method === 'DELETE' ? { status: 409, body: { error: 'Not now' } } : real(method, bare, full)); });
   await page.getByTitle('View members').click();
   await page.getByRole('button', { name: 'Leave space' }).click();
+  await page.getByRole('dialog', { name: /^Leave #/ }).getByRole('button', { name: 'Leave', exact: true }).click();
   await page.getByText('Not now').waitFor();
   await leaveAndChange(page);
   assert.deepEqual(await keptOf(page, 's1'), ['a1', 'a2']);

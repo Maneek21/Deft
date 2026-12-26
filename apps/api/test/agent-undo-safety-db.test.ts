@@ -235,6 +235,40 @@ test('a status or assignee somebody changed since is not undone, also when it wa
   }
 });
 
+test('a done task that an agent took back, and that repeats since, has its next one when the step is undone, once', skip, async () => {
+  // Above the numbers that the fixture gives by itself.
+  await f.client.query('UPDATE projects SET task_counter=5000 WHERE org_id=$1', [f.orgId]);
+  const takenBack = async (title: string) => {
+    const task = await f.insertTask({ title, status: 'in_progress' });
+    return { task, id: await f.insertAction({ action: 'update_task_status', params: {}, result: { task_id: task }, beforeState: { status: 'done', task_id: task }, afterState: { status: 'in_progress', task_id: task } }) };
+  };
+  const made = async (task: string) => (await f.client.query('SELECT title, status, recurrence FROM tasks WHERE recurrence_source_id=$1', [task])).rows;
+  const repeats = await takenBack('Clean the press');
+  assert.equal((await route('PATCH', `/api/tasks/${repeats.task}`, { recurrence: 'weekly' })).status, 200);
+  events = [];
+  const answers = await Promise.all([undo(repeats.id), undo(repeats.id)]);
+  assert.deepEqual(answers.map((one) => one.status).sort(), [200, 400]);
+  assert.equal((await f.client.query('SELECT status FROM tasks WHERE id=$1', [repeats.task])).rows[0].status, 'done');
+  assert.deepEqual(await made(repeats.task), [{ title: 'Clean the press', status: 'todo', recurrence: 'weekly' }]);
+  const [{ id: next, project_id }] = (await f.client.query('SELECT id, project_id FROM tasks WHERE recurrence_source_id=$1', [repeats.task])).rows;
+  const told = events.filter((one) => one.event === 'task:created');
+  assert.ok(told.length > 0, 'the open screens hear of the next one');
+  for (const one of told) assert.deepEqual(one.data, { id: next, project_id });
+  assert.equal(new Set(told.map((one) => one.room)).size, told.length, 'once each');
+
+  // The next one was made when the task was done the first time.
+  const before = await takenBack('Order paper');
+  await f.client.query(`UPDATE tasks SET recurrence='weekly' WHERE id=$1`, [before.task]);
+  const second = await f.insertTask({ title: 'Order paper' });
+  await f.client.query(`UPDATE tasks SET recurrence='weekly', recurrence_source_id=$2 WHERE id=$1`, [second, before.task]);
+  assert.equal((await undo(before.id)).status, 200);
+  assert.equal((await made(before.task)).length, 1);
+
+  const once = await takenBack('Just once');
+  assert.equal((await undo(once.id)).status, 200);
+  assert.deepEqual(await made(once.task), []);
+});
+
 test("only Defty's own finished action can be undone, and the check reads the row it holds", skip, async () => {
   const message = await f.insertMessage('From a connected agent');
   const id = await f.insertAction({ action: 'post_message', params: {}, result: { message_id: message, space_id: f.spaceId }, afterState: { message_id: message } });

@@ -46,12 +46,24 @@ let heldBy: string | undefined;
 
 export function sessionHeldBy(userId: string | undefined): void {
   heldBy = userId;
+  if (userId) for (const listener of holderListeners) listener(userId);
 }
 
-const listeners = new Set<() => void>();
+const holderListeners = new Set<(userId: string) => void>();
 
-/** Hear when a session ends. A tab gets no `storage` event for its own change, so it has to be told. */
-export function onSessionEnd(listener: () => void): void {
+/** Hear who is signed in on this tab, now if it is known already. Returns how to stop. */
+export function onSessionHeld(listener: (userId: string) => void): () => void {
+  holderListeners.add(listener);
+  if (heldBy) listener(heldBy);
+  return () => { holderListeners.delete(listener); };
+}
+
+export const sessionHolder = (): string | undefined => heldBy;
+
+const listeners = new Set<(held: boolean) => void>();
+
+/** Hear when a session ends. A tab gets no `storage` event for its own change, so it has to be told. `held`: somebody was signed in on this tab. */
+export function onSessionEnd(listener: (held: boolean) => void): void {
   listeners.add(listener);
 }
 
@@ -71,7 +83,8 @@ export function clearSessionLocalData({ keepDrafts = false }: { keepDrafts?: boo
     followStoredHighlight();
   }
   // From here nobody is signed in on this tab.
+  const held = heldBy !== undefined;
   heldBy = undefined;
   copy = null;
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(held);
 }

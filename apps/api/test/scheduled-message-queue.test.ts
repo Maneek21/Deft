@@ -5,9 +5,12 @@ import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   attachmentDerivatives,
+  attentionDeliveries,
+  attentionItems,
   files,
   jobQueue,
   messages,
+  notifications,
   orgMembers,
   orgs,
   scheduledMessages,
@@ -61,6 +64,9 @@ after(async () => {
     sql`${messages.content} LIKE ${`${marker}%`}`,
   ));
   await db.delete(scheduledMessages).where(eq(scheduledMessages.org_id, orgId));
+  await db.delete(attentionDeliveries).where(eq(attentionDeliveries.org_id, orgId));
+  await db.delete(attentionItems).where(eq(attentionItems.org_id, orgId));
+  await db.delete(notifications).where(eq(notifications.org_id, orgId));
   await db.delete(spaceMembers).where(eq(spaceMembers.space_id, spaceId));
   await db.delete(spaces).where(eq(spaces.id, spaceId));
   await db.delete(orgMembers).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId)));

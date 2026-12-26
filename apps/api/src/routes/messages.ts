@@ -8,14 +8,15 @@ import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace, privateDeftySpace
 import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
-import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
+import { eq, and, or, desc, lt, lte, gt, ne, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { againAfterDeadlock } from '../lib/deadlock.js';
 import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
-import { getIO } from '../socket.js';
+import { emitToUser, getIO } from '../socket.js';
 import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
+import { isBlankHtml } from '@deft/shared/rich-text';
 import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
@@ -250,6 +251,26 @@ messageRoutes.post('/forward', async (c) => {
   }
 });
 
+/** The threads among `parentIds` with a reply of somebody else this person has not read. */
+async function unreadThreadIds(parentIds: string[], { id: userId, org_id: orgId }: { id: string; org_id: string }): Promise<Set<string>> {
+  if (parentIds.length === 0) return new Set();
+  // Compared in SQL: a thread marker can be a reply's exact time (microseconds),
+  // which a JS Date would cut to the millisecond.
+  const unread = await db.select({ parent_id: messages.parent_id })
+    .from(messages)
+    .where(and(
+      eq(messages.org_id, orgId),
+      inArray(messages.parent_id, parentIds),
+      ne(messages.user_id, userId),
+      eq(messages.is_deleted, false),
+      isConversationMessageSql(messages.metadata),
+      sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
+        WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${userId}), 'epoch'::timestamp)`,
+    ))
+    .groupBy(messages.parent_id);
+  return new Set(unread.flatMap((row) => row.parent_id ?? []));
+}
+
 // GET /api/messages/:spaceId — paginated top-level messages
 messageRoutes.get('/:spaceId', async (c) => {
   try {
@@ -372,22 +393,7 @@ messageRoutes.get('/:spaceId', async (c) => {
 
     // Fetch thread read state for messages with replies
     const msgsWithReplies = messageIds.filter(id => replyStatsMap.has(id) && (replyStatsMap.get(id)?.reply_count ?? 0) > 0);
-    // Compared in SQL: a thread marker can be a reply's exact time (microseconds),
-    // which a JS Date would cut to the millisecond.
-    const unreadThreads = new Set<string>();
-    if (msgsWithReplies.length > 0) {
-      const unread = await db.select({ parent_id: messages.parent_id })
-        .from(messages)
-        .where(and(
-          inArray(messages.parent_id, msgsWithReplies),
-          eq(messages.is_deleted, false),
-          isConversationMessageSql(messages.metadata),
-          sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
-            WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${user.id}), 'epoch'::timestamp)`,
-        ))
-        .groupBy(messages.parent_id);
-      for (const row of unread) if (row.parent_id) unreadThreads.add(row.parent_id);
-    }
+    const unreadThreads = await unreadThreadIds(msgsWithReplies, user);
 
     // Merge reactions, reply stats, and thread unread state
     const messagesWithExtras = (await withAvatars(c, await projectMessagesForViewer(user, result), 'user_id', 'user_avatar')).map((msg) => {
@@ -723,6 +729,10 @@ messageRoutes.patch('/:id', async (c) => {
   if (existing.user_id !== user.id) {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
+  // With nothing left to show it would be an empty line. Its words may go from a message that has files.
+  if (isBlankHtml(content) && !(await getMessageAttachments([messageId], user.org_id)).get(messageId)?.length) {
+    return c.json({ error: 'A message can’t be empty. Delete it instead.', code: 'EMPTY_MESSAGE' }, 400);
+  }
 
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
   const updated = await againAfterDeadlock(() => db.transaction(async tx => {
@@ -976,6 +986,11 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
 
+    // The dot at the thread follows in each window of this person; never fails the read.
+    const tellThreadRead = () => unreadThreadIds([parentId], user).then((unread) => emitToUser(user.org_id, user.id, 'thread:read', {
+      parent_id: parentId, space_id: parentMsg.space_id, unread: unread.has(parentId),
+    }), () => {});
+
     // A thread read as replies arrive says how far: the newest reply its screen
     // showed. Read up to that reply, never past it and never back.
     const body = await c.req.json().catch(() => ({})) as { through?: unknown };
@@ -999,18 +1014,23 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       });
       // A mention read in the thread is seen in the Inbox too (168 M1); never fails the read.
       await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
+      await tellThreadRead();
       return c.json({ success: true });
     }
 
+    // The whole thread: never before its newest reply, whose time is the database's, and never back.
+    const newestAt = sql`(SELECT max(${messages.created_at}) FROM ${messages} WHERE ${messages.parent_id} = ${parentId} AND ${messages.org_id} = ${user.org_id})`;
+    const readAt = sql`GREATEST(${sql.param(new Date(), threadReads.last_read_at)}::timestamp, ${newestAt})`;
     await db.insert(threadReads).values({
       user_id: user.id,
       parent_message_id: parentId,
-      last_read_at: new Date(),
+      last_read_at: readAt,
     }).onConflictDoUpdate({
       target: [threadReads.user_id, threadReads.parent_message_id],
-      set: { last_read_at: new Date() },
+      set: { last_read_at: sql`GREATEST(${threadReads.last_read_at}, ${readAt})` },
     });
     await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
+    await tellThreadRead();
 
     return c.json({ success: true });
   } catch (err) {

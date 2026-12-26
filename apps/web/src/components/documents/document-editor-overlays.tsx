@@ -16,12 +16,13 @@
 //   pointer, it asks the page to read them again (`onStale`, VID-Q2): at most
 //   once per answer and once per AUTHORS_ASK_MIN_MS, and only while a block is
 //   hovered.
+// - TableBar: rows and columns for the table the cursor is in.
 
 import { useEffect, useRef, useState } from 'react';
-import type { Editor } from '@tiptap/react';
+import { useEditorState, type Editor } from '@tiptap/react';
 import type { Transaction } from '@tiptap/pm/state';
 import type * as Y from 'yjs';
-import { MessageSquarePlus } from 'lucide-react';
+import { MessageSquarePlus, Minus, Plus, Trash2 } from 'lucide-react';
 import { authorshipLine, type BlockAuthor } from '@/lib/document-authorship';
 import type { CommentDraft } from '@/lib/document-comments';
 import { authorshipStale, changedTopBlockIds, commentDraftAt, selectionBlockId, topBlockAt } from '@/lib/editor/overlay-targets';
@@ -213,6 +214,104 @@ export function AuthorshipHover({ editor, authors, readAt = 0, names, onStale }:
     <div role="tooltip" className="pointer-events-none fixed z-30 max-w-[min(420px,calc(100vw-16px))] truncate rounded-md px-2 py-1 text-[12px] shadow-md"
       style={{ top, left: Math.max(hovered.left, 8), background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}>
       {line}
+    </div>
+  );
+}
+
+/** The table the selection is in, or null. */
+function tableElement(editor: Editor): HTMLElement | null {
+  if (editor.isDestroyed) return null;
+  const { $from } = editor.state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== 'table') continue;
+    const dom = editor.view.nodeDOM($from.before(depth));
+    return dom instanceof HTMLElement ? dom : null;
+  }
+  return null;
+}
+
+/**
+ * Below the table with the cursor, or at the foot of the text area while the table goes on under it; hidden while no part
+ * of the table is in view. It stands right after the formatting bar and before the
+ * text in the page, so Shift+Tab from the first cell reaches it.
+ */
+export function TableBar({ editor }: { editor: Editor }) {
+  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive('table') });
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!inTable) return;
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const table = tableElement(editor)?.getBoundingClientRect();
+        if (!table || !bar.current) return;
+        // What the page shows of the text: under the formatting bar before this one, down to the page's own end.
+        const above = bar.current.previousElementSibling?.getBoundingClientRect().bottom ?? 0;
+        const area = bar.current.closest('main')?.getBoundingClientRect();
+        const below = Math.min(window.innerHeight, area?.bottom ?? Infinity);
+        const right = Math.min(window.innerWidth, area?.right ?? Infinity);
+        if (table.bottom <= above || table.top >= below) {
+          setPlace(null);
+          return;
+        }
+        const from = Math.max(0, area?.left ?? 0) + 8;
+        // On a narrow page its buttons go on in a second row.
+        bar.current.style.maxWidth = `${right - from - 8}px`;
+        const { offsetWidth: width, offsetHeight: height } = bar.current;
+        setPlace({
+          top: Math.max(8, Math.min(table.bottom + 6, below - height - 8)),
+          left: Math.max(from, Math.min(table.left, right - width - 8)),
+        });
+      });
+    };
+    read();
+    editor.on('transaction', read);
+    window.addEventListener('scroll', read, true);
+    window.addEventListener('resize', read);
+    // A side panel changes the text area's size, not the window's.
+    const text = bar.current?.closest('main');
+    const size = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read);
+    if (text) size?.observe(text);
+    return () => {
+      size?.disconnect();
+      cancelAnimationFrame(frame);
+      editor.off('transaction', read);
+      window.removeEventListener('scroll', read, true);
+      window.removeEventListener('resize', read);
+      setPlace(null);
+    };
+  }, [editor, inTable]);
+  if (!inTable) return null;
+  const chain = () => editor.chain().focus();
+  // The last row or column can't go by itself: the table goes with it.
+  const actions = [
+    { label: 'Add row', icon: Plus, run: () => chain().addRowAfter().run() },
+    { label: 'Delete row', icon: Minus, run: () => chain().deleteRow().run() || chain().deleteTable().run() },
+    { label: 'Add column', icon: Plus, run: () => chain().addColumnAfter().run() },
+    { label: 'Delete column', icon: Minus, run: () => chain().deleteColumn().run() || chain().deleteTable().run() },
+    { label: 'Delete table', icon: Trash2, run: () => chain().deleteTable().run() },
+  ];
+  return (
+    <div
+      ref={bar}
+      role="toolbar"
+      aria-label="Table"
+      className="deft-menu-surface fixed z-20 flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 p-1 print:hidden"
+      style={place ? place : { top: 0, left: 0, visibility: 'hidden' }}
+    >
+      {actions.map(({ label, icon: Icon, run }) => (
+        <button
+          key={label}
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={run}
+          className="deft-control flex h-8 items-center gap-1 rounded-sm px-2 text-[12px] font-medium text-[var(--on-surface-variant)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--on-surface)]"
+        >
+          <Icon size={13} strokeWidth={1.75} aria-hidden="true" /> {label}
+        </button>
+      ))}
     </div>
   );
 }

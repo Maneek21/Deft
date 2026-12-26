@@ -7,7 +7,6 @@ import {
   taskAssignees,
   taskLabels,
   tasks,
-  users,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
@@ -16,6 +15,7 @@ import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { labelToAddSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
+import { holdAccount, tasksStillOpen } from './task-held.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -224,13 +224,14 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   let actualAssigneeChangedTasks: typeof targetTasks = [];
   let actualAssigneeChangedIds = new Set<string>();
   let finalActivityRows: Array<typeof taskActivity.$inferInsert> = [];
+  /** The next ones of repeating tasks this finished. */
+  const nextTasks: Array<{ id: string; project_id: string }> = [];
   let finalUpdatedIds: string[] = [];
   const committedUpdatedIds = new Set<string>();
   const committedAssigneeChangedIds = new Set<string>();
 
   await db.transaction(async (tx) => {
-    // The account before the tasks, as someone's removal holds them (membership-guard.ts).
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
+    await holdAccount(tx, actor.userId);
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
@@ -256,9 +257,14 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       ))
       .orderBy(tasks.id);
     const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
-      ? await (lockQuery as { for: (mode: 'update') => Promise<LockedBulkTaskRow[]> }).for('update')
+      // The next repeating tasks wait for their project below, and whoever holds that may be adding a subtask here.
+      ? await (lockQuery as { for: (mode: 'update' | 'no key update') => Promise<LockedBulkTaskRow[]> })
+        .for(isRecurrenceTerminalStatus(updates.status) && targetTasks.some((task) => task.recurrence) ? 'no key update' : 'update')
       : await lockQuery;
-    liveById = new Map(lockedRows.map((row) => [row.id, row]));
+    // One that was closed to this person meanwhile, or all of them once they are removed, is as one that is not there.
+    const open = await tasksStillOpen(tx, actor.orgId, actor.userId, lockedRows.map((row) => row.id));
+    if ([...open.values()].some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
+    liveById = new Map(lockedRows.filter((row) => open.has(row.id)).map((row) => [row.id, row]));
 
     if (updates.status !== undefined) {
       for (const task of targetTasks) {
@@ -417,7 +423,26 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         row.action === 'status_changed' ? [{ taskId: row.task_id, start: 'task.status_changed', status: updates.status }]
           : row.action === 'assigned' && row.new_value ? [{ taskId: row.task_id, start: 'task.assigned' }] : []),
     });
+    // Finishing repeating tasks and making the next ones: all, or none. Project by project, so that two of these never
+    // wait for each other.
+    if (isRecurrenceTerminalStatus(updates.status)) {
+      for (const task of [...targetTasks].sort((a, b) => (a.project_id < b.project_id ? -1 : a.project_id > b.project_id ? 1 : 0))) {
+        if (!committedUpdatedIds.has(task.id)) continue;
+        const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
+        if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
+          const next = await spawnNextRecurringTaskIfNeeded({
+            task,
+            nextStatus: updates.status,
+            actorUserId: actor.userId,
+            finishedBy: by,
+          }, tx);
+          if (next?.nextTaskId) nextTasks.push({ id: next.nextTaskId, project_id: task.project_id });
+        }
+      }
+    }
   });
+
+  for (const task of nextTasks) emitOrgTaskEvent(actor.orgId, 'task:created', task);
 
   if (!finalUpdatedIds.length) {
     return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
@@ -436,21 +461,6 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       });
       const notice = await taskDispatchNotice(dispatch, { orgId: actor.orgId, assignedBy: actor.userId, assigneeUserId: nextAssigneeId });
       if (notice) agentDispatchNotices.push({ task_id: task.id, ...notice });
-    }
-  }
-
-  if (isRecurrenceTerminalStatus(updates.status)) {
-    for (const task of targetTasks) {
-      if (!committedUpdatedIds.has(task.id)) continue;
-      const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
-      if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
-        await spawnNextRecurringTaskIfNeeded({
-          task,
-          nextStatus: updates.status,
-          actorUserId: actor.userId,
-          finishedBy: by,
-        });
-      }
     }
   }
 

@@ -69,9 +69,11 @@ const dayOfTime = (from: CalendarTime, zone: string): Date =>
 function datesAsked(from: CalendarTime | null, until: CalendarTime | null, zone: string): { from: Date | null; to: Date | null } {
   const first = from && dayOfTime(from, zone);
   if (!until) return { from: first, to: null };
+  // An end before the start is no time, also on one day.
+  if (from && until.instant < from.instant) return { from: first, to: first };
   // The second before an exact end, plus one: at midnight the clock can be put forward or back.
   const end = until.wall ?? wallClock(until.instant.getTime() - 1, knownZone(zone)) + 1000;
-  const to = first && until.instant >= from.instant ? Math.max(end, first.getTime() + 1) : end;
+  const to = first ? Math.max(end, first.getTime() + 1) : end;
   return { from: first, to: new Date(to) };
 }
 

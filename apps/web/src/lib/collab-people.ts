@@ -14,6 +14,12 @@ export const DEFTY_NAME = 'Defty';
 /** The agent behind a suggestion, when the viewer's list does not name it. */
 export const UNKNOWN_AGENT = 'An agent';
 
+/**
+ * An edit made through a person's own AI app: "Claude (AI app)". The app has no user of its own, so its name is never
+ * shown bare, as a person's would be; older edits carry no name.
+ */
+export const ownAppName = (appName: unknown): string => (typeof appName === 'string' && appName.trim() ? `${appName.trim()} (AI app)` : 'AI app');
+
 /** The name `names` gives `userId`, or HIDDEN_COLLABORATOR. */
 export function collaboratorName(names: ReadonlyMap<string, string>, userId: unknown): string {
   return (typeof userId === 'string' ? names.get(userId) : undefined) ?? HIDDEN_COLLABORATOR;

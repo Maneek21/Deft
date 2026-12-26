@@ -24,7 +24,9 @@ before(async () => {
     stdin: { contents: `import './test/mounted/defty-chat-harness';
 import { createRoot } from 'react-dom/client';
 import { Toasts } from './src/components/toast';
-const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);`, resolveDir: web, loader: 'tsx' },
+import { SavedMessages } from './src/components/saved-messages';
+const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);
+const beside = document.createElement('div'); document.body.appendChild(beside); window.__openSaved = () => createRoot(beside).render(<SavedMessages onClose={() => {}} />);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"test"' }, banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     alias: {
@@ -161,6 +163,7 @@ for (const phone of [false, true]) {
       await pick(page, 'Delete');
       await dialog.getByRole('button', { name: 'Delete' }).click();
       await reply(page, 'r1').getByText('This message was deleted').waitFor();
+      await page.getByText("Couldn't delete the message. Try again.").waitFor({ state: 'detached' });
       await page.getByText('1 reply', { exact: true }).waitFor();
       assert.equal(await reply(page, 'r1').getByRole('button', { name: 'More message actions' }).count(), 0);
       assert.deepEqual(errors, []);
@@ -415,4 +418,25 @@ test('/remind: words that are no time set nothing and stay in the box; a time is
     assert.equal((await page.evaluate(() => (window as any).__deftLastPost)).content, 'check email');
     assert.deepEqual(errors, []);
   } finally { await close(); }
+});
+
+test('after a lost connection the saved messages are read once, for the room, the thread beside it and the list of them', async () => {
+  const { page, errors } = await open();
+  try {
+    await page.evaluate(() => { localStorage.setItem('deft-access-token', 'x'); (window as any).__openSaved(); });
+    await page.getByRole('dialog', { name: 'Saved messages' }).waitFor();
+    const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((one: any) => one.method === 'GET' && one.path === '/api/bookmarks').length);
+    const before = await reads();
+    // Saved in another window meanwhile.
+    await page.evaluate(() => {
+      (window as any).__answers['GET /api/bookmarks'] = { body: [{ message_id: 'm2', space_id: 's1', id: 'b1', message_content: '<p>I will write</p>', author_name: 'Priya Shah', space_name: 'general', message_created_at: '2026-10-22T10:00:00Z', created_at: '2026-10-22T10:00:00Z' }] };
+      (window as any).__deftDeliver('disconnect', 'transport close');
+      (window as any).__deftDeliver('connect');
+      (window as any).__deftDeliver('presence:init', []);
+    });
+    await page.waitForTimeout(3600);
+    assert.equal(await reads() - before, 1);
+    await page.getByRole('dialog', { name: 'Saved messages' }).getByText('I will write').waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });

@@ -3,6 +3,7 @@ import { NATIVE_MENTION_AGENT_GUIDANCE, NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from
 import { nativeMentionsEnabled } from './native-mentions.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
+import { decisionState, reversedDecisionSql } from './wiki-low-confidence.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 // Reusable agent reasoning engine — used by @agent mentions in chat and other background jobs.
 // Supports two modes:
@@ -39,7 +40,7 @@ import {
 import { executeAction, executeActionDirect, isModuleWriteAction } from './agent-actions.js';
 import { draftToolInputForStorage, isDraftTextAction } from './document-draft-params.js';
 import { citationForStorage, documentToolCallForStorage, holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
-import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
+import { CREATE_DOCUMENT_ACTION, createDocumentParamsRefusal, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
@@ -47,6 +48,8 @@ import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai
 import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
+import { isGuestMember } from './guest-org-memory.js';
+import { meansThisRoom } from './resolve-space-target.js';
 import { READS_AFTER_WEB_SEARCH, SEARCH_AFTER_READING_REFUSAL, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
@@ -74,7 +77,8 @@ Rules:
 - Before proposing a write action that names a person (assignee, mentioned user) or project, verify they exist using the appropriate search tool. If the named entity doesn't exist in this workspace, ASK the user to clarify rather than confidently proposing a write against a fabricated name. Never invent a project name to attach a task to — if the user has not named a project, use the single project linked to this space, otherwise the single active accessible project. If several remain, ask which project and name up to five candidates. If the user explicitly says "no project", set project_name to "" (empty string). NEVER default to "General", "Inbox", "Default", or any other invented project name; there is no implicit default project. Same rule for assignee_name when unassigned.
 - For registered write actions (including tasks, messages, wiki, notes, reminders, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Notifications, under Needs you. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
 - When a request asks for several changes, call one write tool for each of them. Say plainly which one you could not propose, and why.
-- After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit.
+- After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit. When the result has tell_the_person, say that too.
+- When a document can't be found or opened, say once "I can't find it, or I'm not allowed to open it." Never name it or guess what it holds, and don't ask again for a link you were already given.
 - You are responding in a chat thread. Keep your reply as a single cohesive message.
 - Use compact markdown lists when helpful; headings require a requested summary or report.
 - Do NOT narrate your tool usage. Do NOT say "I'll search for..." or "Let me look up..." — just use the tools silently and present your findings directly.
@@ -134,7 +138,7 @@ export function scopeDeftyMessageSearch(input: Record<string, unknown>, request:
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return Boolean(name) && new RegExp(`(?:^|\\s)#${escaped}(?=[\\s?!.,]|$)|\\b(?:in|from|channel|space)\\s+(?:the\\s+)?#?${escaped}(?=[\\s?!.,]|$)`, 'i').test(request);
   };
-  const target = typeof input.space_name === 'string' ? input.space_name.trim().replace(/^#/, '') : '';
+  const target = typeof input.space_name === 'string' && !meansThisRoom(input.space_name) ? input.space_name.trim().replace(/^#/, '') : '';
   const { space_id: _spaceId, space_name: _spaceName, ...scopedInput } = input;
   // A verified current room always wins over a same-named room, even when the
   // human refers to it by name: duplicate names must not become ambiguous.
@@ -549,6 +553,9 @@ export async function runAgentQuery(params: {
   const mayRunAfterWebSearch = (name: string) => name === WEB_SEARCH_TOOL.name ? !readSinceWebResult : allActionTools.has(name) || READS_AFTER_WEB_SEARCH.has(name)
     || installedSchemas.some((tool) => tool.name === name && !installedWrites.has(name));
 
+  /** A guest's proposals are decided by an owner or admin (agent-action-requester.ts). */
+  const decidedByOthers = mode === 'chat_mention' && !noTools && await isGuestMember(orgId, userId);
+
   /** The instructions name a tool only when it is offered. */
   const offersAll = (...names: string[]) => names.every((name) => tools.some((tool) => tool.name === name));
 
@@ -575,7 +582,8 @@ export async function runAgentQuery(params: {
       + (offersAll('check_calendar') ? '\nYou can read native Deft calendar events and imported ICS calendar feeds with check_calendar.' : '');
   if (heldAudience) {
     systemPrompt += '\nOther people can read this conversation. Your tools here return only records everyone in it can see. Use only what they return, never records you know of from elsewhere. If a tool says to ask in a direct message, tell the person to ask you in a direct message for that.';
-    if (notOfferedHere.size > 0) systemPrompt += '\nLookups of people, channels, workload, activity, workspace stats, decisions, saved memories, spreadsheet cells, the calendar and App records are not offered here: if the request needs one, call ask_in_direct_message.';
+    if (offersAll('search_messages')) systemPrompt += '\nWhat was written in this conversation is open to everyone in it, so you can sum it up here. For a summary of this conversation or its day, call search_messages without a query and with limit 50: it reads the latest messages of this conversation, each with its time. Sum up only what it returns. If it returns 50, say that you read the latest 50 messages.';
+    if (notOfferedHere.size > 0) systemPrompt += '\nLookups of people, channels, workload, what a person did, workspace stats, decisions, saved memories, spreadsheet cells, the calendar and App records are not offered here: if the request needs one, call ask_in_direct_message.';
   }
 
   // A no-tools run keeps the platform policy without its tool-call bullet.
@@ -591,6 +599,7 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
+  if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
   if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
 
@@ -618,6 +627,7 @@ export async function runAgentQuery(params: {
               title: wikiPages.title,
               slug: wikiPages.slug,
               type: wikiPages.type,
+              tags: wikiPages.tags,
               summary: wikiPages.summary,
               content: wikiPages.content,
               updated_at: wikiPages.updated_at,
@@ -639,7 +649,7 @@ export async function runAgentQuery(params: {
                 )`;
               })),
             ))
-            .orderBy(desc(wikiPages.updated_at))
+            .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
             .limit(2)
         : [];
       const retrievedPages = await retrieveContext({
@@ -666,7 +676,7 @@ export async function runAgentQuery(params: {
         const exactWikiContext = exactWikiRows.map((p) => {
           const summary = p.summary?.trim()
             || p.content.replace(/\s+/g, ' ').slice(0, 500);
-          return `- **${p.title}** (${p.type ?? 'wiki'}, slug: ${p.slug}, fresh exact match): ${summary}`;
+          return `- **${p.title}** (${decisionState(p).is_reversed ? 'reversed decision' : p.type ?? 'wiki'}, slug: ${p.slug}, fresh exact match): ${summary}`;
         }).join('\n');
         retrievedWikiSections.push(`Fresh exact matches from the team wiki:\n${exactWikiContext}`);
       }
@@ -1046,6 +1056,12 @@ export async function runAgentQuery(params: {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ error: referenceError }) });
           continue;
         }
+        // Before it waits for approval: a sheet that could never be made, or text that can't be stored.
+        const unusable = tool.name === CREATE_DOCUMENT_ACTION ? createDocumentParamsRefusal(tool.input as Record<string, unknown>) : null;
+        if (unusable) {
+          toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(unusable) });
+          continue;
+        }
         if (tool.name === DOCUMENT_EDIT_ACTION || tool.name === WRITE_SHEET_CELLS_ACTION) {
           // M7, the chat exception (lib/agent-document-write-tools.ts): where an
           // edit lands is decided here, before the rule that chat writes wait
@@ -1219,6 +1235,8 @@ export async function runAgentQuery(params: {
               status: 'skipped',
               message: mode === 'background'
                 ? 'Action requires approval. Trust level does not permit auto-execution.'
+                : decidedByOthers && tool.name !== DOCUMENT_EDIT_ACTION
+                ? 'Write actions from chat mentions require approval. The action has been queued for an owner or admin of this workspace. The person who asked is a guest: they get no card and cannot approve it, so say who has to.'
                 : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Notifications, under Needs you.',
             }),
           });

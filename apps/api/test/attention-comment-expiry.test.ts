@@ -60,7 +60,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   }
   stub('db', { db: {
     transaction: (run: (executor: typeof tx) => Promise<unknown>) => run(tx),
-    select, selectDistinct: select, delete: retention,
+    select, selectDistinct: select, execute: async () => ({ rows: [] }),
     update: (table: unknown) => {
       if (table !== agentActions) return retention(table);
       // External decisions have a separate expiry pass outside the comment transaction.
@@ -72,8 +72,9 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('module-action-visibility', { MODULE_WRITE_ACTION_NAMES: [] });
   stub('module-action-terminalization', { terminalizePendingModuleActions: mock.fn() });
   stub('thread-turns', { THREAD_TURN_LIMIT: 50 });
+  stub('comment-words', { threadsWithoutTheirWords: mock.fn() });
   stub('employee-thread-follow', { commentFollowUserId: mock.fn() });
-  stub('agent-access-hint', { agentAccessNotice: mock.fn() });
+  stub('agent-access-hint', { agentAccessNotice: mock.fn(), agentsThatCannotOpen: mock.fn() });
   stub('agent-owner-rule', { ownerOfPersonalAccount: mock.fn() });
   stub('agent-channel-authority', { actionAskerAuthoritySql: mock.fn(), agentMayActOnEventSql: mock.fn(), ASKER_LOST_ACCESS_REASON: 'Access changed' });
   stub('agent-stopped-work', { sweepStoppedAgentWork: mock.fn(async () => 0) });

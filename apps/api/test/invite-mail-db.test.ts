@@ -195,7 +195,8 @@ test('no invitation, no email', async () => {
   await invite('twice');
   const guest = await inviteFor('twice');
   service.mails = [];
-  assert.equal((await invite('twice')).body.code, 'ALREADY_MEMBER');
+  assert.equal((await invite('twice')).body.code, 'ALREADY_INVITED');
+  assert.equal((await invite('member')).body.code, 'ALREADY_MEMBER');
   assert.equal((await invite('agent')).body.code, 'VALIDATION_ERROR');
   assert.equal((await post('/invite', { email: DEFTY_EMAIL, role: 'guest' })).body.code, 'VALIDATION_ERROR');
   assert.equal((await post('/invite', { email: 'not an address' })).status, 400);

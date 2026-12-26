@@ -184,15 +184,17 @@ export default function WelcomePage() {
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
             <StepActions skip={skip}>
-              {error && (
-                <button onClick={advance} disabled={savingProfile} className="deft-btn deft-btn-secondary ml-auto">
-                  Continue without saving
+              <div className="ml-auto flex flex-wrap justify-end gap-2">
+                {error && (
+                  <button onClick={advance} disabled={savingProfile} className="deft-btn deft-btn-secondary">
+                    Continue without saving
+                  </button>
+                )}
+                <button onClick={saveProfile} disabled={savingProfile} aria-busy={savingProfile}
+                  className="deft-btn deft-btn-primary">
+                  {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
                 </button>
-              )}
-              <button onClick={saveProfile} disabled={savingProfile} aria-busy={savingProfile}
-                className="deft-btn deft-btn-primary ml-auto">
-                {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
-              </button>
+              </div>
             </StepActions>
           </>
         )}
@@ -277,7 +279,7 @@ export default function WelcomePage() {
   );
 }
 
-/** The quiet way out on the left, the step's one button on the right; they wrap on a narrow phone. */
+/** The quiet way out on the left, what the step does on the right; they wrap on a narrow phone. */
 function StepActions({ skip, skipLabel = 'Skip onboarding', short = false, children }: { skip: () => void; skipLabel?: string; short?: boolean; children: React.ReactNode }) {
   return (
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">

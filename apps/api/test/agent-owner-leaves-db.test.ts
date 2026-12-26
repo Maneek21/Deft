@@ -685,6 +685,40 @@ test('personal programs require a current owner for dispatch, pending requests a
   assert.deepEqual(await waiting(), { status: 'cancelled' });
 });
 
+test('the preview of who may use an agent whose owner left says what saving says', async () => {
+  const leaver = await ws.person('Lou', 'admin'), member = await ws.person('Mio');
+  const shared = await ws.agent('Shared', leaver, { preset: 'private' }), own = await ws.agent('Own', leaver, { preset: 'private' });
+  await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${own.id}`);
+  const ask = (agent: Agent, dry_run: boolean) => as(maya, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, { preset: 'private', allowed_user_ids: [member], dry_run });
+  const refused = await ask(own, true);
+  assert.deepEqual([refused.status, refused.body.code, refused.body.preview], [403, 'FORBIDDEN', undefined], 'its owner is there');
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${leaver}`);
+
+  for (const dryRun of [true, false]) {
+    const { status, body } = await ask(own, dryRun);
+    assert.deepEqual({ status, body }, { status: 409, body: { code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' } });
+  }
+  const { status, body } = await ask(shared, true);
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.preview.audience, { gains: { names: ['Mio'], more: 0 }, loses: { names: [], more: 0 } });
+});
+
+test('the preview of who may use an agent is all of the moment in which it was allowed', async (t) => {
+  const member = await ws.person('Mio'), agent = await ws.agent('Brief', maya, { preset: 'private' });
+  const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+  let changed = 0;
+  // Right after the check of who asks, the agent becomes somebody's own.
+  t.mock.method(db, 'transaction', async (...args: unknown[]) => {
+    const value = await transaction(...args);
+    changed += 1;
+    await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${agent.id}`);
+    return value;
+  });
+  const { status, body } = await as(maya, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, { preset: 'private', allowed_user_ids: [member], dry_run: true });
+  t.mock.restoreAll();
+  assert.deepEqual([changed, status, body.preview?.audience.gains.names], [1, 200, ['Mio']], JSON.stringify(body));
+});
+
 test('a clone and a takeover each answer only their new owner, even with a legacy workspace grant', async () => {
   const person = await ws.person('Ravi', 'admin');
   const { id } = await ws.agent('Personal', person, { preset: 'workspace' });
