@@ -116,6 +116,15 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
     if (ready > 0 && !leaving && !asking) tell({ say: 'now', person, workspace, look: theme, shown });
   }, [ready, leaving, asking, tell, person, workspace, theme, shown]);
 
+  // The keyboard goes into the app with whoever pressed its row, so its shortcuts work at once. Not when they have gone
+  // on to something else in Deft meanwhile. The holder is a page of Deft, and the frame in it is the app's.
+  useEffect(() => {
+    if (!shown) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && at.getAttribute('href') !== addressAppPath(app.id)) return;
+    frame.current?.contentDocument?.querySelector('iframe')?.focus();
+  }, [shown, app.id, frame]);
+
   const framed = opened && !apart;
   useEffect(() => {
     if (!framed) return;
