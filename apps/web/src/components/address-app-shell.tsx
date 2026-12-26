@@ -78,8 +78,8 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
 
   if (here !== wasHere) {
     setWasHere(here);
-    setAsking(here && opened);
-    setSlow(false);
+    // It ends with the answer, also when somebody leaves again before that.
+    if (here && opened && !asking) { setAsking(true); setSlow(false); }
     if (here) setOpened(true);
     // What kept it out may be over by now: a server that was starting, for one.
     if (here && apart) { setApart(whyApart(app, origin)); setReady(0); }

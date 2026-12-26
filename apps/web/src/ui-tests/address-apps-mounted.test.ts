@@ -349,6 +349,12 @@ test('an app that answers for the first time while the list is asked again hears
   await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
   await page.waitForTimeout(200);
   assert.deepEqual(await heard(page), []);
+  // Not when somebody leaves again before the answer, either.
+  await go('/tasks');
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await heard(page), []);
+  await go('/apps/at/email');
   state.rows = [];
   let_go();
   await page.getByRole('heading', { name: 'This app is not here' }).waitFor();
