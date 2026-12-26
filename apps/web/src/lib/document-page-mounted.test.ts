@@ -2724,6 +2724,37 @@ test('words typed offline that can’t be saved after the page has closed are sa
   }
 });
 
+test('words typed offline, with the right to edit gone at the next connection, are said with the page still open, and can be copied', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Ship the checkout redesign.');
+    let down = false;
+    const collab: Collab = { mode: 'sync', doc, down: () => down };
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined }, collab, permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    down = true;
+    await sockets.at(-1).close({ code: 1011 });
+    await tab.getByText(/You’re offline\./).waitFor();
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign.').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type(' Typed offline.');
+    collab.scope = 'readonly';
+    down = false;
+    const said = tab.getByRole('region', { name: 'Messages' }).getByRole('alert');
+    await said.getByText('The last changes to “Launch spec” were not saved, and can’t be saved any more.').waitFor({ timeout: 40_000 });
+    assert.equal(await tab.locator('.ProseMirror').isVisible(), true, 'the page is still there');
+    assert.equal(await asksBeforeClosing(tab), true, 'closing the tab asks');
+    await said.getByRole('button', { name: 'Copy its text' }).click();
+    await said.waitFor({ state: 'detached' });
+    assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), 'Ship the checkout redesign. Typed offline.');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a blank document takes the first words at once, and Enter in the title goes on to the text', async () => {
   const browser = await launch();
   try {

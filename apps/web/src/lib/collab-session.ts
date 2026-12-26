@@ -7,8 +7,10 @@
 // text, so that asks first, whichever page is on screen.
 //
 // Nothing is kept once the document can't be saved to: access was lost, the document is too large, the role is
-// read-only, or the workspace is paused. Then the last changes are lost, and the app says so (lib/lost-changes.ts).
-// Nor once the person signed out: that closes every connection still kept, and says nothing to whoever comes next.
+// read-only, or the workspace is paused. Then the last changes are lost, and the app says so (lib/lost-changes.ts);
+// opening the document again starts from the server. A role that turned read-only is said on the open page too.
+// Nor once the person signed out: that closes every connection, its page still open or not, and says nothing to
+// whoever comes next.
 
 import * as Y from 'yjs';
 import { hasStoredSessionChanged } from './api';
@@ -32,10 +34,16 @@ export type DocumentSession = {
 
 /** Why a connection closes: by itself (saved, or never to be), or because access or the person is gone. */
 type Closing = 'done' | 'no_access' | 'signed_out';
-type Held = { key: string; session: DocumentSession; adopt(onStatus: (status: CollabStatus) => void): void; close(why: Closing): void };
+type Held = {
+  key: string; session: DocumentSession;
+  /** No page has it, and it still has changes it can save. */
+  readonly waiting: boolean;
+  adopt(onStatus: (status: CollabStatus) => void): void; close(why: Closing): void;
+};
 
-const kept = new Set<Held>();
-onSessionEnd(() => { for (const held of [...kept]) held.close('signed_out'); });
+/** Every connection not closed yet, with a page or without. */
+const open = new Set<Held>();
+onSessionEnd(() => { for (const held of [...open]) held.close('signed_out'); });
 
 /** With these the document takes no more changes from this tab. */
 const ENDED: ReadonlySet<CollabStatus> = new Set(['no_access', 'too_large', 'read_only']);
@@ -68,8 +76,8 @@ export function openDocumentSession(i: {
   scope: string | null; documentId: string; onStatus: (status: CollabStatus) => void; seams?: DocumentProviderSeams;
 }): DocumentSession {
   const key = keyOf(i.scope, i.documentId);
-  for (const held of kept) {
-    if (held.key !== key) continue;
+  for (const held of open) {
+    if (held.key !== key || !held.waiting) continue;
     held.adopt(i.onStatus);
     return held.session;
   }
@@ -80,12 +88,18 @@ export function openDocumentSession(i: {
   let readOnlyScope = false;
   let changed = false;
   let closed = false;
+  /** Said already, with the page open, that the last changes were not saved. */
+  let said = false;
+  let answer: ReturnType<typeof setTimeout> | null = null;
 
   const connection = createDocumentProvider({ documentId: i.documentId, seams: i.seams, onStatus: (next) => {
     status = next;
     if (next === 'live') {
       everLive = true;
       readOnlyScope = connection.provider.authorizedScope === 'readonly';
+      if (!readOnlyScope) said = false;
+      // A new connection, a new answer.
+      stopAnswer();
     }
     listener?.(next);
     settle();
@@ -102,38 +116,60 @@ export function openDocumentSession(i: {
   };
   const theirs = () => changed && !hasStoredSessionChanged(connection.openedBy());
   const unconfirmed = () => theirs() && !readOnlyScope && !ENDED.has(status);
+  /** It can only read now, and the server has yet to say whether it had the last changes already. */
+  const unanswered = () => changed && readOnlyScope && !said && !ENDED.has(status);
   const onBeforeUnload = (event: BeforeUnloadEvent) => {
-    if (unconfirmed() || (status === 'read_only' && theirs())) { event.preventDefault(); event.returnValue = ''; }
+    if (theirs() && status !== 'no_access' && status !== 'too_large') { event.preventDefault(); event.returnValue = ''; }
   };
   ydoc.on('update', onUpdate);
   provider.on('unsyncedChanges', onCount);
   window.addEventListener('beforeunload', onBeforeUnload);
 
+  const say = (readable: boolean) => {
+    if (said || !theirs()) return;
+    said = true;
+    sayChangesLost({ title: held.session.title, text: readable ? textOf(ydoc) : '' });
+  };
+  function stopAnswer() {
+    if (answer) clearTimeout(answer);
+    answer = null;
+  }
   const close = (why: Closing) => {
     if (closed) return;
     closed = true;
-    kept.delete(held);
-    if (why !== 'signed_out' && theirs()) {
-      // Somebody without access gets nothing of the document, their own words included.
-      const readable = why !== 'no_access' && status !== 'no_access';
-      sayChangesLost({ title: held.session.title, text: readable ? textOf(ydoc) : '' });
-    }
+    open.delete(held);
+    stopAnswer();
+    // Somebody without access gets nothing of the document, their own words included.
+    if (why !== 'signed_out') say(why !== 'no_access' && status !== 'no_access');
     ydoc.off('update', onUpdate);
     provider.off('unsyncedChanges', onCount);
     window.removeEventListener('beforeunload', onBeforeUnload);
     connection.destroy();
   };
-  /** With no page left, the connection closes as soon as nothing waits. Not inside the provider's own event. */
+  /**
+   * With no page left, the connection closes as soon as nothing waits; with one, what can't be saved is said. Either
+   * way the server's answer comes first. Not inside the provider's own event.
+   */
   const settle = () => {
-    if (listener || closed || unconfirmed()) return;
-    setTimeout(() => { if (!listener && !unconfirmed()) close('done'); }, readOnlyScope && changed ? READ_ONLY_ANSWER_MS : 0);
+    if (closed || unconfirmed()) return;
+    if (unanswered()) {
+      answer ??= setTimeout(() => {
+        answer = null;
+        if (unconfirmed()) return;
+        if (!listener) close('done');
+        // Not connected: the next connection brings the answer.
+        else if (status === 'live' && unanswered()) say(true);
+      }, READ_ONLY_ANSWER_MS);
+    } else if (!listener) {
+      setTimeout(() => { if (!listener && !unconfirmed()) close('done'); }, 0);
+    }
   };
 
   const held: Held = {
     key,
     close,
+    get waiting() { return !listener && unconfirmed(); },
     adopt(onStatus) {
-      kept.delete(held);
       listener = onStatus;
       // Not at its next turn, which can be a while off: the person is back at the document.
       if (status !== 'live' && status !== 'connecting') connection.retry();
@@ -147,16 +183,17 @@ export function openDocumentSession(i: {
       get readOnlyScope() { return readOnlyScope; },
       release() {
         listener = null;
-        if (unconfirmed()) kept.add(held);
-        else close('done');
+        if (unanswered()) settle();
+        else if (!unconfirmed()) close('done');
       },
     },
   };
+  open.add(held);
   return held.session;
 }
 
 /** Access to the document is gone: nothing of it stays in this tab. */
 export function dropDocumentSession(scope: string | null, documentId: string): void {
   const key = keyOf(scope, documentId);
-  for (const held of [...kept]) if (held.key === key) held.close('no_access');
+  for (const held of [...open]) if (held.key === key) held.close('no_access');
 }

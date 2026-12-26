@@ -30,7 +30,7 @@
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
-import { api, hasWebSessionChanged, refreshAccessToken } from './api';
+import { hasWebSessionChanged, readStoredAccessToken, refreshAccessToken } from './api';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
 export const COLLAB_CLOSE = {
@@ -124,7 +124,8 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
   provider: HocuspocusProvider; ydoc: Y.Doc; openedBy(): string | null; retry(): void; destroy(): void;
 } {
   const seams = i.seams ?? {};
-  const currentToken = seams.getAccessToken ?? (() => api.getAccessToken());
+  // The browser's own, as every request reads it: another tab may have signed out.
+  const currentToken = seams.getAccessToken ?? readStoredAccessToken;
   const refresh = seams.refreshAccessToken ?? refreshAccessToken;
   const readOnlyRetryMs = seams.readOnlyRetryMs ?? READ_ONLY_RETRY_MS;
   const tokenSyncMs = seams.tokenSyncMs ?? TOKEN_SYNC_MS;
