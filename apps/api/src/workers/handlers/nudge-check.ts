@@ -379,8 +379,6 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
 
     // Process upcoming due date tasks
     for (const task of upcomingTasks) {
-      // It is for whoever does the work, so nobody else hears it.
-      if (task.told_id !== task.assignee_id) continue;
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
@@ -432,9 +430,11 @@ async function processNudge(params: NudgeParams): Promise<void> {
       OR NOT EXISTS (SELECT 1 FROM users asked WHERE asked.id = ${agentNudges.user_id} AND asked.kind = 'agent'))`)) return;
 
     // The tasks were read at the start of the pass. When it is somebody else's to hear by now, the next pass tells them.
-    const [now] = await db.select({ told_id: personToldSql }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
+    const [now] = await db.select({ told_id: personToldSql, assignee_id: tasks.assignee_id }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(eq(tasks.id, taskId), writableTaskCondition())).limit(1);
     if (now?.told_id !== targetUserId) return;
+    // That it is due tomorrow is for whoever does the work, so nobody else hears it.
+    if (nudgeType === 'upcoming_due' && now.assignee_id !== targetUserId) return;
 
     const [existingNotification] = await db
       .select({

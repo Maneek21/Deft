@@ -293,6 +293,22 @@ test('nudge-check: a task that waits with an agent, or with somebody who has lef
       await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [leader]);
       assert.deepEqual(await run({ assignee: leader, creator: f.humanUserId, due: past }), [['overdue', f.humanUserId], ['stalled', f.humanUserId]], 'somebody who has left hears nothing');
       assert.deepEqual(await run({ assignee: f.agentUserId, creator: f.humanUserId, due: '1 day' }), [['stalled', f.humanUserId]], 'that it is due tomorrow is for whoever does it');
+      // Two are due tomorrow; with the first reminder the other goes to an agent.
+      const other = uniqueId('task-nudge-pc');
+      await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, assignee_id, due_date)
+        SELECT $2, org_id, project_id, number + 1, title, status, created_by, created_by, now() + interval '1 day' FROM tasks WHERE id = $1`, [f.taskId, other]);
+      await c.query('UPDATE tasks SET updated_at = now() WHERE org_id = $1', [f.orgId]);
+      const passes = `passes_on_${leader.replace(/\W/g, '_')}`;
+      await c.query(`CREATE FUNCTION ${passes}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        UPDATE tasks SET assignee_id = '${f.agentUserId}' WHERE org_id = NEW.org_id AND id <> NEW.task_id; RETURN NEW; END $$`);
+      await c.query(`CREATE TRIGGER passes_on_meanwhile AFTER INSERT ON agent_nudges FOR EACH ROW WHEN (NEW.org_id = '${f.orgId}' AND NEW.nudge_type = 'upcoming_due') EXECUTE FUNCTION ${passes}()`);
+      try {
+        const upcoming = (await run({ assignee: f.humanUserId, creator: f.humanUserId, due: '1 day' })).filter(([kind]) => kind === 'upcoming_due');
+        assert.deepEqual(upcoming, [['upcoming_due', f.humanUserId]], 'the other is no longer theirs to do');
+      } finally {
+        await c.query('DROP TRIGGER passes_on_meanwhile ON agent_nudges');
+        await c.query(`DROP FUNCTION ${passes}()`);
+      }
     } finally {
       await c.query('UPDATE projects SET lead_id = NULL WHERE id = $1', [f.projectId]);
       await teardownFixture(c, f);
