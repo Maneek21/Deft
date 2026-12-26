@@ -2,8 +2,10 @@
 import { and, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { documents, documentSpreadsheets } from '@deft/db/documents';
+import { orgs } from '@deft/db/schema';
 import {
   evaluateSheet,
+  removeNullCharacters,
   SHEET_LIMITS,
   yDocSheetAxes,
   yDocToSnapshot,
@@ -19,6 +21,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { sheetsEnabled } from './sheets-flag.js';
+import { getOrgTimezone } from './task-dates.js';
 import { acquireImpexUploadSlot, withAwaitedImpexSlot } from './impex-admission.js';
 import {
   applyImportedSheet,
@@ -48,6 +51,8 @@ export type CurrentSheetState = {
   colCount: number;
   populatedCellCount: number;
   fromLive: boolean;
+  /** The workspace's, which TODAY() and NOW() are read in. */
+  timeZone: string;
 };
 
 /**
@@ -80,6 +85,7 @@ export async function readCurrentSheet(
     kind: documents.kind,
     revision: documents.revision,
     is_deleted: documents.is_deleted,
+    time_zone: orgs.timezone,
     ydoc_state: documentSpreadsheets.ydoc_state,
     snapshot_json: documentSpreadsheets.snapshot_json,
     computed_json: documentSpreadsheets.computed_json,
@@ -96,6 +102,7 @@ export async function readCurrentSheet(
         eq(documentSpreadsheets.org_id, documents.org_id),
       ),
     )
+    .innerJoin(orgs, eq(orgs.id, documents.org_id))
     .where(and(
       eq(documents.id, documentId),
       eq(documents.org_id, orgId),
@@ -113,7 +120,7 @@ export async function readCurrentSheet(
     try {
       Y.applyUpdate(doc, liveBytes);
       const snapshot = yDocToSnapshot(doc);
-      const computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return {
         documentId: row.id,
         revision: docRevision,
@@ -123,6 +130,7 @@ export async function readCurrentSheet(
         colCount: snapshot.cols.length,
         populatedCellCount: Object.keys(snapshot.cells).length,
         fromLive: true,
+        timeZone: row.time_zone,
       };
     } catch {
       // Fall through to persisted state if live doc is transiently invalid.
@@ -138,8 +146,9 @@ export async function readCurrentSheet(
     const doc = new Y.Doc();
     try {
       Y.applyUpdate(doc, new Uint8Array(row.ydoc_state));
+      removeNullCharacters(doc);
       const snapshot = yDocToSnapshot(doc);
-      const computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return {
         documentId: row.id,
         revision: docRevision,
@@ -149,6 +158,7 @@ export async function readCurrentSheet(
         colCount: snapshot.cols.length,
         populatedCellCount: Object.keys(snapshot.cells).length,
         fromLive: false,
+        timeZone: row.time_zone,
       };
     } catch {
       // Fall through to stored snapshot_json if ydoc_state fails to decode.
@@ -161,7 +171,7 @@ export async function readCurrentSheet(
   let computed = row.computed_json as SheetComputedV1;
   if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile
     || computed.incomplete === 'time' || (computed.incomplete === undefined && mayBeCutOff(computed))) {
-    computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+    computed = evaluateSheet(snapshot, { now, timeZone: row.time_zone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   }
 
   return {
@@ -173,6 +183,7 @@ export async function readCurrentSheet(
     colCount: row.col_count,
     populatedCellCount: row.populated_cell_count,
     fromLive: false,
+    timeZone: row.time_zone,
   };
 }
 
@@ -309,10 +320,11 @@ export async function sortSheetPermanently(i: {
   }
 
   let from!: SheetBase;
+  const timeZone = await getOrgTimezone(i.orgId);
   const { result } = await runSheetJob<'sort'>(Number(docRow.bytes), async () => {
     from = await readSheetBase(i.orgId, i.documentId);
     return {
-      kind: 'sort', source: from.source, colId: i.colId, direction: i.direction,
+      kind: 'sort', timeZone, source: from.source, colId: i.colId, direction: i.direction,
       preserveHeaderRow: i.preserveHeaderRow, expectedState: i.expectedState,
     };
   }, { signal: i.signal }).catch(rethrowJobError);
@@ -382,12 +394,13 @@ async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, form
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets can be exported as ${format}`);
   }
 
+  const timeZone = await getOrgTimezone(i.orgId);
   const make = async (holdsSlot: boolean): Promise<string | Uint8Array> => {
     // The stored snapshot is the last one there is.
     for (let unreadable = 0; unreadable <= 2; unreadable += 1) {
       try {
         const { result } = await runSheetJob<'export'>(Number(docRow.bytes), async () => ({
-          kind: 'export', source: await readExportSource(i.orgId, i.documentId, unreadable > 0, unreadable > 1),
+          kind: 'export', timeZone, source: await readExportSource(i.orgId, i.documentId, unreadable > 0, unreadable > 1),
           format, title: docRow.title, strictNeutralize: i.strictNeutralize,
         }), { signal: i.signal, holdsSlot });
         return result.body;
@@ -484,10 +497,11 @@ async function importFileIntoSheet(i: {
 }, file: CsvFile | XlsxFile, bytes: number, holdsSlot = false): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
   const mode = i.mode ?? 'replace';
   const format: ImportFormat = file.type === 'csv' ? 'CSV' : 'Excel';
+  const timeZone = await getOrgTimezone(i.orgId);
   let from!: SheetBase;
   const { result } = await runSheetJob<'import'>(bytes, async () => {
     from = await readSheetBase(i.orgId, i.documentId);
-    return { kind: 'import', source: from.source, file, mode };
+    return { kind: 'import', timeZone, source: from.source, file, mode };
   }, { signal: i.signal, holdsSlot }).catch(rethrowJobError);
   // Access lost meanwhile refuses the import; the writer checks it once more.
   if (holdsSlot || bytes > SMALL_SHEET_BYTES) await requireSheetImportAccess(i, format);
@@ -604,6 +618,7 @@ export async function importXlsxIntoSheet(i: XlsxUpload & {
 }
 
 /** A new sheet's content from CSV text, for createDocumentInTx (`sheetContent`). */
-export async function readCsvAsNewSheet(file: Omit<CsvFile, 'type'>, signal?: AbortSignal): Promise<NewSheet> {
-  return (await runSheetJob<'create'>(file.csv.length, () => ({ kind: 'create', file: { type: 'csv', ...file } }), { signal }).catch(rethrowJobError)).result;
+export async function readCsvAsNewSheet(orgId: string, file: Omit<CsvFile, 'type'>, signal?: AbortSignal): Promise<NewSheet> {
+  const timeZone = await getOrgTimezone(orgId);
+  return (await runSheetJob<'create'>(file.csv.length, () => ({ kind: 'create', timeZone, file: { type: 'csv', ...file } }), { signal }).catch(rethrowJobError)).result;
 }
