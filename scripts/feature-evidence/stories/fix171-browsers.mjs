@@ -30,7 +30,7 @@ export async function setup({ api, db, company }) {
   }
 }
 
-export async function run({ open, photo, check, seen, api, company, until, web }) {
+export async function run({ open, photo, check, seen, quiet, api, company, until, web }) {
   const launch = company.spaces.launch;
   const page = await open('member');
   const sockets = [];
@@ -59,8 +59,13 @@ export async function run({ open, photo, check, seen, api, company, until, web }
     places.set(place, [...places.get(place) ?? [], { done, count }]);
   };
 
-  const openRoom = async () => { await page.goto(`/chat?space=${launch}`); await seen(page, 'The poster draft is ready'); };
-  const openBoard = async () => { await page.goto(`/tasks?project=${company.project}`); await seen(page, 'Print the posters'); };
+  /** Opens another page once this one has every answer: WebKit reports a request that is cut off by leaving as an error. */
+  const go = async (address) => {
+    if (page.url().startsWith('http')) await quiet(page);
+    await page.goto(address);
+  };
+  const openRoom = async () => { await go(`/chat?space=${launch}`); await seen(page, 'The poster draft is ready'); };
+  const openBoard = async () => { await go(`/tasks?project=${company.project}`); await seen(page, 'Print the posters'); };
   // With a thread open, its box is the last one.
   const box = () => page.locator('.deft-composer-editor').filter({ visible: true }).last();
   const write = async (text) => {
@@ -137,7 +142,7 @@ export async function run({ open, photo, check, seen, api, company, until, web }
 
   for (const [name, start, end] of [['Sound check', '11:00', '11:30'], ['Volunteer lunch', '12:15', '13:00'], ['Lantern walk', '18:00', '19:45']]) {
     await round('calendar event', name, async () => {
-      await page.goto('/calendar');
+      await go('/calendar');
       await page.getByRole('button', { name: 'New event' }).click();
       const event = page.getByRole('dialog', { name: 'New event' });
       await event.getByLabel('Title').pressSequentially(name, { delay: 15 });
@@ -150,7 +155,7 @@ export async function run({ open, photo, check, seen, api, company, until, web }
 
   for (const { task, space, message, action } of chats) {
     await round('approval', task, async () => {
-      await page.goto(`/chat?space=${space}`);
+      await go(`/chat?space=${space}`);
       await page.locator('[data-approval-card]').getByRole('button', { name: 'Create task' }).click();
       await page.getByRole('button', { name: 'Continue with Defty' }).click();
     }, async () => {

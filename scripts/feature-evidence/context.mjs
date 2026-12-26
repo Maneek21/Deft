@@ -88,6 +88,7 @@ export function createContext({ result, folder, work, install, sessions, company
       if (!sessions[person]) throw new Error(`There is no "${person}"`);
       return sessions[person].call(method, address, body);
     },
+    quiet: (page) => settle(seatOf(page)),
     seen: (page, text) => page.getByText(text).filter({ visible: true }).first().waitFor({ state: 'visible' }),
 
     /** Drags with the mouse in small moves, from the middle of one element to `at` inside another. */

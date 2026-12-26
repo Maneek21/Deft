@@ -77,6 +77,7 @@ export async function run({ open, photo, video, step, check, seen, company }) {
 | `clock.back(table, id, columns, { days, hours, minutes })` | Moves a row's times into the past. |
 | `clock.run(job)` | Runs a waiting background job now, by its name in `job_queue`, and waits for its end. |
 | `db(sql, values)` | Straight to the database. In `setup` only. |
+| `quiet(page)` | Waits until the page has nothing left to load. |
 | `seen`, `until`, `drag`, `expect`, `sleep`, `web`, `company` | Wait for a text; wait for a condition; drag with the mouse; Playwright's `expect`; pause; the address of the app; the company. |
 
 To check that someone may not do something:
