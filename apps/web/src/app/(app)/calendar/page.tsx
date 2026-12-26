@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import { onConnectionReturn } from '@/lib/connection-return';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { getUserTimezone } from '@/lib/time';
@@ -160,18 +161,13 @@ export default function CalendarPage() {
     socket.on('task:updated', onTaskChange);
     socket.on('task:deleted', onTaskChange);
     // Events are not told live: what changed on another device, or while the connection was lost, is read on return.
-    let lost = false;
-    const onLost = () => { lost = true; };
-    const onBack = () => { if (lost) refetch.schedule(); lost = false; };
+    const stopReturn = onConnectionReturn(socket, () => refetch.schedule());
     const onLookedAt = () => { if (document.visibilityState === 'visible') refetch.schedule(); };
-    socket.on('disconnect', onLost);
-    socket.on('presence:init', onBack);
     window.addEventListener('focus', onLookedAt);
     document.addEventListener('visibilitychange', onLookedAt);
     return () => {
+      stopReturn();
       refetch.cancel();
-      socket.off('disconnect', onLost);
-      socket.off('presence:init', onBack);
       window.removeEventListener('focus', onLookedAt);
       document.removeEventListener('visibilitychange', onLookedAt);
       socket.off('task:created', onTaskChange);
