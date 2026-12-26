@@ -15,9 +15,9 @@
 // - A drive's name, and a folder's, show only to someone who can view the
 //   drive; otherwise they are null.
 //
-// Who may link and unlink: someone who may change the project or the task
-// (lib/project-visibility.ts, lib/task-visibility.ts, as PATCH
-// /api/projects/:id and PATCH /api/tasks/:id do) and who can open the
+// Who may link and unlink: someone who may add tasks to the project
+// (lib/project-visibility.ts canAddTasksToProjectSql) or change the task
+// (lib/task-visibility.ts, as PATCH /api/tasks/:id does) and who can open the
 // document or holds a role on the drive. Each write is ONE statement that
 // checks both and writes only when both hold, so the two are true at the
 // same moment: no change to the caller's access between two checks can
@@ -37,7 +37,7 @@ import { projects, tasks } from '@deft/db/schema';
 import type { SharedCursor } from './chat-documents.js';
 import { db } from './db.js';
 import { visibleDocumentCondition, visibleDriveCondition, visibleDriveIdSql } from './document-access.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { canAddTasksToProjectSql, visibleProjectSql } from './project-visibility.js';
 import { visibleTaskSql } from './task-visibility.js';
 
 type Reader = Pick<typeof db, 'select' | 'execute'>;
@@ -159,10 +159,10 @@ export async function projectLinkedDrives(reader: Reader, userId: string, orgId:
 }
 
 /**
- * True when `userId` may see, and so change, the live project `projectId` of
- * `orgId`: the rule PATCH /api/projects/:id applies (lib/project-visibility.ts).
+ * True when `userId` may see the live project `projectId` of `orgId`, and so
+ * its links to what they can open (lib/project-visibility.ts).
  */
-export async function canChangeProject(reader: Pick<Reader, 'select'>, userId: string, orgId: string, projectId: string): Promise<boolean> {
+async function canSeeProject(reader: Pick<Reader, 'select'>, userId: string, orgId: string, projectId: string): Promise<boolean> {
   const [row] = await reader.select({ id: projects.id }).from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId), eq(projects.is_deleted, false), visibleProjectSql(userId)))
     .limit(1);
@@ -180,9 +180,9 @@ export async function canChangeTask(reader: Pick<Reader, 'select'>, userId: stri
   return !!row;
 }
 
-/** True when `userId` may change `target` (canChangeProject, canChangeTask). */
-export function canChangeTarget(reader: Pick<Reader, 'select'>, userId: string, orgId: string, target: LinkTarget): Promise<boolean> {
-  return target.kind === 'project' ? canChangeProject(reader, userId, orgId, target.id) : canChangeTask(reader, userId, orgId, target.id);
+/** True when `userId` may read the links of `target` (canSeeProject, canChangeTask). */
+export function canReadTarget(reader: Pick<Reader, 'select'>, userId: string, orgId: string, target: LinkTarget): Promise<boolean> {
+  return target.kind === 'project' ? canSeeProject(reader, userId, orgId, target.id) : canChangeTask(reader, userId, orgId, target.id);
 }
 
 /** What a link or an unlink came to. */
@@ -194,13 +194,16 @@ export type LinkOutcome =
   /** Linking: no such document or drive for this caller. Unlinking: no such link for this caller. */
   | 'no-resource';
 
-/** True, in SQL, when `userId` may change the live project `projectId` of `orgId` (as canChangeProject). */
+/**
+ * True, in SQL, when `userId` may link to the live project `projectId` of `orgId`: whoever may add a task to it. A guest
+ * who sees it only through a task that names them reads its links and changes none.
+ */
 function projectAllowedSql(userId: string, orgId: string, projectId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM ${projects} WHERE ${projects.id} = ${projectId} AND ${projects.org_id} = ${orgId}
-    AND ${projects.is_deleted} = false AND ${visibleProjectSql(userId)})`;
+    AND ${projects.is_deleted} = false AND ${canAddTasksToProjectSql(userId)})`;
 }
 
-/** True, in SQL, when `userId` may change `target` (as canChangeTarget). */
+/** True, in SQL, when `userId` may link to `target`. */
 function targetAllowedSql(userId: string, orgId: string, target: LinkTarget): SQL {
   if (target.kind === 'project') return projectAllowedSql(userId, orgId, target.id);
   return sql`EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${target.id} AND ${tasks.org_id} = ${orgId}

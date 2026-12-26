@@ -1775,7 +1775,7 @@ export default function TasksPage() {
           className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-container-low)]"
         >
           {docsView && selectedProject ? (
-            <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} />
+            <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} canLink={canAddTasks} />
           ) : noProject ? (
             <div role={linkProblem ? 'alert' : undefined} className="h-full">
               {linkProblem === 'failed' ? (

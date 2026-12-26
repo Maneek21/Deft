@@ -238,6 +238,35 @@ test('linking twice changes nothing; a guest links what they can open', { skip: 
   assert.equal((await fx!.request(guest, 'DELETE', `/api/projects/${project}/documents/${guestDocument}`)).status, 200);
 });
 
+test('a guest who sees a project only through a task that names them reads its links and changes none', { skip: !url && SKIP }, async () => {
+  const { guest, owner } = fx!.people;
+  const path = `/api/projects/${hiddenProject}`;
+  const named = randomUUID();
+  const drive = await fx!.insertDrive({ kind: 'private', name: 'Agency files' });
+  await fx!.addDriveMember(drive, { user: guest }, 'edit');
+  await insertTask(named, fx!.orgId, hiddenProject, 9, owner);
+  await q('UPDATE tasks SET assignee_id = $1 WHERE id = $2', [guest, named]);
+  try {
+    assert.deepEqual(await listed(guest, `${path}/documents`), []);
+    const links = async () => [await count('SELECT count(*) AS n FROM project_document_links WHERE project_id = $1', [hiddenProject]),
+      await count('SELECT count(*) AS n FROM project_drive_links WHERE project_id = $1', [hiddenProject])];
+    assert.equal((await fx!.request(guest, 'POST', `${path}/documents`, { document_id: guestDocument })).status, 404);
+    assert.equal((await fx!.request(guest, 'POST', `${path}/drives`, { drive_id: drive })).status, 404);
+    assert.deepEqual(await links(), [0, 0]);
+
+    await q('INSERT INTO project_document_links (id, org_id, project_id, document_id, linked_by) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), fx!.orgId, hiddenProject, guestDocument, owner]);
+    await q('INSERT INTO project_drive_links (id, org_id, project_id, drive_id, linked_by) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), fx!.orgId, hiddenProject, drive, owner]);
+    assert.deepEqual(await listed(guest, `${path}/documents`), [guestDocument]);
+    assert.equal((await fx!.request(guest, 'DELETE', `${path}/documents/${guestDocument}`)).status, 404);
+    assert.equal((await fx!.request(guest, 'DELETE', `${path}/drives/${drive}`)).status, 404);
+    assert.deepEqual(await links(), [1, 1]);
+  } finally {
+    await q('DELETE FROM project_document_links WHERE project_id = $1', [hiddenProject]);
+    await q('DELETE FROM project_drive_links WHERE project_id = $1', [hiddenProject]);
+    await q('DELETE FROM tasks WHERE id = $1', [named]);
+  }
+});
+
 test('unlinking needs a document the caller can open: a hidden link answers as no link, and stays', { skip: !url && SKIP }, async () => {
   const { member, member2, guest } = fx!.people;
   const path = `/api/tasks/${task}/documents`;

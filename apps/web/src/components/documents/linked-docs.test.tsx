@@ -34,6 +34,13 @@ test('each linked document is a link to the document, with its role and a named 
   assert.ok(!html.includes('linked-docs-empty'));
 });
 
+test('somebody who may not link here reads the list, without the buttons', () => {
+  const html = render({ onRemove: undefined, onLink: undefined });
+  assert.match(readable(html), /Launch plan/);
+  assert.equal((html.match(/<button/g) ?? []).length, 0);
+  assert.doesNotMatch(readable(render({ docs: [], onRemove: undefined, onLink: undefined })), /Link a document/);
+});
+
 test('the list says nothing about links it was not sent: no count and no locked row', () => {
   const text = readable(render());
   assert.doesNotMatch(text, /\d+ (doc|document|link)s?\b/i);

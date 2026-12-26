@@ -30,7 +30,7 @@ import { z } from 'zod';
 import { parseSharedCursor } from '../lib/chat-documents.js';
 import { db } from '../lib/db.js';
 import {
-  canChangeTarget, linkDocument, linkProjectDrive, linkedDocuments, projectLinkedDrives, unlinkDocument, unlinkProjectDrive,
+  canReadTarget, linkDocument, linkProjectDrive, linkedDocuments, projectLinkedDrives, unlinkDocument, unlinkProjectDrive,
   type LinkTarget,
 } from '../lib/linked-documents.js';
 import { projectDocsEnabled } from '../lib/project-docs-flag.js';
@@ -75,7 +75,7 @@ async function list(c: Context, kind: LinkTarget['kind']) {
     const cursor = rawCursor === undefined ? null : parseSharedCursor(rawCursor);
     if (rawCursor !== undefined && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
     const listed = await db.transaction(async (tx) => {
-      if (!(await canChangeTarget(tx, user.id, user.org_id, target))) return null;
+      if (!(await canReadTarget(tx, user.id, user.org_id, target))) return null;
       const page = await linkedDocuments(tx, user.id, user.org_id, target, cursor);
       if (kind !== 'project') return page;
       return { linked_drives: await projectLinkedDrives(tx, user.id, user.org_id, target.id), ...page };
