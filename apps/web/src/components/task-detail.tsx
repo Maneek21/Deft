@@ -1856,13 +1856,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     let problem: typeof commentProblem = { text: 'Your comment was not saved. What you wrote is still here.', retry: true };
     try {
       const words = { content: html };
-      // The same words sent again after an answer that never came are the same comment. A page without HTTPS has no way to make the key.
-      const key = globalThis.crypto?.subtle ? await commentIntent.keyFor(words) : null;
-      const res = await api.post(`/api/tasks/${taskId}/comments`, words, key ? { headers: { 'Idempotency-Key': key } } : undefined);
+      // The same words sent again after an answer that never came are the same comment.
+      const key = await commentIntent.keyFor(words);
+      const res = await api.post(`/api/tasks/${taskId}/comments`, words, { headers: { 'Idempotency-Key': key } });
       const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
       if (res.ok) {
         problem = null;
-        if (key) commentIntent.acknowledgeSuccess(key);
+        commentIntent.acknowledgeSuccess(key);
         const line = agentAccessNotice(body);
         if (line && isSameWebSession(session, api.getAccessToken())) toastRef.current({ message: line, tone: 'error' });
       } else {

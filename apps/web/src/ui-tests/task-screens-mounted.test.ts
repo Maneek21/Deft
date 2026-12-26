@@ -1094,6 +1094,32 @@ test('a comment that is not saved keeps its words and says so, also without a co
   }
 });
 
+test('a comment whose answer was lost is sent again with the same key, also on a page of a plain http address', async (t) => {
+  for (const plain of [true, false]) {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', refused: { 'POST /api/tasks/t4/comments': 'network-error' } });
+    if (plain) await page.evaluate(() => Object.defineProperty(crypto, 'subtle', { value: undefined }));
+    assert.equal(await page.evaluate(() => !crypto.subtle), plain);
+    const panel = panelOf(page);
+    await panel.getByRole('tab', { name: /^Comments/ }).click();
+    const words = panel.getByRole('textbox', { name: 'Add a comment' });
+    const key = () => page.evaluate(() => (window as any).__deftLastPostKey as string | undefined);
+    const write = async (text: string) => { await words.click(); await page.keyboard.type(text); await panel.getByRole('button', { name: 'Comment', exact: true }).click(); };
+    await write('Use the coated stock');
+    await panel.getByText(NOT_SAVED).waitFor();
+    const first = await key();
+    assert.ok(first, 'it has a key');
+    await works(page);
+    await page.evaluate(() => { (window as any).__deftLastPostKey = undefined; });
+    await panel.getByRole('button', { name: 'Retry' }).click();
+    await panel.getByText(NOT_SAVED).waitFor({ state: 'detached' });
+    assert.equal(await key(), first, 'the same comment');
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Add a comment"]')?.textContent?.trim());
+    await write('Use the coated stock');
+    await page.waitForFunction((old: string) => (window as any).__deftLastPostKey !== old, first);
+    assert.ok(await key(), 'the same words written anew are a comment of their own');
+  }
+});
+
 test('a comment that is too long shows the sentence of the server', async (t) => {
   const sentence = 'This comment is too long. Keep it under 20,000 characters.';
   const { panel } = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 413, body: { error: sentence, code: 'TEXT_TOO_LONG' } } } }, sentence);
