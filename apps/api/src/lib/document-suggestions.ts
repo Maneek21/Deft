@@ -37,8 +37,8 @@
 // (@deft/doc-schema/list-points, the same rules in the review): the asker then
 // names points in place of the list's block id, while the list hasn't changed
 // since: the write checks that on the document as it is then (REVISION_CHANGED
-// otherwise, and nothing is written). The proposal applied holds the list with those points only, and
-// `applied_block_ids` keeps the points, so the outcome is partial.
+// otherwise, and nothing is written), also when every point is named. The proposal applied holds the list with those
+// points only, and `applied_block_ids` keeps the points, so the outcome is partial; every point is the list itself.
 //
 // Applying, from the document (POST /api/documents/:id/suggestions/:sid/apply
 // { block_ids, revision }) or from the chat card, the Inbox or MCP, goes
@@ -301,8 +301,9 @@ function checkedOps(ops: unknown): DocumentEditOp[] {
 }
 
 /**
- * The asker's choice as claimed: a list with every point chosen is the whole
- * block. Null when it names something this suggestion doesn't change.
+ * The asker's choice as claimed: a list named itself is the whole block,
+ * whatever points stand beside it. Null when it names something this
+ * suggestion doesn't change.
  */
 function chosenChanges(s: { changed_block_ids: string[]; base_json: unknown; proposed_json: unknown }, chosen: ReadonlySet<string>): string[] | null {
   const points = [...chosen].filter((id) => blockOfChange(id) !== id);
@@ -315,16 +316,25 @@ function chosenChanges(s: { changed_block_ids: string[]; base_json: unknown; pro
     const mine = points.filter((point) => blockOfChange(point) === id);
     const all = mine.length > 0 ? listPointChanges(id, base.get(id), proposed.get(id))?.map((change) => change.id) ?? [] : [];
     if (mine.some((point) => !all.includes(point))) return null;
-    if (chosen.has(id) || (mine.length > 0 && mine.length === all.length)) out.push(id);
+    if (chosen.has(id)) out.push(id);
     else out.push(...mine);
   }
   return out;
 }
 
-/** The lists chosen in part. */
+/** What was applied, as it is stored: a list whose every point was chosen by its own id. */
+function appliedChanges(s: { base_json: unknown; proposed_json: unknown }, selected: readonly string[]): string[] {
+  const base = blocksById(s.base_json);
+  const proposed = blocksById(s.proposed_json);
+  const whole = new Set([...listsInPart(selected)].filter((id) =>
+    listPointChanges(id, base.get(id), proposed.get(id))?.every((change) => selected.includes(change.id))));
+  return [...new Set(selected.map((id) => (whole.has(blockOfChange(id)) ? blockOfChange(id) : id)))];
+}
+
+/** The lists chosen point by point. */
 const listsInPart = (selected: readonly string[]) => new Set(selected.filter((id) => blockOfChange(id) !== id).map(blockOfChange));
 
-/** The proposal with each list that was chosen in part holding only its chosen points. */
+/** The proposal with each list that was chosen point by point holding only its chosen points. */
 function proposalWithPoints(s: { base_json: unknown; proposed_json: unknown }, selected: readonly string[]): JSONContent {
   const proposed = s.proposed_json as JSONContent;
   const inPart = listsInPart(selected);
@@ -774,7 +784,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
           expectedRevision: s.reviewed_revision,
           // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
           fromProposal: proposalWithPoints(s, s.selected_block_ids),
-          // A list in part is made from the base, so it goes in only while the document's list is still that.
+          // A list by its points is made from the base, so it goes in only while the document's list is still that.
           unchangedBlocks: new Map([...blocksById(s.base_json)].filter(([id]) => listsInPart(s.selected_block_ids!).has(id))),
           ...(action.agent_employee_id ? {
             beforeWrite: async (tx: Tx) => {
@@ -786,7 +796,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
           // The outcome commits with the content, or neither does, and only under this request's claim.
           inTransaction: async (tx, edit) => {
             const [claimed] = await tx.update(documentSuggestions)
-              .set({ applied_block_ids: s.selected_block_ids!.filter((id) => edit.changedBlockIds.includes(blockOfChange(id))), updated_at: new Date() })
+              .set({ applied_block_ids: appliedChanges(s, s.selected_block_ids!).filter((id) => edit.changedBlockIds.includes(blockOfChange(id))), updated_at: new Date() })
               .where(and(eq(documentSuggestions.id, s.id), eq(documentSuggestions.status, 'applying'), eq(documentSuggestions.claim_token, token)))
               .returning({ id: documentSuggestions.id });
             if (!claimed) throw new SuggestionNoLongerClaimed();
