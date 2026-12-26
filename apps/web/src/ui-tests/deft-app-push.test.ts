@@ -920,6 +920,26 @@ test('a renewal whose answer never came is kept while the server does not say wh
   assert.equal(f.page.stored('deft-app-push-remove'), null);
 });
 
+test('the same subscription saved again without an answer: the next look at the server settles it', async (t) => {
+  const { refreshAppPush, thisAppPush } = await import('@/lib/deft-app');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  // On another page than the card's, which would ask by itself.
+  await f.close();
+  f.server.rows[0]!.expired = true;
+  f.server.state.subscribe = 'lost';
+  await assert.rejects(refreshAppPush(app, 'ana:org'), /never came/);
+  assert.equal(f.server.rows[0]!.expired, false, 'saved');
+  assert.equal(await thisAppPush(app, 'ana:org'), undefined, 'not known yet');
+  f.server.state.subscribe = 'ok';
+  await refreshAppPush(app, 'ana:org');
+  assert.equal(await thisAppPush(app, 'ana:org'), sha(app.endpoint()!));
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+  assert.equal(f.server.rows.length, 1);
+});
+
 test('Remove on this phone\'s row before the card knows that it is this phone\'s: notifications stay off', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);

@@ -343,7 +343,7 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
     own = { ...own, id: devices.find((device) => device.endpoint_hash === hash)?.id ?? own.id, endpoint, hash };
     writeOwnDevice(own);
     forgetRow(hash);
-  }
+  } else forgetRow(own.hash); // The same one saved again, and its answer never came: the server has it.
   const ended = expired.includes(own.hash);
   let { subscription } = state;
   if (subscription && own.off) {
