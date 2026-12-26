@@ -124,6 +124,29 @@ test('PATCH /api/projects/:id: a member who does not lead the project cannot cha
   assert.equal(await currentLead(), lead);
 });
 
+test('PATCH /api/projects/:id: a description somebody else changed meanwhile is not written over', async () => {
+  const save = (viewer: string, body: object) => call(viewer, `/api/projects/${project}`, { method: 'PATCH', body });
+  const held = async () => (await c.query('SELECT description FROM projects WHERE id = $1', [project])).rows[0].description as string | null;
+  await c.query('UPDATE projects SET description = NULL WHERE id = $1', [project]);
+
+  const both = await Promise.all([save(owner, { description: 'Opens at nine', expected: { description: null } }), save(member, { description: 'Opens at ten', expected: { description: null } })]);
+  assert.deepEqual(both.map((res) => res.status).sort(), [200, 409]);
+  const lost = both.find((res) => res.status === 409)!;
+  const first = await held();
+  assert.deepEqual([lost.body.code, lost.body.current], ['FIELD_CHANGED', { description: first }]);
+  assert.equal(first, both[0]!.status === 200 ? 'Opens at nine' : 'Opens at ten');
+
+  // Seen now, so it may be replaced; the same text again is no change by somebody else.
+  assert.equal((await save(member, { description: 'Opens at eleven', expected: { description: first } })).status, 200);
+  assert.equal((await save(owner, { description: 'Opens at eleven', expected: { description: first } })).status, 200);
+  assert.equal(await held(), 'Opens at eleven');
+  // A field that is not changed is not compared, and without `expected` a change is written as before.
+  assert.equal((await save(owner, { color: '#123456', expected: { description: 'Something else' } })).status, 200);
+  assert.equal((await save(owner, { description: null })).status, 200);
+  assert.equal(await held(), null);
+  assert.equal((await save(owner, { expected: { description: null } })).status, 200, 'nothing to change');
+});
+
 test('PATCH /api/projects/:id: the owner, an admin and the current lead can change the lead; other edits and an unchanged lead are not refused', async () => {
   for (const actor of [owner, admin]) {
     const res = await patchLead(actor, member);

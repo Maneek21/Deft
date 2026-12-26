@@ -20,6 +20,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **A webhook's call is no longer lost when too many wait** for an agent that is paused or at its daily limit. Deft now answers `429` with `Retry-After`, and the sender can send it again. Until now such a call was accepted and then dropped. A call whose data names a character the database cannot store now arrives with a replacement sign in its place; it was refused.
 - A task rule that names a person who has left, or a label that was deleted, says so in **Settings → Task rules**. That step does nothing until you choose again.
 - An agent that sends the same request twice at the same moment, to make a document or to comment on one, gets one document or one comment.
+- **Two people who edit a project's name, description or color at the same time no longer lose the first text.** The second one sees what stands there now and decides. An open **Project settings** window also no longer puts an older text back.
 - The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)

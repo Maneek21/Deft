@@ -344,7 +344,19 @@ const updateProjectSchema = z.object({
   color: z.string().nullable().optional(),
   lead_id: z.string().nullable().optional(),
   is_archived: z.boolean().optional(),
+  /** What the sender saw in these fields: a change made by somebody else meanwhile is answered with 409, not written over. */
+  expected: z.object({ name: z.string(), description: z.string().nullable(), color: z.string().nullable() }).partial().strict().optional(),
 }).strict();
+
+const TEXT_FIELDS = ['name', 'description', 'color'] as const;
+type ProjectTexts = Partial<Record<(typeof TEXT_FIELDS)[number], string | null>>;
+
+/** The fields of `updates` that hold neither what the sender saw nor the new value, with what they hold; null when there is none. */
+function changedMeanwhile(held: ProjectTexts, expected: ProjectTexts, updates: ProjectTexts): ProjectTexts | null {
+  const changed = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined
+    && ![expected[field], updates[field]].some((value) => (value || null) === (held[field] || null)));
+  return changed.length > 0 ? Object.fromEntries(changed.map((field) => [field, held[field] ?? null])) : null;
+}
 
 // PATCH /api/projects/:id — partial update of name/color/description/lead/
 // icon/is_archived. `prefix` is immutable after creation (task IDs depend on
@@ -361,7 +373,7 @@ projectRoutes.patch('/:id', async (c) => {
 
     // Empty patch is a no-op but we still return the current row so clients
     // have a consistent shape to work with.
-    const updates = parsed.data;
+    const { expected = {}, ...updates } = parsed.data;
     const hasChanges = Object.keys(updates).length > 0;
 
     // Verify project belongs to user's org (and isn't already soft-deleted).
@@ -424,10 +436,17 @@ projectRoutes.patch('/:id', async (c) => {
     // A guest who gets here is changing the project's details.
     if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
 
+    const fieldChanged = (current: ProjectTexts) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
+    const changed = changedMeanwhile(existing, expected, updates);
+    if (changed) return fieldChanged(changed);
+    // Written only while these fields hold what was compared just now.
+    const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
+
     const [updated] = await db.update(projects)
       .set(updates)
       .where(and(
         eq(projects.id, projectId),
+        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${existing[field]}`),
         leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
         archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
       ))
@@ -436,6 +455,12 @@ projectRoutes.patch('/:id', async (c) => {
       const refusal = (leadChanging ? await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id) : null)
         ?? (archiveChanging ? await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id) : null);
       if (refusal) return c.json(refusal, 403);
+      if (compared.length > 0) {
+        const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
+          .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));
+        const changedNow = now && changedMeanwhile(now, expected, updates);
+        if (changedNow) return fieldChanged(changedNow);
+      }
       return c.json({ error: leadChanging ? 'The project lead changed meanwhile; reload and try again' : 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
     }
 

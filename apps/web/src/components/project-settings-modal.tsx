@@ -22,11 +22,21 @@ type Project = {
 
 type Member = { id: string; name: string; kind?: string | null; agent_can_invoke?: boolean };
 
-/** What the server said when it refused, or `fallback`. */
-async function refusalText(res: Response, fallback: string): Promise<string> {
-  if (res.status === 404) return 'This project is no longer there. Close this window and reload the page.';
-  const body = await res.json().catch(() => null) as { error?: unknown } | null;
-  return typeof body?.error === 'string' && body.error ? body.error : fallback;
+type Seen = Pick<Project, 'name' | 'description' | 'color'>;
+
+/** What the server said when it refused, or `fallback`. `now`: what it holds, when somebody else changed a field this window changes too. */
+async function refusal(res: Response, fallback: string): Promise<{ text: string; now?: Partial<Seen> }> {
+  if (res.status === 404) return { text: 'This project is no longer there. Close this window and reload the page.' };
+  const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown; current?: Partial<Seen> } | null;
+  if (body?.code === 'FIELD_CHANGED' && body.current) return { text: changedText(body.current), now: body.current };
+  return { text: typeof body?.error === 'string' && body.error ? body.error : fallback };
+}
+function changedText(now: Partial<Seen>): string {
+  return ['Someone else changed this project meanwhile. Your changes are not saved yet.',
+    ...(now.name !== undefined ? [`The name is now: ${now.name}`] : []),
+    ...(now.description !== undefined ? [now.description ? `The description is now: ${now.description}` : 'The description is empty now.'] : []),
+    ...(now.color !== undefined ? ['The color is another one now.'] : []),
+    'Save again to put yours in its place.'].join('\n');
 }
 const NO_CONNECTION = 'Could not reach the server. Check your connection and try again.';
 
@@ -39,6 +49,8 @@ export function ProjectSettingsModal({ project, onClose, onRemoved }: { project:
   const { user } = useAuth();
   const toast = useToast();
   const manages = managesProject(user, project.lead_id);
+  // What this window opened with. The project may change behind it, and that is not a change made here.
+  const [seen, setSeen] = useState(project);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? '');
   const [color, setColor] = useState(project.color ?? PRESET_COLORS[0]!.value);
@@ -67,12 +79,18 @@ export function ProjectSettingsModal({ project, onClose, onRemoved }: { project:
     return () => { cancelled = true; };
   }, [membersAttempt]);
 
-  // Only what was changed here is sent, so an older window never puts back what someone else has changed since.
+  // Only what was changed here is sent, with what stood there before, so an older window never puts back or writes over
+  // what someone else has changed since.
+  const texts = {
+    ...(name.trim() !== seen.name.trim() ? { name: name.trim() } : {}),
+    ...(description.trim() !== (seen.description ?? '').trim() ? { description: description.trim() || null } : {}),
+    ...(color !== (seen.color ?? PRESET_COLORS[0]!.value) ? { color } : {}),
+  };
+  const expected = Object.fromEntries((Object.keys(texts) as Array<keyof Seen>).map((field) => [field, seen[field]]));
   const changes = {
-    ...(name.trim() !== project.name.trim() ? { name: name.trim() } : {}),
-    ...(description.trim() !== (project.description ?? '').trim() ? { description: description.trim() || null } : {}),
-    ...(color !== (project.color ?? PRESET_COLORS[0]!.value) ? { color } : {}),
-    ...(manages && (leadId || null) !== project.lead_id ? { lead_id: leadId || null } : {}),
+    ...texts,
+    ...(manages && (leadId || null) !== seen.lead_id ? { lead_id: leadId || null } : {}),
+    ...(Object.keys(texts).length > 0 ? { expected } : {}),
   };
   const hasChanges = Object.keys(changes).length > 0;
 
@@ -83,7 +101,12 @@ export function ProjectSettingsModal({ project, onClose, onRemoved }: { project:
     setError(null);
     try {
       const res = await request();
-      if (!res.ok) { setError(await refusalText(res, failed)); return; }
+      if (!res.ok) {
+        const { text, now } = await refusal(res, failed);
+        if (now) setSeen((before) => ({ ...before, ...now }));
+        setError(text);
+        return;
+      }
       announceProjectChange({ id: project.id, action });
       toast({ message: done });
       onClose();
@@ -173,7 +196,7 @@ export function ProjectSettingsModal({ project, onClose, onRemoved }: { project:
             </div>
           )}
 
-          {error && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
+          {error && <p role="alert" className="whitespace-pre-wrap text-[13px] leading-5 text-[var(--danger)] [overflow-wrap:anywhere]">{error}</p>}
 
           {manages && (
             <div className="flex flex-col gap-1 border-t border-[var(--ghost-border)] pt-4">

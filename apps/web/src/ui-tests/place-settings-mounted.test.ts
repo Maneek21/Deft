@@ -445,6 +445,7 @@ test('a project is renamed from the menu at its name; the page and the side menu
   await page.locator('h1').getByRole('button', { name: 'Harbor Festival' }).waitFor();
   await page.getByRole('button', { name: 'More for Harbor Festival' }).waitFor();
   assert.deepEqual((await writes(page)).map((w) => [w.method, w.bare, w.body]), [['PATCH', '/api/projects/p1', { name: 'Harbor Festival' }]], 'only what was changed is sent');
+  assert.deepEqual(await page.evaluate(() => (window as any).__deftLastExpected), { name: 'Harbor Fest' }, 'with what stood there');
   assert.deepEqual(errors, []);
 });
 test('the side menu opens the settings; archiving asks first, says what happens, and the open project leaves', async (t) => {
@@ -504,6 +505,21 @@ test('a refusal is shown in the window and nothing is lost', async (t) => {
   await settings.getByRole('combobox').selectOption({ label: 'Priya Shah' });
   await settings.getByRole('button', { name: 'Save changes' }).click();
   await settings.getByRole('alert').getByText('The project lead changed meanwhile').waitFor();
+});
+test('a description somebody else changed meanwhile is shown, and written over only by a second save', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { refused: { 'PATCH /api/projects/p1': { status: 409,
+    body: { error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current: { description: 'Stalls open at nine.' } } } } } });
+  await side(page).click();
+  await page.getByRole('menuitem', { name: 'Project settings' }).click();
+  const settings = dialog(page, 'Project settings');
+  await settings.getByLabel(/^Description/).fill('Stalls open at ten.');
+  await settings.getByRole('button', { name: 'Save changes' }).click();
+  await settings.getByRole('alert').getByText('The description is now: Stalls open at nine.').waitFor();
+  assert.equal(await settings.getByLabel(/^Description/).inputValue(), 'Stalls open at ten.', 'what was typed stays');
+  await settings.getByRole('button', { name: 'Save changes' }).click();
+  await page.waitForFunction(() => (window as any).__deftWrites.filter((w: any) => w.bare === '/api/projects/p1').length === 2);
+  assert.deepEqual((await writes(page)).map((w) => w.body), [{ description: 'Stalls open at ten.' }, { description: 'Stalls open at ten.' }]);
+  assert.deepEqual(await page.evaluate(() => (window as any).__deftLastExpected), { description: 'Stalls open at nine.' }, 'the second save has seen it');
 });
 test('archived and deleted projects are found and restored in one place', async (t) => {
   const deleted = project('p4', 'Shop front', { is_deleted: true, deleted_at: new Date(Date.now() - 2 * 86_400_000).toISOString() });
