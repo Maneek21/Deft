@@ -23,7 +23,7 @@ This is a core release with no Hermes compatibility claim.
 ### Changed
 
 - **When another person signs in in the same browser,** each open tab starts fresh for them. A call the person before was in ends. Renewing a sign-in changes nothing.
-- **Guests see less about AI agents:** no figures about how much an agent works, no notes about its connection, and only Deft's own agent templates. A guest's own agent stays as it is.
+- **Guests see less about AI agents:** no figures about how much an agent works, no notes about its connection, and only Deft's own agent templates.
 - **A team page** lists for a guest only the agents of the rooms they are in.
 - **AI apps connected by a guest** name the lead of a project only if the guest shares a room with that person, as the team tools already do.
 
