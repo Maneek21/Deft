@@ -61,7 +61,8 @@ type AgentMeta = {
   id: string;
   name: string | null;
   role: string | null;
-  trust_level: string | null;
+  /** Not for a guest, like how it is doing. */
+  trust_level?: string | null;
   runtime_kind: string | null;
   certification_status: string | null;
   is_active: boolean | null;
@@ -1315,10 +1316,16 @@ export default function MembersPage() {
                       Agent employee
                     </div>
                     <div className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      <p>{detail.member.agent.runtime_kind || 'custom'} - {detail.member.agent.trust_level || 'standard'} trust</p>
-                      <p>{agentStateOf(detail.member) ?? 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
-                      <p>Last MCP call {relativeTime(detail.member.agent.last_mcp_call_at)}</p>
-                      <p>Last heartbeat {relativeTime(detail.member.agent.last_heartbeat_at)}</p>
+                      {/* A guest is told which program it is, and when it cannot work. */}
+                      {detail.member.agent.trust_level === undefined ? <>
+                        <p>{detail.member.agent.runtime_kind || 'custom'}</p>
+                        {agentStateOf(detail.member) && <p>{agentStateOf(detail.member)}</p>}
+                      </> : <>
+                        <p>{detail.member.agent.runtime_kind || 'custom'} - {detail.member.agent.trust_level || 'standard'} trust</p>
+                        <p>{agentStateOf(detail.member) ?? 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
+                        <p>Last MCP call {relativeTime(detail.member.agent.last_mcp_call_at)}</p>
+                        <p>Last heartbeat {relativeTime(detail.member.agent.last_heartbeat_at)}</p>
+                      </>}
                     </div>
                   </div>
                 )}

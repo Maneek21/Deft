@@ -472,7 +472,8 @@ export default function AgentSettingsPage() {
           <>
           <div className="space-y-2">
             {employees.map((emp) => {
-              const triggers = emp.trigger_subscriptions ?? [];
+              // Not told to a guest.
+              const triggers = emp.trigger_subscriptions === undefined ? null : emp.trigger_subscriptions ?? [];
               const pendingCount = emp.pending_action_count ?? 0;
               return (
                 <div
@@ -510,7 +511,7 @@ export default function AgentSettingsPage() {
                     </div>
                     <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="pointer-events-auto mt-2" />
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                      {triggers.length === 0 ? (
+                      {triggers === null ? null : triggers.length === 0 ? (
                         <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                           No triggers
                         </span>
@@ -526,7 +527,7 @@ export default function AgentSettingsPage() {
                         ))
                       )}
                     </div>
-                    {triggers.length > 0 && setupCodeNote(emp) && (
+                    {triggers !== null && triggers.length > 0 && setupCodeNote(emp) && (
                       <p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{setupCodeNote(emp)}</p>
                     )}
                   </div>
