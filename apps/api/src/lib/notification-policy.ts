@@ -1,6 +1,7 @@
 import { logCapacityProfile } from './log-metadata.js';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import {
+  agentEmployees,
   DEFAULT_NOTIFICATION_PREFERENCES,
   notifications,
   orgMembers,
@@ -109,8 +110,13 @@ function spaceLevelAllowsNotification(
   return true;
 }
 
-/** Whoever was removed from the workspace may still be named somewhere, for example on a task: nothing is stored for them. */
-const inWorkspace = (orgIds: string[]) => and(eq(orgMembers.user_id, users.id), inArray(orgMembers.org_id, orgIds), eq(orgMembers.is_active, true));
+/**
+ * Whoever was removed from the workspace may still be named somewhere, for example on a task: nothing is stored for them.
+ * An agent that works counts as being in it, with a membership of its own or not.
+ */
+const memberOf = (orgIds: string[]) => and(eq(orgMembers.user_id, users.id), inArray(orgMembers.org_id, orgIds), eq(orgMembers.is_active, true));
+const agentOf = (orgIds: string[]) => and(eq(agentEmployees.user_id, users.id), inArray(agentEmployees.org_id, orgIds), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false));
+const inWorkspace = or(isNotNull(orgMembers.id), isNotNull(agentEmployees.id));
 
 export async function explainNotificationPolicy(
   values: Pick<NotificationInsert, 'org_id' | 'user_id' | 'type'>,
@@ -129,8 +135,9 @@ export async function explainNotificationPolicy(
       status_expires_at: users.status_expires_at,
     })
     .from(users)
-    .innerJoin(orgMembers, inWorkspace([values.org_id]))
-    .where(eq(users.id, values.user_id))
+    .leftJoin(orgMembers, memberOf([values.org_id]))
+    .leftJoin(agentEmployees, agentOf([values.org_id]))
+    .where(and(eq(users.id, values.user_id), inWorkspace))
     .limit(1);
 
   if (!recipient) {
@@ -246,7 +253,8 @@ export async function allowedNotifications(
   const recipients = await executor
     .select({
       id: users.id,
-      org_id: orgMembers.org_id,
+      member_of: orgMembers.org_id,
+      agent_of: agentEmployees.org_id,
       notification_preferences: users.notification_preferences,
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
@@ -254,15 +262,16 @@ export async function allowedNotifications(
       notification_level: spaceMembers.notification_level,
     })
     .from(users)
-    .innerJoin(orgMembers, inWorkspace(orgIds))
+    .leftJoin(orgMembers, memberOf(orgIds))
+    .leftJoin(agentEmployees, agentOf(orgIds))
     .leftJoin(
       spaceMembers,
       options.spaceId
         ? and(eq(spaceMembers.user_id, users.id), eq(spaceMembers.space_id, options.spaceId))
         : eq(spaceMembers.user_id, sqlNeverMatches()),
     )
-    .where(inArray(users.id, userIds));
-  const recipientById = new Map(recipients.map((recipient) => [`${recipient.org_id} ${recipient.id}`, recipient]));
+    .where(and(inArray(users.id, userIds), inWorkspace));
+  const recipientById = new Map(recipients.flatMap((recipient) => [recipient.member_of, recipient.agent_of].map((org) => [`${org} ${recipient.id}`, recipient] as const)));
   const evaluatedAt = new Date().toISOString();
 
   // A guest is never told about a task they may not see (task-visibility.ts).
