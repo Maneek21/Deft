@@ -48,7 +48,11 @@ function pushServer() {
     const sent = init.body ? JSON.parse(String(init.body)) : {};
     if (pathname.startsWith('/api/push') || pathname === '/api/auth/logout' || pathname === '/api/auth/refresh') requests.push(`${method} ${pathname}`);
     if (pathname === '/api/auth/login') return reply(200, { accessToken: token(sent.email), refreshToken: token(sent.email) });
-    if (pathname === '/api/auth/logout') return reply(200, { ok: true });
+    if (pathname === '/api/auth/logout') {
+      const at = rows.findIndex((row) => row.endpoint_hash === sent.endpoint_hash && row.user === whoHas(sent.refreshToken));
+      if (at >= 0) rows.splice(at, 1);
+      return reply(200, { ok: true });
+    }
     if (pathname === '/api/auth/refresh') {
       if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'UNAUTHORIZED' });
       const id = whoHas(sent.refreshToken);
@@ -1257,8 +1261,9 @@ for (const [name, bridge] of [['no bridge', undefined], ['a bridge of another ve
     const endpoint = 'https://fcm.googleapis.com/fcm/send/abc';
     const registration = { pushManager: {
       getSubscription: async () => subscription,
-      subscribe: async () => (subscription = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BBrowser', auth: 'auth' } }) }),
-    } };
+      subscribe: async () => (subscription = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BBrowser', auth: 'auth' } }),
+        unsubscribe: async () => { subscription = null; return true; } }),
+    }, getNotifications: async () => [] };
     const notification = { permission: 'default', requestPermission: async () => { asked += 1; notification.permission = 'granted'; return 'granted'; } };
     const serviceWorker = { register: async () => registration, ready: Promise.resolve(registration), getRegistration: async () => registration };
     const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
@@ -1277,9 +1282,29 @@ for (const [name, bridge] of [['no bridge', undefined], ['a bridge of another ve
     await f.changed();
     assert.deepEqual(f.server.requests, []);
     await f.run(() => f.seen.auth.logout());
-    assert.deepEqual(f.server.requests, ['POST /api/auth/logout'], 'sign-out sends what it always sent');
-    assert.equal(f.server.rows.length, 1);
+    assert.deepEqual(f.server.requests, ['POST /api/auth/logout'], 'sign-out needs one request');
+    assert.deepEqual([f.server.rows, subscription], [[], null], 'and ends the notifications of this browser');
     assert.equal(f.page.stored('deft-app-push'), null);
     if (bridge) assert.deepEqual(bridge.calls, []);
   });
 }
+
+test('setting up an authenticator in the phone app names this phone, so its notifications go on', async (t) => {
+  const { twoStepApi } = await import('@/lib/two-step');
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const sent: unknown[] = [];
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (!String(input).includes('/enrol/')) return answer(input, init);
+    sent.push(JSON.parse(String(init!.body)).this_browser_push);
+    return Response.json({});
+  }) as typeof fetch;
+  await twoStepApi.startEnrolment({ current_password: 'pw' });
+  await twoStepApi.confirmEnrolment('123456');
+  // Before anybody is signed in there is nothing to keep.
+  await twoStepApi.confirmEnrolment('123456', 'enrol-token');
+  assert.deepEqual(sent, [sha(app.endpoint()!), sha(app.endpoint()!), undefined]);
+});

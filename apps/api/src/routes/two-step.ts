@@ -55,10 +55,14 @@ const verifySchema = z.object({
   recovery_code: recoveryCodeField.optional(),
 }).refine((value) => Boolean(value.code) !== Boolean(value.recovery_code));
 
+/** This browser's own notifications go on when only the other sign-ins end. One that is no hash keeps nothing. */
+const thisBrowserPush = z.string().regex(/^[0-9a-f]{64}$/).nullish().catch(null);
+
 const startSchema = z.object({
   code: codeField.optional(),
   recovery_code: recoveryCodeField.optional(),
   current_password: z.string().min(1).max(1024).optional(),
+  this_browser_push: thisBrowserPush,
 }).refine((value) => !(value.code && value.recovery_code));
 
 const codeSchema = z.object({ code: codeField });
@@ -172,6 +176,7 @@ twoStepRoutes.post('/enrol/start', async (c) => {
     currentPassword: parsed.data.current_password,
     passwordProven: caller.restricted,
     recoveryResetToken: caller.recoveryReset ? caller.challengeToken! : undefined,
+    thisBrowserPush: parsed.data.this_browser_push,
   });
   if (!started.ok) {
     if ('reason' in started) return c.json({ error: 'Sign in again', code: 'INVALID_TOKEN' }, 401);
@@ -189,9 +194,9 @@ twoStepRoutes.post('/enrol/confirm', async (c) => {
   const caller = await authenticate(c, true);
   if (caller instanceof Response) return caller;
   if (refusedWhilePaused(caller)) return c.json(PAUSED_ERROR, 503);
-  const parsed = codeSchema.safeParse(await c.req.json().catch(() => null));
+  const parsed = codeSchema.extend({ this_browser_push: thisBrowserPush }).safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-  const authority = caller.sid ? { sid: caller.sid } : { challengeToken: caller.challengeToken! };
+  const authority = caller.sid ? { sid: caller.sid, push: parsed.data.this_browser_push } : { challengeToken: caller.challengeToken! };
   const confirmed = await confirmTwoStepEnrolment(caller.id, parsed.data.code, authority);
   if (!confirmed.ok) {
     if ('reason' in confirmed) return c.json({ error: 'Sign in again', code: 'INVALID_TOKEN' }, 401);
