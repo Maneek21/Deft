@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { carryReminderMarks, deletePastReminderMarks } from '../src/lib/app-date-reminder-marks.js';
@@ -243,7 +243,7 @@ test('an app that is off says nothing, and what it said before is no longer show
   await syncNotificationsToAttention(await db.select().from(notifications).where(eq(notifications.id, notice!.id)), { deliver: false });
   const seen = async () => [
     (await currentlyVisibleNotificationIds(reader, [notice!.id])).size,
-    (await db.select({ id: attentionItems.id }).from(attentionItems).where(visibleAttentionCondition(fx.people.member, 'all')).then((rows) => rows.length)),
+    (await db.select({ id: attentionItems.id }).from(attentionItems).where(and(eq(attentionItems.user_id, fx.people.member), visibleAttentionCondition(fx.people.member, 'all'))).then((rows) => rows.length)),
   ];
   assert.deepEqual(await seen(), [1, 1]);
   await updateModuleInstallation(actor(), 'vendors', { enabled: false });

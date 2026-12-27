@@ -55,7 +55,7 @@ import {
 import { actionReviewAssignmentSql } from '../src/lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from '../src/lib/module-action-visibility.js';
-import { readsAppSql, leadsWorkspaceSql, nativeNotificationAccessSql, noticeForLeadersSql, taskMentionSql, taskMentionVisibleSql } from '../src/lib/native-mention-visibility.js';
+import { leadersAndAppSql, nativeNotificationAccessSql, taskMentionSql, taskMentionVisibleSql } from '../src/lib/native-mention-visibility.js';
 import { signOffNoticeVisibleSql } from '../src/lib/task-sign-off-sql.js';
 import {
   ATTENTION_SOURCE_TYPES,
@@ -651,9 +651,9 @@ test('the notice rule other statements use is release 170\'s, the check of a sig
     ['an attention item', (rule) => rule(people.member, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
       sql`${attentionItems.link}`, sql`${attentionItems.kind}`)],
   ];
-  // A notice about a sign-off of a task (172.11) takes one check more, one of a plain "@Name" in a task another, one for owners and admins a third, one that names records of an app a fourth; nothing else of the rule differs.
+  // A notice about a sign-off of a task (172.11) takes one check more, one of a plain "@Name" in a task another, one for owners and admins or that names records of an app a third; nothing else of the rule differs.
   const withSignOffs: typeof nativeNotificationAccessSql = (userId, metadata, org, ...rest) =>
-    sql`(${sql`(${sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${taskMentionSql(metadata, rest[1] ?? sql`${notifications.type}`)} OR ${taskMentionVisibleSql(userId, metadata, org)}))`} AND (NOT ${noticeForLeadersSql(metadata)} OR ${leadsWorkspaceSql(userId, org)}))`} AND ((${metadata}->>'named_app_id') IS NULL OR ${readsAppSql(userId, sql`(${metadata}->>'named_app_id')`, org)}))`;
+    sql`(${sql`(${sql`(${referenceNotificationAccessSql(userId, metadata, org, ...rest.slice(0, 2))} AND ((${metadata}->>'sign_off_id') IS NULL OR ${signOffNoticeVisibleSql(userId, sql`(${metadata}->>'sign_off_id')`, org)}))`} AND (NOT ${taskMentionSql(metadata, rest[1] ?? sql`${notifications.type}`)} OR ${taskMentionVisibleSql(userId, metadata, org)}))`} AND ${leadersAndAppSql(userId, metadata, org)})`;
   for (const [name, build] of shapes) {
     assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(withSignOffs)), name);
   }
