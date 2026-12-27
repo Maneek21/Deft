@@ -278,6 +278,22 @@ test('a saved move stays where it is when the next one is refused', async (t) =>
   assert.equal(await app.page.evaluate(() => (window as any).__back), 0);
 });
 
+test('a change that still waits when somebody else signs in is not sent for them', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
+  await app.page.evaluate(() => { (window as any).__late = 1500; });
+  for (const [name, to] of [['launch', 'Work'], ['design', 'Later']] as const) {
+    await app.options(name).click({ force: true });
+    await app.page.getByRole('menuitemradio', { name: to }).click();
+  }
+  assert.deepEqual((await app.asked()).map(([, where]: string[]) => where), ['/channels/launch'], 'one at a time');
+  const before = await reads(app.page);
+  // Another tab: this one has not heard of it yet.
+  await app.page.evaluate(() => { for (const key of ['deft-access-token', 'deft-refresh-token']) localStorage.setItem(key, 'somebody-else'); });
+  await app.page.getByText('Your sections could not be saved. Try again.').first().waitFor();
+  await app.page.waitForTimeout(200);
+  assert.deepEqual([(await app.asked()).length, await reads(app.page)], [1, before], 'nor are their sections read into this list');
+});
+
 for (const phone of [false, true]) test(`with a running call the options stand beside what the row shows (${phone ? 'phone' : 'desktop'})`, async (t) => {
   const app = await open(t, { phone, sections: [section('s1', 'Work')], unread: { launch: 120 }, calls: ['launch'] });
   const link = app.menu.getByRole('link', { name: /launch/ });

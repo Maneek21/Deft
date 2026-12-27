@@ -14,7 +14,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../../lib/db.js';
 import { reminders } from '@deft/db/schema';
 import { emitToUser } from '../../socket.js';
-import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
+import { enqueueOrRearmFailed, QUEUE_NAMES } from '../../lib/queues.js';
 import type { JobData } from '../types.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { loadVisibleReminderSource } from '../../lib/reminder-source.js';
@@ -109,7 +109,7 @@ export async function rehydratePendingReminders(): Promise<number> {
 
   for (const r of pending) {
     const delay = Math.max(0, r.remind_at.getTime() - now);
-    await enqueue(
+    await enqueueOrRearmFailed(
       QUEUE_NAMES.SCHEDULED_JOBS,
       'reminder-fire',
       { reminderId: r.id },

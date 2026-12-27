@@ -128,6 +128,8 @@ function agentAvailabilityLabel(agent: Member, isDefty: boolean): string | null 
     if (agent.agent_channel_connected === false) return 'Offline';
     return 'Not connected';
   }
+  // A guest is not told how it is woken, only whether it is there.
+  if (agent.agent_channel_connected != null) return agent.agent_channel_connected ? 'Listener' : 'Offline';
   return null;
 }
 

@@ -93,7 +93,7 @@ import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-r
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { currentDailyUsage } from '../lib/agent-daily-limit.js';
 import { nextDailyReset, oneAgentUsage, personRole } from '../lib/agent-usage.js';
-import { agentDiagnosticsVisibleSql, agentForViewer } from '../lib/agent-diagnostics.js';
+import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../lib/agent-diagnostics.js';
 import { personalEmployeeSql, personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -198,22 +198,6 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
 /** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
 function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }, ownerLeft: boolean): boolean {
   return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
-}
-
-/** What a row and its profile say of where else the agent works, and for whom: ids, and how many. */
-const WORKS_ELSEWHERE = ['space_ids', 'project_ids', 'mcp_connection_ids', 'trigger_subscriptions', 'heartbeat_config', 'heartbeat_overrides', 'connection_notes'];
-/** What it says of how much it does, and when it last did something. Whether it is connected stays, as with a person. */
-const WORK_DONE = [
-  'daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'last_work_outcome_at', 'updated_at', 'last_turn_at', 'recent_turn_count_24h', 'avg_latency_ms_24h',
-];
-const PROFILE_ELSEWHERE = ['allowed_user_ids', 'allowed_team_ids', 'invoke_summary', 'resource_summary', 'legacy_broad_project_access'];
-
-/** An agent as a guest gets it: they share a room with it, and may work with one customer of several. Whether it has a key is for the workspace. Their own stays whole. */
-function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T {
-  const { access_profile: profile } = row as { access_profile?: { owner_user_id?: string | null } };
-  if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
-  const without = (source: object, fields: string[]) => Object.fromEntries(Object.entries(source).filter(([field]) => !fields.includes(field)));
-  return { ...without(row, [...WORKS_ELSEWHERE, ...WORK_DONE, 'has_key']), ...(profile && { access_profile: without(profile, PROFILE_ELSEWHERE) }) } as T;
 }
 
 /**
