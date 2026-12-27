@@ -66,8 +66,10 @@ const TEAM = {
 const IN_TEAM = [['mia', 'Mia Lind'], ['ben', 'Ben Ito']].map(([id, name]) => ({ id: `place-${id}`, user_id: id, role: 'member', name, email: null, avatar_url: null, kind: 'human', title: null }));
 
 type Server = { guests: typeof LEADING; inTeam: typeof IN_TEAM; calls: string[]; refuse?: boolean };
-async function open(page: '/people' | '/teams' | '/project', options: { role?: string; guests?: typeof LEADING; inTeam?: typeof IN_TEAM; refuse?: boolean; width?: number } = {}) {
+async function open(page: '/people' | '/teams' | '/project', options: { role?: string; guests?: typeof LEADING; inTeam?: typeof IN_TEAM; latePeople?: boolean; refuse?: boolean; width?: number } = {}) {
   const server: Server = { guests: options.guests ?? LEADING, inTeam: options.inTeam ?? [], calls: [], refuse: options.refuse };
+  let showPeople = () => {};
+  const people = options.latePeople ? new Promise<void>((resolve) => { showPeople = resolve; }) : null;
   const tab = await browser.newPage({ viewport: { width: options.width ?? 1280, height: 900 } });
   tab.setDefaultTimeout(8000);
   await tab.route('**/*', async (route: any) => {
@@ -86,7 +88,10 @@ async function open(page: '/people' | '/teams' | '/project', options: { role?: s
     }
     if (pathname === '/api/members/general-guests') return json({ room: null, guests: [], can_remove: true, remover_name: null });
     if (pathname === '/api/members/directory') return json({ members: PEOPLE, invites: [], summary: { active: PEOPLE.length, pending: 0, inactive: 0, agents: 0 } });
-    if (pathname === '/api/members') return json(PEOPLE);
+    if (pathname === '/api/members') {
+      await people;
+      return json(PEOPLE);
+    }
     if (pathname === '/api/teams') return json([TEAM]);
     if (pathname === '/api/teams/t1') return json({ team: TEAM, lead: null, members: server.inTeam, resources: [], summary: { member_count: server.inTeam.length, agent_count: 0 } });
     const place = server.inTeam.findIndex((person) => pathname === `/api/teams/t1/members/${person.user_id}`);
@@ -99,7 +104,7 @@ async function open(page: '/people' | '/teams' | '/project', options: { role?: s
   await tab.goto(`${ORIGIN}${page}`);
   await tab.evaluate((token: string) => { localStorage.setItem('deft-access-token', token); localStorage.setItem('deft-refresh-token', token); }, TOKEN);
   await tab.addScriptTag({ content: built.js });
-  return { tab, server, button: (name: string) => tab.getByRole('button', { name, exact: true }) };
+  return { tab, server, showPeople, button: (name: string) => tab.getByRole('button', { name, exact: true }) };
 }
 const focused = (tab: any) => tab.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim());
 
@@ -123,7 +128,7 @@ test('a lead ends after a question that says what goes and what stays', async ()
   await button('End lead of Ana Costa').click();
   const question = tab.getByRole('dialog');
   await question.getByText('End the lead of Ana Costa?').waitFor();
-  assert.match(await question.textContent(), /no longer lead the projects Harbour and Website, and the team Print\. They stop seeing the tasks they saw only as lead\. They keep their place in teams and the tasks given to them\./);
+  assert.match(await question.textContent(), /no longer lead the projects Harbour and Website, and the team Print\. They stop seeing the tasks they saw only as lead\. Any place they have in a team stays, and so do the tasks given to them\./);
   await question.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.ok(!server.calls.some((call) => call.startsWith('POST')), 'nothing happens on Cancel');
 
@@ -206,10 +211,13 @@ test('whoever picks a guest as lead of a team reads what they can do, in both pl
 });
 
 test('a guest in the list of a team is made its lead only after the question, a member at once', async () => {
-  const { tab, server } = await open('/teams', { inTeam: IN_TEAM });
+  const { tab, server, showPeople } = await open('/teams', { inTeam: IN_TEAM, latePeople: true });
   const saved = () => server.calls.filter((call) => call.startsWith('PATCH'));
   const becomesLead = (id: string) => tab.waitForFunction((testId: string) => (document.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement | null)?.value === 'lead', `team-member-role-${id}`);
   const role = (id: string) => tab.getByTestId(`team-member-role-${id}`);
+  await role('ben').waitFor();
+  assert.equal(await role('ben').isDisabled(), true, 'until the page knows who is a guest');
+  showPeople();
   await role('ben').selectOption('lead');
   const question = tab.getByRole('dialog');
   await question.getByText('Ben Ito is a guest. As lead they can change this team and who is in it.').waitFor();

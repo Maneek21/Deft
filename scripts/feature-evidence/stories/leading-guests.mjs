@@ -114,7 +114,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
     await sleep(LONG);
     await step(nadia, 'Nadia presses "End lead"');
     await button(nadia, `End lead of ${guest.name}`).click();
-    await check('The question says what goes and what stays', () => question(nadia, `End the lead of ${guest.name}?`).getByText(/They stop seeing the tasks they saw only as lead\. They keep their place in teams and the tasks given to them\./).waitFor());
+    await check('The question says what goes and what stays', () => question(nadia, `End the lead of ${guest.name}?`).getByText(/They stop seeing the tasks they saw only as lead\. Any place they have in a team stays, and so do the tasks given to them\./).waitFor());
     await sleep(LONG * 1.4);
     await step(nadia, 'She says yes');
     await question(nadia, `End the lead of ${guest.name}?`).getByRole('button', { name: 'End lead' }).click();

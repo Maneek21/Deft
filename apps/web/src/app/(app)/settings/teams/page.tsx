@@ -1079,12 +1079,12 @@ export default function TeamsSettingsPage() {
                                   value={member.role}
                                   onChange={(e) => {
                                     const role = e.target.value as (typeof TEAM_ROLES)[number];
-                                    // This picker saves at once, so what a guest gets with it is a question.
+                                    // This picker saves at once, so what a guest gets with it is a question. It waits for the people to know who is one.
                                     const guest = role === 'lead' ? members.find((person) => person.id === member.user_id && person.role === 'guest') : undefined;
                                     if (guest) setGuestToLead(guest);
                                     else void handleMemberRole(member.user_id, role);
                                   }}
-                                  disabled={workingKey === `role-${member.user_id}`}
+                                  disabled={workingKey === `role-${member.user_id}` || membersLookup !== 'ok'}
                                   className="deft-input w-auto"
                                 >
                                   {TEAM_ROLES.map((role) => <option key={role} value={role}>{role}</option>)}
