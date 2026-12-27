@@ -495,6 +495,8 @@ export const MODULE_GOVERNED_WRITE_ACTION_NAMES = [
   ...MODULE_WRITE_ACTION_NAMES,
   ...MODULE_BULK_WRITE_ACTION_NAMES,
   ...MODULE_TASK_LINK_WRITE_ACTION_NAMES,
+  // A reminder of an app (app-reminder-proposals.ts).
+  APP_REMINDER_ACTION,
 ] as const;
 
 export type ModuleGovernedWriteActionName =
@@ -742,6 +744,11 @@ export function visibleModuleActionScopeSql(
     : sql`true`;
 }
 
+/** Without read:modules a notice that names records of an app (`metadata.named_app_id`) is left out, and so is its attention item. */
+export function visibleAppNoticeScopeSql(scopes: readonly string[], metadata: SQLWrapper): SQL {
+  return scopes.includes('read:modules') ? sql`true` : sql`(${metadata}->>'named_app_id') IS NULL`;
+}
+
 export function visibleModuleAttentionScopeSql(
   scopes: readonly string[],
   access: 'read' | 'write' = 'read',
@@ -749,7 +756,7 @@ export function visibleModuleAttentionScopeSql(
   const canRead = scopes.includes('read:modules');
   const canWrite = scopes.includes('write:modules');
   if (canRead && (access === 'read' || canWrite)) return sql`true`;
-  return sql`NOT (
+  return sql`${visibleAppNoticeScopeSql(scopes, attentionItems.metadata)} AND NOT (
     ${attentionItems.source_type} = 'agent_action'
     AND EXISTS (
       SELECT 1

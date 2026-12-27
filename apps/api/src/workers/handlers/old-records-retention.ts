@@ -1,5 +1,6 @@
 // The daily clean-up of old records: read notices and technical logs older
-// than 12 months are deleted. Only the tables of OLD_RECORDS below, each under
+// than 12 months are deleted, and what reminders of apps noted of dates that
+// passed 30 days ago. Only the tables of OLD_RECORDS below, each under
 // its own condition; an unread notice stays whatever its age. Records of who
 // did what (approvals, the audit log, the tool calls of agents) are not in the
 // list: they stay. Deletes go in
@@ -8,7 +9,6 @@
 // document-history-retention.ts does: a job key for each UTC day, the next
 // day scheduled first. Times are UTC wall time, as stored.
 import { sql, type SQL } from 'drizzle-orm';
-import { deletePastReminderMarks } from '../../lib/app-date-reminder-marks.js';
 import { db } from '../../lib/db.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { JobData } from '../types.js';
@@ -34,7 +34,7 @@ const MAX_BATCHES = 20;
  * - an agent's latest heartbeat turn of each outcome, which the next one is
  *   compared with (agent-employee-heartbeat.ts).
  */
-const OLD_RECORDS: ReadonlyArray<{ table: string; mayGo: (before: SQL) => SQL }> = [
+const OLD_RECORDS: ReadonlyArray<{ table: string; /** What names a row that is locked, when there is no id. */ key?: 'ctid'; mayGo: (before: SQL, today: string) => SQL }> = [
   {
     table: 'notifications',
     mayGo: (before) => sql`old.is_read AND old.created_at < ${before} AND old.updated_at < ${before}
@@ -53,6 +53,12 @@ const OLD_RECORDS: ReadonlyArray<{ table: string; mayGo: (before: SQL) => SQL }>
   {
     table: 'workflow_runs',
     mayGo: (before) => sql`old.executed_at < ${before} AND old.status IN ('success', 'failed')`,
+  },
+  {
+    // Whom a reminder of an app told about a date (lib/app-date-reminders.ts): no reminder reaches back that far.
+    table: 'app_date_reminder_marks',
+    key: 'ctid',
+    mayGo: (_before, today) => sql`old.record_date < ${today}::date - 30`,
   },
 ];
 
@@ -84,15 +90,15 @@ export async function deleteOldRecords(now: Date, { batchSize = BATCH_SIZE, maxB
   // The database takes the months off: a year before 29 February is 28 February there, and 1 March in JavaScript.
   const before = sql`(${now.toISOString()}::timestamp - ${`${KEEP_MONTHS} months`}::interval)`;
   const removed: Record<string, number> = {};
-  for (const { table, mayGo } of OLD_RECORDS) {
-    const name = sql.identifier(table);
+  for (const { table, key = 'id', mayGo } of OLD_RECORDS) {
+    const name = sql.identifier(table), row = sql.identifier(key);
     removed[table] = 0;
     for (let n = 0; n < maxBatches; n += 1) {
       const result = await db.execute(sql`WITH doomed AS MATERIALIZED (
-          SELECT old.id FROM ${name} old WHERE ${mayGo(before)}
+          SELECT old.${row} AS key FROM ${name} old WHERE ${mayGo(before, now.toISOString().slice(0, 10))}
           LIMIT ${batchSize} FOR UPDATE OF old SKIP LOCKED
         )
-        DELETE FROM ${name} gone USING doomed WHERE gone.id = doomed.id`);
+        DELETE FROM ${name} gone USING doomed WHERE gone.${row} = doomed.key`);
       const deleted = result.rowCount ?? 0;
       removed[table] += deleted;
       if (deleted < batchSize) break;
@@ -104,6 +110,6 @@ export async function deleteOldRecords(now: Date, { batchSize = BATCH_SIZE, maxB
 export async function handleOldRecordsRetention(_job: JobData): Promise<void> {
   const now = new Date();
   await ensureOldRecordsRetention(now);
-  const removed = { ...await deleteOldRecords(now), app_date_reminder_marks: await deletePastReminderMarks(now) };
+  const removed = await deleteOldRecords(now);
   if (Object.values(removed).some((count) => count > 0)) console.log('[old-records-retention] Deleted <redacted> old record(s)');
 }

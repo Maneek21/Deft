@@ -8,7 +8,8 @@
 -- (apps/api/src/lib/app-date-reminders.ts). recipient_field names a person
 -- field of the record; without it recipient_user_id is the person. A person
 -- whose account is deleted becomes null and the settings ask for another.
--- starts_at: no reminder for a 9:00 before it.
+-- starts_at: when it was last saved or switched on. looked_at: its last
+-- finished look. No reminder for a 9:00 before either.
 CREATE TABLE app_date_reminders (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -23,6 +24,7 @@ CREATE TABLE app_date_reminders (
   skip_value text,
   is_on boolean NOT NULL DEFAULT true,
   starts_at timestamp NOT NULL DEFAULT now(),
+  looked_at timestamp,
   created_by text REFERENCES users(id) ON DELETE SET NULL,
   updated_by text REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamp NOT NULL DEFAULT now(),
@@ -55,7 +57,8 @@ CREATE TABLE app_date_reminder_marks (
     REFERENCES module_records(org_id, installation_id, id) ON DELETE CASCADE
 );
 
-CREATE INDEX app_date_reminder_marks_told_idx ON app_date_reminder_marks (reminder_id, user_id, told_on);
+CREATE INDEX app_date_reminder_marks_person_idx ON app_date_reminder_marks (reminder_id, user_id, record_date);
+CREATE INDEX app_date_reminder_marks_user_idx ON app_date_reminder_marks (user_id);
 CREATE INDEX app_date_reminder_marks_record_idx ON app_date_reminder_marks (org_id, installation_id, record_id);
 CREATE INDEX app_date_reminder_marks_date_idx ON app_date_reminder_marks (record_date);
 
@@ -86,5 +89,34 @@ CREATE TRIGGER app_date_reminders_org_check
   WHEN ((NEW.recipient_user_id IS NOT NULL AND NEW.recipient_user_id IS DISTINCT FROM OLD.recipient_user_id)
     OR (NEW.stand_in_user_id IS NOT NULL AND NEW.stand_in_user_id IS DISTINCT FROM OLD.stand_in_user_id)
     OR NEW.org_id IS DISTINCT FROM OLD.org_id
+    OR (NEW.created_by IS NOT NULL AND NEW.created_by IS DISTINCT FROM OLD.created_by)
     OR (NEW.updated_by IS NOT NULL AND NEW.updated_by IS DISTINCT FROM OLD.updated_by))
   EXECUTE FUNCTION app_date_reminder_org_check();
+
+-- The same for whoever a mark names. Once for each statement: a look can
+-- write a mark for every record of a list.
+CREATE FUNCTION app_date_reminder_mark_org_check() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM (SELECT DISTINCT org_id, user_id FROM written) named
+    WHERE NOT EXISTS (
+      SELECT 1 FROM public.org_members m WHERE m.org_id = named.org_id AND m.user_id = named.user_id)) THEN
+    RAISE EXCEPTION 'app_date_reminder_marks: a mark names somebody outside its workspace'
+      USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER app_date_reminder_marks_org_insert_check
+  AFTER INSERT ON app_date_reminder_marks
+  REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION app_date_reminder_mark_org_check();
+
+CREATE TRIGGER app_date_reminder_marks_org_check
+  AFTER UPDATE ON app_date_reminder_marks
+  REFERENCING NEW TABLE AS written
+  FOR EACH STATEMENT EXECUTE FUNCTION app_date_reminder_mark_org_check();

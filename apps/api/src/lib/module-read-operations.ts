@@ -1,4 +1,5 @@
 import type { DeftyAudience } from './defty-audience.js';
+import { remindersForAgent } from './app-date-reminders.js';
 import {
   MODULE_OPERATION_DEFINITIONS, MODULE_OPERATION_NAMES, MODULE_OPERATION_REQUEST_SCHEMAS as requests,
   MODULE_OPERATION_RESULT_SCHEMAS as results, projectModuleRecordSearch,
@@ -54,7 +55,10 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     }
     case 'module_schema_get': {
       const request = requests.module_schema_get.parse(input);
-      const result = results.module_schema_get.parse(await getModuleSchema(actor, request.module_id));
+      const schema = await getModuleSchema(actor, request.module_id);
+      // An agent sees which reminders are set. People have them in the settings, which are for owners and admins.
+      const result = results.module_schema_get.parse(actor.kind === 'human' ? schema
+        : { ...schema, date_reminders: await remindersForAgent(actor.org_id, schema.installation_id, schema.manifest) });
       return { result, citations: [{ type: 'module', id: result.installation_id, title: result.manifest.name,
         url: `/modules/${encodeURIComponent(result.manifest.slug)}` }] };
     }

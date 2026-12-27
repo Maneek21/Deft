@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { AppWindow, Bell, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
-import { datedCollections, remindersHref } from '@/lib/app-date-reminders';
+import { hasRemindersPage, remindersHref } from '@/lib/app-date-reminders';
 import { ModuleIcon } from '@/components/modules/module-primitives';
 import { statusVisual } from '@/lib/task-visuals';
 import type { AppInstallation } from '@/lib/apps';
@@ -104,9 +104,9 @@ export function AgentAccessPicker({ module, label, disabled, onChange }: { modul
   );
 }
 
-/** To the reminders of an app whose records have a date. */
+/** To the reminders of an app whose records have a date, or had one. */
 export function RemindersLink({ module, label = 'Reminders' }: { module: ModuleInstallation; label?: string }) {
-  if (datedCollections(module.manifest).length === 0) return null;
+  if (!hasRemindersPage(module)) return null;
   return (
     <Link href={remindersHref(module.slug)} className="mt-1.5 inline-flex min-h-11 items-center gap-2 self-start text-[0.75rem] font-medium [overflow-wrap:anywhere] md:min-h-8 md:pointer-coarse:min-h-11!" style={{ color: 'var(--primary)' }} aria-label={`Reminders for ${module.manifest.name || module.slug}`}>
       <Bell size={14} className="shrink-0" aria-hidden /> {label}

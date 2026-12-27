@@ -771,7 +771,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
 }
 
 function approvalActionLabel(action: AgentAction, userId: string): string {
-  if (isModuleGovernedWriteActionName(action.action)) return action.action.replaceAll('_', ' ');
+  if (isModuleGovernedWriteActionName(action.action) && action.action !== APP_REMINDER_ACTION) return action.action.replaceAll('_', ' ');
   // M7 fix round 2 (I3): a document draft's item never carries its title.
   if (action.action === DOCUMENT_DRAFT_ACTION) return DOCUMENT_DRAFT_ITEM_BODY;
   // M7 fix round 4: a note or canvas draft's title or text only on the item of
@@ -804,7 +804,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     sourceType: 'agent_action',
     sourceId: action.id,
     sourceEventId: `approval-requested:${action.id}`,
-    title: `Review ${action.action.replaceAll('_', ' ')}`,
+    title: action.action === APP_REMINDER_ACTION ? 'Review a reminder for an app' : `Review ${action.action.replaceAll('_', ' ')}`,
     body: approvalActionLabel(action, userId),
     link,
     metadata: {

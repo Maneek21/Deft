@@ -24,8 +24,13 @@ export async function carryReminderMarks(tx: Executor, of: { orgId: string; inst
     ON CONFLICT DO NOTHING`);
 }
 
-/** Marks go 30 days after their date, which no reminder reaches back to. Returns how many went. */
-export async function deletePastReminderMarks(now: Date): Promise<number> {
-  const result = await db.execute(sql`DELETE FROM app_date_reminder_marks WHERE record_date < ${now.toISOString().slice(0, 10)}::date - 30`);
-  return result.rowCount ?? 0;
+/** An app that is switched on again starts its reminders anew: with the next 9:00, and with no date that passed meanwhile. */
+export async function restartReminders(tx: Executor, orgId: string, installationId: string): Promise<void> {
+  await tx.execute(sql`UPDATE app_date_reminders SET starts_at = ${new Date().toISOString()}::timestamp WHERE org_id = ${orgId} AND installation_id = ${installationId}`);
+}
+
+/** The apps of a workspace that have reminders, on or off. */
+export async function appsWithReminders(orgId: string): Promise<Set<string>> {
+  const { rows } = await db.execute(sql`SELECT DISTINCT installation_id FROM app_date_reminders WHERE org_id = ${orgId}`);
+  return new Set(rows.map((row) => String(row.installation_id)));
 }

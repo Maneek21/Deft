@@ -105,7 +105,8 @@ import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
-import { carryReminderMarks } from './app-date-reminder-marks.js';
+import { carryReminderMarks, restartReminders } from './app-date-reminder-marks.js';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isGuestRole } from './people-visibility-sql.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
@@ -1453,6 +1454,7 @@ async function expirePendingModuleActions(
         'module_record_bulk_create',
         'module_record_update',
         'module_record_archive',
+        APP_REMINDER_ACTION,
       ]),
     ));
   if (pending.length === 0) return [];
@@ -1494,13 +1496,16 @@ async function expirePendingModuleActions(
     const params = action.params as Record<string, unknown>;
     const belongsToInstallation = action.action === 'module_record_create'
       || action.action === 'module_record_bulk_create'
+      || action.action === APP_REMINDER_ACTION
       ? params.module_id === installation.module_id
       : typeof params.record_id === 'string' && ownedRecordIds.has(params.record_id);
     if (!belongsToInstallation) continue;
     const proposedByPerson = hasHumanMcpBulkProvenance(action);
     if (cause === 'agent_writes_revoked' && proposedByPerson) continue;
 
-    const terminalParams = action.action === 'module_record_bulk_create'
+    // A reminder's proposal holds no record values: it stays as it was shown.
+    const terminalParams: Record<string, unknown> = action.action === APP_REMINDER_ACTION ? { ...params }
+      : action.action === 'module_record_bulk_create'
       ? {
         module_id: params.module_id,
         module_name: params.module_name,
@@ -1529,7 +1534,7 @@ async function expirePendingModuleActions(
       const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
       terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
     }
-    if (action.action !== 'module_record_bulk_create' && typeof params.idempotency_key === 'string') {
+    if (action.action !== 'module_record_bulk_create' && action.action !== APP_REMINDER_ACTION && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({
           orgId,
@@ -2953,6 +2958,7 @@ export async function updateModuleInstallation(
       after: { enabled: nextEnabled, agent_access: nextAgentAccess },
       metadata: { changed_fields: Object.keys(changes).sort() },
     });
+    if (nextEnabled && !row.installation.is_enabled) await restartReminders(tx, actor.org_id, installation.id);
     const disabledNow = row.installation.is_enabled && !nextEnabled;
     const agentWriteAccessRevoked = row.installation.agent_access === 'write'
       && nextAgentAccess !== 'write';

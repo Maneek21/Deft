@@ -2,39 +2,45 @@
 // remind Priya. Not when Status is Ended." (upgrade 0.3.0-preview.174.2)
 //
 // An owner or admin sets these in the settings of an installed app. A job
-// looks every quarter hour while one is on (workers/index.ts). From 9:00 where
-// a person is, it gives them one notice a day for each reminder, naming the
+// looks every quarter hour while one is on (workers/index.ts). At 9:00 where a
+// person is, it gives them one notice a day for each reminder, naming the
 // records whose date came near and that they were not told about yet. Nothing
 // is planned ahead: records, people, time zones and the app's fields are read
 // as they are at that moment, so a changed date counts and a cleared one, an
-// archived record or an app that is off says nothing. After a day without a
-// server the notice comes late and says "was yesterday".
+// archived record or an app that is off says nothing.
+//
+// Each reminder keeps the time of its last finished look (looked_at). A person
+// is told only when their 9:00 lies after it, and after the switching on, so
+// lists are read only when it was 9:00 for somebody since, and what changes
+// after 9:00 waits for the next morning. After a day without a server, or a
+// look that failed, the notice comes late and says "was yesterday".
 //
 // A mark for each reminder, record, date and person is saved in one
 // transaction with the notice, under a lock on the reminder, so that nobody
 // is told twice and nobody is missed.
-import { and, asc, eq, gte, inArray, isNotNull, lte, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
-import { moduleInstallations, moduleRecords, moduleVersions, orgMembers, users } from '@deft/db/schema';
+import { moduleInstallations, moduleRecords, moduleVersions, orgMembers, orgs, users } from '@deft/db/schema';
 import { appDateReminderMarks, appDateReminders, type AppDateReminderRow } from '@deft/db/app-date-reminders';
-import { ModuleFieldKeySchema, ModuleKeySchema, type DeftModuleManifest as DeftModuleManifestV1, type ModuleActor } from '@deft/shared/modules';
+import { ModuleFieldKeySchema, ModuleKeySchema, projectModuleRecordDisplayTitle, type DeftModuleManifest as DeftModuleManifestV1, type ModuleActor } from '@deft/shared/modules';
 import { escapeHtmlText } from '@deft/shared';
-import { emitToUser } from '../socket.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
-import { instantOf } from './ics-series.js';
+import { instantOf, wallClock } from './ics-series.js';
 import { logId } from './log-metadata.js';
 import { ModuleError } from './module-errors.js';
 import { assertCurrentModuleManagerWithExecutor, getModuleInstallation, insertAudit, requireModuleInstallationWriteAccessWithExecutor,
   verifyManifest, type ModuleInstallationView } from './module-service.js';
+import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
 import { cutStoredPreview } from './preview-cut.js';
-import { calendarDayInZone, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, chosenTimezone } from './task-dates.js';
 
 type Tx = CoreDatabaseTransaction;
 type Reader = Pick<typeof db, 'select'>;
 
 export const MAX_REMINDERS_PER_APP = 10;
+const MAX_DAYS_BEFORE = 30;
 /** The hour of the day, where the person is, from which they are told. */
 const HOUR = 9;
 /** A date this many days ago is still told, after the server was down. */
@@ -49,7 +55,7 @@ const UserIdSchema = z.string().trim().min(1).max(128);
 export const AppDateReminderInputSchema = z.strictObject({
   collection_key: ModuleKeySchema,
   date_field: ModuleFieldKeySchema,
-  days_before: z.number().int().min(0).max(30),
+  days_before: z.number().int().min(0).max(MAX_DAYS_BEFORE),
   recipient_field: ModuleFieldKeySchema.nullable().default(null),
   recipient_user_id: UserIdSchema.nullable().default(null),
   stand_in_user_id: UserIdSchema,
@@ -60,14 +66,14 @@ export type AppDateReminderInput = z.infer<typeof AppDateReminderInputSchema>;
 
 /** The parts of a reminder that decide which records it names and whom it tells; a draft has no id yet. */
 type Rule = Pick<AppDateReminderRow, 'org_id' | 'installation_id' | 'collection_key' | 'date_field' | 'days_before'
-  | 'recipient_field' | 'recipient_user_id' | 'stand_in_user_id' | 'skip_field' | 'skip_value'>;
+  | 'recipient_field' | 'recipient_user_id' | 'stand_in_user_id' | 'skip_field' | 'skip_value' | 'starts_at' | 'looked_at'>;
 
 const refuse = (message: string): never => { throw new ModuleError(message, 'MODULE_VALIDATION_ERROR', 400); };
 
 // ─── What the app's file has now ─────────────────────────────────────────────
 
 /** What a reminder names, by the app's own words, and what of it the app no longer has. */
-function look(rule: Omit<Rule, 'org_id' | 'installation_id' | 'stand_in_user_id'>, manifest: DeftModuleManifestV1) {
+function look(rule: Pick<Rule, 'collection_key' | 'date_field' | 'recipient_field' | 'skip_field' | 'skip_value'>, manifest: DeftModuleManifestV1) {
   const collection = manifest.collections.find(({ key }) => key === rule.collection_key);
   const field = (key: string) => collection?.fields.find((candidate) => candidate.key === key);
   const date = field(rule.date_field);
@@ -85,7 +91,18 @@ function look(rule: Omit<Rule, 'org_id' | 'installation_id' | 'stand_in_user_id'
 
 // ─── Which records reached their date ────────────────────────────────────────
 
-export type ReachedRecord = { id: string; title: string; /** YYYY-MM-DD */ date: string; /** Who is in the person field. */ person: string | null };
+export type ReachedRecord = {
+  id: string;
+  title: string | null;
+  /** The record's values, when it has no stored title. */
+  data: unknown;
+  /** YYYY-MM-DD */
+  date: string;
+  /** Who is in the person field. */
+  person: string | null;
+  /** What the "not when" field holds. */
+  choice: string | null;
+};
 
 /**
  * The records of a collection that are not archived and whose date is from
@@ -99,11 +116,14 @@ export async function recordsThatReachedDate(
 ): Promise<ReachedRecord[]> {
   // The dates are text of one form, so text in "C" order is date order and no stored value can fail a cast.
   const date = sql<string>`(${moduleRecords.data} ->> ${rule.date_field}) COLLATE "C"`;
+  const value = (field: string | null) => field === null ? sql<null>`NULL::text` : sql<string | null>`${moduleRecords.data} ->> ${field}`;
   const rows = await reader.select({
     id: moduleRecords.id,
     title: moduleRecords.search_title,
     date,
-    person: rule.recipient_field === null ? sql<null>`NULL::text` : sql<string | null>`${moduleRecords.data} ->> ${rule.recipient_field}`,
+    data: sql<unknown>`CASE WHEN COALESCE(${moduleRecords.search_title}, '') = '' THEN ${moduleRecords.data} END`,
+    person: value(rule.recipient_field),
+    choice: value(rule.skip_field),
   }).from(moduleRecords).where(and(
     eq(moduleRecords.org_id, rule.org_id),
     eq(moduleRecords.installation_id, rule.installation_id),
@@ -116,16 +136,34 @@ export async function recordsThatReachedDate(
 }
 
 const plusDays = (day: string, days: number): string => new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
+const dayIn = (timezone: string, at: Date): string => new Date(wallClock(at.getTime(), timezone)).toISOString().slice(0, 10);
+
+/** 9:00 on a day in a time zone. */
+const nineOn = (timezone: string, day: string): number => instantOf(Date.parse(day) + HOUR * 3_600_000, timezone);
+/** The day of the last 9:00 in a time zone that is not after `at`. */
+function lastMorning(timezone: string, at: Date): string {
+  const day = dayIn(timezone, at);
+  return nineOn(timezone, day) <= at.getTime() ? day : plusDays(day, -1);
+}
+/** Today's 9:00 in a time zone, or 0 while it is still to come: nobody is told in the night, also not late. */
+function thisMorning(timezone: string, now: Date): number {
+  const nine = nineOn(timezone, dayIn(timezone, now));
+  return nine <= now.getTime() ? nine : 0;
+}
+
+/** From when on a 9:00 counts for a reminder. */
+const since = ({ starts_at, looked_at }: Pick<Rule, 'starts_at' | 'looked_at'>): number => Math.max(starts_at.getTime(), looked_at?.getTime() ?? 0);
 
 // ─── Whom to tell ────────────────────────────────────────────────────────────
 
-/** Of `ids`, the people who can be told: active in the workspace, not a guest and not an AI. */
-async function reachable(reader: Reader, orgId: string, ids: Iterable<string>): Promise<Set<string>> {
+/** Of `ids`, the people who can be told, with their time zone: active in the workspace, not a guest and not an AI. */
+async function reachable(reader: Reader, orgId: string, ids: Iterable<string>): Promise<Map<string, string>> {
   const asked = [...new Set(ids)];
-  if (asked.length === 0) return new Set();
-  const rows = await reader.select({ id: users.id }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
+  if (asked.length === 0) return new Map();
+  const rows = await reader.select({ id: users.id, own: users.timezone, workspace: orgs.timezone }).from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id)).innerJoin(orgs, eq(orgs.id, orgMembers.org_id))
     .where(and(eq(orgMembers.org_id, orgId), sql`${orgMembers.user_id} = ANY(${sql.param(asked)}::text[])`, canBeTold));
-  return new Set(rows.map(({ id }) => id));
+  return new Map(rows.map(({ id, own, workspace }) => [id, chosenTimezone(own, workspace)]));
 }
 export const canBeTold: SQL = and(eq(orgMembers.is_active, true), inArray(orgMembers.role, ['owner', 'admin', 'member']),
   eq(users.kind, 'human'), eq(users.is_agent, false))!;
@@ -138,10 +176,15 @@ async function firstOwner(reader: Reader, orgId: string): Promise<string | null>
   return owner?.id ?? null;
 }
 
-type Told = { userId: string; timezone: string; /** Today where they are. */ day: string; records: ReachedRecord[] };
+type Told = { userId: string; /** Today where they are. */ day: string; records: ReachedRecord[] };
 
-/** The records in reach of the reminder now, under who is to be told about each, by the day it is where they are. */
-async function reachedByPerson(reader: Reader, rule: Rule, now: Date): Promise<Told[]> {
+/**
+ * The records in reach of the reminder now, under who is to be told about each,
+ * by the day it is where they are. `atNine`: only for people whose 9:00 came
+ * since the reminder's last look. A date that had passed before the reminder
+ * was switched on, or before the last 9:00 it has looked at, is not in reach.
+ */
+async function reachedByPerson(reader: Reader, rule: Rule, now: Date, atNine: boolean): Promise<Told[]> {
   // Wide enough for every time zone; each person's own day decides below.
   const records = await recordsThatReachedDate(reader, rule, {
     from: calendarDayInZone('UTC', -DAYS_LATE - 1, now), to: calendarDayInZone('UTC', rule.days_before + 1, now),
@@ -151,6 +194,7 @@ async function reachedByPerson(reader: Reader, rule: Rule, now: Date): Promise<T
   const there = await reachable(reader, rule.org_id,
     [...records.map(named), rule.stand_in_user_id].filter((id): id is string => Boolean(id)));
   const standIn = rule.stand_in_user_id && there.has(rule.stand_in_user_id) ? rule.stand_in_user_id : await firstOwner(reader, rule.org_id);
+  if (standIn && !there.has(standIn)) for (const [id, timezone] of await reachable(reader, rule.org_id, [standIn])) there.set(id, timezone);
   const byPerson = new Map<string, ReachedRecord[]>();
   for (const record of records) {
     const person = named(record);
@@ -161,11 +205,14 @@ async function reachedByPerson(reader: Reader, rule: Rule, now: Date): Promise<T
   }
   const told: Told[] = [];
   for (const [userId, all] of byPerson) {
-    const timezone = await resolveViewerTimezone({ userId, orgId: rule.org_id, reader });
-    const day = calendarDayInZone(timezone, 0, now);
-    const from = plusDays(day, -DAYS_LATE), to = plusDays(day, rule.days_before);
+    const timezone = there.get(userId);
+    if (!timezone) continue;
+    if (atNine && thisMorning(timezone, now) <= since(rule)) continue;
+    const day = dayIn(timezone, now);
+    const from = [plusDays(day, -DAYS_LATE), dayIn(timezone, rule.starts_at), ...(rule.looked_at ? [lastMorning(timezone, rule.looked_at)] : [])].sort().at(-1)!;
+    const to = plusDays(day, rule.days_before);
     const inReach = all.filter(({ date }) => date >= from && date <= to);
-    if (inReach.length > 0) told.push({ userId, timezone, day, records: inReach });
+    if (inReach.length > 0) told.push({ userId, day, records: inReach });
   }
   return told;
 }
@@ -183,42 +230,51 @@ const dayText = (date: string): string =>
   new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(date));
 
 /** "Acme, Figma, Zoom and 4 more", as buildTaskNudgeDigest counts them. */
-function nameList(names: string[]): string {
-  const shown = names.slice(0, NAMES), more = names.length - shown.length;
+function nameList(shown: string[], count: number): string {
+  const more = count - shown.length;
   return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
-const nameOf = ({ title }: ReachedRecord): string => cutStoredPreview(title.replace(/\s+/g, ' ').trim(), 80) || 'Untitled';
+/** What a record is called, as its links are (module-service.ts). */
+const nameIn = (manifest: DeftModuleManifestV1, collectionKey: string) => ({ id, title, data }: ReachedRecord): string => {
+  let name = title;
+  // Values that do not fit the app's file of now have no title to read.
+  if (!name) try { name = projectModuleRecordDisplayTitle(manifest, collectionKey, data); } catch { name = null; }
+  return cutStoredPreview((name ?? '').replace(/\s+/g, ' ').trim(), 80) || id;
+};
 
 /** The words of a notice. The title, which an alert shows on a locked phone, names no record. */
-export function reminderNotice(of: { collection: string; field: string; day: string; records: ReachedRecord[] }) {
+export function reminderNotice(of: { collection: string; field: string; day: string; records: ReachedRecord[]; nameOf: (record: ReachedRecord) => string }) {
   const first = of.records[0]!.date;
   const together = of.records.every(({ date }) => date === first);
-  const names = of.records.map((record) => together ? nameOf(record) : `${nameOf(record)} (${whenText(record.date, of.day)})`);
+  const names = of.records.slice(0, NAMES).map((record) => together ? of.nameOf(record) : `${of.nameOf(record)} (${whenText(record.date, of.day)})`);
   return {
     title: `${of.collection}, ${of.field}: ${together ? whenText(first, of.day) : `${of.records.length} dates`}`.slice(0, 200),
     // A notice's body is HTML.
-    body: escapeHtmlText(`${nameList(names)}${together ? `: ${dayText(first)}` : ''}`),
+    body: escapeHtmlText(`${nameList(names, of.records.length)}${together ? `: ${dayText(first)}` : ''}`),
   };
 }
 
-/** The app's list, showing the dates the notice is about. */
-function listLink(slug: string, rule: Rule, records: ReachedRecord[]): string {
-  const filters = [{ field: rule.date_field, operator: 'gte', value: records[0]!.date }, { field: rule.date_field, operator: 'lte', value: records.at(-1)!.date }];
+/** The app's list, showing the records the notice is about as far as its filters can say it: a filter leaves out a record without a value. */
+function listLink(slug: string, rule: Rule, { userId, records }: Told): string {
+  const filters = [
+    { field: rule.date_field, operator: 'gte', value: records[0]!.date }, { field: rule.date_field, operator: 'lte', value: records.at(-1)!.date },
+    ...(rule.recipient_field !== null && records.every(({ person }) => person === userId) ? [{ field: rule.recipient_field, operator: 'eq', value: userId }] : []),
+    ...(rule.skip_field !== null && records.every(({ choice }) => choice) ? [{ field: rule.skip_field, operator: 'neq', value: rule.skip_value }] : []),
+  ];
   return `/modules/${encodeURIComponent(slug)}/${encodeURIComponent(rule.collection_key)}?${new URLSearchParams({
     filters: JSON.stringify(filters), sort: rule.date_field, direction: 'asc' })}`;
 }
 
 /** Of `told`, the records each person was not told about yet, and the people told something today already. */
 async function notYetTold(tx: Tx, reminderId: string, told: Told[]) {
-  const dates = told.flatMap(({ records }) => records.map(({ date }) => date)).sort();
-  const people = sql`${appDateReminderMarks.user_id} = ANY(${sql.param(told.map(({ userId }) => userId))}::text[])`;
-  const marks = await tx.select({ record: appDateReminderMarks.record_id, date: appDateReminderMarks.record_date, user: appDateReminderMarks.user_id })
-    .from(appDateReminderMarks).where(and(eq(appDateReminderMarks.reminder_id, reminderId), people,
-      gte(appDateReminderMarks.record_date, dates[0]!), lte(appDateReminderMarks.record_date, dates.at(-1)!)));
+  // Whatever was told on one of these days is about a date in this range, too.
+  const days = told.map(({ day }) => day).sort();
+  const marks = await tx.select({ record: appDateReminderMarks.record_id, date: appDateReminderMarks.record_date, user: appDateReminderMarks.user_id, day: appDateReminderMarks.told_on })
+    .from(appDateReminderMarks).where(and(eq(appDateReminderMarks.reminder_id, reminderId),
+      sql`${appDateReminderMarks.user_id} = ANY(${sql.param(told.map(({ userId }) => userId))}::text[])`,
+      gte(appDateReminderMarks.record_date, plusDays(days[0]!, -DAYS_LATE)), lte(appDateReminderMarks.record_date, plusDays(days.at(-1)!, MAX_DAYS_BEFORE))));
   const known = new Set(marks.map((mark) => `${mark.user} ${mark.record} ${mark.date}`));
-  const days = await tx.selectDistinct({ user: appDateReminderMarks.user_id, day: appDateReminderMarks.told_on }).from(appDateReminderMarks)
-    .where(and(eq(appDateReminderMarks.reminder_id, reminderId), people, isNotNull(appDateReminderMarks.told_on)));
-  const toldOn = new Set(days.map(({ user, day }) => `${user} ${day}`));
+  const toldOn = new Set(marks.map(({ user, day }) => `${user} ${day}`));
   return told.map((person) => ({
     ...person,
     toldToday: toldOn.has(`${person.userId} ${person.day}`),
@@ -226,8 +282,8 @@ async function notYetTold(tx: Tx, reminderId: string, told: Told[]) {
   }));
 }
 
-/** Tells everybody whom one reminder is due for now, once. Returns the notices made. */
-async function sendReminder(id: string, now: Date) {
+/** Tells everybody whom one reminder is due for now, once. `morning`: the latest 9:00 of today that somebody in the workspace had. Returns the notices made. */
+async function sendReminder(id: string, now: Date, morning: number) {
   return db.transaction(async (tx) => {
     const [at] = await tx.select({ org_id: appDateReminders.org_id, installation_id: appDateReminders.installation_id })
       .from(appDateReminders).where(eq(appDateReminders.id, id)).limit(1);
@@ -238,28 +294,29 @@ async function sendReminder(id: string, now: Date) {
       eq(moduleInstallations.org_id, at.org_id), eq(moduleInstallations.is_enabled, true), eq(moduleInstallations.is_deleted, false))).for('share');
     if (!app) return [];
     const [rule] = await tx.select().from(appDateReminders).where(and(eq(appDateReminders.id, id), eq(appDateReminders.is_on, true))).for('no key update');
-    if (!rule) return [];
+    // Another job may have finished this look meanwhile.
+    if (!rule || morning <= since(rule)) return [];
     const [version] = await tx.select().from(moduleVersions).where(and(eq(moduleVersions.org_id, app.org_id),
       eq(moduleVersions.installation_id, app.id), eq(moduleVersions.is_active, true))).limit(1);
     if (!version) return [];
     const manifest = await verifyManifest(version);
     const { collection, date, missing } = look(rule, manifest);
+    // It goes with the notices and the marks: a look that fails is made again.
+    await tx.update(appDateReminders).set({ looked_at: now, updated_at: rule.updated_at }).where(eq(appDateReminders.id, id));
     if (!collection || !date || missing.length > 0) return [];
 
-    const morning = (await reachedByPerson(tx, rule, now)).filter(({ day, timezone }) => {
-      const nine = instantOf(Date.parse(day) + HOUR * 3_600_000, timezone);
-      return now.getTime() >= nine && nine >= rule.starts_at.getTime();
-    });
-    if (morning.length === 0) return [];
-    const due = (await notYetTold(tx, rule.id, morning)).filter(({ toldToday, records }) => !toldToday && records.length > 0);
+    const reached = await reachedByPerson(tx, rule, now, true);
+    if (reached.length === 0) return [];
+    const due = (await notYetTold(tx, rule.id, reached)).filter(({ toldToday, records }) => !toldToday && records.length > 0);
+    const nameOf = nameIn(manifest, rule.collection_key);
     // notification_reminder_unique: one notice for each reminder, person and day.
     const keyOf = ({ userId, day }: Told) => `app-date:${rule.id}:${userId}:${day}`;
     const made = await createNotificationsIfAllowed(due.map((person) => ({
       org_id: rule.org_id,
       user_id: person.userId,
       type: 'reminder' as const,
-      ...reminderNotice({ collection: collection.name, field: date.label, day: person.day, records: person.records }),
-      link: listLink(app.slug, rule, person.records),
+      ...reminderNotice({ collection: collection.name, field: date.label, day: person.day, records: person.records, nameOf }),
+      link: listLink(app.slug, rule, person),
       // named_app_id: shown only while the reader may open that app (native-mention-visibility.ts).
       metadata: { reminder_id: keyOf(person), named_app_id: app.id },
     })), { channel: 'calendar', bypassUserPreferences: true, onConflictDoNothing: true }, tx);
@@ -275,17 +332,39 @@ async function sendReminder(id: string, now: Date) {
   });
 }
 
+/** The latest 9:00 of today that somebody who can be told had, for each workspace. */
+async function latestMornings(orgIds: string[], now: Date): Promise<Map<string, number>> {
+  const rows = await db.selectDistinct({ org: orgMembers.org_id, own: users.timezone, workspace: orgs.timezone }).from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id)).innerJoin(orgs, eq(orgs.id, orgMembers.org_id))
+    .where(and(sql`${orgMembers.org_id} = ANY(${sql.param(orgIds)}::text[])`, canBeTold));
+  const inZone = new Map<string, number>(), last = new Map<string, number>();
+  for (const { org, own, workspace } of rows) {
+    const timezone = chosenTimezone(own, workspace);
+    const morning = inZone.get(timezone) ?? thisMorning(timezone, now);
+    inZone.set(timezone, morning);
+    last.set(org, Math.max(morning, last.get(org) ?? 0));
+  }
+  return last;
+}
+
 /** One look at every reminder that is on (the `app-date-reminders` job). One that fails leaves the others alone and is tried again at the next look. */
 export async function sendDueAppReminders(now = new Date()): Promise<void> {
-  const waiting = await db.select({ id: appDateReminders.id }).from(appDateReminders)
+  const on = await db.select({ id: appDateReminders.id, org_id: appDateReminders.org_id, starts_at: appDateReminders.starts_at, looked_at: appDateReminders.looked_at }).from(appDateReminders)
     .innerJoin(moduleInstallations, and(eq(moduleInstallations.id, appDateReminders.installation_id), eq(moduleInstallations.org_id, appDateReminders.org_id)))
     .where(and(eq(appDateReminders.is_on, true), eq(moduleInstallations.is_enabled, true), eq(moduleInstallations.is_deleted, false)))
     .orderBy(asc(appDateReminders.id));
-  for (const { id } of waiting) {
+  if (on.length === 0) return;
+  // No list is read while it has not been 9:00 for anybody since the last look.
+  const mornings = await latestMornings([...new Set(on.map(({ org_id }) => org_id))], now);
+  for (const reminder of on) {
+    const morning = mornings.get(reminder.org_id) ?? 0;
+    if (morning <= since(reminder)) continue;
     try {
-      for (const notice of await sendReminder(id, now)) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
+      const made = await sendReminder(reminder.id, now, morning);
+      // Saved already: the Inbox has them, whether or not an open page hears of it.
+      await emitVisibleNotifications(made).catch(() => console.warn('[app-date-reminders] open pages could not be told of new notices'));
     } catch {
-      console.warn(`[app-date-reminders] reminder ${logId(id)} could not be looked at; it is tried again`);
+      console.warn(`[app-date-reminders] reminder ${logId(reminder.id)} could not be looked at; it is tried again`);
     }
   }
 }
@@ -306,11 +385,11 @@ export type AppDateReminderView = Omit<AppDateReminderInput, 'stand_in_user_id'>
 export type NamesNow = { count: number; /** Of those, whose date the person was told about already. */ told: number; names: string[] };
 
 /** What the reminder would name now. */
-async function namesNow(tx: Tx, rule: Rule, reminderId: string | null, now: Date): Promise<NamesNow> {
-  const told = await reachedByPerson(tx, rule, now);
+async function namesNow(tx: Tx, rule: Rule, reminderId: string | null, manifest: DeftModuleManifestV1, now: Date): Promise<NamesNow> {
+  const told = await reachedByPerson(tx, rule, now, false);
   const records = told.flatMap((person) => person.records).sort((a, b) => a.date.localeCompare(b.date));
   const left = reminderId && told.length > 0 ? (await notYetTold(tx, reminderId, told)).reduce((sum, person) => sum + person.records.length, 0) : records.length;
-  return { count: records.length, told: records.length - left, names: records.slice(0, NAMES).map(nameOf) };
+  return { count: records.length, told: records.length - left, names: records.slice(0, NAMES).map(nameIn(manifest, rule.collection_key)) };
 }
 
 const NOTHING: NamesNow = { count: 0, told: 0, names: [] };
@@ -326,7 +405,7 @@ async function toView(tx: Tx, rule: AppDateReminderRow, manifest: DeftModuleMani
     missing,
     recipient_gone: rule.recipient_field === null && !(rule.recipient_user_id && there.has(rule.recipient_user_id)),
     stand_in_gone: !(rule.stand_in_user_id && there.has(rule.stand_in_user_id)),
-    names_now: missing.length > 0 ? NOTHING : await namesNow(tx, rule, rule.id, now),
+    names_now: missing.length > 0 ? NOTHING : await namesNow(tx, rule, rule.id, manifest, now),
   };
 }
 
@@ -344,7 +423,7 @@ export async function checkAppDateReminder(reader: Reader, orgId: string, input:
   if (people.some((id) => !there.has(id))) refuse('Choose people who are in this workspace. Guests and agents can’t be reminded.');
 }
 
-const ruleOf = (app: { id: string }, orgId: string, input: AppDateReminderInput): Rule => ({ ...input, org_id: orgId, installation_id: app.id });
+const ruleOf = (app: { id: string }, orgId: string, input: AppDateReminderInput) => ({ ...input, org_id: orgId, installation_id: app.id });
 
 const FAMILIAR = { allowDisabledForAdmin: true };
 
@@ -377,11 +456,11 @@ export async function previewAppDateReminder(actor: ModuleActor, slug: string, v
   const input = AppDateReminderInputSchema.parse(value);
   const app = await getModuleInstallation(actor, { slug }, FAMILIAR);
   await checkAppDateReminder(db, actor.org_id, input, app.manifest);
-  return db.transaction((tx) => namesNow(tx, ruleOf(app, actor.org_id, input), null, now), { accessMode: 'read only' });
+  return db.transaction((tx) => namesNow(tx, { ...ruleOf(app, actor.org_id, input), starts_at: now, looked_at: null }, null, app.manifest, now), { accessMode: 'read only' });
 }
 
 /** Runs `change` for an owner or admin of now, with the app held. */
-async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, change: (tx: Tx, app: ModuleInstallationView) => Promise<T>): Promise<T> {
+export async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, change: (tx: Tx, app: ModuleInstallationView) => Promise<T>): Promise<T> {
   assertManager(actor);
   return db.transaction(async (tx) => {
     await assertCurrentModuleManagerWithExecutor(tx, actor);
@@ -394,17 +473,20 @@ const audit = (tx: Tx, actor: ModuleActor, app: ModuleInstallationView, change: 
 
 export async function createAppDateReminder(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, value: unknown): Promise<AppDateReminderView> {
   const input = AppDateReminderInputSchema.parse(value);
-  return changing(actor, identifier, async (tx, app) => {
-    await checkAppDateReminder(tx, actor.org_id, input, app.manifest);
-    const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(appDateReminders)
-      .where(and(eq(appDateReminders.org_id, actor.org_id), eq(appDateReminders.installation_id, app.id))) as [{ n: number }];
-    if (n >= MAX_REMINDERS_PER_APP) refuse(`An app can have ${MAX_REMINDERS_PER_APP} reminders. Delete one to add another.`);
-    const now = new Date();
-    const [row] = await tx.insert(appDateReminders).values({ ...ruleOf(app, actor.org_id, input),
-      starts_at: now, created_by: actor.actor_id, updated_by: actor.actor_id }).returning();
-    await audit(tx, actor, app, 'create', row!.id);
-    return toView(tx, row!, app.manifest, now);
-  });
+  return changing(actor, identifier, (tx, app) => insertAppDateReminder(tx, actor, app, input));
+}
+
+/** Within `changing`. */
+export async function insertAppDateReminder(tx: Tx, actor: ModuleActor, app: ModuleInstallationView, input: AppDateReminderInput): Promise<AppDateReminderView> {
+  await checkAppDateReminder(tx, actor.org_id, input, app.manifest);
+  const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(appDateReminders)
+    .where(and(eq(appDateReminders.org_id, actor.org_id), eq(appDateReminders.installation_id, app.id))) as [{ n: number }];
+  if (n >= MAX_REMINDERS_PER_APP) refuse(`An app can have ${MAX_REMINDERS_PER_APP} reminders. Delete one to add another.`);
+  const now = new Date();
+  const [row] = await tx.insert(appDateReminders).values({ ...ruleOf(app, actor.org_id, input),
+    starts_at: now, created_by: actor.actor_id, updated_by: actor.actor_id }).returning();
+  await audit(tx, actor, app, 'create', row!.id);
+  return toView(tx, row!, app.manifest, now);
 }
 
 async function ownReminder(tx: Tx, orgId: string, app: ModuleInstallationView, id: string): Promise<AppDateReminderRow> {
@@ -414,19 +496,34 @@ async function ownReminder(tx: Tx, orgId: string, app: ModuleInstallationView, i
   return row;
 }
 
+const GONE = { records: 'these records', date: 'its date field', person: 'its person field', choice: 'the choice it leaves out' } as const;
+
+/** With fewer days before, whoever was told about a later date than it now reaches is told again when that date is near. */
+async function forgetToldEarly(tx: Tx, id: string, daysBefore: number, now: Date): Promise<void> {
+  const people = await tx.selectDistinct({ id: users.id, own: users.timezone, workspace: orgs.timezone }).from(appDateReminderMarks)
+    .innerJoin(users, eq(users.id, appDateReminderMarks.user_id)).innerJoin(orgs, eq(orgs.id, appDateReminderMarks.org_id))
+    .where(eq(appDateReminderMarks.reminder_id, id));
+  const last = people.map((person) => ({ user_id: person.id, day: plusDays(dayIn(chosenTimezone(person.own, person.workspace), now), daysBefore) }));
+  await tx.execute(sql`DELETE FROM app_date_reminder_marks told USING jsonb_to_recordset(${JSON.stringify(last)}::jsonb) AS reach(user_id text, day date)
+    WHERE told.reminder_id = ${id} AND told.user_id = reach.user_id AND told.record_date > reach.day`);
+}
+
 /** Saves a reminder's words anew, or turns it on or off. From then on it waits for the next 9:00. */
 export async function updateAppDateReminder(actor: ModuleActor, slug: string, id: string, value: unknown): Promise<AppDateReminderView> {
   const change = z.union([z.strictObject({ is_on: z.boolean() }), AppDateReminderInputSchema]).parse(value);
   return changing(actor, { slug }, async (tx, app) => {
     const before = await ownReminder(tx, actor.org_id, app, id);
-    if (!('is_on' in change)) {
+    const now = new Date();
+    if ('is_on' in change) {
+      const { missing } = look(before, app.manifest);
+      if (change.is_on && missing.length > 0) refuse(`This reminder cannot be switched on: the app no longer has ${missing.map((part) => GONE[part]).join(' and ')}. Edit it, or delete it.`);
+    } else {
       await checkAppDateReminder(tx, actor.org_id, change, app.manifest);
       // What people were told was about the other date.
       if (change.date_field !== before.date_field || change.collection_key !== before.collection_key) {
         await tx.delete(appDateReminderMarks).where(eq(appDateReminderMarks.reminder_id, id));
-      }
+      } else if (change.days_before < before.days_before) await forgetToldEarly(tx, id, change.days_before, now);
     }
-    const now = new Date();
     const [row] = await tx.update(appDateReminders).set({ ...change, starts_at: now, updated_by: actor.actor_id })
       .where(eq(appDateReminders.id, id)).returning();
     await audit(tx, actor, app, 'update', id);
@@ -439,5 +536,66 @@ export async function deleteAppDateReminder(actor: ModuleActor, slug: string, id
     await ownReminder(tx, actor.org_id, app, id);
     await tx.delete(appDateReminders).where(eq(appDateReminders.id, id));
     await audit(tx, actor, app, 'delete', id);
+  });
+}
+
+// ─── For agents and their proposals ──────────────────────────────────────────
+
+/** What people in the workspace are called; one whose name others have too, with their email address. */
+export async function reminderNames(reader: Reader, orgId: string): Promise<Map<string, string>> {
+  const rows = await reader.select({ id: users.id, name: users.name, email: users.email, alike: sql<number>`count(*) OVER (PARTITION BY lower(${users.name}))::int` })
+    .from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id)).where(and(eq(orgMembers.org_id, orgId), canBeTold));
+  return new Map(rows.map(({ id, name, email, alike }) => [id, alike > 1 && email ? `${name} (${email})` : name]));
+}
+
+const daysText = (days: number, field: string): string => days === 0 ? `on the day of ${field}` : `${days} ${days === 1 ? 'day' : 'days'} before ${field}`;
+
+/** "Vendors: 7 days before Renews on, remind the Owner. If there is none, remind Priya. Not when Status is Ended." Null once the app has not all of it. */
+export function reminderSentence(input: AppDateReminderInput | AppDateReminderRow, manifest: DeftModuleManifestV1, names: ReadonlyMap<string, string>): string | null {
+  const { collection, date, missing } = look(input, manifest);
+  if (!collection || !date || missing.length > 0) return null;
+  const field = (key: string) => collection.fields.find((candidate) => candidate.key === key)!;
+  const name = (id: string | null) => names.get(id ?? '') ?? 'somebody who is gone';
+  const skip = input.skip_field === null ? null : field(input.skip_field);
+  const value = skip?.type === 'single_select' ? skip.options.find((option) => option.value === input.skip_value)?.label : undefined;
+  return [
+    `${collection.name}: ${daysText(input.days_before, date.label)}, remind ${input.recipient_field === null ? name(input.recipient_user_id) : `whoever is in ${field(input.recipient_field).label}`}.`,
+    `If there is nobody, remind ${name(input.stand_in_user_id)}.`,
+    ...(skip ? [`Not when ${skip.label} is ${value}.`] : []),
+  ].join(' ');
+}
+
+/** The app has a saved reminder, on or off, with the same words. */
+export async function hasSameReminder(reader: Reader, orgId: string, installationId: string, input: AppDateReminderInput): Promise<boolean> {
+  const words = Object.keys(AppDateReminderInputSchema.shape) as Array<keyof AppDateReminderInput>;
+  const [same] = await reader.select({ id: appDateReminders.id }).from(appDateReminders).where(and(eq(appDateReminders.org_id, orgId),
+    eq(appDateReminders.installation_id, installationId), ...words.map((word) => sql`${appDateReminders[word]} IS NOT DISTINCT FROM ${input[word]}`))).limit(1);
+  return same !== undefined;
+}
+
+/** The saved reminders of an app for an agent that may read it, in the words of its own tool (app-reminder-action.ts). */
+export async function remindersForAgent(orgId: string, installationId: string, manifest: DeftModuleManifestV1) {
+  const rows = await db.select().from(appDateReminders).where(and(eq(appDateReminders.org_id, orgId), eq(appDateReminders.installation_id, installationId)))
+    .orderBy(asc(appDateReminders.created_at), asc(appDateReminders.id));
+  const names = rows.length > 0 ? await reminderNames(db, orgId) : new Map<string, string>();
+  return rows.map((row) => {
+    const summary = reminderSentence(row, manifest, names);
+    return {
+      collection_key: row.collection_key, date_field: row.date_field, days_before: row.days_before,
+      person_field: row.recipient_field, person: row.recipient_user_id, stand_in: row.stand_in_user_id,
+      skip_field: row.skip_field, skip_value: row.skip_value, is_on: row.is_on,
+      // Stopped: the app no longer has one of its fields.
+      stopped: summary === null, summary,
+    };
+  });
+}
+
+/** What an update of the app stopped: the reminders that are on and that miss something, "Vendors: 7 days before Renews on". */
+export async function stoppedReminders(orgId: string, app: Pick<ModuleInstallationView, 'id' | 'manifest'>): Promise<string[]> {
+  const rows = await db.select().from(appDateReminders).where(and(eq(appDateReminders.org_id, orgId), eq(appDateReminders.installation_id, app.id), eq(appDateReminders.is_on, true)))
+    .orderBy(asc(appDateReminders.created_at), asc(appDateReminders.id));
+  return rows.filter((row) => look(row, app.manifest).missing.length > 0).map((row) => {
+    const { collection, date } = look(row, app.manifest);
+    return `${collection?.name ?? row.collection_key}: ${daysText(row.days_before, date?.label ?? row.date_field)}`;
   });
 }

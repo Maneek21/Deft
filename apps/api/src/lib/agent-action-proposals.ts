@@ -1,4 +1,5 @@
 import { APP_REMINDER_ACTION } from './app-reminder-action.js';
+import { reminderRefusal, sameProposalSql } from './app-reminder-proposals.js';
 import { createHash } from 'node:crypto';
 import { splitStepsNote, withStepsNote } from './agent-refused-writes.js';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
@@ -209,12 +210,13 @@ export function reconcilePersistedProposalContent(reply: string, actionNames: st
   const [content, stepsWithoutCard] = splitStepsNote(reply);
   const graph = isRecord(metadata.action_graph) && Array.isArray(metadata.action_graph.actions) ? metadata.action_graph.actions : null;
   const remaining = [...actionNames, ...existingActionNames];
-  const omitted: string[] = [...rejected];
+  // Why a reminder of an app was refused is among the warnings.
+  const omitted: string[] = rejected.filter((action) => action !== APP_REMINDER_ACTION);
   for (const node of graph ?? []) {
     if (!isRecord(node) || typeof node.tool !== 'string') continue;
     const index = remaining.indexOf(node.tool);
     if (index >= 0) remaining.splice(index, 1);
-    else if (!omitted.includes(node.tool)) omitted.push(node.tool);
+    else if (!omitted.includes(node.tool) && !rejected.includes(node.tool)) omitted.push(node.tool);
   }
   // That answer already says why the task was not prepared, and no other target would help.
   if (actionNames.length === 0 && existingActionNames.length === 0 && omitted.every(action => action === 'create_task') && isNoProjectAnswer(content)) return reply;
@@ -248,6 +250,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
   const preparedPendingActions: ProposedAgentAction[] = [];
   const rejectedModuleActions: string[] = [];
   const rejectedOtherActions: string[] = [];
+  const refusals: string[] = [];
   for (const proposal of params.pendingActions) {
     if(proposal.source==='native_email'||proposal.action==='email_send')throw Error('RETIRED_NATIVE_ACTION');
     if ((proposal.action === 'add_dependency' || proposal.action === 'remove_dependency') && !validateRegisteredProposalAction(proposal).ok) {
@@ -274,7 +277,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       );
       preparedPendingActions.push({ ...proposal, params: bulkCanonicalParams });
     } catch (error) {
-      if (proposal.action === APP_REMINDER_ACTION && !isDatabaseError(error)) { rejectedOtherActions.push(proposal.action); continue; }
+      if (proposal.action === APP_REMINDER_ACTION && !isDatabaseError(error)) {
+        rejectedOtherActions.push(proposal.action);
+        refusals.push(reminderRefusal(error) ?? 'The reminder for the app could not be prepared.');
+        continue;
+      }
       if (!isModuleWriteAction(proposal.action) && !isModuleRecordBulkCreateAction(proposal.action)) throw error;
       rejectedModuleActions.push(proposal.action);
       console.warn('[agent-action-proposals] Rejected module proposal before persistence');
@@ -387,9 +394,20 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     const novelActions: ProposedAgentAction[] = [];
     const duplicateActions: Array<typeof agentActions.$inferSelect> = [];
     const seenKeys = new Set<string>();
+    const seenReminders = new Set<string>();
     const seenModuleClaims = new Map<string, ProposedAgentAction>();
     for (const action of readyActions) {
       if (action.existing_action_id) continue;
+      if (action.action === APP_REMINDER_ACTION) {
+        // The same reminder asked for again is the card that waits, whatever message asked.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${APP_REMINDER_ACTION}:${params.orgId}:${params.userId}`}, 0))`);
+        const [waiting] = await tx.select().from(agentActions).where(and(eq(agentActions.org_id, params.orgId), eq(agentActions.user_id, params.userId),
+          sql`${agentActions.agent_employee_id} IS NOT DISTINCT FROM ${action.agent_employee_id ?? null}`, sameProposalSql(action.params))).limit(1);
+        if (waiting) { duplicateActions.push(waiting); continue; }
+        const words = String(action.params.summary);
+        if (seenReminders.has(words)) continue;
+        seenReminders.add(words);
+      }
       const key = typeof action.params.idempotency_key === 'string' ? action.params.idempotency_key : '';
       if (!key) {
         novelActions.push(action);
@@ -474,6 +492,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       duplicate_action_ids: duplicateActions.length > 0 ? duplicateActions.map((action) => action.id) : undefined,
       rejected_module_actions: rejectedModuleActions.length > 0 ? rejectedModuleActions : undefined,
       rejected_action_proposals: rejectedOtherActions.length > 0 ? rejectedOtherActions : undefined,
+      ...(refusals.length > 0 ? { proposal_preparation_warnings: [...(Array.isArray(params.metadata.proposal_preparation_warnings) ? params.metadata.proposal_preparation_warnings : []), ...new Set(refusals)] } : {}),
     };
     const [agentMessage] = await tx
       .insert(messages)
@@ -965,7 +984,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       'You convert a Defty chat request into one or more registered Deft write tool calls.',
       'A request with several steps needs one write tool call for each step.',
       'Call the exact matching write tool. Never substitute a task for a wiki, note, message, canvas, decision, or other requested object.',
-      'A reminder request must use create_reminder, never create_task.',
+      `A reminder request must use create_reminder, or ${APP_REMINDER_ACTION} when it is about a date field of an app, never create_task.`,
       'Resolve relative reminder times using current_time_iso and org_timezone from the request context.',
       'Reminder content is the reminder title/body; never ask for a separate reminder title.',
       'When org_timezone is provided, treat it as the user local timezone and do not ask for another timezone.',

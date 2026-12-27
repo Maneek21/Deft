@@ -15,7 +15,7 @@ import { AppInstallationStatus } from '@/components/apps/app-management-summary'
 import { PublicCancellationOwnerPanel } from '@/components/apps/public-cancellation-owner-panel';
 import { AppsHomeLists, AppsSearch, BuildYourOwnPanel } from '@/components/apps/home/apps-home';
 import { ModuleUploadReview } from '@/components/apps/home/module-upload-review';
-import { datedCollections } from '@/lib/app-date-reminders';
+import { hasRemindersPage, stoppedRemindersText } from '@/lib/app-date-reminders';
 import { AgentAccessPicker, RemindersLink, type AgentAccess } from '@/components/apps/home/app-tiles';
 import { TemplateGallery } from '@/components/apps/home/template-gallery';
 import { AppFileEditor, appFileReadOnlyReason, downloadAppFile } from '@/components/apps/home/app-file-editor';
@@ -153,13 +153,14 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
       if (!response.ok) {
         throw new Error(await moduleApiError(response, decision.mode === 'upgrade' ? `Unable to update ${preview.name}.` : `Unable to install ${preview.name}.`));
       }
+      const stopped = decision.mode === 'upgrade' ? stoppedRemindersText(await response.json().catch(() => null)) : '';
       const accessPatch = decision.mode === 'install' ? agentAccessPatchFor(agentRead) : null;
       const accessSet = accessPatch ? await api.patch(`/api/modules/${encodeURIComponent(preview.slug)}`, accessPatch).then((r) => r.ok, () => false) : true;
       await refreshModuleCaches(preview.slug);
       setPendingModule((current) => current === pendingModule ? null : current);
       if (!accessSet) { setMessage({ tone: 'error', text: `${preview.name} is installed, but Defty's access could not be set. Set it with Defty and agents on its card.` }); return; }
       setMessage(decision.mode === 'upgrade'
-        ? { tone: 'success', text: `${preview.name} is updated to v${preview.version}. Every record was kept.` }
+        ? { tone: 'success', text: `${preview.name} is updated to v${preview.version}. Every record was kept.${stopped}` }
         : { tone: 'success', text: `${preview.name} is installed${accessPatch ? ' and Defty can read its records' : ''}.`, href: `/modules/${encodeURIComponent(preview.slug)}`, hrefLabel: `Open ${preview.name}` });
     } catch (reason) {
       setMessage({ tone: 'error', text: errorText(reason, 'Unable to apply this app file.') });
@@ -214,8 +215,9 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
     try {
       const response = await api.post(`/api/modules/bundled/${encodeURIComponent(module.slug)}/update`);
       if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${name}.`));
+      const stopped = stoppedRemindersText(await response.json().catch(() => null));
       await refreshModuleCaches(module.slug);
-      setMessage({ tone: 'success', text: `${name} is updated. Every record was kept.` });
+      setMessage({ tone: 'success', text: `${name} is updated. Every record was kept.${stopped}` });
     } catch (reason) {
       setMessage({ tone: 'error', text: errorText(reason, `Unable to update ${name}.`) });
     } finally { setBusy(null); }
@@ -336,7 +338,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Choose what Defty and agent employees may do in each app this package added.</p>
               <div className="mt-3 space-y-1.5">{selectedParts.map((part) => <AgentAccessPicker key={part.id} module={part} label={part.manifest.name || part.slug} disabled={busy !== null} onChange={(value) => void updateModule(part, { agent_access: value })} />)}</div>
             </section>}
-            {canManage && selectedParts.some((part) => datedCollections(part.manifest).length > 0) && <section aria-labelledby="package-reminders-title" className="deft-soft-card p-4">
+            {canManage && selectedParts.some(hasRemindersPage) && <section aria-labelledby="package-reminders-title" className="deft-soft-card p-4">
               <h2 id="package-reminders-title" className="text-sm font-semibold">Reminders</h2>
               <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Tell people when a date in a record is near.</p>
               <div className="mt-1 flex flex-col">{selectedParts.map((part) => <RemindersLink key={part.id} module={part} label={`Reminders for ${part.manifest.name || part.slug}`} />)}</div>

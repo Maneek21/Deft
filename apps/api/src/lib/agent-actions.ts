@@ -3259,10 +3259,7 @@ export async function executeAction(
       }
 
       case APP_REMINDER_ACTION: {
-        const result = await saveApprovedAppReminder(params, orgId, options?.approvedByUserId);
-        await db.update(agentActions).set({ result, after_state: result, error: null, executed_at: new Date() })
-          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
-        return { success: true, result };
+        return await saveApprovedAppReminder(actionId, params, orgId, options?.approvedByUserId);
       }
 
       case 'link_decision_to_tasks': {
@@ -3948,7 +3945,8 @@ async function executeActionDirectLocked(
   // whoever calls and whatever they decided: it is stored as a full-review
   // card for its requester and nothing is published (always-ask,
   // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
-  if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
+  // The same for a reminder of an app, which only an owner or admin decides.
+  if (action === NOTE_TO_WIKI_ACTION || action === APP_REMINDER_ACTION) requiresFreshApproval = true;
   // An agent's comment that a guest would read waits for a person, as its edit
   // there does (document-edit-landing.ts, rule 4a). publishAgentComment asks again.
   if (pendingComment && await guestCanOpenDocument(orgId, pendingComment.documentId)) requiresFreshApproval = true;

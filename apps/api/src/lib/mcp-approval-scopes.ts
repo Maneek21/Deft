@@ -7,7 +7,8 @@ import { agentActions } from '@deft/db/schema';
  * so a token may approve only what it could do directly: each kind takes the
  * scopes of the tool a person would use to make that change themselves.
  *
- * A kind with no entry cannot be approved over MCP (the web is unchanged).
+ * A kind with no entry cannot be approved over MCP (the web is unchanged):
+ * app_reminder_propose, which an owner or admin decides themselves.
  * Rejecting runs nothing and is not limited by this table.
  */
 export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[]>> = {
@@ -58,7 +59,6 @@ export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[
   module_record_update: ['write:modules'],
   module_record_archive: ['write:modules'],
   module_record_bulk_create: ['write:modules'],
-  app_reminder_propose: ['write:modules'],
   module_record_task_link: ['write:modules', 'write:tasks'],
   module_record_task_unlink: ['write:modules', 'write:tasks'],
 

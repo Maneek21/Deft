@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { datedCollections, namesNowText, reminderProblems, reminderSentences, type Reminder } from '../lib/app-date-reminders';
-import type { ModuleManifest } from '../lib/modules';
+import { datedCollections, hasRemindersPage, namesNowText, reminderProblems, reminderSentences, stoppedRemindersText, type Reminder } from '../lib/app-date-reminders';
+import { normalizeModuleInstallation, type ModuleManifest } from '../lib/modules';
 
 const field = (key: string, label: string, type: string, more = {}) => ({ key, label, type, required: false, description: null, options: [], multiple: false, targetCollection: null, targetModuleId: null, targetResourceType: null, ...more });
 const manifest = { name: 'Vendors', collections: [
@@ -34,4 +34,21 @@ test('what stopped it, and who has to be chosen anew, is said', () => {
   assert.match(reminderProblems({ ...reminder, missing: ['date', 'choice'], stand_in_gone: true })[0]!, /^Stopped\. The app no longer has this date field and this choice\./);
   assert.equal(reminderProblems({ ...reminder, recipient_gone: true, stand_in_gone: true }).length, 2);
   for (const text of reminderProblems({ ...reminder, missing: ['records', 'date', 'person', 'choice'] })) assert.doesNotMatch(text, /module|collection|manifest/i);
+});
+
+test('the way to the reminders stays while there are any, also when no record has a date any more', () => {
+  const app = (row: Record<string, unknown>) => normalizeModuleInstallation({ id: 'i', slug: 'vendors', module_id: 'm', enabled: true, ...row })!;
+  const file = (...fields: unknown[]) => ({ schema_version: '1', id: 'test.vendors', slug: 'vendors', name: 'Vendors', version: '1.0.0', collections: [{ key: 'vendors', name: 'Vendors', singular_name: 'Vendor',
+    fields: [{ key: 'name', label: 'Name', type: 'text', required: true }, ...fields], search: { title_field: 'name', subtitle_fields: [], fields: ['name'] }, views: [{ key: 'all', name: 'All', type: 'table', fields: ['name'] }] }] });
+  const dated = file({ key: 'renews_on', label: 'Renews on', type: 'date' }), undated = file();
+  assert.equal(hasRemindersPage(app({ manifest: dated })), true);
+  assert.equal(hasRemindersPage(app({ manifest: undated })), false);
+  assert.equal(hasRemindersPage(app({ manifest: undated, has_date_reminders: true })), true);
+});
+
+test('an update that stopped reminders names them', () => {
+  assert.equal(stoppedRemindersText({ module: {}, stopped_reminders: [] }), '');
+  assert.equal(stoppedRemindersText(null), '');
+  assert.equal(stoppedRemindersText({ stopped_reminders: ['Vendors: 7 days before renews_on'] }), ' A reminder stopped, because the app no longer has what it needs: Vendors: 7 days before renews_on.');
+  assert.match(stoppedRemindersText({ stopped_reminders: ['A', 'B'] }), /^ 2 reminders stopped, .* they need: A; B\.$/);
 });

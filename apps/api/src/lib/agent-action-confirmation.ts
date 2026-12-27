@@ -116,7 +116,8 @@ export function summarizeConfirmedAction(action: ConfirmedAction, reader: Confir
     case 'create_reminder':
       return `Set the reminder${params.remind_at ? ` for ${momentText(params.remind_at, reader.timezone)}` : ''}.`;
     case 'app_reminder_propose':
-      return `Set the reminder${typeof params.summary === 'string' ? `. ${params.summary}` : '.'}`;
+      // Guests of the room read this: nothing of the app.
+      return 'Set the reminder.';
     case 'link_decision_to_tasks': {
       const count = Array.isArray(params.task_ids) ? params.task_ids.length : Number(result.linked_count ?? 0);
       return `Linked the decision to ${count || 'the selected'} task${count === 1 ? '' : 's'}.`;

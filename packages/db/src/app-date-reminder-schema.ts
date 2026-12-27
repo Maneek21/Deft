@@ -22,8 +22,10 @@ export const appDateReminders = pgTable('app_date_reminders', {
   skip_field: text('skip_field'),
   skip_value: text('skip_value'),
   is_on: boolean('is_on').notNull().default(true),
-  /** No reminder for a 9:00 before it. */
+  /** When it was last saved or switched on. No reminder for a 9:00 before it, or for a date before its day. */
   starts_at: timestamp('starts_at').defaultNow().notNull(),
+  /** Its last finished look. No reminder for a 9:00 before it. */
+  looked_at: timestamp('looked_at'),
   created_by: text('created_by'),
   updated_by: text('updated_by'),
   created_at: timestamp('created_at').defaultNow().notNull(),

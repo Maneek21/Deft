@@ -2050,6 +2050,13 @@ export const MODULE_OPERATION_RESULT_SCHEMAS = Object.freeze({
       module_record_update: ModuleOperationContractSchema,
     }),
     collection_contracts: z.array(ModuleCollectionContractSchema).max(MODULE_LIMITS.collections_per_module),
+    /** For an agent: the reminders for its date fields that are saved. */
+    date_reminders: z.array(z.strictObject({
+      collection_key: z.string(), date_field: z.string(), days_before: z.number().int(),
+      person_field: z.string().nullable(), person: z.string().nullable(), stand_in: z.string().nullable(),
+      skip_field: z.string().nullable(), skip_value: z.string().nullable(),
+      is_on: z.boolean(), stopped: z.boolean(), summary: z.string().nullable(),
+    })).optional(),
   }),
   module_record_search: z.strictObject({
     items: z.array(ModuleSearchHitSchema),

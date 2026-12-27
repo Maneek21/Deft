@@ -65,7 +65,8 @@ import {
   updateModuleRecord,
   updateModuleSavedView,
 } from '../lib/module-service.js';
-import { createAppDateReminder, deleteAppDateReminder, listAppDateReminders, previewAppDateReminder, updateAppDateReminder } from '../lib/app-date-reminders.js';
+import { createAppDateReminder, deleteAppDateReminder, listAppDateReminders, previewAppDateReminder, stoppedReminders, updateAppDateReminder } from '../lib/app-date-reminders.js';
+import { appsWithReminders } from '../lib/app-date-reminder-marks.js';
 import { isModuleError, ModuleError } from '../lib/module-errors.js';
 import { parseModuleManifestUpload } from '../lib/module-manifest-upload.js';
 import {
@@ -205,7 +206,11 @@ moduleRoutes.get('/', async (c) => {
   try {
     const actor = actorFromContext(c);
     const includeDisabled = actor.kind === 'human' && (actor.role === 'owner' || actor.role === 'admin');
-    return c.json({ modules: await listModuleInstallations(actor, { includeDisabled }) });
+    const modules = await listModuleInstallations(actor, { includeDisabled });
+    if (!includeDisabled) return c.json({ modules });
+    // The way to an app's reminders stays while it has any, also without a date field.
+    const reminding = await appsWithReminders(actor.org_id);
+    return c.json({ modules: modules.map((module) => reminding.has(module.id) ? { ...module, has_date_reminders: true } : module) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -246,12 +251,11 @@ moduleRoutes.post('/:slug/upgrade', async (c) => {
     const actor = moduleManagerFromContext(c);
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
-    return c.json({
-      module: await upgradeModuleInstallationToManifest(actor, slug, upload.manifest, {
-        source: 'sideloaded',
-        expected_active_manifest_digest: upload.expected_active_digest,
-      }),
+    const module = await upgradeModuleInstallationToManifest(actor, slug, upload.manifest, {
+      source: 'sideloaded',
+      expected_active_manifest_digest: upload.expected_active_digest,
     });
+    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -270,7 +274,8 @@ moduleRoutes.post('/bundled/:slug/install', async (c) => {
 moduleRoutes.post('/bundled/:slug/update', async (c) => {
   try {
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
-    return c.json({ module: await updateBundledModule(actorFromContext(c), slug) });
+    const actor = actorFromContext(c), module = await updateBundledModule(actor, slug);
+    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
   } catch (error) {
     return moduleFailure(c, error);
   }

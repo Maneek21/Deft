@@ -1,5 +1,5 @@
 // The words of a reminder for a date field of an app (apps/api/src/lib/app-date-reminders.ts).
-import type { ModuleCollection, ModuleManifest } from '@/lib/modules';
+import type { ModuleCollection, ModuleInstallation, ModuleManifest } from '@/lib/modules';
 
 export type ReminderInput = {
   collection_key: string;
@@ -31,6 +31,16 @@ export const personFields = (collection: ModuleCollection | undefined) => collec
 export const choiceFields = (collection: ModuleCollection | undefined) => collection?.fields.filter(({ type }) => type === 'single_select') ?? [];
 /** The kinds of records of an app that have a date to remind of. */
 export const datedCollections = (manifest: ModuleManifest) => manifest.collections.filter((collection) => dateFields(collection).length > 0);
+
+/** Its reminders have a page: a record has a date, or there are reminders from when one had. */
+export const hasRemindersPage = (module: ModuleInstallation) => module.hasDateReminders === true || datedCollections(module.manifest).length > 0;
+
+/** What the answer to an update of an app says of reminders that it stopped, or nothing. */
+export function stoppedRemindersText(answer: unknown): string {
+  const stopped = (answer as { stopped_reminders?: unknown } | null)?.stopped_reminders;
+  if (!Array.isArray(stopped) || stopped.length === 0) return '';
+  return ` ${stopped.length === 1 ? 'A reminder' : `${stopped.length} reminders`} stopped, because the app no longer has what ${stopped.length === 1 ? 'it needs' : 'they need'}: ${stopped.join('; ')}.`;
+}
 
 export function daysText(days: number, field: string): string {
   if (days === 0) return `On the day of ${field}`;

@@ -45,6 +45,7 @@ import { isConnectedAppProtocolVersion } from './app-connected-contract.js';
 import type { RuntimeAppReviewOptions } from './app-runtime-review.js';
 import { isAppNativeCalendarEnabled } from './env.js';
 import { assertAttachmentManifestAdmission, assertAttachmentCompositionActionsEnabled, attachmentFinalAuthorityIsCurrent } from './app-attachment-authority.js';
+import { restartReminders } from './app-date-reminder-marks.js';
 import type { WebAuthorityGuard } from './app-resource-sync-web-authority.js';
 import { nativeFinalAuthorityIsCurrent } from './app-native-final-authority.js';
 
@@ -804,6 +805,7 @@ export async function enableAppInstallation(
         eq(moduleInstallations.org_id, actor.org_id),
         eq(moduleInstallations.id, binding.module_installation_id),
       ));
+      await restartReminders(tx, actor.org_id, binding.module_installation_id);
     }
     const [updated] = await tx.update(appInstallations).set({
       state: 'active',
