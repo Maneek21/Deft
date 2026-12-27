@@ -32,6 +32,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
 - An Inbox entry closed more than a year ago could come back as new.
 
+### Known limits
+
+- While a large import runs, saving in the same drive waits until it is done. In our tests that was up to 2.3 seconds for 200 documents on a server, and up to 15 seconds on a slow computer. Nothing is lost.
+
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
 
 A large update. Deft does more with less work for your server, every member can connect their own Claude and Codex, and tasks, calendar, files and sheets do much more.
