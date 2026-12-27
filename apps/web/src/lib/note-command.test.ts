@@ -241,4 +241,18 @@ test('nothing more is sent, and no page opens, once somebody else is signed in; 
       assert.deepEqual(r.pushed, goesOn ? ['/d/doc-3'] : [], `${who}, document, step ${step}`);
     }
   }
+
+  // Whoever signs in while a request is still on its way gets their own document, not the end of that one.
+  signIn('ana');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const slow = fakeApi({ ...created('doc-4', 'msg-4'), '/api/drives/mine': async () => { await gate; return reply(200, { drive: { id: 'my-drive' } }); } });
+  const [left, next] = [router(), router()];
+  const hers = [createDocumentAndOpen(slow as never, left as never), createNoteInChat({ api: slow as never }, { spaceId: 's1' })];
+  signIn('bo');
+  const quick = fakeApi(created('doc-5', 'msg-5'));
+  const his = [await createDocumentAndOpen(quick as never, next as never), await createNoteInChat({ api: quick as never }, { spaceId: 's1' })];
+  release();
+  assert.deepEqual([...his, ...await Promise.all(hers)].map((outcome) => outcome.ok), [true, true, false, false]);
+  assert.deepEqual([left.pushed, next.pushed], [[], ['/d/doc-5']]);
 });

@@ -71,11 +71,12 @@ export function openCreateSpace() {
  * thread `note` commands post the document's card instead: createNoteInChat).
  * A failure comes back as a message every caller shows. One creation runs at
  * a time: a second call while one is in flight gets the same promise, so a
- * repeated Enter or `g n` makes one document.
+ * repeated Enter or `g n` makes one document. Whoever signs in meanwhile gets
+ * their own.
  */
 export type CreateDocumentOutcome = { ok: true; id: string } | { ok: false; message: string };
 
-let creatingDocument: Promise<CreateDocumentOutcome> | null = null;
+let creatingDocument: { run: Promise<CreateDocumentOutcome>; held: () => boolean } | null = null;
 
 function createFailure(outcome: { status: number | null; message: string }): CreateDocumentOutcome {
   if (outcome.status === 503) return { ok: false, message: 'The workspace is paused right now. Try again when it resumes.' };
@@ -103,8 +104,7 @@ async function createInMyDrive(api: Pick<Api, 'post'>, title: string | undefined
   return { ok: true, id };
 }
 
-async function createDocument(api: Pick<Api, 'post'>, router: Pick<Router, 'push'>, title?: string): Promise<CreateDocumentOutcome> {
-  const held = sessionHeld();
+async function createDocument(api: Pick<Api, 'post'>, router: Pick<Router, 'push'>, title: string | undefined, held: () => boolean): Promise<CreateDocumentOutcome> {
   const outcome = await createInMyDrive(api, title, held);
   // The page of the next person stays where it is.
   if (outcome.ok && held()) router.push(`/d/${outcome.id}`);
@@ -116,9 +116,10 @@ export function createDocumentAndOpen(
   router: Pick<Router, 'push'>,
   title?: string,
 ): Promise<CreateDocumentOutcome> {
-  if (creatingDocument) return creatingDocument;
-  const run = createDocument(api, router, title).finally(() => { if (creatingDocument === run) creatingDocument = null; });
-  creatingDocument = run;
+  if (creatingDocument?.held()) return creatingDocument.run;
+  const held = sessionHeld();
+  const run = createDocument(api, router, title, held).finally(() => { if (creatingDocument?.run === run) creatingDocument = null; });
+  creatingDocument = { run, held };
   return run;
 }
 
@@ -144,10 +145,9 @@ export type NoteInChatOutcome<M extends { id: string } = PostedMessage> =
   | { ok: false; message: string; documentId?: string };
 
 /** The `/note` in flight for each place (a chat, or one thread in it). */
-const notesInFlight = new Map<string, Promise<NoteInChatOutcome>>();
+const notesInFlight = new Map<string, { run: Promise<NoteInChatOutcome>; held: () => boolean }>();
 
-async function postNoteInChat(api: Pick<Api, 'post'>, target: { spaceId: string; parentId?: string }, title?: string): Promise<NoteInChatOutcome> {
-  const held = sessionHeld();
+async function postNoteInChat(api: Pick<Api, 'post'>, target: { spaceId: string; parentId?: string }, title: string | undefined, held: () => boolean): Promise<NoteInChatOutcome> {
   const created = await createInMyDrive(api, title, held);
   if (!created.ok) return { ok: false, message: created.message };
   const documentId = created.id;
@@ -184,9 +184,10 @@ export function createNoteInChat<M extends { id: string } = PostedMessage>(
 ): Promise<NoteInChatOutcome<M>> {
   const key = JSON.stringify([target.spaceId, target.parentId ?? null]);
   const inFlight = notesInFlight.get(key);
-  if (inFlight) return inFlight as unknown as Promise<NoteInChatOutcome<M>>;
-  const run = postNoteInChat(deps.api, target, title).finally(() => { if (notesInFlight.get(key) === run) notesInFlight.delete(key); });
-  notesInFlight.set(key, run);
+  if (inFlight?.held()) return inFlight.run as unknown as Promise<NoteInChatOutcome<M>>;
+  const held = sessionHeld();
+  const run = postNoteInChat(deps.api, target, title, held).finally(() => { if (notesInFlight.get(key)?.run === run) notesInFlight.delete(key); });
+  notesInFlight.set(key, { run, held });
   return run as unknown as Promise<NoteInChatOutcome<M>>;
 }
 
