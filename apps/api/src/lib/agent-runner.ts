@@ -15,7 +15,7 @@ import { db } from './db.js';
 import { orgs, agentMemory, wikiPages } from '@deft/db/schema';
 import { eq, and, or, desc, sql } from 'drizzle-orm';
 import { resolveReasonProvider, getOrgAIConfig, type KeyedAiProvider } from './org-ai-config.js';
-import { createAgentMessage } from './agent-llm.js';
+import { ANSWER_CUT_OFF, createAgentMessage } from './agent-llm.js';
 import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
@@ -49,6 +49,8 @@ import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
 import { isGuestMember } from './guest-org-memory.js';
+import { ownerOrAdminReviewsFrom } from './pending-approval-audience.js';
+import { APPROVAL_BY_NOBODY_COPY } from './agent-approval-copy.js';
 import { meansThisRoom } from './resolve-space-target.js';
 import { READS_AFTER_WEB_SEARCH, SEARCH_AFTER_READING_REFUSAL, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
@@ -438,6 +440,8 @@ export async function runAgentQuery(params: {
   executedActions: any[];
   /** True when a read was held to the conversation's readers and left something out. */
   withheld?: boolean;
+  /** Said when the last round held a call that could not be carried out. It is in `text`; a reply written in its place says it too. */
+  stepNotMade?: string;
   // Phase 2 — last assistant API response, exposed so agent-reply can
   // populate metadata.agent_blocks / model / tokens_* on the inserted
   // message (parity with agent-stream-loop).
@@ -555,6 +559,8 @@ export async function runAgentQuery(params: {
 
   /** A guest's proposals are decided by an owner or admin (agent-action-requester.ts). */
   const decidedByOthers = mode === 'chat_mention' && !noTools && await isGuestMember(orgId, userId);
+  /** None of them reads this conversation, as a guest's own with Defty: nobody could decide (agent-reply.ts keeps no proposal). */
+  const decidedByNobody = decidedByOthers && Boolean(params.conversationId) && !await ownerOrAdminReviewsFrom(orgId, params.conversationId!);
 
   /** The instructions name a tool only when it is offered. */
   const offersAll = (...names: string[]) => names.every((name) => tools.some((tool) => tool.name === name));
@@ -599,7 +605,8 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
-  if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
+  if (decidedByNobody) systemPrompt += `\nThe person asking is a guest, and no owner or admin of the workspace reads this conversation, so nobody can approve a change you propose here, except a change to a document. Do not ask for the details of any other change. In no language say that it was drafted, prepared or sent to somebody, that it waits or has a card, or that somebody will approve it. Say exactly this about it, and once: "${APPROVAL_BY_NOBODY_COPY}" A change to a document waits as a suggestion for the guest to review: say so.`;
+  else if (decidedByOthers) systemPrompt += '\nThe person asking is a guest. An owner or admin of the workspace decides on what you propose for them, except a change to a document: they see no approval card for it, so never point them to one. Say that an owner or admin has to approve it. A change to a document waits as a suggestion for the guest to review: say so, and do not say that an owner or admin has to approve it.';
   if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
 
@@ -814,6 +821,10 @@ export async function runAgentQuery(params: {
   // plain-text and Phase 4's <AgentMessageBlocks/> can't show tool chips
   // or the model+tokens footer.
   let lastResponseContent: Anthropic.ContentBlock[] | null = null;
+  /** What the reader is told below the answer, when it is not all there. */
+  let endNote: string | null = null;
+  /** The calls of the newest answer that were not carried out because part of them is missing. */
+  let callsNotMade: string[] = [];
   let totalTokensIn = 0;
   let totalTokensOut = 0;
 
@@ -908,10 +919,17 @@ export async function runAgentQuery(params: {
     );
 
     const newText = textBlocks.map((b) => b.text).join('\n\n').trim();
+    // At its length limit the model stops mid-word. A call written last is then missing its end, so it is not carried out.
+    const cutOff = response.stop_reason === 'max_tokens';
+    const lastBlock = response.content.at(-1);
+    const cutOffCall = cutOff && lastBlock?.type === 'tool_use' ? lastBlock.id : null;
+    callsNotMade = [...response.unreadable_calls ?? [], ...cutOffCall ? [cutOffCall] : []];
 
-    // Declining an implicit turn makes no workspace claim that needs grounding.
-    if (params.followed && newText === 'NO_REPLY' && toolUseBlocks.length === 0) {
-      finalText = newText;
+    // Declining an implicit turn makes no workspace claim that needs grounding. An answer cut off before it said
+    // anything else is no reply either, unless something was done or waits for a yes: nobody asked for one.
+    const nothingDone = pendingActions.length === 0 && executedActions.every((action) => action.readOnly && !incidentalWrites.has(String(action.action)));
+    if (params.followed && toolUseBlocks.length === 0 && (newText === 'NO_REPLY' || (cutOff && nothingDone && 'NO_REPLY'.startsWith(newText)))) {
+      finalText = 'NO_REPLY';
       emitTaskProgress(iterations - 1, 'No reply needed', 'completed');
       break;
     }
@@ -966,6 +984,7 @@ export async function runAgentQuery(params: {
       }
       // This is the final response — use this text
       finalText = newText;
+      if (cutOff && !noTools) endNote = ANSWER_CUT_OFF;
       emitTaskProgress(iterations - 1, 'Wrapping up and posting results', 'completed');
       break;
     }
@@ -993,6 +1012,16 @@ export async function runAgentQuery(params: {
     // Execute tool calls
     const toolResults: Anthropic.ToolResultBlockParam[] = [];
     for (const tool of toolUseBlocks) {
+      if (tool.id === cutOffCall) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_CUT_OFF',
+          error: 'This call reached the length limit of one answer and its end is missing, so nothing was done. Make it again with less in it, or split it into several smaller calls.' }) });
+        continue;
+      }
+      if (response.unreadable_calls?.includes(tool.id)) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_NOT_READABLE',
+          error: 'The input of this call was not a complete JSON object, so nothing was done. Make it again.' }) });
+        continue;
+      }
       if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {
         if (readSinceWebResult) {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(SEARCH_AFTER_READING_REFUSAL) });
@@ -1235,6 +1264,8 @@ export async function runAgentQuery(params: {
               status: 'skipped',
               message: mode === 'background'
                 ? 'Action requires approval. Trust level does not permit auto-execution.'
+                : decidedByNobody && tool.name !== DOCUMENT_EDIT_ACTION
+                ? `Not done and not queued: nobody can approve this in this conversation. Nothing was drafted or sent to anybody, so do not say so. Say exactly this about it: "${APPROVAL_BY_NOBODY_COPY}"`
                 : decidedByOthers && tool.name !== DOCUMENT_EDIT_ACTION
                 ? 'Write actions from chat mentions require approval. The action has been queued for an owner or admin of this workspace. The person who asked is a guest: they get no card and cannot approve it, so say who has to.'
                 : 'Write actions from chat mentions require user approval. The action has been queued — an Approve/Reject card will appear inline on this message, and it is also listed in the user\'s Notifications, under Needs you.',
@@ -1438,6 +1469,17 @@ export async function runAgentQuery(params: {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 
+  // The rounds ended on a call that was not carried out, so the model could not say so.
+  const stepNotMade = !finalText && callsNotMade.length > 0 && !sharedRefusalReply ? 'One step could not be carried out. Ask me to try it again.' : undefined;
+  if (stepNotMade) {
+    endNote = stepNotMade;
+    lastResponseContent = lastResponseContent?.filter((block) => block.type !== 'tool_use' || !callsNotMade.includes(block.id)) ?? null;
+  }
+  if (endNote && !sharedRefusalReply) {
+    verifiedText = [verifiedText, endNote].filter(Boolean).join('\n\n');
+    lastResponseContent = [...lastResponseContent ?? [], { type: 'text', text: endNote, citations: null }];
+  }
+
   return {
     text: verifiedText,
     citations: allCitations,
@@ -1449,6 +1491,7 @@ export async function runAgentQuery(params: {
     pendingActions,
     executedActions,
     ...(withheld ? { withheld: true } : {}),
+    ...(stepNotMade ? { stepNotMade } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,

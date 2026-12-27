@@ -206,7 +206,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
     if (scopeError) return scopeError;
     const [row] = await db.select().from(messages).where(and(eq(messages.org_id, ctx.org_id), eq(messages.id, rawId), eq(messages.is_deleted, false))).limit(1);
     if (!row) return errorResult('fetch: message not found');
-    if (!(await userCanSeeSpace(ctx, row.space_id))) return errorResult('fetch: message not visible to user');
+    if (!(await userCanSeeSpace(ctx, row.space_id))) return errorResult('fetch: message not found');
     const [projected] = await projectMessagesForViewer({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role }, [row]);
     return textResult(projected);
   }

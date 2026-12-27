@@ -3,9 +3,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import { onConnectionReturn } from '@/lib/connection-return';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { getUserTimezone } from '@/lib/time';
+import { changeShownTask } from '@/lib/change-task';
+import { formatDueDate } from '@/lib/due-date';
+import { changedMeanwhileText } from '@/lib/task-change';
+import { onTaskSaved, taskChangeSent, tasksRead } from '@/lib/task-saves';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
   briefFor, bucketByDay, dayAfter, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
@@ -97,10 +102,13 @@ export default function CalendarPage() {
 
   const refetchCalData = useCallback(async () => {
     const { from, to } = getDateRangeForView(view, anchor);
+    const began = taskChangeSent();
     try {
       const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
-      setCalData(await res.json());
+      const data = await res.json() as CalendarData;
+      setCalData(data);
+      tasksRead(data.tasks.map((task) => task.id), began);
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
@@ -159,8 +167,16 @@ export default function CalendarPage() {
     socket.on('task:created', onTaskChange);
     socket.on('task:updated', onTaskChange);
     socket.on('task:deleted', onTaskChange);
+    // Events are not told live: what changed on another device, or while the connection was lost, is read on return.
+    const stopReturn = onConnectionReturn(socket, () => refetch.schedule());
+    const onLookedAt = () => { if (document.visibilityState === 'visible') refetch.schedule(); };
+    window.addEventListener('focus', onLookedAt);
+    document.addEventListener('visibilitychange', onLookedAt);
     return () => {
+      stopReturn();
       refetch.cancel();
+      window.removeEventListener('focus', onLookedAt);
+      document.removeEventListener('visibilitychange', onLookedAt);
       socket.off('task:created', onTaskChange);
       socket.off('task:updated', onTaskChange);
       socket.off('task:deleted', onTaskChange);
@@ -273,25 +289,28 @@ export default function CalendarPage() {
 
   // ── Feature 6: Drag to reschedule tasks ──
 
-  const handleTaskReschedule = useCallback(async (taskId: string, newDateKey: string) => {
+  useEffect(() => onTaskSaved(({ id, fields, again }) => {
+    const saved = fields?.due_date;
+    if (typeof saved === 'string') setCalData((prev) => prev && { ...prev, tasks: prev.tasks.map((t) => t.id === id ? { ...t, due_date: saved } : t) });
+    if (again) void refetchCalData();
+  }), [refetchCalData]);
+
+  const handleTaskReschedule = useCallback((taskId: string, newDateKey: string) => {
+    const shown = calData?.tasks.find((task) => task.id === taskId);
     // A due date is a calendar date (lib/due-date.ts). Local midnight as an
     // instant is the day before in UTC anywhere east of it.
-    let res: Response | null = null;
-    try {
-      res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDateKey });
-    } catch {
-      // No connection: the same words as a refusal.
-    }
-    if (res?.ok) {
-      setCalData((prev) => {
-        if (!prev) return prev;
-        return { ...prev, tasks: prev.tasks.map((t) => t.id === taskId ? { ...t, due_date: newDateKey } : t) };
-      });
-      setToast('Task rescheduled');
-    } else {
-      setToast('Couldn\'t reschedule the task');
-    }
-  }, []);
+    void changeShownTask(taskId, { due_date: newDateKey }, shown && { due_date: shown.due_date }, ({ row, refusal }) => {
+      if (row) return setToast('Task rescheduled');
+      if (!refusal?.current) {
+        if (refusal) setToast('Couldn\'t reschedule the task');
+        else void refetchCalData();
+        return;
+      }
+      const date = (value: unknown) => (value ? formatDueDate(String(value)) : null);
+      setToast(changedMeanwhileText('Due date', date(refusal.current.due_date), date(newDateKey)));
+      void refetchCalData();
+    });
+  }, [calData, refetchCalData]);
 
   // ── Feature 7: Event click ──
 

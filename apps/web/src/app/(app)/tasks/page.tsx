@@ -79,7 +79,8 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
-import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type TaskSave } from '@/lib/task-saves';
+import { changeOrder } from '@/lib/change-order';
+import { onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, taskMatchesDue } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
@@ -127,6 +128,7 @@ type Task = {
 
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 const NO_MEMBERS: Member[] = [];
+const countedTasks = (count: number) => `${count} task${count === 1 ? '' : 's'}`;
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
@@ -359,7 +361,8 @@ export default function TasksPage() {
     confirmLabel: string;
     updates?: Record<string, unknown>;
     danger?: boolean;
-    success: string;
+    /** For so many tasks that were changed. */
+    success: (changed: number) => string;
   } | null>(null);
   // The list the app around this page reads too, so it is asked for once.
   const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false, revalidateOnReconnect: false });
@@ -844,7 +847,7 @@ export default function TasksPage() {
     });
   }, []);
 
-  const queueBulkUpdate = (title: string, change: string, updates: Record<string, unknown>, success: string) => {
+  const queueBulkUpdate = (title: string, change: string, updates: Record<string, unknown>, success: (changed: number) => string) => {
     const count = selectedTaskIds.size;
     setPendingBulkAction({
       title,
@@ -866,13 +869,14 @@ export default function TasksPage() {
       const things = [...thingsOf(fields), ...[...added, ...removed].map((id) => `label.${id}`)];
       const made = things.length > 0 ? ids.map((id) => startTaskChange(id, things)) : [];
       const session = api.getAccessToken();
+      const order = changeOrder();
       let res: Response | null = null;
       try {
         await Promise.all(made.map((change) => change.turn));
         if (!isSignedInStill(session)) return;
         res = await (pendingBulkAction.danger
           ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
-          : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+          : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates, order })).catch(() => null);
         if (res?.ok) for (const change of made) change.saved();
       } finally {
         // However it ends, the next change of these tasks does not wait for it. After `saved` this does nothing.
@@ -880,6 +884,7 @@ export default function TasksPage() {
       }
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
+          updated?: number;
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
         } | null;
         setSelectedTaskIds(new Set());
@@ -895,7 +900,7 @@ export default function TasksPage() {
             tone: 'error',
           });
         } else {
-          toast({ message: pendingBulkAction.success });
+          toast({ message: pendingBulkAction.success(bulkData?.updated ?? ids.length) });
         }
       } else {
         const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
@@ -908,16 +913,16 @@ export default function TasksPage() {
   };
 
   const handleBulkStatusChange = (status: string) => {
-    queueBulkUpdate('Change task status', `Move them to ${statusLabel(status)}`, { status }, `${selectedTaskIds.size} tasks moved to ${statusLabel(status)}`);
+    queueBulkUpdate('Change task status', `Move them to ${statusLabel(status)}`, { status }, (changed) => `${countedTasks(changed)} moved to ${statusLabel(status)}`);
   };
 
   const handleBulkAssigneeChange = (assigneeId: string | null) => {
     const name = assigneeId ? orgMembers.find((member) => member.id === assigneeId)?.name ?? 'selected owner' : 'Unassigned';
-    queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, `${selectedTaskIds.size} tasks assigned to ${name}`);
+    queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, (changed) => `${countedTasks(changed)} assigned to ${name}`);
   };
 
   const handleBulkPriorityChange = (priority: string) => {
-    queueBulkUpdate('Change task priority', `Set priority to ${priority.toUpperCase()}`, { priority }, `${selectedTaskIds.size} tasks set to ${priority.toUpperCase()}`);
+    queueBulkUpdate('Change task priority', `Set priority to ${priority.toUpperCase()}`, { priority }, (changed) => `${countedTasks(changed)} set to ${priority.toUpperCase()}`);
   };
 
   const handleBulkDelete = () => {
@@ -934,7 +939,7 @@ export default function TasksPage() {
       ].join(' '),
       confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
-      success: `${count} task${count === 1 ? '' : 's'} deleted`,
+      success: () => `${countedTasks(count)} deleted`,
     });
   };
 
@@ -1128,8 +1133,8 @@ export default function TasksPage() {
     if (places.size > 0) setTasks((prev) => prev.map((row) => (places.has(row.id) ? { ...row, sort_order: places.get(row.id)! } : row)));
   };
 
-  /** `tryAgain`: from the message about it, which goes when this is saved. `replaces`: the title that the message named, and the only one that may go. */
-  const handleTaskPatch = async (taskId: string, patch: TaskPatch, tryAgain = false, replaces?: string): Promise<boolean> => {
+  /** `tryAgain`: from the message about it, which goes when this is saved. `replaces`: the values that the message named, or that an older change left, and the only ones that may go. */
+  const handleTaskPatch = async (taskId: string, patch: TaskPatch, tryAgain = false, replaces?: ExpectedValues): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
     if (!previousTask) return false;
 
@@ -1160,7 +1165,9 @@ export default function TasksPage() {
     const arrived = marks.changing(taskId);
     const { label_ids: labelIds, ...values } = fields;
     const before = previousTask.labels.map((label) => label.id);
-    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])], { change: values });
+    const made = startTaskChange(taskId, [...thingsOf(values), ...(afterId === undefined ? [] : ['sort_order']), ...(labelIds ? [...before.filter((id) => !labelIds.includes(id)), ...labelIds.filter((id) => !before.includes(id))].map((id) => `label.${id}`) : [])], {
+      change: values, again: (replaces) => void handleTaskPatchRef.current(taskId, values, false, replaces),
+    });
     const show = () => {
       const { sort_order: put, ...row }: Task = Object.assign({}, own.row, { sort_order: undefined }, ...own.adds);
       setTasks((prev) => prev.map((task) => (task.id === taskId ? { ...row, sort_order: put ?? task.sort_order } : task)));
@@ -1182,17 +1189,19 @@ export default function TasksPage() {
     const answer = await made.send(async () => {
       if (move) sent = ++moves.current.sent;
       const res = isSignedInStill(session)
-        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(replaces === undefined ? { expected_updated_at: own.row.updated_at } : { expected: { title: [replaces] } }) }, { keepalive: true }).catch(() => null)
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, ...(replaces === undefined ? { expected_updated_at: own.row.updated_at } : { expected: replaces }), order: made.order }, { keepalive: true }).catch(() => null)
         : null;
       const body = await res?.json().catch(() => null) as any;
-      // The title is this one already.
-      const same = replaces !== undefined && body?.code === 'NO_CHANGE';
+      // The task has these values already.
+      const same = body?.code === 'NO_CHANGE';
       return { res, body, same, updated: res?.ok ? body ?? {} : same ? {} : null };
     });
     const { res, updated, same } = answer ?? { res: null, updated: null, same: false };
     if (updated) {
       const { moved: _moved, ...row } = updated;
       own.row = { ...own.row, ...add, ...listRow(row) };
+      // One made before it that is still on its way is not shown any more.
+      for (const earlier of own.adds.slice(0, own.adds.indexOf(add))) for (const field of Object.keys(add)) delete earlier[field as keyof Task];
     }
     own.adds.splice(own.adds.indexOf(add), 1);
     show();
@@ -1207,8 +1216,7 @@ export default function TasksPage() {
       ownChanges.current.delete(taskId);
       if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
-    if (updated) made.saved(undefined, tryAgain);
-    else made.failed(!res || res.status >= 500);
+    const told = updated ? made.saved(undefined, tryAgain, { row: updated, unchanged: same }) : made.failed(!res || res.status >= 500);
     if (move && (moves.current.open -= 1) === 0) {
       givePlaces(new Map([...moves.current.places].map(([id, { place }]) => [id, place])));
       moves.current = { ...moves.current, overlapped: false, places: new Map() };
@@ -1225,6 +1233,11 @@ export default function TasksPage() {
 
     const body = answer.body as { code?: unknown; current?: { title?: unknown }; current_task?: { title?: unknown } | null } | null | undefined;
     const code = body?.code;
+    if (code === 'CHANGED_LATER') {
+      // What came after it was made in another tab: this page has yet to see it.
+      if (told) void loadTask(taskId);
+      return true;
+    }
     if (patch.title !== undefined) {
       // The box keeps the words, so nothing was put back; the message goes once a title was saved.
       const now = code === 'FIELD_CHANGED' ? body?.current?.title : code === 'TASK_STALE' ? body?.current_task?.title : undefined;
@@ -1236,7 +1249,7 @@ export default function TasksPage() {
         once: unsavedNotice(taskId, 'title'),
         ...(code !== 'PROJECT_DELETED' && { action: {
           label: newer !== null ? 'Use mine' : 'Try again',
-          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? now : replaces); return null; }),
+          run: tryChangeAgain(taskId, 'title', async () => { await handleTaskPatchRef.current(taskId, patch, true, typeof now === 'string' ? { title: [now] } : replaces); return null; }),
         } }),
       });
       // Once the message that asked has gone.
@@ -1776,7 +1789,7 @@ export default function TasksPage() {
           className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-container-low)]"
         >
           {docsView && selectedProject ? (
-            <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} />
+            <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} canLink={canAddTasks} />
           ) : noProject ? (
             <div role={linkProblem ? 'alert' : undefined} className="h-full">
               {linkProblem === 'failed' ? (

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
-import { hasSaved, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, tryChangeAgain, type TaskSave } from './task-saves';
+import { chosenNow, hasSaved, onItsWay, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, tryChangeAgain, type TaskSave } from './task-saves';
 
 setActiveSessionCacheScope('test');
 
@@ -223,4 +223,71 @@ test('nothing is sent while nobody is signed in', async (t) => {
   let sends = 0;
   for (const things of [['title'], ['status'], []]) assert.equal(await startTaskChange('t-none', things).send(async () => { sends += 1; return 1; }), undefined);
   assert.equal(sends, 0);
+});
+
+const A = '2026-12-01T09:00:01.000Z', B = '2026-12-01T09:00:02.000Z';
+/** A status that is changed there and back, with the first still on its way. */
+const thereAndBack = (id: string) => {
+  const sent: unknown[] = [];
+  const make = (status: string, name: string) => { const own = startTaskChange(id, ['status'], { change: { status }, shown: { status: 'todo' }, again: (replaces) => sent.push([name, replaces]) }); void own.send(async () => {}, true); return own; };
+  return { there: make('done', 'there'), back: make('todo', 'back'), make, sent };
+};
+
+test('a change back that found nothing to do is sent again when the one before it is saved after all', (t) => {
+  t.after(() => clearSessionLocalData());
+  const { there, back, sent, make } = thereAndBack('b1');
+  assert.deepEqual(chosenNow('b1', 'status'), { value: 'todo' });
+  back.saved({ unchanged: true, fields: { status: 'todo' } });
+  assert.deepEqual([chosenNow('b1', 'status'), onItsWay('b1', 'status')], [undefined, true]);
+  const next = make('in_review', 'next');
+  assert.deepEqual(next.expected(), { status: ['todo', 'done'] }, 'the first can still arrive');
+  next.failed();
+  const last = make('todo', 'last');
+  last.saved({ unchanged: true, fields: { status: 'todo' } });
+  there.saved({ row: { status: 'done', updated_at: B }, fields: { status: 'done' } });
+  assert.deepEqual(sent, [['last', { status: ['done'] }]]);
+  assert.equal(onItsWay('b1', 'status'), false);
+});
+
+test('it is not sent again when the first was written before it, was not written, or something later was made of it', (t) => {
+  t.after(() => clearSessionLocalData());
+  const crossed = thereAndBack('b2');
+  crossed.back.saved({ row: { status: 'todo', updated_at: B }, fields: { status: 'todo' } });
+  crossed.there.saved({ row: { status: 'done', updated_at: A }, fields: { status: 'done' } });
+  const refused = thereAndBack('b3');
+  refused.back.saved({ unchanged: true, fields: { status: 'todo' } });
+  refused.there.failed();
+  const later = thereAndBack('b4');
+  later.back.saved({ unchanged: true, fields: { status: 'todo' } });
+  const third = later.make('in_review', 'third');
+  later.there.saved({ row: { status: 'done', updated_at: B }, fields: { status: 'done' } });
+  assert.deepEqual(third.expected(), { status: ['done'] });
+  assert.deepEqual([crossed.sent, refused.sent, later.sent], [[], [], []]);
+});
+
+test('what an answer says was not changed is no late write, thing by thing', (t) => {
+  t.after(() => clearSessionLocalData());
+  const sent: unknown[] = [];
+  const make = (id: string, change: Record<string, unknown>) => {
+    const own = startTaskChange(id, Object.keys(change).flatMap((field) => (field === 'metadata' ? ['metadata.paper'] : [field])), {
+      change, shown: { assignee_id: 'mara', status: 'todo', metadata: { paper: 'Coated' } }, again: (replaces) => sent.push([id, replaces]),
+    });
+    void own.send(async () => {}, true);
+    return own;
+  };
+  const answer = (at: string, values: Record<string, unknown>, ...unchanged_fields: string[]) => ({ row: { assignee_id: 'mara', metadata: { paper: 'Coated' }, status: 'todo', ...values, updated_at: at, unchanged_fields } });
+  // A colleague chose the same as the first, after the change back.
+  const theirs = [make('u1', { assignee_id: 'jonas' }), make('u1', { assignee_id: 'mara' })];
+  theirs[1]!.saved(answer(A, {}, 'assignee_id'));
+  theirs[0]!.saved(answer(B, { assignee_id: 'jonas' }, 'assignee_id'));
+  const paper = [make('u2', { metadata: { paper: 'Matt' } }), make('u2', { metadata: { paper: 'Coated' } })];
+  paper[1]!.saved(answer(A, {}, 'metadata.paper'));
+  paper[0]!.saved(answer(B, { metadata: { paper: 'Matt' } }, 'metadata.paper'));
+  assert.deepEqual(sent, []);
+  // The first did change it, and what it did not change stays out of it.
+  const own = [make('u3', { assignee_id: 'jonas', status: 'done' }), make('u3', { assignee_id: 'mara' }), make('u3', { status: 'todo' })];
+  own[1]!.saved(answer(A, {}, 'assignee_id'));
+  own[2]!.saved(answer(A, {}, 'status'));
+  own[0]!.saved(answer(B, { assignee_id: 'jonas', status: 'done' }, 'status'));
+  assert.deepEqual(sent, [['u3', { assignee_id: ['jonas'] }]]);
 });

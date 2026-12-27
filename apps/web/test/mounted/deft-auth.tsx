@@ -54,9 +54,11 @@ const useOrg = LIVE ? useLiveOrg : () => org;
 if (LIVE) (window as { __deftChangeUser?: (change: object) => void }).__deftChangeUser = (change) => replaceUser({ ...user, ...change });
 
 export function useAuth(): ReturnType<typeof realUseAuth> {
+  const shownOrg = useOrg();
   return {
     user: usePerson(),
-    org: useOrg(),
+    // A test sets this for a session whose workspace is not known.
+    org: typeof window !== 'undefined' && (window as { __deftTestNoOrg?: boolean }).__deftTestNoOrg ? null : shownOrg,
     paused: null,
     loading: false,
     // A test that has another person sign in names their session.
@@ -64,7 +66,8 @@ export function useAuth(): ReturnType<typeof realUseAuth> {
     login: async () => {},
     verifyTwoStep: async () => {},
     signup: async () => {},
-    logout: async () => {},
+    // For a test that asks whether it was called, and how.
+    logout: async (options) => { const page = window as { __deftLogOuts?: unknown[] }; page.__deftLogOuts = [...page.__deftLogOuts ?? [], options ?? null]; },
     replaceUser,
     refreshUser: async () => {},
     updateOrg,

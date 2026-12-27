@@ -13,6 +13,15 @@ export function canSignIn(kind: string | null | undefined): boolean {
   return kind === 'human';
 }
 
+/**
+ * Invited and not accepted yet. No recovery link is made or used for them: its
+ * password would use the invitation up and leave them unable to sign in, since
+ * only accepting the invitation confirms their address.
+ */
+export function awaitsInvitation(account: { password_hash: string | null; email_verified: boolean }): boolean {
+  return !account.password_hash && !account.email_verified;
+}
+
 /** Defty's email, in any letter case, can't be used to sign up or be invited. */
 export function isReservedAccountEmail(email: string): boolean {
   return email.trim().toLowerCase() === DEFTY_EMAIL.toLowerCase();

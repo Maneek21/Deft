@@ -87,10 +87,11 @@ export const api = {
     })]) : answer;
   },
   patch: async (path: string, body?: unknown) => {
-    // What a task may hold before the change is no part of it.
-    const { expected, ...change } = (body ?? {}) as { expected?: Record<string, unknown> };
-    window.__deftLastPatch = expected ? change : body;
+    // What a task may hold before the change, and when it was made, is no part of it.
+    const { expected, order, ...change } = (body ?? {}) as { expected?: Record<string, unknown>; order?: { browser: string; at: number } };
+    window.__deftLastPatch = expected || order ? change : body;
     window.__deftLastExpected = expected;
+    window.__deftLastOrder = order;
     const answer = call('PATCH', path);
     return window.__deftWatchesWrites ? watchWrite(path, answer) : answer;
   },
@@ -113,6 +114,7 @@ declare global {
     __deftLastPatch?: unknown;
     /** The values that the last PATCH of a task named for its fields. */
     __deftLastExpected?: Record<string, unknown>;
+    __deftLastOrder?: { browser: string; at: number };
     /** A change that waits long for its answer is said, as with the real client. */
     __deftWatchesWrites?: boolean;
     /** What the last PUT sent. */

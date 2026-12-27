@@ -8,6 +8,7 @@ import { avatarDataUrl } from '@/lib/avatar-image';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useAuth } from '@/lib/auth-context';
 import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
+import { useLogOutQuestion } from '@/components/log-out-question';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { EmailAddressField } from '@/components/confirm-email';
@@ -187,8 +188,7 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  const handlePasswordChange = async () => {
-    if (passwordSaving || !currentPassword || newPassword.length < 8) return;
+  const changePassword = async () => {
     setPasswordSaving(true);
     setPasswordMessage('');
     setPasswordError('');
@@ -209,6 +209,26 @@ export default function ProfileSettingsPage() {
       setPasswordSaving(false);
     }
   };
+
+  // The change ends every sign-in, this one too: nothing could be saved after it.
+  const { choose: choosePasswordChange, question: passwordQuestion } = useLogOutQuestion(() => { void changePassword(); }, {
+    title: 'Change your password without saving?', result: 'Changing your password logs you out, and you may lose what is not saved.', confirmLabel: 'Change password anyway',
+  });
+  const handlePasswordChange = () => {
+    if (passwordSaving || !currentPassword || newPassword.length < 8) return;
+    choosePasswordChange();
+  };
+
+  // /settings/profile#notifications opens them (components/push-off-notice.tsx).
+  useEffect(() => {
+    const follow = () => { if (window.location.hash === '#notifications') setSection('preferences'); };
+    follow();
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
+  useEffect(() => {
+    if (section === 'preferences' && window.location.hash === '#notifications') document.getElementById('notifications')?.scrollIntoView({ block: 'center' });
+  }, [section]);
 
   // The pressed link is gone with its section, so the focus goes on at the one that opens.
   const openNotifications = () => {
@@ -375,7 +395,7 @@ export default function ProfileSettingsPage() {
                     <input value={notificationKeywords} onChange={(e) => setNotificationKeywords(e.target.value)} placeholder="launch, buyer, blocker, invoice" className="deft-input w-full" />
                     <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. A message in a channel you're in that uses one of these words or phrases alerts you. Muted channels stay silent.</span>
                   </label>
-                  <BrowserNotificationSettings />
+                  <div id="notifications"><BrowserNotificationSettings /></div>
                   <MissedMailSetting />
                 </div>
                 <p className="min-w-0 text-[12px] md:col-span-2">
@@ -444,7 +464,8 @@ export default function ProfileSettingsPage() {
                 <KeyRound size={16} />
                 Password
               </h2>
-              <form onSubmit={(event) => { event.preventDefault(); void handlePasswordChange(); }} className="space-y-3">
+              <form onSubmit={(event) => { event.preventDefault(); handlePasswordChange(); }} className="space-y-3">
+                {passwordQuestion}
                 {/* Tells a password manager whose password this is. */}
                 <input type="text" name="username" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
                 <input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />

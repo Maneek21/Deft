@@ -1,0 +1,21 @@
+{
+  "name": "deft-push-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Passes encrypted Web Push messages from a Deft server to the Deft phone apps.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/main.js",
+    "test": "node --test 'test/*.test.ts'"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/web-push": "3.6.4",
+    "typescript": "6.0.3",
+    "web-push": "3.6.7"
+  }
+}

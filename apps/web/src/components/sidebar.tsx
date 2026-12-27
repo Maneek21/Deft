@@ -23,6 +23,7 @@ import { ownWindow } from '@/lib/address-app-words';
 import { ADDRESS_APP_ICONS } from './address-app-icon';
 import { addressAppPath } from './address-app-shell';
 import { appNavigationLinkKey, appNavigationModuleSlug, getAppNavigationItems, getAppNavigationModuleOwner, getVisibleModuleNavigationItems, isAppNavigationGroupActive, isAppNavigationLinkActive, type AppNavigationItem } from '@/lib/app-navigation';
+import { useLogOutQuestion } from './log-out-question';
 import { useTheme } from './theme-provider';
 import { Logo } from './brand/logo';
 import { WorkspaceBrand, WorkspaceLogo } from './workspace-logo';
@@ -121,6 +122,7 @@ type Space = {
   is_default: boolean;
   is_muted?: boolean;
   member_ids?: string[];
+  past_members?: Array<{ id: string; name: string }>;
 };
 
 type CoreNavigationItem = {
@@ -227,6 +229,9 @@ function ChatSidebarContent({
   const agentStates = agentStatesByUser(agentEmployees);
   const listedEmployees = agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id));
   const employeeUserIds = new Set(listedEmployees.map((employee) => employee.user_id));
+  /** The chat an agent's own row opens. `member_ids` leaves a paused agent out. */
+  const agentChat = (userId: string) => dmSpaces.find((space) => space.type === 'dm'
+    && ((space.member_ids ?? []).includes(userId) || (space.past_members ?? []).some((m) => m.id === userId)));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -329,9 +334,12 @@ function ChatSidebarContent({
           })
           .map((space) => {
             const otherIds = (space.member_ids ?? []).filter((id) => id !== user?.id);
-            const others = otherIds
+            const present = otherIds
               .map((id) => orgMembers.find((m) => m.id === id))
               .filter((m): m is NonNullable<typeof m> => Boolean(m));
+            // A chat whose other people have all left, or are paused, keeps their names.
+            const others: Array<{ id: string; name: string; kind?: (typeof orgMembers)[number]['kind']; avatar_url?: string | null }> = present.length > 0
+              ? present : (space.past_members ?? []).filter((m) => m.id !== user?.id).map((m) => (employeeUserIds.has(m.id) ? { ...m, kind: 'agent' as const } : m));
             const active = activeSpaceId === space.id && pathname.startsWith('/chat');
             const unread = unreadCounts.get(space.id) || 0;
             const mentions = mentionCounts.get(space.id) || 0;
@@ -340,13 +348,14 @@ function ChatSidebarContent({
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
             const isAgent = !isGroup && primary?.kind === 'agent';
-            // An agent employee is listed under Agent employees, once.
-            if (isAgent && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
+            // An agent employee is listed under Agent employees, once. Another chat with it keeps its row here.
+            if (isAgent && agentChat(primary.id)?.id === space.id && isListedUnderAgentEmployees(primary, deftyUserId, employeeUserIds, employeeListState)) return null;
             const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
+            // A group nobody else is named in goes by its title.
             const label = isGroup
-              ? others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', ')
+              ? (others.every((m) => m.name === space.name) ? space.name : others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', '))
               : (primary?.name ?? 'Unknown');
 
             return (
@@ -421,7 +430,7 @@ function ChatSidebarContent({
           {listedEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             // Its conversation is not listed under Direct messages, so what is new in it shows here.
-            const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));
+            const conversation = agentChat(employee.user_id);
             const unread = conversation ? unreadCounts.get(conversation.id) || 0 : 0;
             const mentions = conversation ? mentionCounts.get(conversation.id) || 0 : 0;
             const active = Boolean(conversation && activeSpaceId === conversation.id && pathname.startsWith('/chat'));
@@ -778,6 +787,7 @@ export function Sidebar({
   setMobileOpen: (open: boolean) => void;
 }) {
   const { user, org, logout } = useAuth();
+  const { choose: chooseLogOut, question: logOutQuestion } = useLogOutQuestion(() => { void logout(); });
   const { saveStatus } = useOwnStatus();
   const toast = useToast();
   const { theme, toggleTheme } = useTheme();
@@ -929,7 +939,7 @@ export function Sidebar({
       label: 'Log out',
       icon: <LogOut size={14} strokeWidth={1.5} />,
       danger: true,
-      onSelect: logout,
+      onSelect: chooseLogOut,
     },
   ];
 
@@ -1235,6 +1245,7 @@ export function Sidebar({
         {collapsed && !mobileOpen ? collapsedContent : sidebarContent}
       </aside>
       {/* Outside the menu's own content, so folding it, or turning a phone, never takes away what was typed in them. */}
+      {logOutQuestion}
       {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
       {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
       {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}

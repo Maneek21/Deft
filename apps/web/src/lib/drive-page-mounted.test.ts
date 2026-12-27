@@ -1874,7 +1874,19 @@ test('Drive Home (f): /drive/favorites keeps the starred documents when the star
     await shared.tab.getByRole('table', { name: 'Shared with me' }).waitFor();
     assert.deepEqual(await homeTitles(shared.tab, 'Shared with me'), ['Shared only']);
     assert.equal(await shared.tab.getByRole('table', { name: 'Shared with me' }).locator('tbody tr td').nth(1).innerText(), 'Shared with you');
+    assert.equal(await shared.tab.getByText(/documents edited last are listed/).count(), 0);
     await shared.tab.close();
+
+    // As long as the API lets the list be: older ones can be missing, and the page says so.
+    const full = Array.from({ length: 200 }, (_, n) => homeDoc({ id: `d${n}`, title: `Shared ${n}`, drive_id: 'elsewhere', favorited_at: '2026-12-07T09:00:00.000Z' }));
+    for (const [page, heading, line] of [['shared', 'Shared with me', 'Only the 200 documents edited last are listed.'],
+      ['favorites', 'Favourites', 'Only the last 200 documents and the last 200 files you starred are listed.']] as const) {
+      const long = await openIndex(browser, {
+        userRole: 'member', page, ready: (t: any) => t.getByRole('heading', { name: heading }).waitFor(), home: { sharedDocuments: full, favoriteDocuments: full },
+      });
+      await long.tab.getByText(line).waitFor();
+      await long.tab.close();
+    }
 
     const empty = await openIndex(browser, {
       userRole: 'member', page: 'shared', ready: (t: any) => t.getByRole('heading', { name: 'Shared with me' }).waitFor(),

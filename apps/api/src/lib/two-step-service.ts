@@ -1,6 +1,6 @@
 import { keyHashing } from './password-hashing.js';
 import { and, count, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { notifications, orgMembers, users, webSessions } from '@deft/db/schema';
+import { notifications, orgMembers, users, webPushSubscriptions, webSessions } from '@deft/db/schema';
 import { twoStepChallenges, userTwoStep, userTwoStepRecoveryCodes } from '@deft/db/two-step';
 import { db } from './db.js';
 import { decrypt, encrypt } from './encryption.js';
@@ -232,11 +232,15 @@ async function replaceRecoveryCodes(tx: Tx, userId: string): Promise<string[]> {
   return codes;
 }
 
-async function revokeAllSessions(tx: Tx, userId: string, keepSessionId: string | null = null): Promise<string[]> {
+/** Ends every session, or every one but `keep`, and with them the browser notifications there. */
+async function revokeAllSessions(tx: Tx, userId: string, keep: { sid: string; push?: string | null | undefined } | null = null): Promise<string[]> {
   const sessions = await tx.update(webSessions)
     .set({ revoked_at: new Date() })
-    .where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at), keepSessionId ? ne(webSessions.id, keepSessionId) : undefined))
+    .where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at), keep ? ne(webSessions.id, keep.sid) : undefined))
     .returning({ id: webSessions.id });
+  // A subscription does not say which session made it: `push` is the hash of the one in the browser that stays.
+  await tx.delete(webPushSubscriptions)
+    .where(and(eq(webPushSubscriptions.user_id, userId), keep?.push ? ne(webPushSubscriptions.endpoint_hash, keep.push) : undefined));
   return sessions.map((session) => session.id);
 }
 
@@ -277,6 +281,8 @@ export type EnrolmentProof = SecondStepProof & {
    * that sign-in already proved the second step (and ended every other
    * session), so it stands in for a current code. Checked again here. */
   recoveryResetToken?: string | undefined;
+  /** The hash of the caller's own browser's notification subscription. */
+  thisBrowserPush?: string | null | undefined;
 };
 
 /**
@@ -314,7 +320,7 @@ export async function startTwoStepEnrolment(user: { id: string; email: string; s
       if (!check.ok) return { ok: false as const, check };
       // Using a recovery code ends every other session, even if the
       // replacement is never confirmed. The caller's own session continues.
-      if (check.method === 'recovery_code') revoked = await revokeAllSessions(tx, user.id, user.sid);
+      if (check.method === 'recovery_code') revoked = await revokeAllSessions(tx, user.id, user.sid ? { sid: user.sid, push: proof.thisBrowserPush } : null);
     }
     const secret = generateTwoStepSecret();
     await tx.update(userTwoStep)
@@ -338,7 +344,7 @@ export type EnrolmentConfirm =
  * refused if the password or the authenticator changed in between. */
 export type VerifiedCredentials = { passwordVersion: number; confirmedAt: Date };
 /** How the caller of an enrolment call is signed in. */
-export type EnrolAuthority = { sid: string } | { challengeToken: string };
+export type EnrolAuthority = { sid: string; push?: string | null | undefined } | { challengeToken: string };
 
 /**
  * Confirms enrolment with a code from the new authenticator. In one
@@ -383,7 +389,7 @@ export async function confirmTwoStepEnrolment(userId: string, code: string, auth
     // tab shows the recovery codes. An enrol-only caller has no session; the
     // route issues one.
     const keptSid = 'sid' in authority ? authority.sid : null;
-    const revoked = await revokeAllSessions(tx, userId, keptSid);
+    const revoked = await revokeAllSessions(tx, userId, 'sid' in authority ? authority : null);
     if (keptSid) await tx.update(webSessions).set({ created_at: sql`clock_timestamp()` }).where(eq(webSessions.id, keptSid));
     await tx.update(twoStepChallenges).set({ consumed_at: now })
       .where(and(eq(twoStepChallenges.user_id, userId), isNull(twoStepChallenges.consumed_at)));

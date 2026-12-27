@@ -1,4 +1,6 @@
-import { api } from './api';
+import { api, storedAccount } from './api';
+import { thisBrowserPush } from './browser-push';
+import { deftApp, thisAppPush } from './deft-app';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const ENROL_TOKEN_KEY = 'deft-two-step-enrol-token';
@@ -121,12 +123,20 @@ export function twoStepMessage(
   }
 }
 
+/** Setting up an authenticator can end every other sign-in with its notifications. Those of this browser or phone go on. */
+async function pushThatStays(enrolToken?: string | null): Promise<{ this_browser_push?: string }> {
+  if (enrolToken) return {};
+  const app = deftApp();
+  const hash = await (app ? thisAppPush(app, storedAccount()) : thisBrowserPush());
+  return hash ? { this_browser_push: hash } : {};
+}
+
 export const twoStepApi = {
   status: () => request<TwoStepStatus>('GET', ''),
-  startEnrolment: (proof: { code?: string; recovery_code?: string; current_password?: string }, enrolToken?: string | null) =>
-    request<{ secret: string; otpauth_url: string }>('POST', '/enrol/start', proof, enrolToken),
-  confirmEnrolment: (code: string, enrolToken?: string | null) =>
-    request<{ recovery_codes: string[] } & Partial<TwoStepSession>>('POST', '/enrol/confirm', { code }, enrolToken),
+  startEnrolment: async (proof: { code?: string; recovery_code?: string; current_password?: string }, enrolToken?: string | null) =>
+    request<{ secret: string; otpauth_url: string }>('POST', '/enrol/start', { ...proof, ...await pushThatStays(enrolToken) }, enrolToken),
+  confirmEnrolment: async (code: string, enrolToken?: string | null) =>
+    request<{ recovery_codes: string[] } & Partial<TwoStepSession>>('POST', '/enrol/confirm', { code, ...await pushThatStays(enrolToken) }, enrolToken),
   regenerateRecoveryCodes: (code: string) => request<{ recovery_codes: string[] }>('POST', '/recovery-codes', { code }),
   disable: (code: string) => request<{ success: true }>('POST', '/disable', { code }),
 };

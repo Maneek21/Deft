@@ -82,7 +82,7 @@ async function message(spaceId: string, content: string) {
 function job(spaceId: string, messageId: string, content: string) {
   return { id: randomUUID(), name: 'agent-reply', attempts: 1, data: { orgId, spaceId, messageId, parentId: undefined, userId: ownerId, orgName: 'CRM Multi', content } };
 }
-async function runTurn(content: string) {
+async function runTurn(content: string, more: object = {}) {
   const spaceId = await space();
   const triggerId = await message(spaceId, content);
   const events: any[] = [];
@@ -92,7 +92,7 @@ async function runTurn(content: string) {
   ];
   await handleAgentReply(job(spaceId, triggerId, content), {
     io: { to() { return { emit(event: string, payload: unknown) { events.push({ event, payload }); } }; } },
-    runQuery: (async () => result('Drafted two CRM changes for your approval.', pendingActions)) as any,
+    runQuery: (async () => ({ ...result('Drafted two CRM changes for your approval.', pendingActions), ...more })) as any,
     compileDraft: (async () => null) as any,
   } as any);
   const replies = await client!.query('SELECT content FROM messages WHERE space_id=$1 AND user_id<>$2 ORDER BY created_at', [spaceId, ownerId]);
@@ -109,6 +109,13 @@ test('two CRM writes in one message persist two pending approval actions', { ski
   const replyText = replies.rows.map((r) => r.content).join('\n');
   assert.doesNotMatch(replyText, /could not create a valid approval card/i);
   assert.doesNotMatch(replyText, /needs idempotency key/i);
+});
+
+test('a step that was not carried out is still told when the cards take the place of the answer', { skip: !url }, async (t) => {
+  if (!ready) { t.skip(unavailable); return; }
+  const stepNotMade = 'One step could not be carried out. Ask me to try it again.';
+  const { replies } = await runTurn('@Defty Move Lakeview to Negotiation, add a note about the double-booking and a task.', { stepNotMade });
+  assert.equal(replies.rows.map((r) => r.content).join('\n').split(stepNotMade).length, 2, 'once');
 });
 
 test('module writes without a model-supplied idempotency key still persist', { skip: !url }, async (t) => {

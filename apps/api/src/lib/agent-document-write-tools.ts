@@ -85,7 +85,7 @@ import { createDocumentInTx, createPlaceRefusal, DocumentRefusal } from './docum
 import { lockActorInTx } from './drive-locks.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
-import { storableAppName } from './person-app-name.js';
+import { knownAppName } from './person-app-name.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
 import { applySheetOpsToSnapshot, INVALID_SHEET_OPS_COPY, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
 import { nullCharacterRefusal } from './null-character.js';
@@ -258,7 +258,7 @@ export function documentEditActionParams(params: unknown): { document_id: string
   const record = isRecord(params) ? params : {};
   const suggestionId = storableRef(record.suggestion_id);
   const workItemId = storableRef(record.work_item_id);
-  const appName = storableAppName(record.app_name);
+  const appName = knownAppName(record.app_name);
   return {
     document_id: storableRef(record.document_id) ?? '',
     summary: typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY) : '',

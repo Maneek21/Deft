@@ -41,7 +41,7 @@ docker compose run --rm --no-deps --entrypoint sh -v "$PWD/exports:/exports" def
 | Option | Meaning |
 |---|---|
 | `--workspace <id or slug>` | The one workspace to export. |
-| `--uploads <folder>` | Deft's uploads folder (`/app/uploads` in the container). |
+| `--uploads <folder>` | Deft's uploads folder (`/app/uploads` in the container). Files are taken from this folder only. One exception: when it is the `uploads` folder inside `apps/api`, voice messages from before `0.3.0-preview.169` are also looked for in the `uploads` folder of the installation. |
 | `--member <user id or email>` | Export only what this active person can see in Deft. Some calendar events, such as cancelled ones, are left out. |
 | `--whole-workspace` | Export everything, including every private space and direct message. It must be given explicitly. |
 | `--out <file.tar>` | The tar file to write: an ordinary file name ending in `.tar`, which also names the folder inside it. It must not exist, and the command never replaces a file that appears while it runs. Add `--folder` to write a folder instead. |
@@ -88,6 +88,7 @@ export runs is reported as not included rather than copied.
   manifest.json             the machine-readable index
   data/                     the content, as JSON Lines (one JSON object per line, UTF-8)
   attachments/<file-id>/<original file name>
+  attachments/<voice-message-id>/voice-message.webm   a recording (.mp4 or .ogg when it was made as one)
   conversations/            one readable page per space, and an index
   documents/<document-id>.md  each document as Markdown, its title as the first heading
   spreadsheets/<document-id>.csv  each spreadsheet as CSV
@@ -148,6 +149,7 @@ document's Markdown copy, an image of a Deft file is written as
 | `drive_files.jsonl` | file in a drive (its bytes are its versions' attachments) | `id`, `drive_id`, `folder_id`, `name`, `current_file_id`, `created_by`, `created_at`, `updated_at` |
 | `drive_file_versions.jsonl` | version of a file in a drive (one person: older versions only on drives they can edit, never a guest's) | `id`, `drive_file_id`, `version_number`, `file_id` (its attachment), `created_by`, `created_at` |
 | `files.jsonl` | attachment | `id`, `filename`, `mime_type`, `size_bytes`, `sha256` (of the bytes in this archive, or null), `recorded_sha256` (Deft's own, may be null), `uploaded_by`, `created_at`, `attached_to` (`{message_id}`, `{task_id}` or null), `included`, `archive_path` |
+| `voice_messages.jsonl` | voice message | `id`, `message_id` (the message that shows it, or null), `space_id`, `task_id`, `project_id`, `user_id` (who recorded it), `duration_s`, `mime_type`, `size_bytes`, `transcript` (null until it is written down), `segments` (its parts with their times in seconds), `summary`, `created_at`, `sha256` (of the recording in this archive, or null), `included`, `archive_path` |
 | `modules.jsonl` | installed module (such as Contacts) | `id`, `module_id`, `slug`, `source`, `is_enabled`, `version`, `folder`, `created_at` |
 | `modules/<slug>/schema.json` | (one object) | the module's collections and their fields: `key`, `label`, `type`, `required`, `multiple`, `options`, `target_collection` |
 | `modules/<slug>/collections/<collection>.jsonl` | record | `id`, `collection`, `revision`, `fields` (only fields the module declares), `created_at`, `updated_at` |
@@ -176,18 +178,21 @@ after switching them off.
 ## What is not in it
 
 - Mail. The `mail/` folder is reserved; this release has no mail export.
-- Voice messages: the recording and its transcript. Only a marker stays in the
-  conversation.
-- Tags, the links between documents and tasks or projects, a task's activity list,
-  suggested edits that are still open, and the images of custom emoji.
+- Teams and groups for mentions, tags, task templates, a task's activity list,
+  who pinned a message, suggested edits that are still open, the documents and
+  drives linked to tasks and projects, how messages, tasks and decisions refer
+  to each other, the sources of Knowledge pages, skills written for agents,
+  custom emoji, and what a connected App keeps for itself.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
-  note it was moved from, once the document is deleted.
+  note it was moved from, once the document is deleted. A deleted project is
+  still named when a task in the export belongs to it.
 - Hours people wrote down on tasks. An owner or admin can download them from the
   **Hours** page.
 - Sign-offs of tasks: the requests, the answers and their comments.
 - Notifications, agent actions and approvals, agent run history, AI memory,
-  generated briefings and standups.
+  generated briefings and standups, and what Deft works out about people and
+  messages.
 - Every credential and secret Deft stores: passwords, sessions, tokens, API
   keys, invite and recovery links, two-step secrets, integration settings and
   connected accounts. Text that people typed into messages, notes or other
@@ -196,8 +201,9 @@ after switching them off.
 - Answers to events (going, maybe, declined) and their meeting links.
 - Links for people outside the workspace.
 - Schedules of agents, task rules and the web addresses they send to, and
-  records Deft keeps for its own work, such as those of imports of tasks, email
-  it sent and downloads of a person's data.
+  records Deft keeps for its own work, such as the audit log, what somebody has
+  read, requests for access to documents, imports of tasks, email it sent and
+  downloads of a person's data.
 - Personal preferences, such as sections of channels, and version history,
   except the saved versions of documents.
 - A document's live-editing state. Its content is in `documents.jsonl` and
@@ -222,11 +228,16 @@ An attachment is left out, with its reason in `omissions.jsonl` and
 - its stored name is also used by another workspace;
 - it is linked to more than one item.
 
+A recording of a voice message is checked in the same way. When it is left out,
+its line in `voice_messages.jsonl` says `included: false`, and its text is there
+all the same.
+
 ## Scope
 
 `--member` uses the same rules Deft uses for that person:
 - spaces they belong to, and public spaces (not for guests);
 - tasks they may see;
+- voice messages they can play in Deft;
 - projects: every project for owners, admins and members; for a guest, only
   projects they lead, projects linked to one of their rooms, and projects of
   tasks they may see;
@@ -259,7 +270,8 @@ Owners, admins and members can download their own view of the workspace in
 agents and API keys cannot use it.
 
 - **Files are left out.** Attachments and files in drives are listed in
-  `files.jsonl` without their bytes. The text of private assistant
+  `files.jsonl` without their bytes. A voice message comes with its text, when it
+  has one, and without its recording. The text of private assistant
   conversations is encrypted and is left out too.
 - **Making it.** Deft makes one file at a time for the whole server, in the
   order people asked. The page shows whether it is waiting, being made, ready or

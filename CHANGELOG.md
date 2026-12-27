@@ -10,8 +10,63 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-- Notices that were read at least 12 months ago, and technical logs older than 12 months (the check-ins of agents and the runs of task rules), are deleted by themselves. Unread notices (unless their Inbox entry was closed more than a year ago), messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay, and so do a few old notices and check-ins that still have a use.
-- Fixed: an Inbox entry closed more than a year ago could come back as new.
+## [0.3.0-preview.173] — 2026-12-28 (prerelease)
+
+Repairs after 172. Saved work, notifications and chats behave as you expect in many small places, and guests see less of what is not theirs. No new settings.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **There is no database upgrade.** The schema head stays `0.3.0-preview.172.23`. Coming from 171, first follow **Moving from 171 to 172** in `docs/self-hosting.md`.
+- **Old notices and logs go after 12 months.** Once a day Deft deletes notices that were read at least 12 months ago, and technical logs older than 12 months (the check-ins of agents and the runs of task rules). Messages, tasks, documents, files, Knowledge pages, approvals and the audit log stay. There is no setting for it. To keep the old rows, make a backup before you upgrade.
+- **Look at Scheduled messages after the upgrade** (the arrow beside Send, **View scheduled messages**). A message there whose time has passed was not sent. The list shows only its beginning. To get all its words back, plan a new message in the same room: when that one is sent, Deft calls the old one off and sends you its words in a notification.
+- **Notifications in a browser** now end when its person logs out there, and with a new password. Deft says once when they are off, with a button to turn them on.
+- **Going back to 172** works without steps of its own. What the daily clean-up deleted is only in a backup.
+- **Reload open pages** after the upgrade.
+
+### Changed
+
+- **Guests see less.** They see shared views only of projects shared with them, of an agent only whether it is connected, and no parts of deleted tasks. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
+- **Agents in a shared chat** answer only from what everybody there may open, and read a document before they replace a part of it.
+- **Somebody invited back** who can still sign in is a member at once. Agents, documents and drives that were shared with them by name are shared again only when somebody names them again. Someone who had already come back before this update keeps what they had.
+- An owner can take guests out of the general room also when its maker is a guest.
+- An approval card says "guests too" when a guest will read what is about to be posted.
+- Shared saved views of a project follow who the project is shared with.
+- Subtasks stay as tasks of their own when the task above them is deleted.
+- Teams and mention groups can be renamed. Open invitations close when the person has joined.
+- **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text. The workspace export also holds the recordings, under the same conditions as other files.
+- The first part of the phone apps is in: sign-in and notifications. The apps themselves are not out yet.
+
+### Fixed
+
+- **Tasks.** A change that could not be saved says so, keeps what you typed and can be sent again. When somebody else changed the same field meanwhile, Deft shows their value and asks. When you change a task and change it back on a slow connection, your last choice stays, also when you reload or close the page.
+- **Logging out.** Deft asks before you log out while a document, a Knowledge page, a task or a message in this tab is still being saved or sent.
+- **Scheduled messages** for the same minute in one room are all sent. A message that is more than an hour late is no longer sent: Deft tells its sender, if they are still in the workspace, and gives the words back.
+- **Spreadsheets** keep every letter, however fast you type.
+- **The task board of a big project no longer freezes.** A column draws its first 50 cards and the next ones as you scroll.
+- **Chat.** New messages leave you where you are reading, and links to messages open at the message. The @ list finds full names, groups and agents. Calls that ended are no longer urgent.
+- **Two people who edit a project's name, description or color at the same time** no longer lose the first text.
+- **When another person signs in in the same browser,** each open tab starts fresh for them.
+- **A lost connection no longer signs you out.** The page says "Reconnecting" and tries again.
+- **An answer from Defty that reaches its length limit says so**, and a step that was cut off there is not carried out half finished. Where nobody in a chat can approve something, Defty says that.
+- **A webhook's call is no longer lost when too many wait** for an agent that is paused or at its daily limit. Deft answers `429` with `Retry-After`, and the sender can send it again.
+- **A stuck or overdue task that an agent has is no longer forgotten.** The reminder goes to the person who made the task, or to the project's lead.
+- A task rule that names a person who has left, or a label that was deleted, says so in **Settings → Task rules**.
+- A direct chat with somebody who was removed keeps their name and says that they won't see new messages.
+- An agent that sends the same request twice at the same moment gets one document or one comment.
+- A connected tool server that does not answer holds up an answer from Defty for 15 seconds at most.
+- Activity, approval cards and the audit log show names in place of ids, for what the reader may open.
+- The Knowledge picker of a team lists every page. Favourites and Shared with me say when they show only the last 200.
+- An Inbox entry that was closed more than a year ago no longer comes back as new.
+- Copy buttons work on every address, or show the text to copy by hand.
+
+### Known limits
+
+- **Logging out does not ask about everything.** A message or an edit that has already failed, a failed change to a task's status, person, date or other field, a file that is still uploading and words you have only typed are lost when you log out.
+- **Text can go missing** when one person changes the kind of a paragraph, for example into a heading, while another types in it.
+- While a large import runs, saving in the same drive waits until it is done. In our tests that was up to 2.3 seconds for 200 documents on a server, and up to 15 seconds on a slow computer. Nothing is lost.
+- Somebody who leaves a room, or is taken out of it, is not told that the messages they had planned for it are called off.
+- Notifications on phones and in Safari were not tested on real devices.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
 
@@ -103,7 +158,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Fixed
 
-- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again.
+- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again. Someone who had already come back before this update keeps what they had. To take it away, an owner or admin removes them from the workspace and invites them again.
 - A change of a Knowledge page names the room of the page on its card and says when guests read that page. If the change was asked for in another place, the card says that the page closes for the room's guests, and how to keep it open.
 - An edit of a message and its earlier version are saved together, also when two edits come at once.
 - An export is on disk before it is called finished.

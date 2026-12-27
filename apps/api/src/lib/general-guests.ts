@@ -2,18 +2,18 @@
  * Guests in the workspace's general room (its default space). A guest joins no
  * default space by themselves, and a member who becomes a guest leaves the
  * general room (routes/members.ts). Owners and admins decide once about each
- * one who is there all the same: take them out with the room's own route, or keep them. Whoever
- * made the room takes people out of it; when the workspace no longer has that
- * person, its owners may take guests out (ownerMayRemoveGuest). Only people
- * count, as makers, as guests and as those who decide: not agents or system
- * accounts.
+ * one who is there all the same: take them out with the room's own route, or
+ * keep them. Whoever made the room takes people out of it; when that person
+ * left the workspace, or is a guest outside the room, its owners may take guests
+ * out (ownerMayRemoveGuest). Only people count, as makers, as guests and as
+ * those who decide: not agents or system accounts.
  *
  * The decision is an entry in the workspace's audit log, which is never
  * deleted: who kept whom, in which room, as ids. Being added to the room by an
  * owner, admin or member counts as a decision too. A second kind of entry marks
  * that the owners were told, once per workspace.
  */
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditLog, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { syncNotificationToAttention } from './attention.js';
@@ -55,13 +55,14 @@ export async function generalRoomOf(reader: Reader, orgId: string, userId: strin
   return room ?? null;
 }
 
-/** The person who made the room, while they are an active member of the workspace. */
-async function roomMaker(reader: Reader, orgId: string, room: { created_by: string | null }) {
+/** The person who made the room, while they manage it (managesAsCreator, routes/spaces.ts): active in the workspace, and as a guest also in the room. */
+async function roomMaker(reader: Reader, orgId: string, room: { id: string; created_by: string | null }) {
   if (!room.created_by) return null;
   const [maker] = await reader.select({ id: users.id, name: users.name })
     .from(users)
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true)))
-    .where(and(eq(users.id, room.created_by), eq(users.kind, 'human')))
+    .leftJoin(spaceMembers, and(eq(spaceMembers.user_id, users.id), eq(spaceMembers.space_id, room.id)))
+    .where(and(eq(users.id, room.created_by), eq(users.kind, 'human'), or(ne(orgMembers.role, 'guest'), isNotNull(spaceMembers.id))))
     .limit(1);
   return maker ?? null;
 }
@@ -117,7 +118,7 @@ export async function generalGuestsFor(orgId: string, viewerId: string) {
   return { room: { id: room.id, name: room.name }, guests, can_remove: canRemove, remover_name: canRemove ? null : maker?.name ?? null };
 }
 
-/** An owner takes a guest out of the general room while the person who made it is not an active member. */
+/** An owner takes a guest out of the general room while nobody manages it as the person who made it. */
 export async function ownerMayRemoveGuest(reader: Reader, input: { orgId: string; actorId: string; roomId: string; userId: string }): Promise<boolean> {
   const room = await generalRoom(reader, input.orgId);
   return room?.id === input.roomId

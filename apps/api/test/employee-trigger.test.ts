@@ -336,14 +336,12 @@ test('6. a waiting call is not delivered after its webhook was removed or switch
   assert.equal(await runCall('test-job-6d', BUDGET_EMP_ID, 'phase9-hook-budget-off'), 'done', 'it does not go on waiting either');
 });
 
-test('7. no more webhook calls wait than the employee may do in a day, and none longer than three days', async () => {
+test('7. every webhook call that was accepted waits, and none longer than three days', async () => {
   await addHook('phase9-hook', BUDGET_EMP_ID);
   await usedToday(5);
   const before = (await webhookRows(BUDGET_EMP_ID)).length;
-  for (let i = 1; i <= 5; i++) assert.equal(await runCall(`test-job-7-${i}`, BUDGET_EMP_ID, 'phase9-hook'), 'waits');
-  assert.equal(await runCall('test-job-7-6', BUDGET_EMP_ID, 'phase9-hook'), 'done', 'the sixth is not kept');
-  assert.equal(await runCall('test-job-7-1', BUDGET_EMP_ID, 'phase9-hook'), 'waits', 'one of the five keeps its place');
-  await withClient((c) => c.query(`DELETE FROM job_queue WHERE id = 'test-job-7-5'`));
+  // Its limit is five a day: how many wait is decided when a call is accepted (agent-webhook-hmac.test.ts).
+  for (let i = 1; i <= 7; i++) assert.equal(await runCall(`test-job-7-${i}`, BUDGET_EMP_ID, 'phase9-hook'), 'waits');
   assert.equal(await runCall('test-job-7-old', BUDGET_EMP_ID, 'phase9-hook', '73 hours'), 'done');
   assert.equal(await runCall('test-job-7-new', BUDGET_EMP_ID, 'phase9-hook', '71 hours'), 'waits');
   assert.equal((await webhookRows(BUDGET_EMP_ID)).length, before, 'none of them was handed out');
@@ -361,8 +359,7 @@ test('9. a webhook call for a paused employee waits in the queue; other triggers
   await set('is_active = false');
   try {
     assert.equal(await runCall('test-job-9', BUDGET_EMP_ID, 'phase9-hook'), 'waits');
-    assert.equal(await runCall('test-job-9-6', BUDGET_EMP_ID, 'phase9-hook'), 'done', 'calls that wait for the daily limit count too');
-    assert.equal(await runCall('test-job-9-1', BUDGET_EMP_ID, 'phase9-hook'), 'waits', 'and keep their place now that it is paused');
+    assert.equal(await runCall('test-job-9-1', BUDGET_EMP_ID, 'phase9-hook'), 'waits', 'one that waited for the daily limit goes on waiting now that it is paused');
     await handleEmployeeTrigger({
       id: 'test-job-9-standup', name: 'employee-trigger',
       data: { employee_id: BUDGET_EMP_ID, org_id: ORG_ID, trigger_kind: 'cron:standup', context: {}, goal: 'standup' },

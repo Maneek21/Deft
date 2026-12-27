@@ -538,10 +538,12 @@ export function reconcileUncertainInvites(
 ): BulkInviteRowResult[] {
   /** Its id only for who can send it again. */
   const renewable = (invite: PendingInviteRef) => (viewerIsOwner || !(invite.owner_only ?? invite.role === 'admin') ? invite.id : null);
+  const newestByEmail = new Map<string, PendingInviteRef>();
   const pendingByEmail = new Map<string, PendingInviteRef>();
   for (const invite of invites) {
-    if (invite.status !== 'pending') continue;
     const key = invite.email.trim().toLowerCase();
+    if (key && !newestByEmail.has(key)) newestByEmail.set(key, invite);
+    if (invite.status !== 'pending') continue;
     if (key && !pendingByEmail.has(key)) {
       pendingByEmail.set(key, invite);
     }
@@ -552,16 +554,15 @@ export function reconcileUncertainInvites(
     if (open) {
       return { ...row, status: 'already_invited', code: 'ALREADY_INVITED', message: 'Already invited, and not here yet.', pendingInviteId: renewable(open) };
     }
-    const match = pendingByEmail.get(row.email.trim().toLowerCase());
-    if (!match) return row;
-
+    const key = row.email.trim().toLowerCase();
     if (row.status === 'invited') {
-      return {
-        ...row,
-        pendingInviteId: match.id,
-        expiresAt: row.expiresAt ?? match.expires_at,
-      };
+      // Whoever has a password is in at once, so theirs is not a pending one; its id still tells what became of its email.
+      const made = newestByEmail.get(key);
+      return made ? { ...row, pendingInviteId: made.id, expiresAt: row.expiresAt ?? made.expires_at } : row;
     }
+
+    const match = pendingByEmail.get(key);
+    if (!match) return row;
 
     if (row.status === 'uncertain') {
       return {

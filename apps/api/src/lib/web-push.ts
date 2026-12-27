@@ -29,7 +29,7 @@ import { wholeCharacterEnd } from '@deft/shared';
 import type { MentionLabelResolver } from './mention-preview-text.js';
 import { messagePreviewText, withoutMarkdown } from './message-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
-import { pushAgentFor } from './push-endpoint.js';
+import { isPhoneEndpoint, pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { assertNotPaused } from './paused-start.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
@@ -588,6 +588,18 @@ async function roomMessageItem(item: AttentionItem, messageId: string): Promise<
   };
 }
 
+/** Asked right before a message leaves: the browser may have signed out since the list was read. */
+async function stillSubscribed(listed: typeof webPushSubscriptions.$inferSelect): Promise<boolean> {
+  const [row] = await db.select({ id: webPushSubscriptions.id }).from(webPushSubscriptions).where(and(
+    eq(webPushSubscriptions.id, listed.id),
+    eq(webPushSubscriptions.org_id, listed.org_id),
+    eq(webPushSubscriptions.user_id, listed.user_id),
+    eq(webPushSubscriptions.endpoint_hash, listed.endpoint_hash),
+    eq(webPushSubscriptions.is_active, true),
+  )).limit(1);
+  return Boolean(row);
+}
+
 export async function sendAttentionDelivery(deliveryId: string, options: { attempt?: number; job?: JobData } = {}) {
   assertNotPaused('web push');
   if (!webPushConfigured()) throw new Error('Web Push is not configured');
@@ -689,11 +701,14 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   }
 
   let sent = 0;
+  let ended = false;
   let suppressedReason: 'source_access_revoked' | 'read_in_chat' | 'shown_in_app' | undefined;
   const failures: string[] = [];
   for (const subscription of subscriptions) {
+    let phone = false;
     try {
       const revealed = revealPushSubscription(subscription);
+      phone = isPhoneEndpoint(revealed.endpoint);
       // Checked and pinned on every send: a stored endpoint that now
       // resolves to an internal address is never contacted.
       const agent = await pushAgentFor(revealed.endpoint);
@@ -704,12 +719,18 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       // Built for each device right before it leaves; the text setting is read with the message itself.
       const payload = await attentionPushPayload(row.item);
       if (await shownInApp(row.item)) { suppressedReason = 'shown_in_app'; break; }
+      if (!(await stillSubscribed(subscription))) { ended = true; continue; }
       await sendToDevice(revealed, payload, row.item.priority === 'critical' ? 300 : 3600, agent);
       sent += 1;
       await db.update(webPushSubscriptions).set({ failure_count: 0, last_used_at: new Date(), updated_at: new Date() }).where(eq(webPushSubscriptions.id, subscription.id));
     } catch (error) {
       const statusCode = typeof error === 'object' && error && 'statusCode' in error ? Number((error as { statusCode?: unknown }).statusCode) : null;
-      if (statusCode === 404 || statusCode === 410) {
+      if ((statusCode === 404 || statusCode === 410) && phone) {
+        // Kept, switched off: the phone makes a new one by itself, unless its person removed it (`/api/push/status`).
+        // Not when it has done so already, in this same row, while the old address was being tried.
+        await db.update(webPushSubscriptions).set({ is_active: false, updated_at: new Date() })
+          .where(and(eq(webPushSubscriptions.id, subscription.id), eq(webPushSubscriptions.endpoint_hash, subscription.endpoint_hash)));
+      } else if (statusCode === 404 || statusCode === 410) {
         await db.delete(webPushSubscriptions).where(eq(webPushSubscriptions.id, subscription.id));
       } else {
         failures.push(error instanceof Error ? error.message : String(error));
@@ -721,6 +742,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (suppressedReason && sent === 0) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: suppressedReason };
+  }
+  if (ended && sent === 0 && failures.length === 0) {
+    await db.update(attentionDeliveries).set({ status: 'no_devices', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'no_devices' };
   }
   const now = new Date();
   const failedWithoutDelivery = sent === 0 && failures.length > 0;
@@ -773,6 +798,7 @@ export async function sendPushTest(params: { orgId: string; userId: string }) {
     try {
       const revealed = revealPushSubscription(subscription);
       const agent = await pushAgentFor(revealed.endpoint);
+      if (!(await stillSubscribed(subscription))) continue;
       await sendToDevice(revealed, JSON.stringify({
         title: 'Deft notifications are ready',
         body: 'This device can receive time-sensitive work alerts.',

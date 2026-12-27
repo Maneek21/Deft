@@ -11,7 +11,7 @@ import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
-import { accessibleClipSql } from './clips.js';
+import { accessibleClipSql } from '../lib/clip-visibility.js';
 
 export const tagRoutes = new Hono();
 

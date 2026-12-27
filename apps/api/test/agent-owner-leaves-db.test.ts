@@ -20,6 +20,7 @@ import { agentAccessNotice, taskDispatchNotice } from '../src/lib/agent-access-h
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
 import { manageAgent } from '../src/lib/agent-management.js';
+import { returnToAgentsInTx } from '../src/lib/agent-ownership.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
@@ -852,6 +853,124 @@ for (const role of ['member', 'admin', 'former guest', 'legacy member', 'missing
     assert.equal(current.heartbeat_overrides.access_policy.preset, 'private');
   });
 }
+
+/** Whether `person` may ask `agent` to work, by both statements of the rule. */
+async function mayAsk(agent: Agent, person: string) {
+  const row = await one<{ id: string; created_by: string; heartbeat_overrides: unknown; allowed: boolean }>(sql`SELECT e.id, e.created_by, e.heartbeat_overrides, ${agentAccessAllowsSql({
+    employeeId: sql`e.id`, runtimeKind: sql`e.runtime_kind`, orgId: sql`e.org_id`, ownerId: sql`e.created_by`, overrides: sql`e.heartbeat_overrides`,
+  }, sql`${person}::text`)} AS allowed FROM agent_employees e WHERE e.id = ${agent.id}`);
+  assert.equal(await canActorInvokeEmployee(ws.orgId, row as never, person), row.allowed);
+  return row.allowed;
+}
+const settingsOf = async (agent: Agent) => (await one<{ heartbeat_overrides: any }>(sql`SELECT heartbeat_overrides FROM agent_employees WHERE id = ${agent.id}`)).heartbeat_overrides;
+const setSettings = (agent: Agent, settings: unknown) => db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify(settings)}::jsonb WHERE id = ${agent.id}`);
+const inviteBack = (person: string, role: 'guest' | 'member') => as(owner, 'POST', '/api/members/invite', { email: `${person}@test.invalid`, role });
+
+for (const role of ['guest', 'member'] as const) {
+  test(`someone invited back as a ${role} is on no agent's list of people, and nothing else about the agents changes`, async () => {
+    const person = await ws.person('Back'), other = await ws.person('Stays'), stranger = await ws.person('Never named');
+    const team = await ws.team([person, other]);
+    const kept = { checklist: [{ every: 30, text: 'Look at the inbox' }], cadence_minutes: 45 };
+    const few = await ws.agent('Few', maya), alone = await ws.agent('Alone', maya), teams = await ws.agent('Teams', maya), noTeam = await ws.agent('No team', maya);
+    const everyone = await ws.agent('Everyone', maya, { preset: 'workspace' }), older = await ws.agent('Older', maya), broken = await ws.agent('Broken', maya), paused = await ws.agent('Paused', maya);
+    const lists: Array<[Agent, Record<string, unknown>, string[]]> = [
+      [few, { preset: 'private', allowed_team_ids: [], allowed_user_ids: [other, person] }, [other]],
+      [alone, { preset: 'private', allowed_team_ids: [], allowed_user_ids: [person] }, []],
+      [teams, { preset: 'team', allowed_team_ids: [team], allowed_user_ids: [` ${person}\n`, stranger] }, [stranger]],
+      [noTeam, { preset: 'team', allowed_team_ids: [], allowed_user_ids: [person, person] }, []],
+      [paused, { preset: 'private', allowed_team_ids: [], allowed_user_ids: [person, other] }, [other]],
+    ];
+    for (const [agent, policy] of lists) await setSettings(agent, { ...kept, access_policy: policy });
+    await setSettings(broken, { access_policy: { preset: 'private', allowed_user_ids: person } });
+    await db.execute(sql`UPDATE agent_employees SET is_active = false WHERE id = ${paused.id}`);
+    for (const agent of [few, alone, teams, noTeam]) assert.equal(await mayAsk(agent, person), true, agent.name);
+    const untouched = await Promise.all([everyone, older, broken].map(settingsOf));
+
+    await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+    await ok(inviteBack(person, role));
+
+    for (const [agent, policy, left] of lists) {
+      assert.deepEqual(await settingsOf(agent), { ...kept, access_policy: { ...policy, allowed_user_ids: left } }, agent.name);
+      assert.equal(await mayAsk(agent, person), false, agent.name);
+    }
+    assert.deepEqual(await Promise.all([everyone, older, broken].map(settingsOf)), untouched);
+    // An emptied list opens nothing: its owner alone, or its teams.
+    for (const agent of [alone, noTeam]) for (const id of [other, stranger]) assert.equal(await mayAsk(agent, id), false, agent.name);
+    assert.deepEqual([await mayAsk(few, other), await mayAsk(few, stranger), await mayAsk(teams, other), await mayAsk(teams, stranger)], [true, false, true, true]);
+    for (const [agent] of lists) assert.equal(await mayAsk(agent, maya), true, 'its owner');
+
+    // Named again, they may use it again.
+    await ok(as(maya, 'PUT', `/api/agent-employees/${few.id}/access-preset`, { preset: 'private', allowed_user_ids: [other, person] }));
+    assert.equal(await mayAsk(few, person), true);
+  });
+}
+
+test('an invitation takes nobody off an agent who is still in the workspace, nor in another workspace', async () => {
+  const person = await ws.person('Active'), agent = await ws.agent('Here', maya, { preset: 'private', allowed_user_ids: [person], allowed_team_ids: [] });
+  const second = await createAgentAccessWorkspace('Second workspace');
+  try {
+    const host = await second.person('Host', 'owner');
+    await second.run(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${second.orgId}, ${person}, 'member', true)`);
+    const there = await second.agent('There', host, { preset: 'private', allowed_user_ids: [person], allowed_team_ids: [] });
+    const lists = async () => [(await settingsOf(agent)).access_policy.allowed_user_ids, (await settingsOf(there)).access_policy.allowed_user_ids];
+    for (const role of ['guest', 'member'] as const) assert.equal((await inviteBack(person, role)).status, 409);
+    assert.deepEqual(await lists(), [[person], [person]]);
+    await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+    await ok(inviteBack(person, 'guest'));
+    assert.deepEqual(await lists(), [[], [person]]);
+  } finally {
+    await second.drop();
+  }
+});
+
+test('an invitation and a change of the agent at the same moment both stay', async () => {
+  const person = await ws.person('Meanwhile'), other = await ws.person('Added'), agent = await ws.agent('Both', maya);
+  await setSettings(agent, { access_policy: { preset: 'private', allowed_user_ids: [person], allowed_team_ids: [] } });
+  await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+  let invited!: ReturnType<typeof as>;
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE`);
+    invited = inviteBack(person, 'guest');
+    await waitForBlocked(tx);
+    await tx.execute(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify({ cadence_minutes: 60, access_policy: { preset: 'private', allowed_user_ids: [person, other], allowed_team_ids: [] } })}::jsonb WHERE id = ${agent.id}`);
+  });
+  await ok(invited);
+  assert.deepEqual(await settingsOf(agent), { cadence_minutes: 60, access_policy: { preset: 'private', allowed_user_ids: [other], allowed_team_ids: [] } });
+
+  // The other way round: a change made in the app waits for the invitation, and writes nobody back.
+  for (const [change, cadence] of [[{ heartbeat_cadence_minutes: 30 }, 30], [{ heartbeat_enabled: true }, 60]] as const) {
+    await setSettings(agent, { cadence_minutes: 60, access_policy: { preset: 'private', allowed_user_ids: [person, other], allowed_team_ids: [] } });
+    let changed!: ReturnType<typeof as>;
+    await db.transaction(async tx => {
+      await returnToAgentsInTx(tx, ws.orgId, person);
+      changed = as(maya, 'PATCH', `/api/agent-employees/${agent.id}`, change);
+      await waitForBlocked(tx);
+    });
+    await ok(changed);
+    const after = await settingsOf(agent);
+    assert.deepEqual([after.cadence_minutes, after.access_policy.allowed_user_ids], [cadence, [other]], Object.keys(change)[0]);
+  }
+});
+
+test('an invitation waits for the accounts of all agents it changes before it holds any agent', async () => {
+  const person = await ws.person('Owned and named');
+  const owned = await ws.agent('Owned', person), named = [await ws.agent('Named one', maya), await ws.agent('Named two', maya)];
+  for (const agent of named) await setSettings(agent, { access_policy: { preset: 'private', allowed_user_ids: [person], allowed_team_ids: [] } });
+  // Left before departures were marked.
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  const last = [owned, ...named].sort((a, b) => (a.userId < b.userId ? 1 : -1))[0]!;
+  let invited!: ReturnType<typeof as>;
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${last.userId} FOR NO KEY UPDATE`);
+    invited = inviteBack(person, 'member');
+    await waitForBlocked(tx);
+    const free = await tx.execute(sql`SELECT id FROM agent_employees WHERE id IN (${owned.id}, ${named[0]!.id}, ${named[1]!.id}) FOR UPDATE SKIP LOCKED`);
+    assert.equal(free.rows.length, 3);
+  });
+  await ok(invited);
+  assert.equal((await settingsOf(owned)).owner_left, true);
+  for (const agent of named) assert.deepEqual((await settingsOf(agent)).access_policy.allowed_user_ids, []);
+});
 
 async function waitForBlocked(tx: Pick<typeof db, 'execute'>, count = 1) {
   for (let i = 0; i < 100; i++) {
