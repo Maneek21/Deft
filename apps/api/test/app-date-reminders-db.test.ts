@@ -765,9 +765,9 @@ async function proposals() {
     rows: async () => (await q(`SELECT * FROM agent_actions WHERE org_id = $1 AND action = 'app_reminder_propose' ORDER BY created_at, id`, [fx.orgId])) as Array<Record<string, any>>,
     saved: async () => q('SELECT * FROM app_date_reminders WHERE org_id = $1', [fx.orgId]),
     approve: async (person: string, id: string) => (await fx.request(person, 'POST', `/api/agent/actions/${id}/approve`, {})),
-    ask: (person: string, changes: Record<string, unknown> = {}, spaceId = fx.spaces.team) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId, userId: person, agentUserId: String(defty!.id), content: 'I prepared it.', metadata: {},
+    ask: (person: string, changes: Record<string, unknown> = {}, spaceId = fx.spaces.team) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId, userId: person, agentUserId: defty?.id ?? fx.people.agentUser, content: 'I prepared it.', metadata: {},
       pendingActions: [{ action: 'app_reminder_propose', params: { ...params, ...changes }, approval_tier: 'quick', source: 'agent_chat' }] }),
-    askAll: (all: Array<Record<string, unknown>>) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: String(defty!.id), content: 'I prepared it.', metadata: {},
+    askAll: (all: Array<Record<string, unknown>>) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: defty?.id ?? fx.people.agentUser, content: 'I prepared it.', metadata: {},
       pendingActions: all.map((one) => ({ action: 'app_reminder_propose', params: one, approval_tier: 'quick' as const, source: 'agent_chat' })) }),
   };
 }

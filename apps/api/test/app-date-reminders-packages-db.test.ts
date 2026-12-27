@@ -212,7 +212,7 @@ test('a package that is switched off closes what waits for each of its apps, as 
   const [defty] = await q(`SELECT id FROM users WHERE email = 'deft-agent@system.local'`);
   const [{ digest }] = await q(`SELECT v.manifest_digest AS digest FROM module_versions v JOIN module_installations m ON m.id = v.installation_id WHERE m.org_id = $1 AND m.module_id = $2`, [fx.orgId, parts[1]!.manifest.id]) as [{ digest: string }];
   const reminder = (module_id: string) => ({ action: 'app_reminder_propose', params: { module_id, collection_key: 'items', date_field: 'due', days_before: 1, person: fx.people.member, stand_in: fx.people.admin }, approval_tier: 'full' as const });
-  const { actions } = await persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: String(defty!.id), content: 'I prepared it.', metadata: {}, pendingActions: [
+  const { actions } = await persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: defty?.id ?? fx.people.agentUser, content: 'I prepared it.', metadata: {}, pendingActions: [
     reminder(parts[0]!.manifest.id), reminder(parts[1]!.manifest.id), reminder(other.module_id),
     { action: 'module_record_create', params: { module_id: parts[1]!.manifest.id, collection_key: 'items', data: { title: 'New' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID() }, approval_tier: 'quick' },
   ] });
