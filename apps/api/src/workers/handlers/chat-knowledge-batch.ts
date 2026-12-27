@@ -7,6 +7,7 @@ import {
   spaces,
   users,
 } from '@deft/db/schema';
+import { htmlToText } from '@deft/shared/rich-text';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { isKnowledgeUpdateRequest, messagesKeptAlready, queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
@@ -324,15 +325,16 @@ function chooseSourceRow(rows: ClassifiedMessageRow[], page: string): Classified
   return closest.row;
 }
 
-/** What the message states: "Okay for everyone?" at its end is not part of that, and a question alone states nothing. */
+/** Where one sentence ends and the next begins: not in "5.5", nor after "e.g.". */
+const NEXT_SENTENCE = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|approx)\.) /;
+
+/** What the message states: its sentences that are no question. "…, okay?" at the end of one only asks for a nod. */
 function statedIn(row: ClassifiedMessageRow): string {
-  const text = toPlainText(row.content);
-  let end = text.length;
-  while (text[end - 1] === '?') {
-    end -= 1;
-    while (end > 0 && !'.!?'.includes(text[end - 1]!)) end -= 1;
-  }
-  return text.slice(0, end);
+  return htmlToText(row.content, { keepTypeArguments: true, blockSeparator: '\n' }).split('\n')
+    .flatMap((line) => line.replace(/\s+/g, ' ').trim().split(NEXT_SENTENCE))
+    .map((sentence) => sentence.replace(/, (?:ok|okay|right|yes|agreed|fine)\?$/i, '.'))
+    .filter((sentence) => !(/[!?]$/.test(sentence) && sentence.slice(-4).includes('?')))
+    .join(' ').trim();
 }
 
 /** Whether the message says something to keep, and is not only talk around it. */
@@ -349,10 +351,17 @@ function durableDecisionOf(rows: ClassifiedMessageRow[]): string | undefined {
 
 const durableFactOf = (rows: ClassifiedMessageRow[]) => rows.flatMap((row) => factsFrom(row.memorableFacts)).find(isDurableKnowledge);
 
-/** What messages say that are not saved, beside one that is: a decision, a fact in any words, or a rule they state. */
-function newBesideSaved(rows: ClassifiedMessageRow[]): string | undefined {
-  return durableDecisionOf(rows) || durableFactOf(rows) || rows.flatMap((row) => factsFrom(row.memorableFacts))[0]
-    || rows.map(statedIn).find((text) => isKnowledgeUpdateRequest(text) || (isDurableKnowledge(text) && hasSettledKnowledgeSignal(text)));
+/**
+ * What messages say that are not saved, beside one that is: a decision, a fact in any words, or a rule they state. The
+ * rule has the type of the discussion, so that it goes into the page the discussion has.
+ */
+function newBesideSaved(rows: ClassifiedMessageRow[], discussed: 'decision' | 'fact'): { says: string; type: 'decision' | 'fact' } | undefined {
+  const decision = durableDecisionOf(rows);
+  if (decision) return { says: decision, type: 'decision' };
+  const fact = durableFactOf(rows) ?? rows.flatMap((row) => factsFrom(row.memorableFacts))[0];
+  if (fact) return { says: fact, type: 'fact' };
+  const rule = rows.map(statedIn).find((text) => isDurableKnowledge(text) && (isKnowledgeUpdateRequest(text) || hasSettledKnowledgeSignal(text)));
+  return rule ? { says: rule, type: discussed } : undefined;
 }
 
 function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
@@ -425,9 +434,10 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode, already: 
     };
   }
 
-  const added = already.size > 0 ? newBesideSaved(unsaved) : undefined;
-  const source = added || durableDecision || durableFact || truncatePlainText(transcript, 220);
-  const wikiType = (added ? durableDecisionOf(unsaved) : durableDecision) ? 'decision' : 'fact';
+  const discussed = durableDecision ? 'decision' : 'fact';
+  const added = already.size > 0 ? newBesideSaved(unsaved, discussed) : undefined;
+  const source = added?.says || durableDecision || durableFact || truncatePlainText(transcript, 220);
+  const wikiType = added?.type ?? discussed;
   const title = truncatePlainText(source.replace(/^[.!?\s]+|[.!?\s]+$/g, ''), 100) ||
     (wikiType === 'decision' ? 'Decision from discussion' : 'Fact from discussion');
   const content = [

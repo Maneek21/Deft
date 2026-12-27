@@ -396,7 +396,10 @@ for (const [name, saved, second, kept] of [
   ['a rule', DECIDED, ['Our policy is bank transfer only for the seaside client, no cards.', {}], /bank transfer only/],
   ['a statement in a talk about work to do', IN_PASSING, [NO_CARDS, {}], /seaside client/],
   ['a statement that ends with a question', DECIDED, ['Every client pays by bank transfer from now on, that is our standard process. Okay for everyone?', {}], /standard process$/],
+  ['a statement above a question', DECIDED, ['<p>Every client pays by bank transfer from now on, that is our standard process</p><p>Okay for everyone?</p>', {}], /standard process$/],
+  ['a statement that asks for a nod', DECIDED, ['Every client pays by bank transfer from now on, that is our standard process, okay?', {}], /standard process$/],
   ['a question about it', DECIDED, ['Do we tell the seaside client about the new invoice day of every month?', {}], null],
+  ['a question with a number in it', DECIDED, ['Did we approve the policy for the seaside client, e.g. 5.5 percent?!', {}], null],
 ] as const) {
   test(`${name} beside a decision that was saved by hand is ${kept ? 'kept' : 'no reason for a second page'}`, async () => {
     const spaceId = await createSpace(`batch-beside-${crypto.randomUUID().slice(0, 8)}`);
@@ -439,17 +442,24 @@ test('a decision that comes after the first run goes into the page the first run
   assert.equal((await intentsForMessages([first, second])).length, 2);
 });
 
-test('a remark after a decision that has its page makes no second page about that decision', async () => {
-  const spaceId = await createSpace('batch-remark');
-  const first = await seedMessage(spaceId, 'Decision: the riverside client orders are invoiced on the last Friday of the month.', 0, USER_ID,
-    { confidence: 0.95, decision: 'the riverside client orders are invoiced on the last Friday of the month.' });
-  await runBatch(spaceId);
-  const remark = await seedMessage(spaceId, 'Great, I will let the client know this afternoon.', 120, USER_TWO_ID, { confidence: 0.7 });
-  await runBatch(spaceId);
-  assert.deepEqual((await intentsForMessages([remark])).map((intent) => intent.proposed_action), ['wiki_update']);
-  const pages = await db.selectDistinct({ id: wikiPages.id }).from(wikiPages).innerJoin(wikiCitations, eq(wikiCitations.page_id, wikiPages.id)).where(inArray(wikiCitations.source_id, [first, remark]));
-  assert.equal(pages.length, 1);
-});
+for (const [name, words] of [
+  ['a remark', 'Great, I will let the client know this afternoon.'],
+  ['a word of thanks that names the decision', 'Thanks for the decision, I will tell the client.'],
+  ['a rule', 'Our policy is bank transfer only for the riverside client, no cards.'],
+  ['a change of it', 'Update the decision so that the riverside client orders are invoiced on the first Monday of the month.'],
+] as const) {
+  test(`${name} after a decision that has its page goes into that page`, async () => {
+    const spaceId = await createSpace(`batch-after-${crypto.randomUUID().slice(0, 8)}`);
+    const first = await seedMessage(spaceId, 'Decision: the riverside client orders are invoiced on the last Friday of the month.', 0, USER_ID,
+      { confidence: 0.95, decision: 'the riverside client orders are invoiced on the last Friday of the month.' });
+    await runBatch(spaceId);
+    const after = await seedMessage(spaceId, words, 120, USER_TWO_ID, { confidence: 0.7 });
+    await runBatch(spaceId);
+    assert.deepEqual((await intentsForMessages([after])).map((intent) => intent.proposed_action), ['wiki_update']);
+    const pages = await db.selectDistinct({ id: wikiPages.id }).from(wikiPages).innerJoin(wikiCitations, eq(wikiCitations.page_id, wikiPages.id)).where(inArray(wikiCitations.source_id, [first, after]));
+    assert.equal(pages.length, 1);
+  });
+}
 
 test('chat-knowledge-batch never captures an incoming webhook post; the same words from a person are captured', async () => {
   // Its own wording: the launch-decision test above already captured the Sun Gold one in this workspace.
