@@ -7,7 +7,7 @@ import { onItsWay, type ExpectedValues } from './task-saves';
 const SAVE_AFTER_MS = 500;
 
 /** Why a title was not saved. `unsure`: no answer came, so it may be saved. `newer`: the title that somebody else gave it. */
-export type TitleRefusal = { reason: string; unsure: boolean; newer?: string; /** What the server may hold now, for another try. */ expected?: ExpectedValues };
+export type TitleRefusal = { reason: string; unsure: boolean; code?: string; newer?: string; /** What the server may hold now, for another try. */ expected?: ExpectedValues };
 
 type Options = {
   taskId: string;

@@ -12,6 +12,10 @@ export type AgentActionForPresentation = {
   approval_tier?: 'auto' | 'quick' | 'full' | string | null;
   source?: string | null;
   employee_name?: string | null;
+  /** False when nobody asked: `requested_by_name` is then only who reviews it. Absent otherwise. */
+  asked?: boolean;
+  /** On a change to an app record: what its ids are called for this reader (null: not told), and the values it changes. */
+  record_facts?: { names: Record<string, string | null>; before?: Record<string, unknown> };
   /** The person who asked, when this reader may be told. */
   requested_by_name?: string | null;
   proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;
@@ -707,6 +711,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
   const { params, target } = action;
   const name = action.action;
   const place = cleanText(target?.name);
+  const appRecord = target?.kind === 'place' && cleanText(target.record) ? `"${truncateApprovalText(cleanText(target.record), 80)}"` : 'a record';
   const into = (preposition: string, fallback = '') => place ? ` ${preposition} ${place}` : fallback ? ` ${preposition} ${fallback}` : '';
   // `BCN-11 "Press embargo list"`, or without a title this reader may see: the key, or the id. Nothing before an id is looked up.
   const called = (ref: string) => {
@@ -795,8 +800,8 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
       const count = Math.max(Array.isArray(params.rows) ? params.rows.length : 0, typeof params.row_count === 'number' ? params.row_count : 0);
       return [`import ${plural(count, 'record')}${into('into', getNestedStringParam(params, ['module_name']))}`, 'Import records'];
     }
-    case 'module_record_update': return [`change a record${into('in', getNestedStringParam(params, ['module_name']))}`, 'Update record'];
-    case 'module_record_archive': return [`archive a record${into('in', getNestedStringParam(params, ['module_name']))}`, 'Archive record'];
+    case 'module_record_update': return [`change ${appRecord}${into('in', getNestedStringParam(params, ['module_name']))}`, 'Update record'];
+    case 'module_record_archive': return [`archive ${appRecord}${into('in', getNestedStringParam(params, ['module_name']))}`, 'Archive record'];
     case 'module_record_task_link': return ['link an app record to a task', 'Link record'];
     case 'module_record_task_unlink': return ['unlink an app record from a task', 'Unlink record'];
     case 'create_plan': return ['start a plan', 'Start plan'];

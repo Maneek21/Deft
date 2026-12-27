@@ -12,7 +12,8 @@ export type ApprovalTarget = (
   | { kind: 'space'; id: string; name: string | null; direct?: boolean }
   /** `starts_with`: the first words of the thread, when this person can read it. */
   | { kind: 'thread'; id: string; name: string | null; room_name?: string | null; direct?: boolean; starts_with?: string }
-  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null }
+  /** `record`: the title of the app record that is changed or archived there. */
+  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null; record?: string }
 ) & {
   /** A guest of the workspace will read what it posts there. */
   guests?: boolean;
@@ -27,6 +28,10 @@ export type ApprovalFacts = {
   content_redacted: boolean;
   /** Who asked for it, when this person may be told. */
   requested_by_name?: string | null;
+  /** False when nobody asked: `requested_by_name` is then only who reviews it. Absent otherwise. */
+  asked?: boolean;
+  /** On a change to an app record: what its ids are called for this person (null: not told), and the values it changes. */
+  record_facts?: { names: Record<string, string | null>; before?: Record<string, unknown> };
   /** Whether this person asked for it. Absent from a server that does not say. */
   requested_by_viewer?: boolean;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */

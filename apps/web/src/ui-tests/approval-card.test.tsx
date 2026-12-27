@@ -224,3 +224,96 @@ test('a suggested edit taken in part says so also after a reload', () => {
   assert.match(read(markup(post({ ...edit, result: { status: 'partially_accepted', applied_block_ids: ['b1'] } }), 'compact')), /^Part of it accepted/);
   assert.match(read(markup(post({ ...edit, result: { status: 'accepted' } }), 'compact')), /^Suggested edit accepted/);
 });
+
+// A change to a record of an app, as the server says it (apps/api lib/approval-record-facts.ts). Made-up names only.
+const PIECE = '1f6b2c3d-0a1b-4c2d-8e3f-4a5b6c7d8e9f', PRIYA = '0c7991ec-1111-4222-8333-944445555666', TOM = '0c7991ec-2222-4222-8333-944445555666';
+const SUMMER = '5a5a5a5a-1111-4222-8333-944445555666', SPRING = '5a5a5a5a-2222-4222-8333-944445555666';
+const recordChange = (extra: Partial<AgentAction> = {}): AgentAction => post({
+  action: 'module_record_update', proposer: 'employee', employee_name: 'Otto', source: 'mcp', requested_by_name: 'Maya Lind', asked: false,
+  params: { record_id: PIECE, patch: { author: PRIYA }, relations: { campaign: [SUMMER] }, expected_revision: 1 },
+  target: { kind: 'place', id: PIECE, name: 'Content calendar', record: 'A calmer checkout' },
+  record_facts: { names: { [PRIYA]: 'Priya Nair', [TOM]: 'Tom Berg', [SUMMER]: 'Meet the studio', [SPRING]: 'Spring sale' }, before: { author: TOM, campaign: [SPRING] } },
+  ...extra,
+});
+
+test('a change to an app record says which record of which app, who and what, and the old values', () => {
+  for (const variant of VARIANTS) {
+    const html = markup(recordChange(), variant);
+    assert.match(read(html), /^Otto wants to change "A calmer checkout" in Content calendar /, variant);
+    for (const name of ['Priya Nair', 'Tom Berg', 'Meet the studio', 'Spring sale']) assert.ok(read(html).includes(name), `${variant}: ${name}`);
+    assert.doesNotMatch(html, new RegExp([PIECE, PRIYA, TOM, SUMMER, SPRING].join('|')), `${variant}: no id`);
+    assert.doesNotMatch(read(html), /not named here/, variant);
+  }
+  const archive = read(markup(recordChange({ action: 'module_record_archive', params: { record_id: PIECE, expected_revision: 1 }, record_facts: { names: {} } }), 'review'));
+  assert.match(archive, /^Otto wants to archive "A calmer checkout" in Content calendar /);
+  const created = read(markup(recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' },
+    params: { module_id: 'app', collection_key: 'pieces', data: { title: 'New piece', author: PRIYA }, relations: { campaign: [SUMMER] } },
+    record_facts: { names: { [PRIYA]: 'Priya Nair', [SUMMER]: 'Meet the studio' } },
+  }), 'review'));
+  assert.match(created, /author Priya Nair/);
+  assert.match(created, /campaign Meet the studio/);
+  assert.doesNotMatch(created, /[{}[\]]/, 'no JSON');
+});
+
+test('what this person may not read stays not named on a record card', () => {
+  const html = markup(recordChange({ target: null, record_facts: { names: { [PRIYA]: null, [SUMMER]: null } } }), 'review');
+  assert.match(read(html), /^Otto wants to change a record /);
+  assert.equal((read(html).match(/not named here, see Details/g) ?? []).length, 3, 'the record, the person and the link');
+  assert.doesNotMatch(html, new RegExp([PIECE, PRIYA, SUMMER].join('|')));
+});
+
+test('a cleared field of a record stands with its old value, and a long text with the old text', () => {
+  const [was, now] = ['Old words. '.repeat(80).trim(), 'New words. '.repeat(80).trim()];
+  const change = recordChange({
+    params: { record_id: PIECE, patch: { brief: now }, unset_fields: ['author', 'due_note'], expected_revision: 1 },
+    record_facts: { names: { [TOM]: 'Tom Berg' }, before: { brief: was, author: TOM } },
+  });
+  const whole = read(markup(change, 'review'));
+  assert.match(whole, /author was Tom Berg , now cleared/);
+  assert.match(whole, /due note cleared/);
+  assert.doesNotMatch(whole, /Cleared fields|due_note/);
+  assert.ok(whole.includes(was) && whole.includes(now), 'both texts, whole');
+  const small = markup(change, 'compact');
+  assert.ok(read(small).includes('was Old words.') && !read(small).includes(was), 'the old text is cut too');
+  assert.ok(!buttons(small).includes('Approve'), 'nobody approves a card that is cut');
+  assert.ok(!read(markup(recordChange({ ...change, content_withheld: true }), 'review')).includes('Old words'), 'withheld with the rest');
+});
+
+test('a field of an app that is called add or remove something is told when it is emptied', () => {
+  const change = recordChange({
+    params: { record_id: PIECE, patch: { add_ons: [] }, unset_fields: ['remove_after'], expected_revision: 1 },
+    record_facts: { names: {}, before: { remove_after: 'the summer', add_ons: ['Poster'] } },
+  });
+  for (const size of ['review', 'compact'] as const) {
+    assert.match(read(markup(change, size)), /remove after was the summer , now cleared/, size);
+    assert.match(read(markup(change, size)), /add ons was Poster , now cleared/, size);
+  }
+});
+
+test('a new record in an app that is not named says so, shows no app id, and is not approved from the small view', () => {
+  const created = recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: '', name: null }, record_facts: { names: {} },
+    params: { module_id: 'workspace.calendar', collection_key: 'pieces', data: { title: 'New piece' } },
+  });
+  assert.match(read(markup(created, 'review')), /App not named here, see Details/);
+  assert.doesNotMatch(read(markup(created, 'compact')), /workspace\.calendar/);
+  assert.ok(!buttons(markup(created, 'compact')).includes('Approve'));
+});
+
+test('an empty list of links in a new record is not shown as cleared', () => {
+  const created = read(markup(recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' }, record_facts: { names: {} },
+    params: { module_id: 'app', collection_key: 'pieces', data: { title: 'New piece' }, relations: { campaign: [] } },
+  }), 'review'));
+  assert.doesNotMatch(created, /cleared|campaign/);
+});
+
+test('two records or people with one name stand as two; those not named are told together', () => {
+  const html = read(markup(recordChange({
+    params: { record_id: PIECE, patch: { authors: [PRIYA, TOM] }, relations: { campaign: [SUMMER, SPRING] }, expected_revision: 1 },
+    record_facts: { names: { [PRIYA]: 'Alex Kim', [TOM]: 'Alex Kim', [SUMMER]: null, [SPRING]: null } },
+  }), 'review'));
+  assert.match(html, /authors Alex Kim; Alex Kim/);
+  assert.match(html, /campaign not named here, see Details(?!;)/);
+});

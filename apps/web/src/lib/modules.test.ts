@@ -624,3 +624,16 @@ test('a refused record says which field is wrong, by its label, and keeps the re
   assert.equal(many.message, 'Company has too many links. 100 is the most.');
   assert.deepEqual(many.fieldErrors, { company: many.message });
 });
+
+test('empty values come last in both directions', () => {
+  const collection = normalizeModuleManifest(rawManifest).collections[0];
+  const page = normalizeModuleRecordPage({ records: [
+    { id: '1', collection_key: 'entries', data: { name: 'No email' }, revision: 1 },
+    { id: '2', collection_key: 'entries', data: { name: 'Ada', email: 'ada@example.com' }, revision: 1 },
+    { id: '3', collection_key: 'entries', data: { name: 'Empty', email: '' }, revision: 1 },
+    { id: '4', collection_key: 'entries', data: { name: 'Grace', email: 'grace@example.com' }, revision: 1 },
+  ] });
+  const order = (direction: 'asc' | 'desc') => filterAndSortModuleRecords(page.records, collection, '', { fieldKey: 'email', direction }).map((record) => record.id);
+  assert.deepEqual(order('asc'), ['2', '4', '1', '3']);
+  assert.deepEqual(order('desc'), ['4', '2', '1', '3']);
+});

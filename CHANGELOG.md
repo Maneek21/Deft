@@ -16,12 +16,17 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
 - **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
 - A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
+- **Can change records in apps**, a box where you connect an agent and on its Developer page. It is off at first and counts only in apps that are set to Read and write for agents. Until now no page offered this right, so no agent connected in Settings could change a record.
 
 ### Changed
 
 - **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. It also names the reminders that the update would stop. The app file reference names the rules it left out.
 - **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
 - **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
+- **The card for a change to an app record says what it is about**: the app, the title of the record, people and linked records by name, and the old value beside the new one, also for a field that is cleared and for a long text. It says "asked by" only when somebody really asked.
+- **An agent counts records in one small call**, and learns the workspace's time zone and today's date with its list of apps.
+- **An agent hears how its change to an app record ended.** When it sends the same change again after you dismissed it, or after it expired, it gets that answer with your reason, and you get no second card.
+- **A new key made on an agent's Developer page keeps every right the agent has.** Until now it kept only the rights to documents.
 
 ### Fixed
 
@@ -31,6 +36,13 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **A link from one app to another finds every record.** The list to choose from shows the first 25, up to 100 with **Load more**, and searches all of them by name. Until now it only knew the first hundred.
 - **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
 - A time in a record of an app is shown, typed and saved in the time zone you chose in Deft, as elsewhere, not in that of the browser.
+- Records with an empty value come last in both directions when you sort an app's list by a field. A list sorted by date, newest first, began with the records that have no date.
+- **Save access on an agent's Developer page changes only the boxes you changed.** A right to documents that somebody else took away meanwhile stays away.
+- **An agent that filters app records by a person's name is told that it needs their id.** It used to get "none", which looks like a finished answer.
+- An agent that reads the records of an app page by page no longer misses one that somebody edits meanwhile.
+- A filter for one of several people or choices in a field that holds more than one works. It failed with an error.
+- An agent gets better refusals for app records: the values a choice allows, how to clear a field, and where links go.
+- An AI app whose key may not read apps no longer sees ids of app records in your activity, and an agent without access to an app cannot find out which of its records exist.
 
 ### Before you upgrade
 

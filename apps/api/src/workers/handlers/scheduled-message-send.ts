@@ -3,7 +3,7 @@ import { and, asc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm
 import { files, messageAttachments as messageAttachmentLinks, messages, scheduledMessages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../../lib/db.js';
 import { againAfterDeadlock } from '../../lib/deadlock.js';
-import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
+import { enqueueOrRearmFailed, QUEUE_NAMES } from '../../lib/queues.js';
 import { getIO } from '../../socket.js';
 import type { JobData } from '../types.js';
 import {
@@ -208,7 +208,9 @@ export async function handleScheduledMessageSend(job: JobData): Promise<void> {
 
 /**
  * Backfills durable jobs for pending rows created by the legacy in-process
- * timer implementation or interrupted during an older deployment.
+ * timer implementation or interrupted during an older deployment. A message
+ * whose job failed for good there gets its tries again: it goes out, or its
+ * sender is told.
  */
 export async function rehydratePendingScheduledMessages(): Promise<number> {
   const pending = await db
@@ -222,7 +224,7 @@ export async function rehydratePendingScheduledMessages(): Promise<number> {
     .orderBy(asc(scheduledMessages.scheduled_for));
 
   for (const scheduled of pending) {
-    await enqueue(
+    await enqueueOrRearmFailed(
       QUEUE_NAMES.SCHEDULED_JOBS,
       'scheduled-message-send',
       { scheduledId: scheduled.id },

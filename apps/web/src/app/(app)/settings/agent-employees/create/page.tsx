@@ -9,7 +9,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
 import { ownAgentAnswersOnly, ownAgentKind, setupCodeNote } from '@/lib/agent-bridge-setup';
 import {
-  DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
+  CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
@@ -121,6 +121,7 @@ function CreateAgentForm() {
   const [maxDailyActions, setMaxDailyActions] = useState(50);
   // Workspace documents (VID-Q5): off unless chosen; edit implies read.
   const [documentAccess, setDocumentAccess] = useState<DocumentAccess>(NO_DOCUMENT_ACCESS);
+  const [changeRecords, setChangeRecords] = useState(false);
   // "Post messages only" (167 HOOKS H2): off unless chosen.
   const [postOnly, setPostOnly] = useState(false);
   const [postChannels, setPostChannels] = useState<ChannelChoice[] | null>(null);
@@ -239,7 +240,7 @@ function CreateAgentForm() {
         trust_level: trustLevel,
         max_daily_actions: maxDailyActions,
         access_preset: 'private',
-        mcp_resource_scopes: documentAccessScopes(documentAccess),
+        mcp_resource_scopes: [...documentAccessScopes(documentAccess), ...(changeRecords ? [CHANGE_RECORDS_SCOPE] : [])],
         ...accessCreateFields(postOnly, [...postSelected]),
         byoa_model_info: JSON.stringify({
           runtime: selectedRuntimeId,
@@ -706,6 +707,23 @@ function CreateAgentForm() {
           ))}
           <p className="text-[11px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
             Off by default. The agent still sees only documents its own account can open.
+          </p>
+        </fieldset>
+
+        <fieldset className="mt-5">
+          <legend className="deft-label block mb-2">Apps</legend>
+          <label className="deft-control deft-control-sm flex items-center gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
+            <input
+              type="checkbox"
+              checked={changeRecords}
+              onChange={(e) => setChangeRecords(e.target.checked)}
+              aria-describedby={`${fieldId}-records-note`}
+              style={{ accentColor: 'var(--accent-fill)' }}
+            />
+            {CHANGE_RECORDS_LABEL}
+          </label>
+          <p id={`${fieldId}-records-note`} className="text-[11px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
+            {CHANGE_RECORDS_NOTE}
           </p>
         </fieldset>
 

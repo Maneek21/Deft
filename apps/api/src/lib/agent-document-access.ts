@@ -11,12 +11,14 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { agentEmployees, mcpTokens } from '@deft/db/schema';
 import { requireCurrentOwner, type ManagedAgent } from './agent-management.js';
-import type { DbExecutor, EmployeeMcpResourceScope } from './mcp-token.js';
+import { EMPLOYEE_MCP_APP_SCOPES, EMPLOYEE_MCP_RESOURCE_SCOPES, type DbExecutor, type EmployeeMcpAppScope, type EmployeeMcpResourceScope } from './mcp-token.js';
 
 export type DocumentAccess = { read: boolean; write: boolean };
 
 const READ: EmployeeMcpResourceScope = 'read:workspace';
 const WRITE: EmployeeMcpResourceScope = 'write:workspace';
+/** "Can change records in apps": its own box beside the two for documents. The app's own setting decides too. */
+const CHANGE_RECORDS: EmployeeMcpResourceScope = 'write:modules';
 
 /** The choice as asked: edit implies read. */
 export function normalizeDocumentAccess(access: DocumentAccess): DocumentAccess {
@@ -34,9 +36,24 @@ export function documentAccessOf(scopes: readonly string[]): DocumentAccess {
   return { read: scopes.includes(READ), write: scopes.includes(WRITE) };
 }
 
-/** `scopes` with its document scopes replaced by the choice's; every other scope is kept as it is. */
-export function withDocumentAccess(scopes: readonly string[], access: DocumentAccess): string[] {
-  return [...scopes.filter((scope) => scope !== READ && scope !== WRITE), ...documentAccessScopes(access)];
+/** What to change of an agent's access. What is left out stays exactly as each of its keys holds it. */
+export type AccessChange = Partial<DocumentAccess> & { change_app_records?: boolean };
+
+/**
+ * Each scope that a change names, and whether it is given. Giving edit gives read, and taking read away takes edit
+ * away, also when the change names only the one: nobody is left with edit alone.
+ */
+function namedScopes({ read, write, change_app_records: changeRecords }: AccessChange): Map<string, boolean> {
+  const named: Array<[string, boolean | undefined]> = [
+    [READ, write ? true : read], [WRITE, read === false ? write ?? false : write], [CHANGE_RECORDS, changeRecords],
+  ];
+  return new Map(named.filter((entry): entry is [string, boolean] => entry[1] !== undefined));
+}
+
+/** `scopes` with those that the change names given or taken away; every other scope is kept as it is. */
+export function withAccessChange(scopes: readonly string[], change: AccessChange): string[] {
+  const named = namedScopes(change);
+  return [...scopes.filter((scope) => !named.has(scope)), ...[...named].filter(([, given]) => given).map(([scope]) => scope)];
 }
 
 const activeAgentTokens = (orgId: string, employeeId: string) => and(
@@ -51,6 +68,21 @@ export async function readDocumentAccess(x: DbExecutor, orgId: string, employeeI
   return { ...documentAccessOf(scopes), token: rows.length > 0 };
 }
 
+/** Whether a live MCP token of the agent may change records in apps. */
+export async function readRecordChangeAccess(x: DbExecutor, orgId: string, employeeId: string): Promise<boolean> {
+  const rows = await x.select({ scopes: mcpTokens.scopes }).from(mcpTokens).where(activeAgentTokens(orgId, employeeId));
+  return rows.some((row) => row.scopes.includes(CHANGE_RECORDS));
+}
+
+/** Every scope that can be given to an agent, as its live MCP tokens hold them now: a new key made in Settings starts with these. */
+export async function heldScopesInTx(tx: DbExecutor, orgId: string, employeeId: string): Promise<{ app: EmployeeMcpAppScope[]; resource: EmployeeMcpResourceScope[] }> {
+  const held = await lockedHeldScopes(tx, orgId, employeeId);
+  return {
+    app: EMPLOYEE_MCP_APP_SCOPES.filter((scope) => held.has(scope)),
+    resource: EMPLOYEE_MCP_RESOURCE_SCOPES.filter((scope) => held.has(scope)),
+  };
+}
+
 /**
  * The document scopes the agent's live MCP tokens hold now, exactly as held
  * (an edit-only token stays edit-only; none without a token), read under the
@@ -59,13 +91,17 @@ export async function readDocumentAccess(x: DbExecutor, orgId: string, employeeI
  * document access from what a page had cached (review of #699).
  */
 export async function heldDocumentScopesInTx(tx: DbExecutor, orgId: string, employeeId: string): Promise<EmployeeMcpResourceScope[]> {
+  const held = await lockedHeldScopes(tx, orgId, employeeId);
+  return [READ, WRITE].filter((scope) => held.has(scope));
+}
+
+async function lockedHeldScopes(tx: DbExecutor, orgId: string, employeeId: string): Promise<Set<string>> {
   // The employee, then its tokens: the order token issue and private-resource readers use (mcp-token.ts).
   await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).for('update');
   const rows = await tx.select({ scopes: mcpTokens.scopes }).from(mcpTokens)
     .where(activeAgentTokens(orgId, employeeId)).for('update');
-  const held = new Set(rows.flatMap((row) => row.scopes));
-  return [READ, WRITE].filter((scope) => held.has(scope));
+  return new Set(rows.flatMap((row) => row.scopes));
 }
 
 /** True for the two document scopes. */
@@ -74,24 +110,27 @@ export function isDocumentScope(scope: string): boolean {
 }
 
 /**
- * Sets the document scopes of every live MCP token of the agent to the
- * choice, in the caller's transaction (the management choke point's), keeping
- * every other scope. The tokens keep working: nothing is rotated. Returns the
- * access the tokens now give.
+ * Gives or takes away what the change names on every live MCP token of the
+ * agent, in the caller's transaction (the management choke point's), keeping
+ * every other scope as the token holds it under the lock. The tokens keep
+ * working: nothing is rotated. Returns the document access they now give.
  */
-export async function setDocumentAccessInTx(tx: DbExecutor, orgId: string, employeeId: string, access: DocumentAccess, agent?: ManagedAgent): Promise<DocumentAccess & { token: boolean }> {
+export async function setDocumentAccessInTx(tx: DbExecutor, orgId: string, employeeId: string, change: AccessChange, agent?: ManagedAgent): Promise<DocumentAccess & { token: boolean }> {
   // The employee, then its tokens: the order token issue and private-resource readers use (mcp-token.ts).
   await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).for('update');
   const rows = await tx.select({ id: mcpTokens.id, scopes: mcpTokens.scopes }).from(mcpTokens)
     .where(activeAgentTokens(orgId, employeeId)).for('update');
   // Check each token. A scope on one does not permit adding it to another.
-  if (agent?.ownerLeft && documentAccessScopes(access).some(scope =>
+  if (agent?.ownerLeft && withAccessChange([], change).some(scope =>
     !rows.length || rows.some(row => !row.scopes.includes(scope)))) requireCurrentOwner(agent);
   const now = new Date();
+  const held: string[] = [];
   for (const row of rows) {
-    await tx.update(mcpTokens).set({ scopes: withDocumentAccess(row.scopes, access), updated_at: now })
+    const next = withAccessChange(row.scopes, change);
+    held.push(...next);
+    await tx.update(mcpTokens).set({ scopes: next, updated_at: now })
       .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.id, row.id)));
   }
-  return { ...(rows.length > 0 ? normalizeDocumentAccess(access) : { read: false, write: false }), token: rows.length > 0 };
+  return { ...documentAccessOf(held), token: rows.length > 0 };
 }

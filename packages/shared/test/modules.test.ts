@@ -153,6 +153,12 @@ describe('deft.module.json v1 manifest', () => {
     }));
   });
 
+  test('the refusal of a name in a person field names no tool of an agent', () => {
+    const refused = validateModuleRecordData(equipmentRegisterManifest(), 'equipment', { name: 'Camera', assignees: ['Priya Nair'] });
+    const message = refused.success ? undefined : refused.issues.find((issue) => issue.field === 'assignees')?.message;
+    assert.equal(message, 'Must be a member ID, not a name');
+  });
+
   test('keeps relation, member, tags, board, timeline, and navigation generic', () => {
     const equipment = parseDeftModuleManifest(equipmentRegisterManifest());
     const calendar = parseDeftModuleManifest(contentCalendarManifest());
@@ -175,7 +181,7 @@ describe('deft.module.json v1 manifest', () => {
     });
     assert.equal(relationInData.success, false);
     if (!relationInData.success) {
-      assert.match(relationInData.issues[0]?.message ?? '', /relation endpoint/i);
+      assert.match(relationInData.issues[0]?.message ?? '', /input relations/);
     }
   });
 
@@ -484,7 +490,7 @@ describe('deft.module.json v2 resource references', () => {
       contacts: ['contact_1'],
     });
     assert.equal(result.success, false);
-    if (!result.success) assert.match(result.issues[0]?.message ?? '', /relation endpoint/i);
+    if (!result.success) assert.match(result.issues[0]?.message ?? '', /record of another app/);
 
     const searchable = campaignsManifestV2();
     searchable.collections[0]!.search!.fields.push('contacts');

@@ -13,10 +13,17 @@ import {
 import { LISTED_LINK_NAMES, withModuleRecordLinks } from './resource-relation-service.js';
 import { searchAuthorizedModuleResources } from './resource-search-service.js';
 import { readModuleTaskLinks } from './module-task-read-operation.js';
+import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 
 export type ModuleReadSource = { type: string; id: string; title: string; url: string; ref?: ResourceRefV1 };
 const readNames = new Set<string>(MODULE_OPERATION_NAMES.filter((name) => MODULE_OPERATION_DEFINITIONS[name].mode === 'read'));
 export function isModuleReadOperation(name: string): name is ModuleOperationName { return readNames.has(name); }
+
+/** The workspace's time zone and the day it is there: the times in records are in UTC, and `today` is the caller's to send. */
+async function workspaceDay(orgId: string): Promise<{ time_zone: string; today: string }> {
+  const timeZone = await getOrgTimezone(orgId);
+  return { time_zone: timeZone, today: calendarDayInZone(timeZone) };
+}
 
 /** Same authorized reads and destinations for native Defty, employee MCP and personal MCP. */
 export async function executeModuleReadOperation(actor: ModuleActor, operation: ModuleOperationName, input: unknown, audience?: DeftyAudience): Promise<{ result: unknown; citations: ModuleReadSource[] }> {
@@ -43,7 +50,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
   switch (operation) {
     case 'module_list': {
       requests.module_list.parse(input);
-      const result = results.module_list.parse({ modules: await listModuleSummaries(actor) });
+      const result = results.module_list.parse({ modules: await listModuleSummaries(actor), ...await workspaceDay(actor.org_id) });
       return { result, citations: result.modules.flatMap((module) => {
         const url = `/modules/${encodeURIComponent(module.slug)}`;
         return [
@@ -78,8 +85,8 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     }
     case 'module_record_query': {
       const request = requests.module_record_query.parse(input);
-      const page = await queryModuleRecords(actor, request);
-      const result = results.module_record_query.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor });
+      const page = await queryModuleRecords(actor, request, { forAgent: true });
+      const result = results.module_record_query.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor, total: page.total });
       // Resolve once before projecting the page rather than issuing one lookup per row.
       if (page.records.length) await installationFor(request.module_id);
       return { result, citations: await recordSources(result.items) };

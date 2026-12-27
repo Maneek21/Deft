@@ -268,6 +268,7 @@ test('an event moved on another device shows when the page is looked at again, a
   await page.getByRole('button', { name: /Paper call/ }).waitFor({ timeout: 3_000 });
   await renamed('Ink call');
   await page.evaluate(() => { const w = window as any; w.__deftDeliver('disconnect', 'transport close'); w.__deftDeliver('presence:init', []); });
-  await page.getByRole('button', { name: /Ink call/ }).waitFor({ timeout: 3_000 });
+  // Each window waits up to three seconds of its own first (lib/connection-return.ts).
+  await page.getByRole('button', { name: /Ink call/ }).waitFor({ timeout: 8_000 });
   await done();
 });

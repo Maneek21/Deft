@@ -349,6 +349,19 @@ export function getApprovalTier(action: string, approvalTierOverride?: ApprovalT
   return approvalTierOverride ?? TOOL_APPROVAL_TIERS[action] ?? 'full';
 }
 
+/** What the same call with the same key hears of a proposal that was rejected or expired, instead of a second card. */
+export function endedProposal(actionId: string, status: 'rejected' | 'expired', reason: string | null) {
+  return {
+    error: status === 'rejected'
+      ? `A person rejected this change${reason ? `: ${reason}` : '.'} Nothing was changed. Propose it again only when they ask for it, with a new idempotency_key.`
+      : `Nobody approved this change in time, or it no longer could be made${reason ? `: ${reason}` : '.'} Nothing was changed. To propose it again, read the record first and use a new idempotency_key.`,
+    code: status === 'rejected' ? 'PROPOSAL_REJECTED' : 'PROPOSAL_EXPIRED',
+    status,
+    approval_id: actionId,
+    ...(reason ? { reason } : {}),
+  };
+}
+
 /**
  * Build an MCP ToolResult shaped like the "queued for approval" pseudo-response
  * from §3.4 of the Deft Agentic Vision plan. The LLM reads the JSON string in

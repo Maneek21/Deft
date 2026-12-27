@@ -18,6 +18,7 @@ import { currentlyVisibleNotificationIds } from '../src/lib/native-mention-visib
 import { syncNotificationsToAttention, visibleAttentionCondition } from '../src/lib/attention.js';
 import { attentionItems } from '@deft/db/schema';
 import { commitModuleMerge, humanModuleActor, installModuleFromManifest, previewModuleMerge, restoreModuleRecord, updateModuleInstallation, upgradeModuleInstallationToManifest } from '../src/lib/module-service.js';
+import { getBundledModule } from '../src/lib/bundled-modules.js';
 import { _getScheduledJobHandlerForTest } from '../src/workers/index.js';
 import { checkUpkeep } from '../src/workers/upkeep-check.js';
 import { moduleRoutes } from '../src/routes/modules.js';
@@ -750,6 +751,76 @@ test('a stopped reminder cannot be switched on and says why; the way to it stays
   assert.match((await refused.json() as { error: string }).error, /cannot be switched on: the app no longer has its date field/);
 });
 
+/** An app, and its Check and Save as the web sends them. */
+async function updating(slug: string) {
+  const file = (version: string, without: string[] = []) => manifest(version, (fields) => fields.filter(({ key }) => !without.includes(String(key))), slug);
+  const installed = await installModuleFromManifest(actor(), file('1.0.0'), { source: 'sideloaded' });
+  const add = (over: Record<string, unknown> = {}) => createAppDateReminder(actor(), { slug }, input(over));
+  const digest = async () => String((await q('SELECT manifest_digest FROM module_versions WHERE installation_id = $1 AND is_active', [installed.id]))[0]!.manifest_digest);
+  const send = async (path: 'upgrade' | 'upgrade/check', value: unknown) => {
+    const answer = await fx.request(fx.people.owner, 'POST', `/api/modules/${slug}/${path}`, value, { 'x-deft-expected-manifest-digest': await digest(), 'content-type': 'application/vnd.deft.module+json' });
+    return { status: answer.status, body: await answer.json() as { ok?: true; error?: string; module?: { version: string }; stopped_reminders?: string[] } };
+  };
+  /** The stored file no longer fits its digest. */
+  const breakFile = async () => {
+    await q('BEGIN');
+    await q(`SET LOCAL session_replication_role = 'replica'`);
+    await q(`UPDATE module_versions SET manifest = jsonb_set(manifest, '{name}', '"Other"') WHERE installation_id = $1 AND is_active`, [installed.id]);
+    await q('COMMIT');
+  };
+  return { file, add, send, breakFile };
+}
+
+test('Check accepts the repair of a stored file that cannot be read, as Save does', opts, async () => {
+  const { file, add, send, breakFile } = await updating('repair');
+  await add();
+  await breakFile();
+  assert.deepEqual(await send('upgrade/check', file('1.0.1')), { status: 200, body: { ok: true, version: '1.0.1' } });
+  const saved = await send('upgrade', file('1.0.1'));
+  assert.deepEqual([saved.status, saved.body.stopped_reminders], [200, []]);
+});
+
+test('an update names the reminders that it stops, not those that an earlier one stopped', opts, async () => {
+  const { file, add, send, breakFile } = await updating('again');
+  await add();
+  await add({ date_field: 'signed_on', days_before: 3 });
+  const first = ['Vendors: 7 days before renews_on'], second = ['Vendors: 3 days before signed_on'];
+  const both = async (value: unknown) => [(await send('upgrade/check', value)).body.stopped_reminders, (await send('upgrade', value)).body.stopped_reminders];
+  assert.deepEqual(await both(file('1.1.0', ['renews_on'])), [first, first]);
+  assert.deepEqual(await both(file('1.2.0', ['renews_on'])), [undefined, []], 'it stopped before');
+  assert.deepEqual(await both(file('1.3.0', ['renews_on', 'signed_on'])), [second, second]);
+  // Which of them stopped before cannot be known: all are named.
+  await breakFile();
+  assert.deepEqual(await both(file('1.4.0', ['renews_on', 'signed_on'])), [[...first, ...second], [...first, ...second]]);
+});
+
+test('the update of a bundled app names only the reminders that it stops', opts, async () => {
+  const bundled = getBundledModule('contacts')!;
+  const collection = bundled.collections[0]!;
+  // The version before had two date fields more; one reminder missed its field already then.
+  const before = { ...bundled, version: '0.0.1', collections: [{ ...collection, fields: [...collection.fields, { key: 'renews_on', label: 'Renews on', type: 'date' }, { key: 'signed_on', label: 'Signed on', type: 'date' }] }, ...bundled.collections.slice(1)] };
+  await installModuleFromManifest(actor(), before, { source: 'bundled' });
+  for (const date_field of ['renews_on', 'signed_on']) await createAppDateReminder(actor(), { slug: 'contacts' }, input({ collection_key: collection.key, date_field, recipient_field: null, recipient_user_id: fx.people.member }));
+  await q(`UPDATE app_date_reminders SET date_field = 'long_gone' WHERE org_id = $1 AND date_field = 'signed_on'`, [fx.orgId]);
+  const answer = await fx.request(fx.people.owner, 'POST', '/api/modules/bundled/contacts/update', {});
+  assert.equal(answer.status, 200, await answer.clone().text());
+  assert.deepEqual((await answer.json() as { stopped_reminders: string[] }).stopped_reminders, [`${collection.name}: 7 days before renews_on`]);
+});
+
+test('Settings tell people who share a name apart by their email address', opts, async () => {
+  const twins = [await fx.addPerson(), await fx.addPerson()];
+  await q(`UPDATE users SET name = 'Priya Shah' WHERE id = ANY($1::text[])`, [twins]);
+  try {
+    const emails = new Map((await q('SELECT id, email FROM users WHERE id = ANY($1::text[])', [twins])).map(({ id, email }) => [id, email]));
+    const { people } = await listAppDateReminders(actor(), 'vendors');
+    for (const id of twins) assert.equal(people.find((person) => person.id === id)?.name, `Priya Shah (${emails.get(id)})`);
+    const [{ name }] = await q('SELECT name FROM users WHERE id = $1', [fx.people.member]) as [{ name: string }];
+    assert.equal(people.find(({ id }) => id === fx.people.member)?.name, name, 'a name that nobody else has stays as it is');
+    const order = await q('SELECT id FROM users WHERE id = ANY($1::text[]) ORDER BY lower(name), id', [people.map(({ id }) => id)]);
+    assert.deepEqual(people.map(({ id }) => id), order.map(({ id }) => id));
+  } finally { await q('UPDATE users SET name = id WHERE id = ANY($1::text[])', [twins]); }
+});
+
 // ─── Proposals ───────────────────────────────────────────────────────────────
 
 async function proposals() {
@@ -1057,4 +1128,13 @@ test('the database keeps whoever saved a reminder, and whoever was told, in its 
   await assert.rejects(q('UPDATE app_date_reminder_marks SET user_id = $2 WHERE org_id = $1', [fx.orgId, fx.people.outsider]), /outside its workspace/);
   await assert.rejects(q(`INSERT INTO app_date_reminder_marks SELECT org_id, installation_id, reminder_id, record_id, record_date + 1, $2, told_on FROM app_date_reminder_marks WHERE org_id = $1`, [fx.orgId, fx.people.outsider]), /outside its workspace/);
   await q('UPDATE app_date_reminders SET created_by = NULL WHERE org_id = $1', [fx.orgId]);
+});
+
+test('two different reminders with one idempotency key in one answer both get a card', opts, async () => {
+  const { params, rows, askAll } = await proposals();
+  const one = { ...params, idempotency_key: 'defty_same' }, two = { ...one, days_before: 3 };
+  assert.equal((await askAll([one, two, one])).actions.length, 2);
+  assert.deepEqual((await rows()).map((row) => row.params.days_before).sort(), [3, 7]);
+  const again = await askAll([two, { ...one, days_before: 5 }]);
+  assert.deepEqual([again.actions.length, again.duplicates.length], [1, 1], 'the key of a waiting card does not hide another reminder');
 });
