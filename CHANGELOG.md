@@ -122,7 +122,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Fixed
 
-- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again.
+- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again. Someone who had already come back before this update keeps what they had. To take it away, an owner or admin removes them from the workspace and invites them again.
 - A change of a Knowledge page names the room of the page on its card and says when guests read that page. If the change was asked for in another place, the card says that the page closes for the room's guests, and how to keep it open.
 - An edit of a message and its earlier version are saved together, also when two edits come at once.
 - An export is on disk before it is called finished.
