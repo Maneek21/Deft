@@ -72,12 +72,12 @@ Field keys must be unique within their collection. Deft reserves `__proto__`, `c
 
 ## Fields and defaults
 
-Every field needs `key`, `label` and `type`. A field can have a `description`. The boolean `required` defaults to `false`. For the types in this table, an optional `default` supplies the value when a record omits the field. The default must itself be a valid value for the field.
+Every field needs `key`, `label` and `type`. A field can have a `description`. The boolean `required` defaults to `false`. For the types in this table, an optional `default` supplies the value when a record omits the field. The default must itself be a valid value for the field. It fills only a missing value, not a stored empty text. An empty default does not help a required text: Deft refuses the record.
 
 | Type | Value |
 | --- | --- |
 | `text`, `long_text` | Strings up to 10,000 and 100,000 characters respectively. Required text must be nonempty on the record. |
-| `email`, `url` | Email address up to 320 characters or absolute HTTP(S) URL up to 2,048. |
+| `email`, `url` | Email address up to 320 characters, with a dot after the `@`, or absolute HTTP(S) URL up to 2,048. |
 | `date` | Real calendar date in `YYYY-MM-DD` form, years 0001–9999. It is a plain day without a time or zone, the same for everyone. Use `datetime` for a moment. |
 | `datetime` | Date and time with a zone, e.g. `2026-08-17T09:30:00+05:30` or `2026-08-17T04:00Z`. Seconds are optional and can include 1–9 fractional digits. Offsets extend to ±14:00. |
 | `number`, `boolean` | Finite JSON number or JSON boolean, respectively. A boolean left empty is neither true nor false, so give it a `default`. |
@@ -94,7 +94,7 @@ These four types do not accept `default`. For `member`, `relation` and `resource
 
 Both link types must stay optional. Manage links separately from record data.
 
-A list shows only the name of a linked record, and cannot search, filter, sort or group by a link. If a list needs more of it, such as its status, give the record a field of its own.
+A list shows only the name of a linked record. Its search also finds a record by the title of a record it links to in the same App. Filters, sorting and groups cannot use a link. If a list needs more of it, such as its status, give the record a field of its own.
 
 ## Search
 
@@ -102,7 +102,7 @@ For each collection with `search`, choose a `title_field` that is required or ha
 
 **Include the title and every subtitle in `search.fields`.** For example, removing `supplier` from that list above gives `Search fields must include subtitle field: supplier` even though the table still displays it.
 
-Without `search`, a record is named by its first `text` field with the key or label `title` or `name`, otherwise by its first field, and search finds it by that name only.
+Without `search`, a record is named by its first `text` field with the key or label `title` or `name`, otherwise by its first field, and search finds it by that name and the titles of its links only.
 
 ## Views and quick filters
 
@@ -116,7 +116,7 @@ A view can declare up to 8 `quick_filters`, each with a unique `key`, a `name` a
 
 | Operator | Accepted field and value |
 | --- | --- |
-| `eq`, `neq` | Any eligible field. Supply a valid field value, including an array for an array field, which matches only the same values in the same order. **A record whose field is empty matches neither:** “status is not done” leaves out records without a status. Make the field required with a `default` to include them. |
+| `eq`, `neq` | Any eligible field. Supply a valid field value, including an array for an array field, which matches only the same values in the same order. **A record without a value matches neither:** “status is not done” leaves out records without a status. Make the field required with a `default` to include them. A stored empty text or empty list is a value, so `neq` finds it. |
 | `gt`, `gte`, `lt`, `lte` | `number`, `date` or `datetime` with a matching value. For the invoice example, use `gte` to include exactly 5,000. |
 | `contains` | String for `text`, `long_text`, `email` or `url`. For `multi_select`, `tags` or a multiple `member`, supply one valid element. |
 | `in` | Array of up to 100 strings for any eligible field except `number` and `boolean`. Use valid individual values. Tags and multiple members retain their array limits and uniqueness rules. |
@@ -142,6 +142,6 @@ An update keeps every record, or Deft refuses it and names what does not fit. Ar
 - **Remove a field, a choice or a record type:** Deft never deletes its values for you. First clear the field, choose another option or remove the links in every record that uses it, then update. A record type can go only when it never held a record, because an archived record still counts. A `resource_ref` field that ever held a link stays.
 - **Make a field required:** fill it in every record first, or give it a `default`. An update writes a new default into every record that has no value.
 - **Change a type, a link's target or `multiple`:** every stored value and link must still fit. A `member` field that has values can't switch between one and `multiple`.
-- **Name records by another field:** no record that has a name may end up without one.
+- **Name records by another field:** without `search`, no record that has a name may end up without one. A changed label counts: a `text` field newly labelled `Title` or `Name` can become the title. Deft does not check this when the old or the new file has `search` for that record type.
 - **Rename:** change the `label` or `name` freely. A changed `key` or option `value` is a removal and an addition.
 - **Saved views:** a field or choice that someone's saved view uses can't be removed until that view is changed or deleted.

@@ -14,7 +14,8 @@ export function moduleRecordFormValues(collection: ModuleCollection, record: Mod
  * changes to other fields are taken over; a field both changed is a conflict
  * that keeps what was typed until the person picks. `base` is the version the
  * form started from (or the last one it was brought up to), `latest` the one
- * saved now.
+ * saved now. `yours` are the fields for which the person already chose their
+ * own value: it stays, also where the form shows the same text for both.
  */
 export function mergeModuleRecordEdit(
   collection: ModuleCollection,
@@ -22,6 +23,7 @@ export function mergeModuleRecordEdit(
   latest: ModuleRecord,
   values: Record<string, unknown>,
   touched: ReadonlySet<string>,
+  yours: ReadonlySet<string> = new Set(),
 ): { values: Record<string, unknown>; changed: Set<string>; conflicts: ModuleRecordConflict[]; updated: string[] } {
   const relations = new Set(collection.fields.filter((field) => field.type === 'relation').map((field) => field.key));
   // Chosen from a list: the order they were ticked in says nothing.
@@ -45,10 +47,10 @@ export function mergeModuleRecordEdit(
   for (const { key, type } of collection.fields) {
     if (type === 'resource_ref') continue;
     const theirsChanged = before(key) !== now(key);
-    const mineChanged = touched.has(key) && mine(key) !== shown(key);
+    const mineChanged = touched.has(key) && (yours.has(key) || mine(key) !== shown(key));
     if (mineChanged && mine(key) !== now(key)) {
       changed.add(key);
-      if (theirsChanged) conflicts.push({ key, mine: values[key], theirs: newest[key], choice: null });
+      if (theirsChanged || yours.has(key)) conflicts.push({ key, mine: values[key], theirs: newest[key], choice: theirsChanged ? null : 'mine' });
     } else {
       next[key] = newest[key];
       if (theirsChanged && !mineChanged) updated.push(key);

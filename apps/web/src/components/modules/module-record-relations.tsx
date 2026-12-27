@@ -18,9 +18,8 @@ import {
   type ModuleField,
   type ModuleRecord,
   type ModuleRecordRelation,
-  type ModuleRelationGroup,
 } from '@/lib/modules';
-import { useModuleRecords, useModuleRelations } from '@/hooks/use-modules';
+import { useModuleRecords } from '@/hooks/use-modules';
 import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
 import { ModuleActionError } from './module-primitives';
 
@@ -44,7 +43,6 @@ export function ModuleRecordRelations({
   onRecordChanged: () => Promise<unknown>;
 }) {
   const relationFields = collection.fields.filter((field) => field.type === 'relation' && field.targetCollection);
-  const relationState = useModuleRelations(slug, record.id, relationFields.length > 0);
 
   if (relationFields.length === 0) return null;
   return (
@@ -58,32 +56,20 @@ export function ModuleRecordRelations({
           Related records
         </h2>
       </header>
-      {relationState.isLoading ? (
-        <div className="flex items-center gap-2 px-4 py-5 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
-          <Loader2 size={14} className="animate-spin" /> Loading relationships…
-        </div>
-      ) : relationState.error && !relationState.data ? (
-        <div className="px-4 py-4 text-[0.75rem]" style={{ color: 'var(--error)' }}>
-          Relationships could not be loaded.
-          <button type="button" onClick={() => void relationState.mutate()} className="ml-2 font-medium underline">Retry</button>
-        </div>
-      ) : (
-        <div className="divide-y divide-[var(--ghost-border)]">
-          {relationFields.map((field) => (
-            <RelationField
-              key={field.key}
-              slug={slug}
-              field={field}
-              targetDefinition={collections.find((candidate) => candidate.key === field.targetCollection) ?? null}
-              record={record}
-              manifestDigest={manifestDigest}
-              group={relationState.relations.find((candidate) => candidate.fieldKey === field.key)}
-              canWrite={canWrite}
-              onSaved={() => Promise.all([relationState.mutate(), onRecordChanged()])}
-            />
-          ))}
-        </div>
-      )}
+      <div className="divide-y divide-[var(--ghost-border)]">
+        {relationFields.map((field) => (
+          <RelationField
+            key={field.key}
+            slug={slug}
+            field={field}
+            targetDefinition={collections.find((candidate) => candidate.key === field.targetCollection) ?? null}
+            record={record}
+            manifestDigest={manifestDigest}
+            canWrite={canWrite}
+            onSaved={onRecordChanged}
+          />
+        ))}
+      </div>
     </section>
   );
 }
@@ -94,7 +80,6 @@ function RelationField({
   targetDefinition,
   record,
   manifestDigest,
-  group,
   canWrite,
   onSaved,
 }: {
@@ -103,7 +88,6 @@ function RelationField({
   targetDefinition: ModuleCollection | null;
   record: ModuleRecord;
   manifestDigest: string;
-  group?: ModuleRelationGroup;
   canWrite: boolean;
   onSaved: () => Promise<unknown>;
 }) {
@@ -128,11 +112,11 @@ function RelationField({
   };
   const candidates = useModuleRecords(slug, editing ? targetCollection : '');
 
-  // From the record itself, whose revision is sent: the two always come from one answer.
+  // Shown and edited from the record itself, whose revision is sent: they always come from one answer.
   const saved = record.relations.find((candidate) => candidate.fieldKey === field.key)?.records ?? [];
   const savedKey = saved.map(linkId).join();
   const selected = chosenLinks(saved, choice, linkId, field.multiple).map(linkId);
-  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey;
+  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey && selected.join() !== savedKey;
 
   const toggle = (link: ModuleRecordRelation) => {
     setSeen(savedKey);
@@ -191,9 +175,9 @@ function RelationField({
       </div>
 
       {!editing ? (
-        group && group.records.length > 0 ? (
+        saved.length > 0 ? (
           <div className="mt-3 space-y-1.5">
-            {group.records.map((related) => (
+            {saved.map((related) => (
               <Link
                 key={related.id}
                 href={moduleRecordHref(slug, related.collectionKey, related.id)}
