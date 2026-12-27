@@ -408,7 +408,7 @@ test('every table is read by the export or named in what it leaves out', { skip 
   // Tables of the same kind by their first word; everything else by its name, so a new table has to be placed here.
   const LEFT_OUT: Array<[tables: RegExp, words: RegExp]> = [
     [/^(email|native_email)_/, /^Mail and mail attachments/],
-    [/^(scheduled_messages|reminders|event_reminders)$/, /^Scheduled messages/],
+    [/^(scheduled_messages|reminders|event_reminders|app_date_reminders|app_date_reminder_marks)$/, /^Scheduled messages/],
     [/^(task_time_entries|task_sign_offs|project_updates)$/, /^Hours written down/],
     [/^document_event_links$/, /meeting links/],
     [/^(drive_file_links|drive_file_link_settings|document_outside_links|document_outside_link_images)$/, /^Links for people outside/],
@@ -417,7 +417,7 @@ test('every table is read by the export or named in what it leaves out', { skip 
     [/^(message_bookmarks|saved_views|module_saved_views|favorites|doc_favorites|drive_file_favorites|space_sections|space_section_channels|user_appearance|document_user_settings|onboarding_state|(message|note|wiki_page)_versions)$/, /^Personal preferences/],
     [/^document_block_authors$/, /^The live-editing state/],
     [/^(audit_log|org_member_privilege_history|thread_reads|document_access_requests|task_imports|user_mail|user_mail_links|workspace_storage_warnings|seat_statements|member_exports|member_export_settings|job_queue|attachment_derivatives|drives_move_runs|module_mutation_receipts|module_record_merges|resource_relation_receipts|native_reference_states|deft_\w+)$/, /^Records Deft keeps/],
-    [/^(teams|team_members|team_resources|user_groups|user_group_members|tags|entity_tags|task_templates|task_activity|pinned_messages|document_suggestions|cross_references|(project_document|project_drive|task_document)_links|wiki_citations|skills|custom_emoji|app_\w+)$/, /^Teams and groups/],
+    [/^(teams|team_members|team_resources|user_groups|user_group_members|tags|entity_tags|task_templates|task_activity|pinned_messages|document_suggestions|cross_references|(project_document|project_drive|task_document)_links|wiki_citations|skills|custom_emoji|app_(?!date_reminders$|date_reminder_marks$)\w+)$/, /^Teams and groups/],
   ];
   const { rows } = await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`);
   const tables = rows.map((row) => row.table_name as string);
