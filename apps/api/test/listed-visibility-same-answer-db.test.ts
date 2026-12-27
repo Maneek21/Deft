@@ -56,24 +56,31 @@ function taskPerRow(user: string, t: string): SQL {
           WHERE ps.project_id = ${col('project_id')} LIMIT 1), false) AND ${open}))), false)`;
 }
 
-function projectPerRow(user: string, p: string): SQL {
+/** Shared with them: a guest leads it, or is in a room linked to it. */
+function sharedProjectPerRow(user: string, p: string): SQL {
   const col = (name: string) => sql.raw(`${p}.${name}`);
   return sql`COALESCE((${fullViewPerRow(user, `${p}.org_id`)}
     OR COALESCE(${col('lead_id')} = ${user}, false)
     OR COALESCE((SELECT true FROM project_spaces cl
         JOIN space_members cm ON cm.space_id = cl.space_id AND cm.user_id = ${user}
         JOIN spaces cs ON cs.id = cl.space_id AND cs.org_id = ${col('org_id')}
-        WHERE cl.project_id = ${col('id')} LIMIT 1), false)
+        WHERE cl.project_id = ${col('id')} LIMIT 1), false)), false)`;
+}
+
+/** Seen: shared with them, or a task in it that they see. */
+function projectPerRow(user: string, p: string): SQL {
+  const col = (name: string) => sql.raw(`${p}.${name}`);
+  return sql`COALESCE((${sharedProjectPerRow(user, p)}
     OR COALESCE((SELECT true FROM tasks ct WHERE ct.project_id = ${col('id')} AND ct.org_id = ${col('org_id')} AND ct.is_deleted = false
         AND ${taskPerRow(user, 'ct')} LIMIT 1), false)), false)`;
 }
 
-function savedViewPerRow(user: string, org: string): SQL {
-  const refShown = (ref: SQL) => sql`NOT COALESCE((SELECT rp.is_deleted OR NOT ${projectPerRow(user, 'rp')}
+function savedViewPerRow(user: string, org: string, project = sharedProjectPerRow): SQL {
+  const refShown = (ref: SQL) => sql`NOT COALESCE((SELECT rp.is_deleted OR NOT ${project(user, 'rp')}
     FROM projects rp WHERE rp.id = ${ref} AND rp.org_id = v.org_id), false)`;
   return sql`(v.org_id = ${org} AND (v.user_id = ${user} OR (v.is_shared = true
     AND CASE WHEN v.project_id IS NULL THEN ${fullViewPerRow(user, 'v.org_id')}
-      ELSE COALESCE((SELECT NOT vp.is_deleted AND ${projectPerRow(user, 'vp')} FROM projects vp WHERE vp.id = v.project_id AND vp.org_id = v.org_id), false) END
+      ELSE COALESCE((SELECT NOT vp.is_deleted AND ${project(user, 'vp')} FROM projects vp WHERE vp.id = v.project_id AND vp.org_id = v.org_id), false) END
     AND ${refShown(sql`v.config->>'projectId'`)} AND ${refShown(sql`v.config->'filters'->>'projectId'`)})))`;
 }
 
@@ -265,6 +272,32 @@ test('every reader sees the same tasks, projects and saved views as by the rule 
   }
   for (const name of ['guest-watcher', 'guest-new', 'inactive-owner', 'employee-elsewhere', 'nobody']) {
     assert.deepEqual(seen.get(id(name)), { tasksSeen: 0, projectsSeen: 0 }, name);
+  }
+});
+
+test('of the shared views of the projects they see, a guest is shown all but those of a project they see only through a task; nobody else misses one', { skip: unavailable }, async () => {
+  const views = (await client.query('SELECT id, user_id, project_id, config FROM saved_views WHERE org_id = $1 ORDER BY id', [org])).rows;
+  const ids = async (query: SQL) => new Set((await rowsOf(query)).map((row) => row.id));
+  const shownTo = (reader: string, ...only: SQL[]) => db.select({ id: savedViews.id }).from(savedViews).where(and(visibleSavedViewSql(reader, org), ...only));
+  const missing = new Map<string, number>();
+  for (const reader of READERS) {
+    const seen = await ids(sql`SELECT p.id FROM projects p WHERE p.org_id = ${org} AND ${projectPerRow(reader, 'p')}`);
+    const shared = await ids(sql`SELECT p.id FROM projects p WHERE p.org_id = ${org} AND ${sharedProjectPerRow(reader, 'p')}`);
+    const ofSeen = await ids(sql`SELECT v.id FROM saved_views v WHERE ${savedViewPerRow(reader, org, projectPerRow)}`);
+    const shown = new Set((await shownTo(reader)).map((row) => row.id));
+    const throughATask = views.filter((view) => ofSeen.has(view.id) && view.user_id !== reader
+      && [view.project_id, view.config.projectId, view.config.filters?.projectId].some((project) => seen.has(project) && !shared.has(project)));
+    assert.deepEqual([...ofSeen].filter((view) => !shown.has(view)).sort(), throughATask.map((view) => view.id).sort(), `missing for ${reader}`);
+    assert.deepEqual([...shown].filter((view) => !ofSeen.has(view)), [], `too many for ${reader}`);
+    missing.set(reader, throughATask.length);
+  }
+  for (const name of ['owner', 'admin', 'member', 'busy', 'agent-user', 'agent-inactive', 'employee', 'guest-leads']) assert.equal(missing.get(id(name)), 0, name);
+  for (const name of ['guest-rooms', 'guest-tasks']) assert.ok(missing.get(id(name))! > 0, name);
+  // One view asked for by itself is answered as in the list.
+  for (const reader of ['member', 'guest-rooms', 'guest-tasks'].map(id)) {
+    const listed = (await shownTo(reader)).map((row) => row.id).sort(), single: string[] = [];
+    for (const view of views) single.push(...(await shownTo(reader, eq(savedViews.id, view.id))).map((row) => row.id));
+    assert.deepEqual(single.sort(), listed, reader);
   }
 });
 
