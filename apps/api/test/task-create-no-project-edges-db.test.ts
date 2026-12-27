@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import pg from 'pg';
 
+import { APPROVAL_BY_NOBODY_COPY } from '../src/lib/agent-approval-copy.js';
 import { executePlan } from '../src/lib/agent-plans.js';
 import { closeDb } from '../src/lib/db.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
@@ -409,9 +410,17 @@ test('a plan step that needs no approval stops too, and runs once there is a pro
 test('a guest who sees no project hears the guest answer in chat, in a plan and through the older tool', skip, async () => {
   const before = [await count('agent_actions'), await count('tasks')];
 
-  const reply = await deftyAnswer(REQUEST, { userId: guestId });
+  // In their own chat with Defty nobody could approve the task, project or not. Where the owner reads along, the project is what is missing.
+  const own = await deftyAnswer(REQUEST, { userId: guestId });
+  assert.equal(own.content, APPROVAL_BY_NOBODY_COPY);
+  const sharedId = randomUUID();
+  await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'Badges','private',$3)`, [sharedId, orgId, ownerId]);
+  for (const member of [ownerId, guestId, await ensureDeftyMembership(orgId)]) {
+    await client.query('INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)', [randomUUID(), sharedId, member]);
+  }
+  const reply = await deftyAnswer(REQUEST, { userId: guestId, dmId: sharedId });
   assert.equal(reply.content, NO_PROJECT_GUEST);
-  assert.equal(JSON.stringify(reply.metadata).includes('Operations'), false, 'the project is not named anywhere in the stored reply');
+  for (const { metadata } of [own, reply]) assert.equal(JSON.stringify(metadata).includes('Operations'), false, 'the project is not named anywhere in the stored reply');
 
   const planId = await approvedPlan(guestId);
   await executePlan(planId, orgId, guestId);

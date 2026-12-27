@@ -406,9 +406,15 @@ function SectionProblem({ what, text = `${what} could not load.`, action = 'Retr
 function SectionTabs({ children }: { children: React.ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
+  const moreRef = useRef(false);
   const measure = () => {
     const track = box.current?.querySelector('[role="tablist"]');
-    if (track) setMore(track.scrollWidth - track.clientWidth - track.scrollLeft > 1);
+    if (!track) return;
+    const next = track.scrollWidth - track.clientWidth - track.scrollLeft > 1;
+    // Only a new answer is an update, as in the sheet's cell actions: no key typed in the task waits for one.
+    if (next === moreRef.current) return;
+    setMore(next);
+    moreRef.current = next;
   };
   // Its tabs and counts change with the panel's render, and its width with the window.
   useEffect(measure);

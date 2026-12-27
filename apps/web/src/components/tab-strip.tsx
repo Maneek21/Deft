@@ -18,7 +18,16 @@ type Props = HTMLAttributes<HTMLDivElement> & {
 export function TabStrip({ children, fade = true, className = '', onScroll, ...rest }: Props) {
   const strip = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(true);
-  const measure = () => { const el = strip.current; if (el) setMore(el.scrollWidth - el.clientWidth - el.scrollLeft > 1); };
+  const moreRef = useRef(true);
+  const measure = () => {
+    const el = strip.current;
+    if (!el) return;
+    const next = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+    // Only a new answer is an update, as in the sheet's cell actions: no key typed beside the strip waits for one.
+    if (next === moreRef.current) return;
+    setMore(next);
+    moreRef.current = next;
+  };
   // Its children change with the caller's render, so it measures after each one, and when its own width changes.
   useEffect(measure);
   useEffect(() => {
