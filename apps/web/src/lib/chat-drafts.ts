@@ -44,6 +44,9 @@ export function chatDraftKey(who: { orgId: string; userId: string } | null, spac
   return PREFIX + [who.orgId, who.userId, spaceId, ...(threadRootId ? ['thread', threadRootId] : [])].map(encodeURIComponent).join(':');
 }
 
+/** The channel a draft's key was made for. */
+export const draftSpace = (key: string): string => decodeURIComponent(key.slice(PREFIX.length).split(':')[2] ?? '');
+
 /** The draft kept for exactly this key, or null (none, unreadable or older than 7 days). */
 export function readChatDraft(key: string | null): JSONContent | null {
   const store = tabStorage();

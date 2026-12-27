@@ -179,6 +179,27 @@ for (const phone of [false, true]) {
 }
 
 for (const place of ['room', 'thread'] as const) {
+  test(`${place}: an edit that failed is asked about no more once its message is deleted`, async () => {
+    const id = place === 'thread' ? 'r1' : 'm2';
+    const { page, errors, close } = await open({ thread: place === 'thread' });
+    try {
+      const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+      await message.hover();
+      await message.getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await page.evaluate((path) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await message.getByRole('alert').waitFor();
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      await deliver(page, 'message:deleted', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null });
+      await message.getByRole('textbox', { name: 'Edit message' }).waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
   // Priya wrote m2 in the room, and r1 in the thread.
   const openEdit = async (more: { thread?: boolean; onDocument?: boolean } = {}) => {
     const opened = await open({ thread: place === 'thread', ...more });

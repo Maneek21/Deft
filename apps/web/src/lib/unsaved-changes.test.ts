@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { roomOutbox } from './room-outbox';
+import { chatDraftKey } from './chat-drafts';
+import { draftSession, keepDraft } from './composer-text';
+import { forgetFailedSends, roomOutbox } from './room-outbox';
 import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
 import { startTaskChange } from './task-saves';
@@ -38,20 +40,55 @@ test('a change of a task and a message count until they are answered, and nothin
 });
 
 test('a message that failed counts until it is sent, or its text is taken out of the box', () => {
-  const room = roomOutbox('test', 'space-1');
+  const [room, other] = [roomOutbox('test', 'space-1'), roomOutbox('test', 'space-2')];
+  const [here, there] = ['space-1', 'space-2'].map((id) => chatDraftKey({ orgId: 'o1', userId: 'u1' }, id)!);
   const nothing = { quote: null, files: [], documents: [] };
+  const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello' }] }] };
+  const from = (draftKey: string) => ({ draftKey, path: '/', post: {}, doc, kept: () => {} });
   const message = (id: string) => ({ id, user_id: 'u1', created_at: new Date().toISOString(), content: 'Hello' }) as never;
-  room.begin(message('sending:1'), 'Hello', nothing, [], 1);
+  /** What the box of a room holds, as the composer keeps it. */
+  const box = (key: string, text: typeof doc | null) => keepDraft(key, text, draftSession());
+  const counted = (is: boolean, why: string) => assert.deepEqual(unsavedNow(), is ? [{ kind: 'message' }] : [], why);
+
+  room.begin(message('sending:1'), 'Hello', nothing, [], 1, from(here!));
   room.fail('sending:1', 'key-1');
-  assert.deepEqual(unsavedNow(), [{ kind: 'message' }]);
-  room.begin(message('sending:2'), 'Hello', nothing, [], 2);
+  box(here!, doc);
+  counted(true, 'its words are in the box');
+  room.begin(message('sending:2'), 'Hello', nothing, [], 2, from(here!));
+  box(here!, null);
   room.accept('sending:2', null);
-  assert.deepEqual(unsavedNow(), []);
-  room.schedule('sending:3', 'Later', nothing, 3);
-  room.fail('sending:3', 'key-3');
-  assert.deepEqual(unsavedNow(), [{ kind: 'message' }]);
-  room.emptied();
-  assert.deepEqual(unsavedNow(), []);
+  counted(false, 'sent again');
+
+  for (const id of ['sending:3', 'sending:4']) room.begin(message(id), id, nothing, [], Number(id.at(-1)), from(here!));
+  for (const id of ['sending:3', 'sending:4']) room.fail(id, id);
+  box(here!, doc);
+  room.begin(message('sending:5'), 'sending:3', nothing, [], 5, from(here!));
+  box(here!, null);
+  room.accept('sending:5', null);
+  counted(false, 'one of two sent again, and the other taken out of the box');
+
+  room.schedule('sending:6', 'Later', nothing, 6, from(here!));
+  room.fail('sending:6', 'key-6');
+  box(here!, doc);
+  counted(true, 'one for later');
+  box(here!, null);
+  counted(false, 'taken out by hand');
+
+  const file = { id: 'f1', url: '/f1', name: 'plan.txt', type: 'text/plain', size: 1 };
+  room.begin(message('sending:7'), 'file', { ...nothing, files: [file] }, [], 7, from(here!));
+  room.fail('sending:7', 'key-7');
+  counted(true, 'a file without words');
+  room.change(() => ({ files: [] }));
+  counted(false, 'the file taken away');
+
+  other.begin(message('sending:8'), 'Hello', nothing, [], 8, from(there!));
+  other.fail('sending:8', 'key-8');
+  box(there!, doc);
+  forgetFailedSends('space-1');
+  counted(true, 'another room was lost');
+  forgetFailedSends('space-2');
+  counted(false, 'its room was lost');
+  clearSessionLocalData();
 });
 
 test('a place that is gone says nothing any more', () => {

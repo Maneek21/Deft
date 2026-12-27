@@ -6,6 +6,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
+import { onUnsavedAsked } from '@/lib/unsaved-changes';
 
 /** A message's own editor, in its place in the room or the thread. */
 export function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
@@ -40,6 +41,9 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
     const frame = requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'nearest' }));
     return () => cancelAnimationFrame(frame);
   }, [editor]);
+
+  // Not saved, for as long as the words are here: the box goes with its message.
+  useEffect(() => (error ? onUnsavedAsked(() => [{ kind: 'edit' }]) : undefined), [error]);
 
   // Escape is for the box, also from its buttons: it never closes the thread. The page's own Escape
   // listens on document, and so may React: the key is stopped here, before either has it.

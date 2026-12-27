@@ -32,8 +32,6 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     editAttempt.current += 1;
     setEditError(null);
   }, [editingId]);
-  const failed = editingId !== null && editError !== null;
-  useEffect(() => (failed ? onUnsavedAsked(() => [{ kind: 'edit' }]) : undefined), [failed]);
 
   /** True once it is saved and the box is closed. */
   const saveEdit = async (id: string, hasFiles: boolean): Promise<boolean> => {

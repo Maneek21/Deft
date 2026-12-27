@@ -50,7 +50,11 @@ export async function tellUnsentScheduledMessage(tx: CoreDatabaseTransaction, sc
 export async function tellCalledOffWithSeat(tx: CoreDatabaseTransaction, calledOff: ReadonlyArray<typeof scheduledMessages.$inferSelect>): Promise<() => void> {
   if (calledOff.length === 0) return () => {};
   const shows = await tx.transaction(async (notice) => {
-    if (!(await holdSenderMembership(notice, calledOff[0]!))) return [];
+    // Read, not locked: the caller's room-access lock holds off a removal, and an invitation back takes these rows first.
+    const { org_id, user_id } = calledOff[0]!;
+    const [here] = await notice.select({ id: orgMembers.id }).from(orgMembers)
+      .where(and(eq(orgMembers.org_id, org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true)));
+    if (!here) return [];
     const all: Array<() => void> = [];
     for (const row of calledOff) all.push(await tellUnsentScheduledMessage(notice, row));
     return all;

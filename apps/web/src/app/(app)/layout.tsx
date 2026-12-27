@@ -45,6 +45,7 @@ import {
   onSpaceAccessLost,
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
+import { forgetFailedSends } from '@/lib/room-outbox';
 import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -623,6 +624,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // Recorded first, so no list read already in flight can bring it back.
       lostSpaces.current.lose(spaceId);
       forgetRoomHistory(spaceId);
+      forgetFailedSends(spaceId);
       // A guest sees a project through its space.
       if (reason === 'removed') forgetBoards();
       if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;
