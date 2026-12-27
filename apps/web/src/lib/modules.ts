@@ -1095,6 +1095,12 @@ function recordIssueMessages(body: unknown, collection: ModuleCollection, sent: 
     const issue = asRecord(entry);
     // The record check names the field; the request check gives the way to it (data or patch, then the field).
     const path = Array.isArray(issue.path) ? issue.path : [];
+    // An import has rows; the only thing the request check refuses in a cell is a list that is too long.
+    if (path[0] === 'rows' && typeof path[1] === 'number') {
+      const cell = collection.fields.find((field) => field.key === path[2]);
+      reasons.set(path.join('.'), `Row ${path[1] + 1}: ${cell?.label ?? 'A value'} has too many values. ${MODULE_LIMITS.relation_values_per_field} is the most.`);
+      continue;
+    }
     const key = asString(issue.field) ?? asString(path[1]) ?? '';
     const field = collection.fields.find((candidate) => candidate.key === key);
     if (!key && issue.code !== 'record_too_large') continue;

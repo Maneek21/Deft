@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test, { after } from 'node:test';
+import { Hono } from 'hono';
+import { parseDeftModuleManifest } from '@deft/shared/modules';
+import { orgs, users, orgMembers } from '@deft/db/schema';
+import { db, closeDb } from '../src/lib/db.js';
+import { createModuleRecord, humanModuleActor, installModuleFromManifest } from '../src/lib/module-service.js';
+import { moduleRoutes } from '../src/routes/modules.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const canRun = Boolean(safeTestDatabaseUrl());
+after(closeDb);
+
+/** A workspace with an app whose loans name people, and its routes as one person sees them. */
+async function workspace(people: string[] = []) {
+  const orgId = randomUUID();
+  const suffix = orgId.slice(0, 8).replace(/^[0-9]/, 'a');
+  await db.insert(orgs).values({ id: orgId, name: 'Faults', slug: `faults-${orgId}` });
+  const ids: Record<string, string> = {};
+  for (const name of ['Nadia Brook', ...people]) {
+    ids[name] = randomUUID();
+    await db.insert(users).values({ id: ids[name]!, name, email: `${ids[name]}@example.test` });
+    await db.insert(orgMembers).values({ org_id: orgId, user_id: ids[name]!, role: name === 'Nadia Brook' ? 'owner' : 'member', is_active: true });
+  }
+  const owner = humanModuleActor({ orgId, userId: ids['Nadia Brook']!, role: 'owner', source: 'rest' });
+  const manifest = parseDeftModuleManifest({
+    schema_version: '1', id: `com.example.faults-${suffix}`, slug: `faults-${suffix}`, version: '1.0.0', name: 'Secret loans',
+    collections: [{ key: 'loans', name: 'Loans', fields: [
+      { key: 'title', label: 'Title', type: 'text', required: true },
+      { key: 'loan_state', label: 'Status', type: 'single_select', required: false, options: Array.from({ length: 18 }, (_, at) => ({ value: `state_${at + 1}`, label: `State ${at + 1}` })) },
+      { key: 'due_on', label: 'Due on', type: 'date', required: false },
+      { key: 'mail', label: 'Contact email', type: 'email', required: false },
+      { key: 'borrower', label: 'Borrower', type: 'member', required: false, multiple: false },
+      { key: 'helpers', label: 'Helpers', type: 'member', required: false, multiple: true },
+    ] }],
+  });
+  const installation = await installModuleFromManifest(owner, manifest, { source: 'sideloaded' });
+  const as = (role: 'owner' | 'member' | 'guest') => {
+    const app = new Hono();
+    app.use('*', async (c, next) => { c.set('user' as never, { id: ids['Nadia Brook'], org_id: orgId, email: 'x@example.test', role } as never); await next(); });
+    app.route('/api/modules', moduleRoutes);
+    return async (path: string, body?: unknown) => {
+      const response = await app.request(`/api/modules/${manifest.slug}${path}`, body === undefined ? undefined
+        : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() as any };
+    };
+  };
+  const create = async (data: Record<string, string | string[]>) => (await createModuleRecord(owner, { module_id: installation.module_id, collection_key: 'loans', data, relations: {},
+    expected_manifest_digest: installation.manifest_digest, idempotency_key: randomUUID() })).record!;
+  return { orgId, ids, owner, installation, as, create };
+}
+
+test('the import preview says in plain words what is wrong with a row', { skip: !canRun }, async () => {
+  const { installation, as } = await workspace();
+  const preview = await as('member')('/import/preview', {
+    collection_key: 'loans', match_field: 'title', expected_manifest_digest: installation.manifest_digest,
+    rows: [
+      { title: 'One', loan_state: 'Lost' },
+      { title: 'Two', due_on: '31/12/2026', mail: 'ola@nowhere' },
+      { due_on: '2026-12-31' },
+      { title: '  ' },
+      { title: 'Five', borrower: 'somebody', old_column: 'x' },
+      { title: 'Six', loan_state: 'state_2' },
+    ],
+  });
+  assert.equal(preview.status, 200);
+  const issues = preview.body.rows.map((row: { issues: string[] }) => row.issues);
+  assert.deepEqual(issues, [
+    ['Status can’t be "Lost". Choose from: State 1, State 2, State 3, State 4, State 5, State 6 and 12 more.'],
+    ['Due on must be a real date, written like 2026-12-31. Found "31/12/2026".', 'Contact email must be a full email address, like name@example.com. Found "ola@nowhere".'],
+    ['Title is required.'],
+    ['Title needs a value in every row, because it is used to find duplicates.'],
+    ['This app has no field called "old_column".', 'Borrower can’t be imported. Set it on the record after the import.'],
+    [],
+  ]);
+  assert.equal(preview.body.invalid_count, 5);
+});

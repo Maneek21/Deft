@@ -555,9 +555,9 @@ export function describeRecordIssue(
     return 'Something in this record is not valid.';
   }
   const label = cleanLabel(field.label) ?? 'This field';
-  if (issue.code === 'required' || value === undefined || value === null || value === '') return `${label} is required.`;
+  if (issue.code === 'required' || value === undefined || value === null) return `${label} is required.`;
   const list = Array.isArray(value) ? value : [];
-  const found = Array.isArray(value) ? '' : ` Found ${quote(value)}.`;
+  const found = Array.isArray(value) || value === '' ? '' : ` Found ${quote(value)}.`;
   switch (field.type) {
     case 'text':
     case 'long_text': {

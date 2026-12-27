@@ -618,4 +618,6 @@ test('a refused record says which field is wrong, by its label, and keeps the re
   const people = await refused({ error: 'The "Owner" field names Mia, who is a guest. Clear or replace them to save.', details: { invalid_member_fields: ['owner'] } });
   assert.deepEqual(people.fieldErrors, { owner: people.message });
   assert.equal((await refused({ error: 'Something plain.' })).message, 'Something plain.');
+  assert.equal((await refused({ error: 'Invalid app request', code: 'VALIDATION_ERROR', details: { issues: [{ path: ['rows', 3, 'name'], message: 'Invalid input' }] } })).message,
+    'Row 4: Name has too many values. 100 is the most.');
 });

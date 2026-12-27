@@ -101,7 +101,7 @@ import {
 import { db } from './db.js';
 import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
-import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
+import { cleanIssueLabel, describeRecordIssue, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
@@ -5098,13 +5098,15 @@ async function moduleImportPreviewWithExecutor(executor: ModuleDbExecutor, actor
   }
   const rows: ImportRow[] = input.rows.map((raw, index) => {
     const result = validateModuleRecordData(manifest, collection.key, raw);
-    const issues = result.success ? [] : result.issues.map((issue) => `${issue.field ?? 'Row'}: ${issue.message}`);
+    const issues = result.success ? [] : result.issues.map((issue) => describeRecordIssue(
+      collection.fields.find((field) => field.key === issue.field), issue, issue.field ? raw[issue.field] : undefined));
     for (const field of collection.fields) {
-      if (raw[field.key] !== undefined && ['relation', 'resource_ref', 'member'].includes(field.type)) issues.push(`${field.label}: link or assign this field after importing`);
+      if (raw[field.key] !== undefined && field.type === 'member') issues.push(`${field.label} can’t be imported. Set it on the record after the import.`);
     }
     const data = result.success ? result.data : raw;
     const key = data[input.match_field];
-    if (typeof key !== 'string' || !key.trim()) issues.push(`${matchField.label}: a value is required for duplicate matching`);
+    // Not a second reason beside "is required".
+    if ((typeof key !== 'string' || !key.trim()) && !(matchField.required && !key)) issues.push(`${matchField.label} needs a value in every row, because it is used to find duplicates.`);
     return { index, data, issues, state: issues.length ? 'invalid' : 'new', matches: [] };
   });
   const keys = [...new Set(rows.filter((row) => row.state !== 'invalid').map((row) => String(row.data[input.match_field]).trim().toLowerCase()))];
