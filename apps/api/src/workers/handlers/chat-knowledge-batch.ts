@@ -337,14 +337,15 @@ function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
   return true;
 }
 
-function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeClassification {
+/** `already`: messages that are saved. What the others say is what the page is about. */
+function deterministicEpisodeClassification(episode: KnowledgeEpisode, already: ReadonlySet<string>): EpisodeClassification {
   const transcript = episodeText(episode);
-  const durableDecision = episode.rows
+  const unsaved = episode.rows.filter((row) => !already.has(row.messageId));
+  const durableDecision = unsaved
     .map((row) => row.decision?.trim() ?? '')
     .find((decision) => decision && isSelfContainedDecision(decision) && isDurableKnowledge(`Decision: ${decision}`));
-  const durableFact = episode.rows
-    .flatMap((row) => factsFrom(row.memorableFacts))
-    .find(isDurableKnowledge);
+  const unsavedFacts = unsaved.flatMap((row) => factsFrom(row.memorableFacts));
+  const durableFact = unsavedFacts.find(isDurableKnowledge);
   const socialRows = episode.rows.filter((row) => isSocialOnly(row.content)).length;
   const hasAgentMention = episode.rows.some((row) => row.agentMentioned);
   const hasDomain = hasDomainWorkSignal(transcript);
@@ -399,7 +400,7 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode): EpisodeC
     };
   }
 
-  const source = durableDecision || durableFact || truncatePlainText(transcript, 220);
+  const source = durableDecision || durableFact || (already.size > 0 && unsavedFacts[0]) || truncatePlainText(transcript, 220);
   const wikiType = durableDecision ? 'decision' : 'fact';
   const title = truncatePlainText(source.replace(/^[.!?\s]+|[.!?\s]+$/g, ''), 100) ||
     (wikiType === 'decision' ? 'Decision from discussion' : 'Fact from discussion');
@@ -477,8 +478,8 @@ function coerceEpisodeClassification(
   return candidate;
 }
 
-async function classifyEpisode(episode: KnowledgeEpisode, orgId: string): Promise<EpisodeClassification> {
-  const fallback = deterministicEpisodeClassification(episode);
+async function classifyEpisode(episode: KnowledgeEpisode, orgId: string, already: ReadonlySet<string>): Promise<EpisodeClassification> {
+  const fallback = deterministicEpisodeClassification(episode, already);
   if (fallback.kind === 'social_ephemeral' || fallback.kind === 'task_only') {
     return fallback;
   }
@@ -581,16 +582,15 @@ async function buildCandidatesForSpace(
     if (followedByAgentTaskCommand) {
       continue;
     }
-    const classification = await classifyEpisode(episode, episode.rows[0]!.orgId);
-    if (classification.kind !== 'durable_knowledge' || classification.confidence < 0.62) continue;
     const evidence = episode.rows.filter(isKnowledgeEvidenceRow);
     if (evidence.length === 0) continue;
-    // What somebody saved by hand, or an earlier run made a page from, is not kept twice. One message of the discussion
-    // that is not saved yet is reason enough to go on, and is the source then.
-    const kept = evidence.filter(saysSomethingToKeep);
+    // What somebody saved by hand, or an earlier run made a page from, is not kept twice. One message that says something
+    // to keep and is not saved yet is reason enough to go on, and is the source then.
     const already = await messagesKeptAlready(evidence[0]!.orgId, evidence[0]!.spaceId, evidence.map((row) => row.messageId));
-    const open = (kept.length ? kept : evidence).filter((row) => !already.has(row.messageId));
+    const open = already.size === 0 ? evidence : evidence.filter((row) => !already.has(row.messageId) && saysSomethingToKeep(row));
     if (open.length === 0) continue;
+    const classification = await classifyEpisode(episode, episode.rows[0]!.orgId, already);
+    if (classification.kind !== 'durable_knowledge' || classification.confidence < 0.62) continue;
     const source = chooseSourceRow(open, `${classification.title}\n${classification.summary}`);
     const wikiType = classification.wikiType === 'decision' ? 'decision' : 'fact';
     candidates.push({

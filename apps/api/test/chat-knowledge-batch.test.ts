@@ -364,6 +364,25 @@ for (const [who, scope, saved] of [['the room', 'space', 0], ['the person alone'
 }
 
 const BY_HAND = { decision: 'the seaside client orders are invoiced on the last Friday of the month.' };
+test('a reply is no reason for a second page when the message that counts was saved by hand', async () => {
+  const discussion = async (name: string) => {
+    const spaceId = await createSpace(name);
+    return { spaceId, first: await seedMessage(spaceId, 'We asked if we could take cards. From now on every client pays by bank transfer, that is our standard process.', 0),
+      reply: await seedMessage(spaceId, "Good. I'll tell the others.", 60, USER_TWO_ID) };
+  };
+  const open = await discussion('batch-agreed');
+  await runBatch(open.spaceId);
+  assert.equal((await intentsForMessages([open.first, open.reply])).length, 1, 'worth a page while nobody saved it');
+
+  const { spaceId, first, reply } = await discussion('batch-agreed-by-hand');
+  const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
+  await db.insert(wikiPages).values({
+    id: pageId, org_id: ORG_ID, scope: 'space', space_id: spaceId, type: 'decision', title: 'Money', slug: `agreed-${RUN_ID}`, summary: '', content: 'No cards.', confidence: 1, user_id: USER_ID,
+  });
+  await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: first, source_space_id: spaceId, source_user_id: USER_ID });
+  await runBatch(spaceId);
+  assert.deepEqual(await intentsForMessages([first, reply]), []);
+});
 for (const [name, second, kept] of [
   ['a second decision', ['Decision: the seaside client pays by bank transfer only, no cards.', { decision: 'the seaside client pays by bank transfer only, no cards.' }], /bank transfer only/],
   ['a fact in everyday words', ['Always lock the side door after ten in the evening.', { facts: ['Always lock the side door after ten in the evening.'] }], /side door/],
@@ -384,7 +403,8 @@ for (const [name, second, kept] of [
 
     const intents = await intentsForMessages([first, other]);
     assert.deepEqual(intents.map((intent) => intent.source_message_id), kept ? [other] : []);
-    if (kept) assert.match(JSON.stringify(intents[0]!.proposed_params), kept);
+    // The page is about what is new, not about what has its page.
+    if (kept) assert.match(String((intents[0]!.proposed_params as Record<string, unknown>).title), kept);
   });
 }
 
