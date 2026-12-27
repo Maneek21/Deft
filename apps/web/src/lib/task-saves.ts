@@ -146,10 +146,20 @@ export type ExpectedValues = { [field: string]: unknown[] | { [field: string]: u
 export const thingsOf = ({ metadata, ...fields }: Values): string[] => [...Object.keys(fields), ...Object.keys((metadata ?? {}) as Values).map((id) => `metadata.${id}`)];
 /** The name of the message that says one thing of a task was not saved (toast `once`). */
 export const unsavedNotice = (id: string, thing: string) => `${UNSAVED_NOTICE}${id}:${thing}`;
-const UNSAVED_NOTICE = 'task-unsaved:', OF_TITLE = ':title';
-// The words of a title that was not saved are in its message, once its task is closed.
-onUnsavedAsked(() => shownToasts().filter((name) => name.startsWith(UNSAVED_NOTICE) && name.endsWith(OF_TITLE))
-  .map((name) => ({ kind: 'task', id: name.slice(UNSAVED_NOTICE.length, -OF_TITLE.length) })));
+const UNSAVED_NOTICE = 'task-unsaved:';
+// What was chosen or written and not saved is in its message, which can send it again.
+onUnsavedAsked(() => shownToasts().filter((name) => name.startsWith(UNSAVED_NOTICE))
+  .map((name) => ({ kind: 'task', id: name.slice(UNSAVED_NOTICE.length).split(':')[0]! })));
+/** The name of the one that says it cannot be saved: its project was deleted, so nothing waits. */
+const refusedNotice = (id: string, thing: string) => `task-refused:${id}:${thing}`;
+/** Whether the same change would be refused again, whatever is tried. */
+export const isRefusedForGood = (code: unknown): boolean => code === 'PROJECT_DELETED';
+/** The name for the message about this refusal. One that offered the change again goes when that is of no use any more. */
+export function noticeOfRefusal(id: string, thing: string, code: unknown): string {
+  if (!isRefusedForGood(code)) return unsavedNotice(id, thing);
+  withdrawToast(unsavedNotice(id, thing));
+  return refusedNotice(id, thing);
+}
 /** The name of the one that says it is saved after all. */
 export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${thing}`;
 
@@ -289,7 +299,7 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
       const { updated_at } = answer?.row ?? {};
       if (answer || readAgain) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(typeof updated_at === 'string' && { version: updated_at }), ...(readAgain && { again: readAgain }) });
       for (const send of takenBack) send();
-      return !tryAgain && own.filter(({ thing, one }) => one.made === made && withdrawToast(unsavedNotice(id, thing))).length > 0;
+      return !tryAgain && own.filter(({ thing, one }) => one.made === made && [unsavedNotice, refusedNotice].map((name) => withdrawToast(name(id, thing))).some(Boolean)).length > 0;
     },
     /**
      * The values each field may hold when this change arrives, as the server takes them (`expected`): what was read or
