@@ -6,10 +6,8 @@ import { Hono } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { moduleInstallations, moduleRecordRelations, moduleRecords, orgMembers, orgs, projects, tasks, users } from '@deft/db/schema';
 import {
-  DeftModuleManifestV1Schema,
   isFirstPartyReservedId,
   validateModuleRecordData,
-  type DeftModuleManifest,
   type ModuleActor,
   type ModuleRecord,
 } from '@deft/shared/modules';
@@ -20,7 +18,9 @@ import { linkModuleRecordToTask } from '../src/lib/module-task-links.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 // The browser's own starter logic, driven against the real routes.
-import { installAppTemplate, type AppTemplate, type AppTemplateSample } from '../../web/src/lib/app-templates.js';
+import { getAppTemplate, installAppTemplate, type AppTemplate } from '../../web/src/lib/app-templates.js';
+import { resolveSampleData, resolveSampleDate } from '../../web/src/lib/sample-dates.js';
+import { dateKeyInUserTimezone, setUserTimezone } from '../../web/src/lib/time.js';
 
 const KEYS = ['shoot-planner', 'event-planner', 'user-interviews'] as const;
 const canRun = Boolean(safeTestDatabaseUrl());
@@ -35,40 +35,25 @@ type Question = {
 
 const readJson = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')) as unknown;
 const questionsFor = (key: string) => readJson(`./fixtures/app-starter-questions/${key}.json`) as Question[];
-const samplesFor = (key: string) => readJson(`../../web/src/lib/app-templates/${key}.samples.json`) as AppTemplateSample[];
-const manifestFor = (key: string): DeftModuleManifest => (
-  DeftModuleManifestV1Schema.parse(readJson(`../../web/src/lib/app-templates/${key}.json`))
-);
+const template = (key: string): AppTemplate => {
+  const found = getAppTemplate(key);
+  assert.ok(found, key);
+  return found;
+};
+const samplesFor = (key: string) => template(key).samples;
+const manifestFor = (key: string) => template(key).manifest;
 
-const TODAY = new Date().toISOString().slice(0, 10);
 /** A zone other than UTC, so a day in the person's calendar is not a UTC day. */
-const ZONE = '+05:30';
-const DATE_TOKEN = /^today([+-]\d+)?(T\d{2}:\d{2})?$/;
+setUserTimezone('Asia/Kolkata');
+const TODAY = dateKeyInUserTimezone(new Date());
 
-/** "today+12" → "2027-01-08"; "today+12T15:00" → "2027-01-08T15:00:00+05:30". Walks lists and objects. */
+/** The days a question is written with, as the starters write theirs. Walks lists and objects. */
 function withDates<T>(value: T): T {
   if (Array.isArray(value)) return value.map(withDates) as T;
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withDates(item)])) as T;
   }
-  const match = typeof value === 'string' ? DATE_TOKEN.exec(value) : null;
-  if (!match) return value;
-  const day = new Date(`${TODAY}T00:00:00Z`);
-  day.setUTCDate(day.getUTCDate() + Number(match[1] ?? 0));
-  const date = day.toISOString().slice(0, 10);
-  return (match[2] ? `${date}${match[2]}:00${ZONE}` : date) as T;
-}
-
-function starter(key: string): AppTemplate {
-  const manifest = manifestFor(key);
-  return {
-    key,
-    name: manifest.name,
-    description: manifest.description ?? '',
-    icon: manifest.icon ?? 'database',
-    manifest,
-    samples: withDates(samplesFor(key)),
-  };
+  return resolveSampleDate(value, TODAY) as T;
 }
 
 async function seedOwner() {
@@ -91,8 +76,8 @@ async function seedOwner() {
 type Workspace = Awaited<ReturnType<typeof seedOwner>>;
 
 async function installReadable(workspace: Workspace, key: string) {
-  const template = starter(key);
-  const installed = await installAppTemplate({ template, name: template.name, withSamples: true, fetch: workspace.fetch });
+  const starter = template(key);
+  const installed = await installAppTemplate({ template: starter, name: starter.name, withSamples: true, fetch: workspace.fetch });
   assert.equal(installed.seedError, undefined);
   const response = await workspace.fetch(`/api/modules/${installed.slug}`, {
     method: 'PATCH',
@@ -100,7 +85,7 @@ async function installReadable(workspace: Workspace, key: string) {
     body: JSON.stringify({ agent_access: 'read' }),
   });
   assert.equal(response.status, 200);
-  return { template, installed };
+  return { template: starter, installed };
 }
 
 for (const key of KEYS) {
@@ -152,8 +137,8 @@ for (const key of KEYS) {
     const manifest = manifestFor(key);
     const seen = new Map<string, string>();
     assert.doesNotMatch(JSON.stringify(samplesFor(key)), /\d{4}-\d{2}-\d{2}/, 'no fixed dates');
-    for (const sample of withDates(samplesFor(key))) {
-      const result = validateModuleRecordData(manifest, sample.collection, sample.data);
+    for (const sample of samplesFor(key)) {
+      const result = validateModuleRecordData(manifest, sample.collection, resolveSampleData(manifest, sample.collection, sample.data, TODAY));
       assert.equal(result.success, true, `${sample.collection}: ${JSON.stringify(result)}`);
       const fields = manifest.collections.find((item) => item.key === sample.collection)!.fields;
       for (const [fieldKey, refs] of Object.entries(sample.links ?? {})) {
@@ -170,16 +155,16 @@ for (const key of KEYS) {
 
   test(`${key}: installs with and without samples through the real routes`, { skip: !canRun }, async () => {
     const { orgId, fetch } = await seedOwner();
-    const template = starter(key);
-    const links = template.samples.reduce((total, sample) => total + Object.values(sample.links ?? {}).flat().length, 0);
+    const starter = template(key);
+    const links = starter.samples.reduce((total, sample) => total + Object.values(sample.links ?? {}).flat().length, 0);
     for (const withSamples of [true, false]) {
-      const result = await installAppTemplate({ template, name: `Team ${template.name} ${withSamples}`, withSamples, fetch });
+      const result = await installAppTemplate({ template: starter, name: `Team ${starter.name} ${withSamples}`, withSamples, fetch });
       assert.equal(result.seedError, undefined);
       const [installation] = await db.select().from(moduleInstallations)
         .where(and(eq(moduleInstallations.org_id, orgId), eq(moduleInstallations.slug, result.slug)));
       assert.equal(installation?.source, 'sideloaded');
       const records = await db.select().from(moduleRecords).where(eq(moduleRecords.installation_id, installation!.id));
-      assert.equal(records.length, withSamples ? template.samples.length : 0);
+      assert.equal(records.length, withSamples ? starter.samples.length : 0);
       const relations = await db.select().from(moduleRecordRelations).where(eq(moduleRecordRelations.installation_id, installation!.id));
       assert.equal(relations.length, withSamples ? links : 0);
     }
@@ -235,10 +220,10 @@ for (const key of KEYS) {
         if ((result as { items: unknown[] }).items.length === 0) empty.push(`${collection.key}: ${name}`);
       }
     }
-    // Filters that show nothing until the team has its own trouble to show.
+    // On most days nothing is filmed.
     const allowed: Record<string, string[]> = {
       'shoot-planner': ['shots: Today'],
-      'event-planner': ['events: Next 7 days'],
+      'event-planner': [],
       'user-interviews': [],
     };
     assert.deepEqual(empty.sort(), allowed[key]);

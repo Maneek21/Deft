@@ -41,16 +41,16 @@
           "fields": ["name", "held_on", "venue", "headcount", "lead"],
           "quick_filters": [
             {
-              "key": "week",
-              "name": "Next 7 days",
+              "key": "next_30_days",
+              "name": "Next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["planning", "confirmed"] },
-                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "held_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
               "key": "open",
-              "name": "Still ahead",
+              "name": "Planning or confirmed",
               "filters": [{ "field": "status", "operator": "in", "value": ["planning", "confirmed"] }]
             }
           ]
@@ -63,16 +63,16 @@
           "fields": ["name", "venue", "status"],
           "quick_filters": [
             {
-              "key": "week",
-              "name": "Next 7 days",
+              "key": "next_30_days",
+              "name": "Next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["planning", "confirmed"] },
-                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "held_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
               "key": "open",
-              "name": "Still ahead",
+              "name": "Planning or confirmed",
               "filters": [{ "field": "status", "operator": "in", "value": ["planning", "confirmed"] }]
             }
           ]
@@ -84,16 +84,16 @@
           "fields": ["name", "held_on", "venue", "headcount", "status", "lead"],
           "quick_filters": [
             {
-              "key": "week",
-              "name": "Next 7 days",
+              "key": "next_30_days",
+              "name": "Next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["planning", "confirmed"] },
-                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "held_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
               "key": "open",
-              "name": "Still ahead",
+              "name": "Planning or confirmed",
               "filters": [{ "field": "status", "operator": "in", "value": ["planning", "confirmed"] }]
             }
           ]
@@ -226,7 +226,7 @@
             { "key": "speakers", "name": "Speakers", "filters": [{ "field": "role", "operator": "eq", "value": "speaker" }] },
             {
               "key": "speakers_open",
-              "name": "Speakers without a yes",
+              "name": "Speakers who have not answered",
               "filters": [
                 { "field": "role", "operator": "eq", "value": "speaker" },
                 { "field": "answer", "operator": "in", "value": ["to_invite", "waiting"] }
@@ -260,7 +260,7 @@
             { "key": "speakers", "name": "Speakers", "filters": [{ "field": "role", "operator": "eq", "value": "speaker" }] },
             {
               "key": "speakers_open",
-              "name": "Speakers without a yes",
+              "name": "Speakers who have not answered",
               "filters": [
                 { "field": "role", "operator": "eq", "value": "speaker" },
                 { "field": "answer", "operator": "in", "value": ["to_invite", "waiting"] }

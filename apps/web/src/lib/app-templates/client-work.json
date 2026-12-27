@@ -47,13 +47,13 @@
             {
               "key": "open",
               "name": "Waiting for an answer",
-              "filters": [{ "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] }]
+              "filters": [{ "field": "state", "operator": "eq", "value": "with_client" }]
             },
             {
               "key": "late",
               "name": "Late",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "date_relative", "value": "past" }
               ]
             },
@@ -61,7 +61,7 @@
               "key": "due_week",
               "name": "Due next 7 days",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
               ]
             },
@@ -69,7 +69,7 @@
               "key": "no_date",
               "name": "No date",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "is_empty", "value": true }
               ]
             },
@@ -100,13 +100,13 @@
             {
               "key": "open",
               "name": "Waiting for an answer",
-              "filters": [{ "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] }]
+              "filters": [{ "field": "state", "operator": "eq", "value": "with_client" }]
             },
             {
               "key": "late",
               "name": "Late",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "date_relative", "value": "past" }
               ]
             },
@@ -114,7 +114,7 @@
               "key": "due_week",
               "name": "Due next 7 days",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
               ]
             },
@@ -122,7 +122,7 @@
               "key": "no_date",
               "name": "No date",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "is_empty", "value": true }
               ]
             },
@@ -154,13 +154,13 @@
             {
               "key": "open",
               "name": "Waiting for an answer",
-              "filters": [{ "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] }]
+              "filters": [{ "field": "state", "operator": "eq", "value": "with_client" }]
             },
             {
               "key": "late",
               "name": "Late",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "date_relative", "value": "past" }
               ]
             },
@@ -168,7 +168,7 @@
               "key": "due_week",
               "name": "Due next 7 days",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
               ]
             },
@@ -176,7 +176,7 @@
               "key": "no_date",
               "name": "No date",
               "filters": [
-                { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+                { "field": "state", "operator": "eq", "value": "with_client" },
                 { "field": "due_on", "operator": "is_empty", "value": true }
               ]
             },
@@ -273,12 +273,12 @@
             {
               "key": "late",
               "name": "Late",
-              "filters": [{ "field": "state", "operator": "eq", "value": "sent" }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
             },
             {
               "key": "due_week",
               "name": "Due next 7 days",
-              "filters": [{ "field": "state", "operator": "eq", "value": "sent" }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
             },
             { "key": "disputed", "name": "In dispute", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] },
             { "key": "not_sent", "name": "Not sent yet", "filters": [{ "field": "state", "operator": "eq", "value": "draft" }] },
@@ -304,12 +304,12 @@
             {
               "key": "late",
               "name": "Late",
-              "filters": [{ "field": "state", "operator": "eq", "value": "sent" }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
             },
             {
               "key": "due_week",
               "name": "Due next 7 days",
-              "filters": [{ "field": "state", "operator": "eq", "value": "sent" }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
             },
             { "key": "disputed", "name": "In dispute", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] },
             { "key": "not_sent", "name": "Not sent yet", "filters": [{ "field": "state", "operator": "eq", "value": "draft" }] },
@@ -337,12 +337,12 @@
             {
               "key": "late",
               "name": "Late",
-              "filters": [{ "field": "state", "operator": "eq", "value": "sent" }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }]
             },
             {
               "key": "due_week",
               "name": "Due next 7 days",
-              "filters": [{ "field": "state", "operator": "eq", "value": "sent" }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
+              "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }]
             },
             { "key": "disputed", "name": "In dispute", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] },
             { "key": "not_sent", "name": "Not sent yet", "filters": [{ "field": "state", "operator": "eq", "value": "draft" }] },
@@ -428,11 +428,11 @@
               "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "date_relative", "value": "past" }]
             },
             {
-              "key": "due_week",
-              "name": "Renews next 7 days",
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
               "filters": [
                 { "field": "state", "operator": "eq", "value": "active" },
-                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -455,11 +455,11 @@
               "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "date_relative", "value": "past" }]
             },
             {
-              "key": "due_week",
-              "name": "Renews next 7 days",
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
               "filters": [
                 { "field": "state", "operator": "eq", "value": "active" },
-                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -483,11 +483,11 @@
               "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "renews_on", "operator": "date_relative", "value": "past" }]
             },
             {
-              "key": "due_week",
-              "name": "Renews next 7 days",
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
               "filters": [
                 { "field": "state", "operator": "eq", "value": "active" },
-                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -547,7 +547,7 @@
             },
             {
               "key": "no_contact",
-              "name": "No contact",
+              "name": "No main contact",
               "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "contact_name", "operator": "is_empty", "value": true }]
             }
           ]
@@ -566,7 +566,7 @@
             },
             {
               "key": "no_contact",
-              "name": "No contact",
+              "name": "No main contact",
               "filters": [{ "field": "state", "operator": "eq", "value": "active" }, { "field": "contact_name", "operator": "is_empty", "value": true }]
             }
           ]

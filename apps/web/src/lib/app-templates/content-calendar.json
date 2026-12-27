@@ -87,7 +87,7 @@
                 { "field": "publish_on", "operator": "is_empty", "value": true }
               ]
             },
-            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "in", "value": ["review", "changes"] }] },
+            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "eq", "value": "review" }] },
             {
               "key": "no_link",
               "name": "Published, no link",
@@ -134,7 +134,7 @@
                 { "field": "publish_on", "operator": "is_empty", "value": true }
               ]
             },
-            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "in", "value": ["review", "changes"] }] },
+            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "eq", "value": "review" }] },
             {
               "key": "no_link",
               "name": "Published, no link",
@@ -146,7 +146,7 @@
           "key": "all",
           "name": "All content",
           "type": "table",
-          "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id"],
+          "fields": ["title", "status", "channel", "publish_on", "author", "campaign_id", "link"],
           "quick_filters": [
             {
               "key": "late",
@@ -180,7 +180,7 @@
                 { "field": "publish_on", "operator": "is_empty", "value": true }
               ]
             },
-            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "in", "value": ["review", "changes"] }] },
+            { "key": "review", "name": "Waiting for a yes", "filters": [{ "field": "status", "operator": "eq", "value": "review" }] },
             {
               "key": "no_link",
               "name": "Published, no link",
@@ -253,7 +253,7 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No start date",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["planned", "running"] },
                 { "field": "starts_on", "operator": "is_empty", "value": true }
@@ -292,7 +292,7 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No start date",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["planned", "running"] },
                 { "field": "starts_on", "operator": "is_empty", "value": true }
@@ -329,7 +329,7 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No start date",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["planned", "running"] },
                 { "field": "starts_on", "operator": "is_empty", "value": true }

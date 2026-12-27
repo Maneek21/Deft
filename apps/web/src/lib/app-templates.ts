@@ -22,6 +22,7 @@ import eventPlanner from './app-templates/event-planner.json';
 import eventPlannerSamples from './app-templates/event-planner.samples.json';
 import userInterviews from './app-templates/user-interviews.json';
 import userInterviewsSamples from './app-templates/user-interviews.samples.json';
+import { uniqueAppName } from './app-upload-routing';
 import { resolveSampleData } from './sample-dates';
 import { dateKeyInUserTimezone } from './time';
 import { moduleApiError, type ModuleInstallation } from './modules';
@@ -154,6 +155,16 @@ export type AppTemplateInstallResult = {
   /** Set when some samples could not be created. The app itself is installed. */
   seedError?: string;
 };
+
+/** The name an app really gets when the person asks for `name`: the first number whose name and address are both free. */
+export function appTemplateInstallName(name: string, installed: ModuleInstallation[]): string {
+  const asked = name.trim().replace(/\s+/gu, ' ');
+  for (let attempt = 1; attempt <= MAX_SLUG_ATTEMPTS; attempt += 1) {
+    const given = nameWithSuffix(asked, attempt);
+    if (uniqueAppName(given, installed) === given && firstFreeAttempt(appTemplateSlug(given), installed) === 1) return given;
+  }
+  return uniqueAppName(asked, installed);
+}
 
 type Fetcher = (path: string, init: RequestInit) => Promise<Response>;
 

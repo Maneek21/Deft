@@ -86,7 +86,7 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No answer date",
               "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "is_empty", "value": true }]
             },
             {
@@ -100,7 +100,7 @@
           "key": "all",
           "name": "All feedback",
           "type": "table",
-          "fields": ["title", "said_by", "theme_id", "kind", "source", "owner", "said_on"],
+          "fields": ["title", "said_by", "state", "kind", "source", "owner", "answer_by"],
           "quick_filters": [
             { "key": "new", "name": "Not looked at yet", "filters": [{ "field": "state", "operator": "eq", "value": "new" }] },
             {
@@ -126,7 +126,7 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No answer date",
               "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "is_empty", "value": true }]
             },
             {
@@ -167,7 +167,7 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No answer date",
               "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "is_empty", "value": true }]
             },
             {

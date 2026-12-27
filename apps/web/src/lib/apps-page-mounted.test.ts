@@ -285,6 +285,15 @@ test('Apps page: templates install with no file, the Defty question sets access,
     await tab.getByText('Vendor tracker is installed and Defty can read its records.').waitFor();
     assert.deepEqual(calls.filter((call) => call.method === 'PATCH').map((call) => [call.path, JSON.parse(call.body!)]), [['/api/modules/vendors', { agent_access: 'read' }]]);
 
+    // A second one gets a number: the look before adding says so, in the name, on the button and in the questions.
+    await tab.getByRole('button', { name: 'Preview the Vendor tracker template' }).click();
+    assert.equal(await tab.getByLabel('Name', { exact: true }).inputValue(), 'Vendor tracker 2');
+    await tab.getByRole('button', { name: 'Install Vendor tracker 2' }).waitFor();
+    assert.equal(await tab.getByText('Look in the app “Vendor tracker 2”.').count(), 3);
+    await tab.getByLabel('Name', { exact: true }).fill('Suppliers');
+    assert.equal(await tab.getByText('Look in the app “Suppliers 2”.').count(), 3, 'also a name that is typed');
+    await tab.getByRole('button', { name: 'Back to all starters' }).click();
+
     // Edit: Check reports the bumped version; a stale save shows the 409; a good save upgrades with If-Match.
     await tab.getByRole('button', { name: 'Edit Hiring pipeline' }).click();
     const editor = tab.getByLabel('Hiring pipeline app file');

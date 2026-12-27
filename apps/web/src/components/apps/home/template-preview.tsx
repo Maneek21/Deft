@@ -18,16 +18,18 @@ const strong = { color: 'var(--on-surface)' } as const;
 const plainTable: ModuleView = { key: 'table', name: 'Table', type: 'table', fields: [], groupBy: null, startField: null, endField: null };
 
 /** One starter, to look at before it is added. It asks the server for nothing; only its Install button does. */
-export function TemplatePreview<T extends AppTemplate>({ template, busy, locked, onClose, onInstall }: {
+export function TemplatePreview<T extends AppTemplate>({ template, busy, locked, nameFor = (name) => name, onClose, onInstall }: {
   template: T;
   busy: boolean;
   locked: boolean;
+  /** The name the app will really get when the person asks for this one. */
+  nameFor?: (name: string) => string;
   onClose: () => void;
   onInstall: (name: string, withSamples: boolean) => void;
 }) {
   const manifest = useMemo(() => normalizeModuleManifest(template.manifest), [template]);
   const records = useMemo(() => sampleModuleRecords(template, manifest), [template, manifest]);
-  const [name, setName] = useState(template.name);
+  const [name, setName] = useState(() => nameFor(template.name));
   const [withSamples, setWithSamples] = useState(true);
   const [collectionKey, setCollectionKey] = useState(manifest.navigation?.defaultCollection ?? manifest.collections[0]!.key);
   const [viewKey, setViewKey] = useState<string | null>(null);
@@ -41,8 +43,9 @@ export function TemplatePreview<T extends AppTemplate>({ template, busy, locked,
   const view = views.find((item) => item.key === viewKey) ?? views.find((item) => item.type === 'board') ?? views[0]!;
   // The newest record stands first, as in the installed app.
   const shown = records.filter((record) => record.collectionKey === collection.key).reverse();
-  const questions = appTemplateQuestions(template.key, name, template.name);
   const trimmed = name.trim();
+  const givenName = nameFor(trimmed || template.name);
+  const questions = appTemplateQuestions(template.key, givenName);
 
   return (
     <article className="deft-soft-card border-[var(--primary-container)]! p-4 md:p-5" aria-labelledby={`${id}-title`}>
@@ -112,7 +115,7 @@ export function TemplatePreview<T extends AppTemplate>({ template, busy, locked,
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
           <button type="submit" disabled={busy || locked || !trimmed} className="deft-btn deft-btn-primary whitespace-normal">
-            {busy && <Loader2 size={14} className="animate-spin" aria-hidden />} Install {trimmed || template.name}
+            {busy && <Loader2 size={14} className="animate-spin" aria-hidden />} Install {givenName}
           </button>
         </div>
       </form>

@@ -1,6 +1,6 @@
 [
   {
-    "question": "What is still missing for the next shoot day?",
+    "question": "What is not ready for the next shoot day?",
     "reads": [
       {
         "operation": "module_record_query",

@@ -15,6 +15,7 @@ import {
   type ReadableIssueReport,
 } from '@deft/shared/module-issues';
 import { secureAddressNeeded } from './secure-address';
+import { getUserTimezone, userWallTimeOrLaterToIso, wallTimePartsInUserTimezone } from './time';
 
 /** A manifest the browser refused, explained in at most three plain lines. */
 export class ModuleManifestError extends Error {
@@ -956,7 +957,7 @@ export function formatModuleFieldValue(value: unknown, field?: Pick<ModuleField,
     if (Number.isFinite(parsed.getTime())) {
       return field.type === 'date'
         ? parsed.toLocaleDateString()
-        : parsed.toLocaleString();
+        : parsed.toLocaleString(undefined, { timeZone: getUserTimezone() });
     }
   }
   if (field?.type === 'single_select') return optionLabel(String(value), field.options);
@@ -1036,7 +1037,7 @@ export function moduleRecordPayload(
     if (field.type === 'number') {
       if (value !== '' && value !== null && value !== undefined) payload[field.key] = Number(value);
     } else if (field.type === 'datetime') {
-      if (typeof value === 'string' && value) payload[field.key] = new Date(value).toISOString();
+      if (typeof value === 'string' && value) payload[field.key] = fromDatetimeLocalValue(value);
     } else if (field.type === 'date') {
       if (typeof value === 'string' && value) payload[field.key] = value;
     } else if (field.type === 'multi_select' || field.type === 'tags' || (field.type === 'member' && field.multiple)) {
@@ -1229,6 +1230,17 @@ function compareModuleValues(left: unknown, right: unknown, field: ModuleField):
 function toDatetimeLocalValue(value: string): string {
   const parsed = new Date(value);
   if (!Number.isFinite(parsed.getTime())) return value;
-  const local = new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 16);
+  const { date, time } = wallTimePartsInUserTimezone(parsed);
+  return `${date}T${time}`;
+}
+
+/** What is typed in a form has no time zone: it is a time of the person's own zone, as it is shown. A saved time names its zone. */
+function fromDatetimeLocalValue(value: string): string {
+  const typed = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!typed) return new Date(value).toISOString();
+  try {
+    return new Date(Date.parse(userWallTimeOrLaterToIso(typed[1]!, typed[2]!)) + Number(typed[3] ?? 0) * 1000).toISOString();
+  } catch {
+    return new Date(value).toISOString();
+  }
 }

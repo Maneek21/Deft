@@ -1,3 +1,4 @@
+import { parseModuleRecordData } from '@deft/shared/modules';
 import { resolveSampleData } from './sample-dates';
 import { dateKeyInUserTimezone } from './time';
 import type { AppTemplate } from './app-templates';
@@ -12,7 +13,8 @@ export function sampleModuleRecords(template: AppTemplate, manifest: ModuleManif
       id: `sample-${index + 1}`,
       resourceId: `sample-${index + 1}`,
       collectionKey: sample.collection,
-      data: resolveSampleData(template.manifest, sample.collection, sample.data, today),
+      // As the server does when the record is made: a field that is left out gets its default.
+      data: parseModuleRecordData(template.manifest, sample.collection, resolveSampleData(template.manifest, sample.collection, sample.data, today)),
       relations: Object.entries(sample.links ?? {}).map(([fieldKey, refs]) => ({
         fieldKey,
         records: (Array.isArray(refs) ? refs : [refs]).flatMap((ref) => byRef.get(ref) ?? []),

@@ -20,7 +20,7 @@ import { TemplateGallery } from '@/components/apps/home/template-gallery';
 import { AppFileEditor, appFileReadOnlyReason, downloadAppFile } from '@/components/apps/home/app-file-editor';
 import { ManifestSummary } from '@/components/apps/manifest-summary';
 import { agentAccessPatchFor } from '@/lib/module-describe';
-import { APP_TEMPLATES, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
+import { APP_TEMPLATES, appTemplateInstallName, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
 import { fetchModuleCheck, saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
@@ -46,7 +46,6 @@ import {
   moduleUploadRequest,
   planModuleUpload,
   readableManifestError,
-  uniqueAppName,
 } from '@/lib/app-upload-routing';
 import { refreshApps, useAppRealtime, useApps } from '@/hooks/use-apps';
 import { refreshModuleCaches, useBundledModules, useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
@@ -185,7 +184,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const installTemplate = async (template: AppTemplate, name: string, withSamples: boolean) => {
     setBusy('template'); setMessage(null);
     try {
-      const result = await installAppTemplate({ template, name: uniqueAppName(name, installedModules.modules), withSamples, installed: installedModules.modules });
+      const result = await installAppTemplate({ template, name: appTemplateInstallName(name, installedModules.modules), withSamples, installed: installedModules.modules });
       await refreshModuleCaches(result.slug);
       setMessage(result.seedError
         ? { tone: 'error', text: `${result.name}: ${result.seedError}`, href: `/modules/${encodeURIComponent(result.slug)}`, hrefLabel: `Open ${result.name}` }
@@ -357,7 +356,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         ) : <>
           {isGuest ? <EmptyState icon={<AppWindow size={20} />} title="Apps aren’t available to guests" description="Ask a workspace owner or admin if you need to use an app here." /> : <>
           <BuildYourOwnPanel canManage={canManage} busy={busy !== null || !installedModules.data || Boolean(installedModules.error)} pairingAvailable={pairingAvailable} onUpload={() => choosePackage()} onPair={() => void createPairing()} />
-          {canManage && <TemplateGallery templates={APP_TEMPLATES} busy={busy === 'template'} locked={busy !== null || !installedModules.data} onInstall={installTemplate} />}
+          {canManage && <TemplateGallery templates={APP_TEMPLATES} busy={busy === 'template'} locked={busy !== null || !installedModules.data} nameFor={(name) => appTemplateInstallName(name, installedModules.modules)} onInstall={installTemplate} />}
           {canManage && APP_RESOURCE_SYNC_ENABLED && <Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Your private App resources</Link>}
           {listLoading ? <div className="flex min-h-48 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading apps" style={{ color: 'var(--primary)' }} /></div>
             : listFailed ? <EmptyState icon={<AppWindow size={20} />} title="Apps did not load" description={errorText(installedModules.error, 'Try again.')} action={{ label: 'Try again', onClick: retry }} />

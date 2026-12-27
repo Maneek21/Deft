@@ -20,6 +20,7 @@
         {
           "key": "state",
           "label": "Status",
+          "description": "This does not change the item. Change the status of the item by hand, when it goes out and when it comes back.",
           "type": "single_select",
           "required": true,
           "default": "out",
@@ -55,12 +56,12 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No due date",
               "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "is_empty", "value": true }]
             },
             {
               "key": "trouble",
-              "name": "Damaged or not back",
+              "name": "Damaged or did not come back",
               "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }]
             }
           ]
@@ -84,19 +85,19 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No due date",
               "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "is_empty", "value": true }]
             },
             {
               "key": "trouble",
-              "name": "Damaged or not back",
+              "name": "Damaged or did not come back",
               "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }]
             }
           ]
         },
         {
           "key": "dates",
-          "name": "Out and back",
+          "name": "Out to due back",
           "type": "timeline",
           "start_field": "out_on",
           "end_field": "due_back",
@@ -115,12 +116,12 @@
             },
             {
               "key": "no_date",
-              "name": "No date",
+              "name": "No due date",
               "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "is_empty", "value": true }]
             },
             {
               "key": "trouble",
-              "name": "Damaged or not back",
+              "name": "Damaged or did not come back",
               "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }]
             }
           ]
@@ -163,7 +164,7 @@
         {
           "key": "state",
           "label": "Status",
-          "description": "Change it to Handed out when you add a handover.",
+          "description": "A handover does not change it. Set it to Handed out when the item goes out, and to Here when it comes back.",
           "type": "single_select",
           "required": true,
           "default": "here",
@@ -184,7 +185,7 @@
           "name": "By status",
           "type": "board",
           "group_by": "state",
-          "fields": ["name", "tag", "kind", "kept_at"],
+          "fields": ["name", "tag", "kind", "kept_at", "check_on"],
           "quick_filters": [
             { "key": "here", "name": "Free to take", "filters": [{ "field": "state", "operator": "eq", "value": "here" }] },
             { "key": "trouble", "name": "In repair or missing", "filters": [{ "field": "state", "operator": "in", "value": ["repair", "missing"] }] },

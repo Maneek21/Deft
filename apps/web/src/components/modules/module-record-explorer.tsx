@@ -34,6 +34,7 @@ import type { ModuleAppRunOutcome } from '@/lib/app-actions';
 import { MODULE_RELATIVE_DATE_CHOICES, moduleSortLabels, resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
 import type { ModuleBoardMove } from '@/lib/module-board';
 import { formatModuleRecordCount } from '@/lib/module-list-context';
+import { wallTimePartsInUserTimezone } from '@/lib/time';
 import { ModuleBoardMoveDialog } from './module-board-move-dialog';
 import { ModuleAppRunOutcomeBadge } from './module-app-run-outcome';
 import { useModuleAppRunOutcomes } from '@/hooks/use-app-actions';
@@ -734,8 +735,10 @@ function parseDateValue(value: unknown): Date | null {
     const local = new Date(year, month - 1, day);
     return Number.isFinite(local.getTime()) ? local : null;
   }
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) ? parsed : null;
+  if (!Number.isFinite(new Date(value).getTime())) return null;
+  // On the day and at the hour that the record page shows, which are those of the person's own zone.
+  const { date, time } = wallTimePartsInUserTimezone(new Date(value));
+  return new Date(`${date}T${time}`);
 }
 
 function formatCompactDate(value: Date): string {

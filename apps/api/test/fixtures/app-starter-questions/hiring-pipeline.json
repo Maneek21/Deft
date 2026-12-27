@@ -16,7 +16,7 @@
       "expected": ["Dana W."]
     },
     {
-      "question": "Who do we talk to in the next 7 days, in order?",
+      "question": "Who has a next step in the next 7 days, in order?",
       "read": {
         "operation": "module_record_query",
         "input": {

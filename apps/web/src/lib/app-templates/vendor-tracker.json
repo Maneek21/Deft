@@ -88,23 +88,23 @@
           "name": "By status",
           "type": "board",
           "group_by": "status",
-          "fields": ["name", "annual_cost", "currency", "renews_on", "owner"],
+          "fields": ["name", "annual_cost", "currency", "renews_on", "cancel_by", "owner"],
           "summary": { "value_field": "annual_cost", "unit_field": "currency" },
           "quick_filters": [
             {
-              "key": "due_week",
-              "name": "Renews next 7 days",
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
-              "key": "cancel_week",
-              "name": "Cancel by: next 7 days",
+              "key": "cancel_30_days",
+              "name": "Cancel by: next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-                { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "cancel_by", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -135,22 +135,22 @@
           "key": "all",
           "name": "All vendors",
           "type": "table",
-          "fields": ["name", "status", "annual_cost", "currency", "billing_period", "seats", "renews_on"],
+          "fields": ["name", "status", "annual_cost", "currency", "billing_period", "renews_on", "cancel_by"],
           "quick_filters": [
             {
-              "key": "due_week",
-              "name": "Renews next 7 days",
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
-              "key": "cancel_week",
-              "name": "Cancel by: next 7 days",
+              "key": "cancel_30_days",
+              "name": "Cancel by: next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-                { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "cancel_by", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -185,19 +185,19 @@
           "fields": ["name", "category", "status"],
           "quick_filters": [
             {
-              "key": "due_week",
-              "name": "Renews next 7 days",
+              "key": "due_30_days",
+              "name": "Renews next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
-              "key": "cancel_week",
-              "name": "Cancel by: next 7 days",
+              "key": "cancel_30_days",
+              "name": "Cancel by: next 30 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-                { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "cancel_by", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -298,11 +298,11 @@
               "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "ends_on", "operator": "date_relative", "value": "past" }]
             },
             {
-              "key": "due_week",
-              "name": "Ends next 7 days",
+              "key": "due_30_days",
+              "name": "Ends next 30 days",
               "filters": [
                 { "field": "status", "operator": "eq", "value": "signed" },
-                { "field": "ends_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "ends_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -330,11 +330,11 @@
               "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "ends_on", "operator": "date_relative", "value": "past" }]
             },
             {
-              "key": "due_week",
-              "name": "Ends next 7 days",
+              "key": "due_30_days",
+              "name": "Ends next 30 days",
               "filters": [
                 { "field": "status", "operator": "eq", "value": "signed" },
-                { "field": "ends_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "ends_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {
@@ -364,11 +364,11 @@
               "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "ends_on", "operator": "date_relative", "value": "past" }]
             },
             {
-              "key": "due_week",
-              "name": "Ends next 7 days",
+              "key": "due_30_days",
+              "name": "Ends next 30 days",
               "filters": [
                 { "field": "status", "operator": "eq", "value": "signed" },
-                { "field": "ends_on", "operator": "date_relative", "value": "next_7_days" }
+                { "field": "ends_on", "operator": "date_relative", "value": "next_30_days" }
               ]
             },
             {

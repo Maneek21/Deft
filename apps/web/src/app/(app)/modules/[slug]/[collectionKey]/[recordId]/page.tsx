@@ -38,6 +38,7 @@ import {
   type ModuleMember,
   type ModuleRecord,
 } from '@/lib/modules';
+import { getUserTimezone } from '@/lib/time';
 import {
   refreshModuleCaches,
   useModule,
@@ -200,7 +201,7 @@ export default function ModuleRecordDetailPage() {
             <h1 className="deft-page-title mt-1 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{title}</h1>
             {getModuleRecordSubtitle(record, collection) && <p className="mt-2 break-words text-sm text-[var(--on-surface-variant)]">{getModuleRecordSubtitle(record, collection)}</p>}
             <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-              {record.updatedAt ? `Updated ${new Date(record.updatedAt).toLocaleString()}` : ''}
+              {record.updatedAt ? `Updated ${new Date(record.updatedAt).toLocaleString(undefined, { timeZone: getUserTimezone() })}` : ''}
             </p>
             <ModuleAppRunOutcomeSummary resourceRef={resourceRef} />
           </div>
@@ -273,7 +274,7 @@ export default function ModuleRecordDetailPage() {
               <RecordFieldRows fields={emptyFields} record={record} members={memberState.members} />
             </details>}
             <footer className="flex flex-wrap gap-x-5 gap-y-1 border-t border-[var(--ghost-border)] px-4 py-3 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-              {record.createdAt && <span>Created {new Date(record.createdAt).toLocaleString()}</span>}
+              {record.createdAt && <span>Created {new Date(record.createdAt).toLocaleString(undefined, { timeZone: getUserTimezone() })}</span>}
               <span>Revision {record.revision}</span>
             </footer>
           </section>

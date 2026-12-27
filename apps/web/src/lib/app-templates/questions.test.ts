@@ -26,6 +26,21 @@ test('each question says which day today is, and asks only for a list or a draft
   }
 });
 
+test('days are said as the filters count them, and an order that the title promises is in the copied text', () => {
+  for (const [key, questions] of Object.entries(APP_TEMPLATE_QUESTIONS)) {
+    for (const { label, text } of questions) {
+      const name = `${key}: ${label}`;
+      assert.doesNotMatch(`${label} ${text}`, /this (week|month)/i, name);
+      const said = /(next|last) (\d+) days/.exec(label);
+      const counted = /one of the (\d+) days (after|before) it/.exec(text);
+      assert.equal(counted?.[1], said ? String(Number(said[2]) - 1) : undefined, name);
+      if (said) assert.equal(counted![2], said[1] === 'next' ? 'after' : 'before', name);
+      if (/oldest first|in order/.test(label)) assert.match(text, /the oldest first|by date/, name);
+      if (/newest first/.test(label)) assert.match(text, /the newest first/, name);
+    }
+  }
+});
+
 test('every name in quotes is a record type, a field or an option of that starter', () => {
   for (const [key, questions] of Object.entries(APP_TEMPLATE_QUESTIONS)) {
     const known = new Set(getAppTemplate(key)!.manifest.collections.flatMap((collection) => [
