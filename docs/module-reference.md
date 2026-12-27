@@ -90,7 +90,7 @@ These four types do not accept `default`. For `member`, `relation` and `resource
 - `member` holds one member ID or an array of distinct IDs. IDs start with a letter or digit and may also contain underscores and hyphens.
 - `tags` holds up to 50 distinct, nonblank strings of up to 80 characters each.
 - `relation` needs a `target_collection` declared in this file. See [Vendor pilot](examples/vendor-pilot/deft.module.json) for a service linked to its vendor.
-- `resource_ref` (version 2 only) needs a `target` with `module_id` and `resource_type`. For this App's own ID, the type must be a declared collection key. The only `display` value is `"label"`, the default. See the [campaigns example](../examples/resource-participation-campaigns-app/modules/resource-campaigns/deft.module.json). Declaring a target grants no access.
+- `resource_ref` (version 2 only) needs a `target` with `module_id` and `resource_type`. For this App's own ID, the type must be a declared collection key. The only `display` value is `"label"`, the default. See the [campaigns example](../examples/resource-participation-campaigns-app/modules/resource-campaigns/deft.module.json). Declaring a target grants no access: a person or agent sees what a link leads to only if they could open that record themselves. An agent needs read access in both Apps. The page of the linked record lists what links to it from other Apps.
 
 Both link types must stay optional. Manage links separately from record data.
 

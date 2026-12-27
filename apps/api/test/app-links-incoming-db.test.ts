@@ -4,8 +4,8 @@ import test, { after, before } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
-import { archiveModuleRecord, getModuleInstallation, getModuleRecord } from '../src/lib/module-service.js';
-import { addRecord, dropLinkOrg, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { archiveModuleRecord, getModuleInstallation, getModuleRecord, listIncomingModuleLinks } from '../src/lib/module-service.js';
+import { addRecord, dropLinkOrg, employeeActor, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -85,6 +85,17 @@ test('an app that is turned off or removed leaves no name and no count, to an ow
   // The app of the page itself is off: the page has no answer, as before.
   await setApp(org, 'contacts', { enabled: false });
   try { assert.equal((await web(org)(incoming(acme))).status, 409); } finally { await setApp(org, 'contacts', { enabled: true }); }
+});
+
+test('an agent is listed only what it may read: access in both apps', { skip }, async () => {
+  const read = () => listIncomingModuleLinks(employeeActor(org), acme, { expectedInstallationId: org.contacts, limit: 1 });
+  await setApp(org, 'contacts', { agent_access: 'read' });
+  await setApp(org, 'invoices', { agent_access: 'none' });
+  assert.deepEqual(await read(), nothing);
+  await setApp(org, 'invoices', { agent_access: 'read' });
+  assert.equal((await read()).links[0]?.title, 'INV-1');
+  await setApp(org, 'contacts', { agent_access: 'none' });
+  await assert.rejects(read(), { code: 'MODULE_ACCESS_DENIED' });
 });
 
 test('a guest and another workspace get the answer of a missing app or record', { skip }, async () => {

@@ -1953,6 +1953,21 @@ export const ModuleMemberGroupSchema = z.strictObject({
   members: z.array(ModuleMemberReferenceSchema).max(MODULE_LIMITS.relation_values_per_field),
 });
 
+/** Records of other apps that a record links to, as an agent is told of them. */
+export const ModuleRecordLinkGroupSchema = z.strictObject({
+  field_key: ModuleFieldKeySchema,
+  records: z.array(z.strictObject({
+    record_id: OpaqueIdSchema,
+    title: z.string().max(MODULE_LIMITS.search_title_chars),
+    type: ModuleDisplayNameSchema,
+    app: ModuleDisplayNameSchema,
+    module_id: ModuleIdSchema,
+    collection_key: ModuleKeySchema,
+  })).max(MODULE_LIMITS.relation_values_per_field),
+  /** At least one link leads to a record the caller cannot open. Never how many. */
+  not_available: z.boolean(),
+});
+
 export const ModuleRecordSchema = z.strictObject({
   resource_id: ModuleRecordResourceIdSchema,
   id: OpaqueIdSchema,
@@ -1963,6 +1978,7 @@ export const ModuleRecordSchema = z.strictObject({
   data: ModuleRecordDataSchema,
   relations: z.array(ModuleRelationGroupSchema).max(MODULE_LIMITS.fields_per_collection),
   members: z.array(ModuleMemberGroupSchema).max(MODULE_LIMITS.fields_per_collection),
+  links: z.array(ModuleRecordLinkGroupSchema).max(MODULE_LIMITS.fields_per_collection).optional(),
   revision: ModuleExpectedRevisionSchema,
   created_at: IsoTimestampSchema,
   updated_at: IsoTimestampSchema,
@@ -2125,6 +2141,7 @@ export type ModuleSavedViewCreateRequest = z.infer<typeof ModuleSavedViewCreateR
 export type ModuleSavedViewUpdateRequest = z.infer<typeof ModuleSavedViewUpdateRequestSchema>;
 export type ModuleSavedView = z.infer<typeof ModuleSavedViewSchema>;
 export type ModuleRecordReference = z.infer<typeof ModuleRecordReferenceSchema>;
+export type ModuleRecordLinkGroup = z.infer<typeof ModuleRecordLinkGroupSchema>;
 export type ModuleRelationGroup = z.infer<typeof ModuleRelationGroupSchema>;
 export type ModuleMemberReference = z.infer<typeof ModuleMemberReferenceSchema>;
 export type ModuleMemberGroup = z.infer<typeof ModuleMemberGroupSchema>;

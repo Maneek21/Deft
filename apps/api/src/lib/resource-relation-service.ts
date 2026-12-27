@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   auditLog,
   resourceRelationEdges,
@@ -21,11 +21,12 @@ import {
   type ResourceRelationReplaceInputV1,
   type ResourceRelationReplaceResultV1,
 } from '@deft/shared/resources';
-import type { ModuleActor, ModuleFieldV2 } from '@deft/shared/modules';
+import type { ModuleActor, ModuleFieldV2, ModuleRecord, ModuleRecordLinkGroup } from '@deft/shared/modules';
 import { db } from './db.js';
 import { readModuleDirectResourceRelations } from './module-direct-resource-relations.js';
 import {
   resolveModuleRelationEndpointWithExecutor,
+  type ModuleInstallationView,
   type ModuleRelationEndpoint,
 } from './module-service.js';
 import { isModuleError } from './module-errors.js';
@@ -34,6 +35,7 @@ import {
   ResourceAuthorizationError,
 } from './resource-authorization.js';
 import { resourceAuthorizationService } from './resource-provider-adapters.js';
+import { resolveCandidates } from './resource-search-service.js';
 
 export class ResourceRelationError extends Error {
   constructor(
@@ -411,6 +413,72 @@ export async function listResourceRelation(
   } catch (error) {
     return relationFailure(error);
   }
+}
+
+/**
+ * The records of one app with what their `resource_ref` fields link to: title,
+ * type and app of each record this actor could open itself, checked as for a
+ * direct read. Anything else is only `not_available`. `installationFor` is the
+ * caller's getModuleInstallation for the same actor.
+ */
+export async function withModuleRecordLinks(
+  actor: ModuleActor,
+  records: ModuleRecord[],
+  installationFor: (moduleId: string) => Promise<ModuleInstallationView>,
+): Promise<ModuleRecord[]> {
+  if (records.length === 0) return records;
+  const { id: installationId, manifest } = await installationFor(records[0]!.module_id);
+  const linkFields = (record: ModuleRecord) => (
+    manifest.collections.find((collection) => collection.key === record.collection_key)?.fields as ModuleFieldV2[] | undefined ?? []
+  ).flatMap((field) => field.type === 'resource_ref' ? [field] : []);
+  const linking = records.filter((record) => linkFields(record).length > 0);
+  if (linking.length === 0) return records;
+
+  const edges = await db.select({ source: resourceRelationSets.source_resource_id, field: resourceRelationSets.relation_key, edge: resourceRelationEdges })
+    .from(resourceRelationSets)
+    .innerJoin(resourceRelationEdges, and(
+      eq(resourceRelationEdges.org_id, resourceRelationSets.org_id),
+      eq(resourceRelationEdges.relation_set_id, resourceRelationSets.id),
+      eq(resourceRelationEdges.is_deleted, false),
+    ))
+    .where(and(
+      eq(resourceRelationSets.org_id, actor.org_id),
+      eq(resourceRelationSets.source_provider_kind, 'module'),
+      eq(resourceRelationSets.source_provider_instance_id, installationId),
+      inArray(resourceRelationSets.source_resource_id, linking.map((record) => record.id)),
+    ))
+    .orderBy(asc(resourceRelationEdges.position));
+  const refs = new Map(edges.map(({ edge }) => [resourceRefIdentity(rowRef(edge)), rowRef(edge)]));
+  const outcomes = await resolveCandidates(actorContext(actor), [...refs.values()]);
+  const open = new Map([...refs.keys()].flatMap((key, index) => {
+    const outcome = outcomes[index]!;
+    return outcome.ok ? [[key, outcome.projection] as const] : [];
+  }));
+
+  // The apps they lead to, for the names of app and type: each once, and answered under the same access rule.
+  const apps = new Map<string, ModuleInstallationView>();
+  for (const moduleId of open.size === 0 ? [] : new Set(linking.flatMap(linkFields).map((field) => field.target.module_id))) {
+    const app = await installationFor(moduleId).catch(() => null);
+    if (app) apps.set(moduleId, app);
+  }
+
+  return records.map((record) => {
+    const fields = linkFields(record);
+    if (fields.length === 0) return record;
+    const links = fields.map((field): ModuleRecordLinkGroup => {
+      const own = edges.filter((row) => row.source === record.id && row.field === field.key).map(({ edge }) => rowRef(edge));
+      const app = apps.get(field.target.module_id);
+      const type = app?.manifest.collections.find((collection) => collection.key === field.target.resource_type);
+      const named = !app || !type ? [] : own.flatMap((ref) => {
+        const resource = open.get(resourceRefIdentity(ref));
+        if (!resource || ref.provider.provider_instance_id !== app.id || ref.resource_type !== type.key) return [];
+        return [{ record_id: ref.resource_id, title: resource.label, type: type.singular_name ?? type.name, app: app.manifest.name,
+          module_id: app.module_id, collection_key: type.key }];
+      });
+      return { field_key: field.key, records: named, not_available: named.length < own.length };
+    });
+    return { ...record, links };
+  });
 }
 
 export async function linkResourceRelation(
