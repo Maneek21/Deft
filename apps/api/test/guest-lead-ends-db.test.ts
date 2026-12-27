@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { humanProjectCreate, humanProjectUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
@@ -33,7 +34,7 @@ after(async () => {
   try {
     if (fx) {
       const orgs = [fx.orgId, fx.otherOrgId];
-      for (const table of ['task_activity', 'tasks', 'projects', 'team_members', 'teams']) {
+      for (const table of ['oauth_audit_events', 'task_activity', 'tasks', 'projects', 'team_members', 'teams']) {
         await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
       }
       await fx.teardown();
@@ -230,6 +231,83 @@ test('naming a lead and making them a guest never wait for each other', { skip }
     `INSERT ON team_members FOR EACH ROW WHEN (NEW.team_id = '${second}')`, byName), [200, 200], 'in the edit');
   assert.deepEqual([await teamLeadOf(first), await teamLeadOf(second)], [null, null]);
   assert.deepEqual([await teamRoles(first), await teamRoles(second)], [{ [other]: 'lead', [byRole]: 'member' }, { [byName]: 'member' }]);
+});
+
+/**
+ * `person` names themselves in every way of `namings` while they are being made a guest: the role change holds their
+ * account and is not done yet, so each of them asked as somebody who may. The status of each answer.
+ */
+async function namesDuring(person: string, namings: Array<() => Promise<{ status: number }>>) {
+  const hold = `hold_${randomUUID().replaceAll('-', '')}`;
+  await fx.client.query(`CREATE FUNCTION ${hold}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('${hold}')); RETURN NEW; END $$`);
+  try {
+    await fx.client.query(`CREATE TRIGGER ${hold} BEFORE UPDATE ON org_members FOR EACH ROW WHEN (NEW.user_id = '${person}') EXECUTE FUNCTION ${hold}()`);
+    await fx.client.query('BEGIN');
+    await fx.client.query(`SELECT pg_advisory_xact_lock(hashtext('${hold}'))`);
+    const answer = makeRole(person, 'guest');
+    await waitForBlocked();
+    const named = Promise.all(namings.map((naming) => naming()));
+    await waitForBlocked(1 + namings.length, named);
+    await fx.client.query('COMMIT');
+    assert.equal((await answer).status, 200);
+    return (await named).map((one) => one.status);
+  } finally {
+    await fx.client.query('ROLLBACK');
+    await fx.client.query(`DROP FUNCTION ${hold}() CASCADE`);
+  }
+}
+const ledBy = async (id: string) => (await fx.client.query(`SELECT (SELECT count(*) FROM projects WHERE lead_id = $1)
+  + (SELECT count(*) FROM teams WHERE lead_user_id = $1) + (SELECT count(*) FROM team_members WHERE user_id = $1 AND role = 'lead') AS led`, [id])).rows[0].led as string;
+
+test('whoever names themselves while they are made a guest leads nothing afterwards', { skip }, async () => {
+  const self = await fx.addPerson({ role: 'admin' }), other = await fx.addPerson();
+  const [edited, joined, listed] = [await team(null), await team(null), await team(other, [[other, 'lead'], [self, 'member']])];
+  const handle = `t-${randomUUID().slice(0, 8)}`;
+  assert.deepEqual(await namesDuring(self, [
+    () => fx.request(self, 'PATCH', `/api/teams/${edited}`, { lead_user_id: self }),
+    () => fx.request(self, 'POST', `/api/teams/${joined}/members`, { user_id: self, role: 'lead' }),
+    () => fx.request(self, 'PATCH', `/api/teams/${listed}/members/${self}`, { role: 'lead' }),
+    () => fx.request(self, 'POST', '/api/teams', { name: 'Mine', handle, lead_user_id: self }),
+  ]), [403, 403, 403, 403]);
+  assert.equal(await ledBy(self), '0');
+  assert.deepEqual([await teamRoles(edited), await teamRoles(joined), await teamRoles(listed)], [{}, {}, { [other]: 'lead', [self]: 'member' }]);
+  assert.equal(await teamLeadOf(listed), other);
+  assert.equal((await fx.client.query('SELECT 1 FROM teams WHERE handle = $1', [handle])).rowCount, 0);
+});
+
+test('a team lead who names themselves again while they are made a guest leads it no more', { skip }, async () => {
+  const lead = await fx.addPerson();
+  const byName = await team(lead, [[lead, 'lead']]), byPlace = await team(null, [[lead, 'lead']]);
+  assert.deepEqual(await namesDuring(lead, [
+    () => fx.request(lead, 'PATCH', `/api/teams/${byName}`, { lead_user_id: lead }),
+    () => fx.request(lead, 'POST', `/api/teams/${byPlace}/members`, { user_id: lead, role: 'lead' }),
+  ]), [403, 403]);
+  assert.equal(await ledBy(lead), '0');
+  assert.deepEqual([await teamRoles(byName), await teamRoles(byPlace)], [{ [lead]: 'member' }, { [lead]: 'member' }]);
+});
+
+test('the same holds for a project, new or not, in the app and through a tool', { skip }, async () => {
+  const self = await fx.addPerson({ role: 'admin' });
+  const [edited, told] = [await project(null), await project(null)];
+  const prefixes = [0, 1].map(() => `N${randomUUID().slice(0, 5).toUpperCase()}`);
+  const ctx = { org_id: fx.orgId, user_id: self, role: 'admin', client_id: randomUUID(), scopes: ['read:workspace', 'write:workspace'] };
+  const tool = (answer: ReturnType<typeof humanProjectUpdate>) => answer.then((result) => ({ status: result.isError && JSON.parse(result.content[0]!.text!).code === 'FORBIDDEN' ? 403 : 200 }));
+  assert.deepEqual(await namesDuring(self, [
+    () => fx.request(self, 'PATCH', `/api/projects/${edited}`, { lead_id: self }),
+    () => fx.request(self, 'POST', '/api/projects', { name: 'Mine', prefix: prefixes[0], lead_id: self }),
+    () => tool(humanProjectUpdate({ project_id: told, lead_id: self }, ctx)),
+    () => tool(humanProjectCreate({ name: 'Mine', prefix: prefixes[1], lead_id: self }, ctx)),
+  ]), [403, 403, 403, 403]);
+  assert.equal(await ledBy(self), '0');
+  assert.equal((await fx.client.query('SELECT 1 FROM projects WHERE org_id = $1 AND prefix = ANY($2::text[])', [fx.orgId, prefixes])).rowCount, 0);
+});
+
+test('an admin who is made a guest takes over nothing from somebody they remove at that moment', { skip }, async () => {
+  const self = await fx.addPerson({ role: 'admin' }), leaving = await fx.addPerson();
+  const led = await project(leaving), ledTeam = await team(leaving);
+  assert.deepEqual(await namesDuring(self, [() => fx.request(self, 'DELETE', `/api/members/${leaving}`, { replacement_user_id: self })]), [403]);
+  assert.deepEqual([await leadOf(led), await teamLeadOf(ledTeam), await roleOf(self)], [leaving, leaving, 'guest']);
+  assert.equal((await fx.client.query('SELECT is_active FROM org_members WHERE user_id = $1', [leaving])).rows[0].is_active, true);
 });
 
 test('somebody named in the list of a team while they are made a guest leads it in both places or in neither', { skip }, async () => {

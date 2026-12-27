@@ -487,6 +487,10 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
   if (!replacement) {
     throw new ReassignmentError('Replacement must be an active member of this organization');
   }
+  // Their membership is held now. Whoever takes the work and the leads over themselves still manages members at this moment.
+  if (replacementUserId === drive.actorId && replacement.role !== 'owner' && replacement.role !== 'admin') {
+    throw new MembershipGuardError('Only the owner or an admin can manage members');
+  }
   // It takes over the person's work, and only its owner gives someone's personal agent any.
   await assertStillAssignable(tx, orgId, [replacementUserId], { visibleTo: drive.actorId },
     'Only the owner of this personal agent can give it the work of someone who leaves. Choose someone else.');

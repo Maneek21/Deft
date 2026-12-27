@@ -19,7 +19,7 @@ import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
 import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
-import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
+import { leadChangeWriteCondition, lockNamedLead, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
@@ -206,15 +206,23 @@ projectRoutes.post('/', async (c) => {
     const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
     if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
-    const project = await insertProject(db, {
-      org_id: user.org_id,
-      name,
-      prefix,
-      description: description || null,
-      icon: icon || null,
-      color: color || null,
-      lead_id: lead_id || null,
+    const project = await db.transaction(async (tx) => {
+      if (lead_id) {
+        await lockNamedLead(tx, lead_id);
+        // Somebody who is made a guest at this moment does not start one and lead it.
+        if ((await peopleViewer(user.org_id, user.id, tx)).guest) return 'refused' as const;
+      }
+      return insertProject(tx, {
+        org_id: user.org_id,
+        name,
+        prefix,
+        description: description || null,
+        icon: icon || null,
+        color: color || null,
+        lead_id: lead_id || null,
+      });
     });
+    if (project === 'refused') return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     if (!project) return c.json(PROJECT_PREFIX_TAKEN, 409);
 
     return c.json(project, 201);
@@ -439,16 +447,19 @@ projectRoutes.patch('/:id', async (c) => {
     const fieldChanged = (current: ProjectTexts) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
     const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
     let held: ProjectTexts = existing;
-    const write = () => db.update(projects)
-      .set(updates)
-      .where(and(
-        eq(projects.id, projectId),
-        // Written only while these fields hold what was compared just now.
-        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
-        leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
-        archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
-      ))
-      .returning();
+    const write = () => db.transaction(async (tx) => {
+      if (updates.lead_id) await lockNamedLead(tx, updates.lead_id);
+      return tx.update(projects)
+        .set(updates)
+        .where(and(
+          eq(projects.id, projectId),
+          // Written only while these fields hold what was compared just now.
+          ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
+          leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
+          archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
+        ))
+        .returning();
+    });
     let updated: typeof projects.$inferSelect | undefined;
     for (let attempt = 0; !updated; attempt += 1) {
       const changed = changedMeanwhile(held, expected, updates);

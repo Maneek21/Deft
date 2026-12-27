@@ -6,11 +6,19 @@
 // no tasks yet. The role is read from org_members for the project's
 // workspace, never from a session or token claim.
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { orgMembers, projects } from '@deft/db/schema';
+import { orgMembers, projects, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { isGuestRole } from './people-visibility-sql.js';
 
 export type ProjectLeadChangeRefusal = { error: string; code: 'FORBIDDEN' };
+
+/**
+ * Holds the account of somebody who is named as lead of a project or team, before that project or team itself: a change
+ * of their role (lib/membership-guard.ts) takes them in this order too, and holds the account until it is done. Ask the
+ * caller's right after it, in the same transaction: they may name themselves, and just have been made a guest.
+ */
+export const lockNamedLead = (tx: Pick<typeof db, 'select'>, userId: string) =>
+  tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
 
 /**
  * The condition a lead-changing UPDATE of `projects` carries, so the change is

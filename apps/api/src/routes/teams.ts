@@ -26,10 +26,12 @@ import { avatarColumn } from '../lib/avatar-address.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
 import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../lib/guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
+import { lockNamedLead } from '../lib/project-lead.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
@@ -38,6 +40,8 @@ import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from 
 import { listedProjectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { templateHiddenFromGuestSql, visibleTemplateSql } from '../lib/task-templates.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export const teamRoutes = new Hono();
 
@@ -200,6 +204,8 @@ async function requireVisibleTeam(c: Context, user: AuthUser, teamId: string) {
   return { team, viewer };
 }
 
+const TEAM_MANAGER_REFUSAL = { error: 'Team lead or org admin role required', code: 'FORBIDDEN' } as const;
+
 async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
   const visible = await requireVisibleTeam(c, user, teamId);
   if ('response' in visible) return visible;
@@ -207,7 +213,22 @@ async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
   if (visible.team.lead_user_id === user.id) return visible;
   const role = await getCurrentTeamRole(user.org_id, teamId, user.id);
   if (role === 'lead') return visible;
-  return { response: c.json({ error: 'Team lead or org admin role required', code: 'FORBIDDEN' }, 403) };
+  return { response: c.json(TEAM_MANAGER_REFUSAL, 403) };
+}
+
+/**
+ * Whether the caller may name `leadId` as lead of this team, or of a new one (null), asked again in the step that writes
+ * it, once the lead's account is held (lib/project-lead.ts): somebody who is made a guest does not name themselves again.
+ */
+async function mayNameLeadInTx(tx: Tx, user: AuthUser, teamId: string | null, leadId: string): Promise<boolean> {
+  await lockNamedLead(tx, leadId);
+  const [caller] = await tx
+    .select({ role: orgMembers.role, leads: sql<boolean>`COALESCE(${teams.lead_user_id} = ${user.id} OR ${teamMembers.role} = 'lead', false)` })
+    .from(orgMembers)
+    .leftJoin(teams, and(eq(teams.org_id, orgMembers.org_id), teamId ? eq(teams.id, teamId) : sql`false`))
+    .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, orgMembers.user_id)))
+    .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)));
+  return caller?.role === 'owner' || caller?.role === 'admin' || caller?.leads === true;
 }
 
 async function getActiveOrgUserIds(viewer: PeopleViewer, userIds: string[]) {
@@ -759,6 +780,7 @@ teamRoutes.post('/', async (c) => {
 
   // The team and its people together: whoever is made a guest leads neither or both (routes/members.ts endLeadsInTx).
   const saved = await unlessHandleTaken(db.transaction(async (tx) => {
+    if (parsed.data.lead_user_id && !(await mayNameLeadInTx(tx, user, null, parsed.data.lead_user_id))) return { refused: true };
     const [team] = await tx
       .insert(teams)
       .values({
@@ -789,6 +811,7 @@ teamRoutes.post('/', async (c) => {
     return { team };
   }));
   if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  if (saved.refused) return c.json({ error: 'Owner or admin role required', code: 'FORBIDDEN' }, 403);
 
   return c.json(saved.team, 201);
 });
@@ -865,18 +888,15 @@ teamRoutes.get('/:id', async (c) => {
   });
 });
 
-/** The account of somebody who is named as lead, before the team: a change of their role (lib/membership-guard.ts) takes them in this order too. */
-const lockNamedLead = (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], userId: string) =>
-  tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
-
 /**
  * Changes a team. A lead who is named is in it as one, in the same step: somebody who is made a guest at that moment
  * leads it no more, before or after. Any other change leaves its people alone: the lead of before may have left.
  * Archiving it ends the agent access it gave, and stops what its people asked through it.
  */
-async function updateTeam(orgId: string, teamId: string, updates: Record<string, unknown>) {
-  const { updated, stopped } = await db.transaction(async (tx) => {
-    if (typeof updates.lead_user_id === 'string') await lockNamedLead(tx, updates.lead_user_id);
+async function updateTeam(user: AuthUser, teamId: string, updates: Record<string, unknown>) {
+  const orgId = user.org_id;
+  const { refused, updated, stopped } = await db.transaction(async (tx) => {
+    if (typeof updates.lead_user_id === 'string' && !(await mayNameLeadInTx(tx, user, teamId, updates.lead_user_id))) return { refused: true };
     const [updated] = await tx
       .update(teams)
       .set(updates)
@@ -894,7 +914,7 @@ async function updateTeam(orgId: string, teamId: string, updates: Record<string,
     return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
   });
   if (stopped) await finishStoppedAgentWork(stopped);
-  return updated;
+  return { refused, team: updated };
 }
 
 teamRoutes.patch('/:id', async (c) => {
@@ -954,8 +974,9 @@ teamRoutes.patch('/:id', async (c) => {
     updates.default_space_id = spaceId;
   }
 
-  const saved = await unlessHandleTaken(updateTeam(user.org_id, manager.team.id, updates).then((team) => ({ team })));
+  const saved = await unlessHandleTaken(updateTeam(user, manager.team.id, updates));
   if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  if (saved.refused) return c.json(TEAM_MANAGER_REFUSAL, 403);
   const updated = saved.team;
 
   return c.json(updated && await teamForViewer(updated, manager.viewer));
@@ -966,7 +987,7 @@ teamRoutes.post('/:id/archive', async (c) => {
   const manager = await requireTeamManager(c, user, c.req.param('id'));
   if ('response' in manager) return manager.response;
 
-  const updated = await updateTeam(user.org_id, manager.team.id, { is_archived: true, updated_at: new Date() });
+  const { team: updated } = await updateTeam(user, manager.team.id, { is_archived: true, updated_at: new Date() });
   return c.json(updated && await teamForViewer(updated, manager.viewer));
 });
 
@@ -988,7 +1009,7 @@ teamRoutes.post('/:id/members', async (c) => {
   // The team before its people, as when its lead is made a guest (routes/members.ts endLeadsInTx).
   const member = await db.transaction(async (tx) => {
     if (parsed.data.role === 'lead') {
-      await lockNamedLead(tx, parsed.data.user_id);
+      if (!(await mayNameLeadInTx(tx, user, manager.team.id, parsed.data.user_id))) return null;
       await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     }
     const [member] = await tx
@@ -1006,6 +1027,7 @@ teamRoutes.post('/:id/members', async (c) => {
       .returning();
     return member;
   });
+  if (!member) return c.json(TEAM_MANAGER_REFUSAL, 403);
 
   return c.json(member, 201);
 });
@@ -1024,7 +1046,7 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
   const refused = await refusePersonalAgents(c, user, [userId]);
   if (refused) return refused;
   const updated = await db.transaction(async (tx) => {
-    if (parsed.data.role === 'lead') await lockNamedLead(tx, userId);
+    if (parsed.data.role === 'lead' && !(await mayNameLeadInTx(tx, user, manager.team.id, userId))) return 'refused' as const;
     const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id)).for('update');
     const [updated] = await tx
       .update(teamMembers)
@@ -1037,6 +1059,7 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
     }
     return updated;
   });
+  if (updated === 'refused') return c.json(TEAM_MANAGER_REFUSAL, 403);
   if (!updated) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
 
   return c.json(updated);
@@ -1049,7 +1072,8 @@ teamRoutes.delete('/:id/members/:userId', async (c) => {
 
   const userId = c.req.param('userId');
   if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
-  const { deleted, stopped } = await db.transaction(async (tx) => {
+  // It holds the team before the accounts of the agents it stops; a change of such an agent's role holds them the other way round.
+  const { deleted, stopped } = await againAfterDeadlock(() => db.transaction(async (tx) => {
     const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id)).for('update');
     const [deleted] = await tx
       .delete(teamMembers)
@@ -1058,7 +1082,7 @@ teamRoutes.delete('/:id/members/:userId', async (c) => {
     if (deleted && team?.lead === userId) await tx.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     // What they asked an agent through this team stops with it.
     return { deleted, stopped: deleted ? await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, askerId: userId }) : null };
-  });
+  }));
   if (!deleted) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   if (stopped) await finishStoppedAgentWork(stopped);
 
