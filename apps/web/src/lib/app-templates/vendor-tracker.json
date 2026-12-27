@@ -182,7 +182,7 @@
           "name": "Renewals",
           "type": "timeline",
           "start_field": "renews_on",
-          "fields": ["name", "category", "status"],
+          "fields": ["name", "cancel_by", "status", "category"],
           "quick_filters": [
             {
               "key": "due_30_days",
