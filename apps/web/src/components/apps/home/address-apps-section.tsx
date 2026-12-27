@@ -52,10 +52,9 @@ export function AddressAppsSection({ canManage, query }: { canManage: boolean; q
                 {origin && (isThisComputer(origin)
                   ? <OwnWindowLink href={ownWindow(origin, user.id, org.id)} className={`${quiet} flex-auto`}>Open</OwnWindowLink>
                   : <Link href={addressAppPath(app.id)} className={`${quiet} flex-auto`}>Open</Link>)}
-                {canManage && data.deft && (origin ? <>
-                  <button type="button" onClick={() => setSettingUp(app)} aria-label={`Change the address of ${app.name}`} className={quiet}>Change address</button>
-                  <button type="button" onClick={() => setRemoving(app)} aria-label={`Remove ${app.name}`} className={quiet}>Remove</button>
-                </> : <button type="button" onClick={() => setSettingUp(app)} aria-label={`Set up ${app.name}`} className="deft-btn deft-btn-primary w-full">Set up</button>)}
+                {/* One button before and after: when its window closes, the focus comes back to it. */}
+                {canManage && data.deft && <button type="button" onClick={() => setSettingUp(app)} aria-label={origin ? `Change address of ${app.name}` : `Set up ${app.name}`} className={origin ? quiet : 'deft-btn deft-btn-primary w-full'}>{origin ? 'Change address' : 'Set up'}</button>}
+                {canManage && data.deft && origin && <button type="button" onClick={() => setRemoving(app)} aria-label={`Remove ${app.name}`} className={quiet}>Remove</button>}
                 {!canManage && !origin && <p className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>Owners and admins add apps.</p>}
               </div>
             </TileShell>
