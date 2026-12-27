@@ -38,8 +38,7 @@ after(async () => {
   }
 });
 
-type Led = Array<{ id: string; name: string }>;
-type Answer = { guests: Array<{ id: string; name: string; avatar_url: string | null; projects: Led; teams: Led }> };
+type Answer = { guests: Array<{ id: string; name: string; avatar_url: string | null; projects: string[]; teams: string[] }> };
 
 async function project(name: string, leadId: string | null, set: { archived?: boolean; deleted?: boolean; org?: string } = {}) {
   const id = randomUUID();
@@ -63,7 +62,7 @@ const list = async (by = fx.people.owner) => {
 /** What this person leads by the list, by name; undefined when they are not in it. */
 const listed = async (id: string, by?: string) => {
   const found = (await list(by)).find((guest) => guest.id === id);
-  return found && { projects: found.projects.map((one) => one.name), teams: found.teams.map((one) => one.name) };
+  return found && { projects: found.projects, teams: found.teams };
 };
 const end = (id: string, by = fx.people.owner) => fx.request(by, 'POST', `/api/members/${id}/end-leads`, {});
 
@@ -71,7 +70,7 @@ test('an owner and an admin see every guest who leads something, with its names;
   const guest = await fx.addPerson({ role: 'guest' }), byPlace = await fx.addPerson({ role: 'guest' });
   const plain = await fx.addPerson({ role: 'guest' }), member = await fx.addPerson(), left = await fx.addPerson({ role: 'guest' });
   await fx.client.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [left]);
-  const site = await project('Website', guest);
+  await project('Website', guest);
   await project('Harbour', guest, { archived: true });
   await project('Gone', guest, { deleted: true });
   await project('Theirs', member);
@@ -86,7 +85,6 @@ test('an owner and an admin see every guest who leads something, with its names;
   }
   const row = (await list()).find((one) => one.id === guest)!;
   assert.deepEqual(Object.keys(row).sort(), ['avatar_url', 'id', 'name', 'projects', 'teams']);
-  assert.deepEqual(row.projects[1], { id: site, name: 'Website' });
 
   for (const by of [member, guest]) {
     assert.equal((await fx.request(by, 'GET', '/api/members/leading-guests')).status, 403);

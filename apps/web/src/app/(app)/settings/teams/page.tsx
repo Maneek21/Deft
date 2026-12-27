@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { bringIntoView, read } from '@/lib/settings-request';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { LoadFailed } from '@/components/load-failed';
 import { NamingForm } from '@/components/naming-form';
 import { priorityVisual } from '@/lib/task-visuals';
@@ -273,12 +274,16 @@ function Pill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?
   );
 }
 
-/** Under a picker that names a lead: what a guest gets with it. */
+/** What a guest gets as lead of a team; nothing to say of anybody else. */
+const guestLeadText = (person: SimpleMember | undefined) =>
+  person?.role === 'guest' ? `${person.name} is a guest. As lead they can change this team and who is in it.` : null;
+
+/** Under a picker that names a lead. */
 function GuestLeadNote({ person }: { person: SimpleMember | undefined }) {
-  if (person?.role !== 'guest') return null;
-  return (
+  const text = guestLeadText(person);
+  return text && (
     <p role="status" className="col-span-full text-[12px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
-      {person.name} is a guest. As lead they can change this team and who is in it.
+      {text}
     </p>
   );
 }
@@ -339,6 +344,7 @@ export default function TeamsSettingsPage() {
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [guestToLead, setGuestToLead] = useState<SimpleMember | null>(null);
   const [createError, setCreateError] = useState('');
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const [detailFailed, setDetailFailed] = useState<{ refused: boolean } | null>(null);
@@ -1071,7 +1077,13 @@ export default function TeamsSettingsPage() {
                                 <select
                                   data-testid={`team-member-role-${member.user_id}`}
                                   value={member.role}
-                                  onChange={(e) => handleMemberRole(member.user_id, e.target.value as (typeof TEAM_ROLES)[number])}
+                                  onChange={(e) => {
+                                    const role = e.target.value as (typeof TEAM_ROLES)[number];
+                                    // This picker saves at once, so what a guest gets with it is a question.
+                                    const guest = role === 'lead' ? members.find((person) => person.id === member.user_id && person.role === 'guest') : undefined;
+                                    if (guest) setGuestToLead(guest);
+                                    else void handleMemberRole(member.user_id, role);
+                                  }}
                                   disabled={workingKey === `role-${member.user_id}`}
                                   className="deft-input w-auto"
                                 >
@@ -1220,6 +1232,15 @@ export default function TeamsSettingsPage() {
           </section>
         </div>
       </div>
+      {guestToLead && (
+        <ConfirmDialog
+          title={`Make ${guestToLead.name} a lead of this team?`}
+          message={guestLeadText(guestToLead)!}
+          confirmLabel="Make lead"
+          onConfirm={() => { void handleMemberRole(guestToLead.id, 'lead'); setGuestToLead(null); }}
+          onCancel={() => setGuestToLead(null)}
+        />
+      )}
     </div>
   );
 }

@@ -6,13 +6,13 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { api } from '@/lib/api';
 import { bringIntoView, read, send } from '@/lib/settings-request';
 
-type Led = { id: string; name: string };
-type LeadingGuest = { id: string; name: string; avatar_url: string | null; projects: Led[]; teams: Led[] };
+/** What they lead, by name. */
+type LeadingGuest = { id: string; name: string; avatar_url: string | null; projects: string[]; teams: string[] };
 
 /** "the project Harbour and the teams Site and Print" */
 function whatTheyLead({ projects, teams }: LeadingGuest): string {
   const list = (names: string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  const part = (word: string, led: Led[]) => led.length ? `the ${word}${led.length === 1 ? '' : 's'} ${list(led.map((one) => one.name))}` : '';
+  const part = (word: string, names: string[]) => names.length ? `the ${word}${names.length === 1 ? '' : 's'} ${list(names)}` : '';
   return [part('project', projects), part('team', teams)].filter(Boolean).join(', and ');
 }
 
@@ -99,7 +99,7 @@ export function LeadingGuestsNotice({ people, onEnded }: {
                   </span>
                 </span>
                 <button type="button" onClick={() => { if (!working) setAsking(guest); }} aria-disabled={working}
-                  aria-label={`End the lead of ${guest.name}`} className="deft-btn deft-btn-secondary shrink-0">
+                  aria-label={`End lead of ${guest.name}`} className="deft-btn deft-btn-secondary shrink-0">
                   End lead
                 </button>
               </li>
@@ -123,7 +123,7 @@ export function LeadingGuestsNotice({ people, onEnded }: {
       {asking && (
         <ConfirmDialog
           title={`End the lead of ${asking.name}?`}
-          message={`${asking.name} will no longer lead ${whatTheyLead(asking)}. They keep their place in teams and the tasks given to them. You can name a new lead at any time.`}
+          message={`${asking.name} will no longer lead ${whatTheyLead(asking)}.${asking.projects.length ? ' They stop seeing the tasks they saw only as lead.' : ''} They keep their place in teams and the tasks given to them. You can name a new lead at any time.`}
           confirmLabel="End lead"
           danger
           onConfirm={() => { void end(asking); setAsking(null); }}

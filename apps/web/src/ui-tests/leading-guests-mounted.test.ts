@@ -49,8 +49,8 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
 after(async () => { await browser?.close(); });
 
 const LEADING = [
-  { id: 'ana', name: 'Ana Costa', avatar_url: null, projects: [{ id: 'p1', name: 'Harbour' }, { id: 'p2', name: 'Website' }], teams: [{ id: 't1', name: 'Print' }] },
-  { id: 'ben', name: 'Ben Ito', avatar_url: null, projects: [], teams: [{ id: 't2', name: 'Site' }] },
+  { id: 'ana', name: 'Ana Costa', avatar_url: null, projects: ['Harbour', 'Website'], teams: ['Print'] },
+  { id: 'ben', name: 'Ben Ito', avatar_url: null, projects: [], teams: ['Site'] },
 ];
 const person = (id: string, name: string, role: string) => ({
   id, name, email: `${id}@example.test`, role, kind: 'human', is_active: true, email_verified: true, avatar_url: null, title: null, profile_summary: null,
@@ -63,10 +63,11 @@ const TEAM = {
   id: 't1', name: 'Print', handle: 'print', type: 'function', visibility: 'org', is_archived: false, member_count: 0, resource_count: 0,
   description: null, color: null, lead_user_id: null, avatar_url: null, default_space_id: null, current_user_role: null,
 };
+const IN_TEAM = [['mia', 'Mia Lind'], ['ben', 'Ben Ito']].map(([id, name]) => ({ id: `place-${id}`, user_id: id, role: 'member', name, email: null, avatar_url: null, kind: 'human', title: null }));
 
-type Server = { guests: typeof LEADING; calls: string[]; refuse?: boolean };
-async function open(page: '/people' | '/teams' | '/project', options: { role?: string; guests?: typeof LEADING; refuse?: boolean; width?: number } = {}) {
-  const server: Server = { guests: options.guests ?? LEADING, calls: [], refuse: options.refuse };
+type Server = { guests: typeof LEADING; inTeam: typeof IN_TEAM; calls: string[]; refuse?: boolean };
+async function open(page: '/people' | '/teams' | '/project', options: { role?: string; guests?: typeof LEADING; inTeam?: typeof IN_TEAM; refuse?: boolean; width?: number } = {}) {
+  const server: Server = { guests: options.guests ?? LEADING, inTeam: options.inTeam ?? [], calls: [], refuse: options.refuse };
   const tab = await browser.newPage({ viewport: { width: options.width ?? 1280, height: 900 } });
   tab.setDefaultTimeout(8000);
   await tab.route('**/*', async (route: any) => {
@@ -87,7 +88,12 @@ async function open(page: '/people' | '/teams' | '/project', options: { role?: s
     if (pathname === '/api/members/directory') return json({ members: PEOPLE, invites: [], summary: { active: PEOPLE.length, pending: 0, inactive: 0, agents: 0 } });
     if (pathname === '/api/members') return json(PEOPLE);
     if (pathname === '/api/teams') return json([TEAM]);
-    if (pathname === '/api/teams/t1') return json({ team: TEAM, lead: null, members: [], resources: [], summary: { member_count: 0, agent_count: 0 } });
+    if (pathname === '/api/teams/t1') return json({ team: TEAM, lead: null, members: server.inTeam, resources: [], summary: { member_count: server.inTeam.length, agent_count: 0 } });
+    const place = server.inTeam.findIndex((person) => pathname === `/api/teams/t1/members/${person.user_id}`);
+    if (place >= 0) {
+      server.inTeam = server.inTeam.with(place, { ...server.inTeam[place], role: JSON.parse(route.request().postData()).role });
+      return json(server.inTeam[place]);
+    }
     return json({ error: 'Not here', code: 'NOT_FOUND' }, 404);
   });
   await tab.goto(`${ORIGIN}${page}`);
@@ -106,7 +112,7 @@ test('People shows in one line how many guests lead something, and names them wh
   await tab.getByText('Leads the team Site', { exact: true }).waitFor();
   assert.equal(await button('Hide the guests who lead').getAttribute('aria-expanded'), 'true');
   await button('Hide the guests who lead').click();
-  assert.equal(await button('End the lead of Ana Costa').count(), 0);
+  assert.equal(await button('End lead of Ana Costa').count(), 0);
   assert.equal(server.calls.filter((call) => call.startsWith('POST')).length, 0);
   await tab.close();
 });
@@ -114,21 +120,21 @@ test('People shows in one line how many guests lead something, and names them wh
 test('a lead ends after a question that says what goes and what stays', async () => {
   const { tab, button, server } = await open('/people');
   await button('Show the guests who lead').click();
-  await button('End the lead of Ana Costa').click();
+  await button('End lead of Ana Costa').click();
   const question = tab.getByRole('dialog');
   await question.getByText('End the lead of Ana Costa?').waitFor();
-  assert.match(await question.textContent(), /no longer lead the projects Harbour and Website, and the team Print\. They keep their place in teams and the tasks given to them\./);
+  assert.match(await question.textContent(), /no longer lead the projects Harbour and Website, and the team Print\. They stop seeing the tasks they saw only as lead\. They keep their place in teams and the tasks given to them\./);
   await question.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.ok(!server.calls.some((call) => call.startsWith('POST')), 'nothing happens on Cancel');
 
-  await button('End the lead of Ana Costa').click();
+  await button('End lead of Ana Costa').click();
   await question.getByRole('button', { name: 'End lead', exact: true }).click();
   await tab.getByText('Ana Costa no longer leads a project or team.').waitFor();
   assert.deepEqual(server.calls.filter((call) => call.startsWith('POST')), ['POST /api/members/ana/end-leads']);
   await tab.getByRole('heading', { name: '1 guest leads a project or team' }).waitFor();
   assert.equal(await focused(tab), 'Hide the guests who lead');
 
-  await button('End the lead of Ben Ito').click();
+  await button('End lead of Ben Ito').click();
   await question.getByRole('button', { name: 'End lead', exact: true }).click();
   await tab.getByText('Ben Ito no longer leads a project or team.').waitFor();
   assert.equal(await tab.getByRole('heading', { name: /leads? a project or team/ }).count(), 0, 'with nobody in it the line is gone');
@@ -139,7 +145,7 @@ test('a lead ends after a question that says what goes and what stays', async ()
 test('a refusal is said and the guest stays in the list', async () => {
   const { tab, button } = await open('/people', { refuse: true });
   await button('Show the guests who lead').click();
-  await button('End the lead of Ben Ito').click();
+  await button('End lead of Ben Ito').click();
   await tab.getByRole('dialog').getByRole('button', { name: 'End lead', exact: true }).click();
   await tab.getByRole('alert').filter({ hasText: 'This person is not a guest any more. Reload the page.' }).waitFor();
   await tab.getByRole('heading', { name: '2 guests lead a project or team' }).waitFor();
@@ -160,9 +166,9 @@ test('no such guests: nothing to see; a member never asks', async () => {
 
 test('on a phone long names wrap and the page does not scroll sideways', async () => {
   const long = 'Internationalcampaignlaunchpreparations'.repeat(2);
-  const { tab, button } = await open('/people', { width: 390, guests: [{ ...LEADING[0]!, name: `Ana ${long}`, projects: [{ id: 'p1', name: long }] }] });
+  const { tab, button } = await open('/people', { width: 390, guests: [{ ...LEADING[0]!, name: `Ana ${long}`, projects: [long] }] });
   await button('Show the guests who lead').click();
-  const end = button(`End the lead of Ana ${long}`);
+  const end = button(`End lead of Ana ${long}`);
   await end.waitFor();
   const box = await end.boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
@@ -196,5 +202,28 @@ test('whoever picks a guest as lead of a team reads what they can do, in both pl
   await button('New team').click();
   await tab.locator('select').filter({ has: tab.locator('option', { hasText: 'No lead yet' }) }).selectOption('ana');
   await tab.getByText(says).waitFor();
+  await tab.close();
+});
+
+test('a guest in the list of a team is made its lead only after the question, a member at once', async () => {
+  const { tab, server } = await open('/teams', { inTeam: IN_TEAM });
+  const saved = () => server.calls.filter((call) => call.startsWith('PATCH'));
+  const becomesLead = (id: string) => tab.waitForFunction((testId: string) => (document.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement | null)?.value === 'lead', `team-member-role-${id}`);
+  const role = (id: string) => tab.getByTestId(`team-member-role-${id}`);
+  await role('ben').selectOption('lead');
+  const question = tab.getByRole('dialog');
+  await question.getByText('Ben Ito is a guest. As lead they can change this team and who is in it.').waitFor();
+  await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await question.waitFor({ state: 'detached' });
+  assert.equal(await role('ben').inputValue(), 'member', 'the picker shows what is saved');
+  assert.deepEqual(saved(), []);
+  await role('ben').selectOption('lead');
+  await question.getByRole('button', { name: 'Make lead', exact: true }).click();
+  await becomesLead('ben');
+  assert.deepEqual(saved(), ['PATCH /api/teams/t1/members/ben']);
+  await role('mia').selectOption('lead');
+  await becomesLead('mia');
+  assert.equal(await question.count(), 0);
+  assert.deepEqual(saved(), ['PATCH /api/teams/t1/members/ben', 'PATCH /api/teams/t1/members/mia']);
   await tab.close();
 });
