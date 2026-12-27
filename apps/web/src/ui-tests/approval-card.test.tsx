@@ -262,3 +262,40 @@ test('what this person may not read stays not named on a record card', () => {
   assert.equal((read(html).match(/not named here, see Details/g) ?? []).length, 3, 'the record, the person and the link');
   assert.doesNotMatch(html, new RegExp([PIECE, PRIYA, SUMMER].join('|')));
 });
+
+test('a cleared field of a record stands with its old value, and a long text with the old text', () => {
+  const [was, now] = ['Old words. '.repeat(80).trim(), 'New words. '.repeat(80).trim()];
+  const change = recordChange({
+    params: { record_id: PIECE, patch: { brief: now }, unset_fields: ['author', 'due_note'], expected_revision: 1 },
+    record_facts: { names: { [TOM]: 'Tom Berg' }, before: { brief: was, author: TOM } },
+  });
+  const whole = read(markup(change, 'review'));
+  assert.match(whole, /author was Tom Berg , now cleared/);
+  assert.match(whole, /due note cleared/);
+  assert.doesNotMatch(whole, /Cleared fields|due_note/);
+  assert.ok(whole.includes(was) && whole.includes(now), 'both texts, whole');
+  const small = markup(change, 'compact');
+  assert.ok(read(small).includes('was Old words.') && !read(small).includes(was), 'the old text is cut too');
+  assert.ok(!buttons(small).includes('Approve'), 'nobody approves a card that is cut');
+  assert.ok(!read(markup(recordChange({ ...change, content_withheld: true }), 'review')).includes('Old words'), 'withheld with the rest');
+});
+
+test('a new record in an app that is not named says so, shows no app id, and is not approved from the small view', () => {
+  const created = recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: '', name: null }, record_facts: { names: {} },
+    params: { module_id: 'workspace.calendar', collection_key: 'pieces', data: { title: 'New piece' }, relations: { campaign: [] } },
+  });
+  assert.match(read(markup(created, 'review')), /App not named here, see Details/);
+  assert.doesNotMatch(read(markup(created, 'compact')), /workspace\.calendar/);
+  assert.ok(!buttons(markup(created, 'compact')).includes('Approve'));
+  assert.doesNotMatch(read(markup(created, 'review')), /cleared/, 'a new record has nothing to clear');
+});
+
+test('two records or people with one name stand as two; those not named are told together', () => {
+  const html = read(markup(recordChange({
+    params: { record_id: PIECE, patch: { authors: [PRIYA, TOM] }, relations: { campaign: [SUMMER, SPRING] }, expected_revision: 1 },
+    record_facts: { names: { [PRIYA]: 'Alex Kim', [TOM]: 'Alex Kim', [SUMMER]: null, [SPRING]: null } },
+  }), 'review'));
+  assert.match(html, /authors Alex Kim; Alex Kim/);
+  assert.match(html, /campaign not named here, see Details(?!;)/);
+});

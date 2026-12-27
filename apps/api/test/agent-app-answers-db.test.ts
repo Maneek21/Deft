@@ -178,6 +178,13 @@ test('a refusal says what to send instead', options, async () => {
   await assert.rejects(createModuleRecord(owner, {
     module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Eve', owner: 'Priya' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID(),
   }), (error: Error) => /isn't in this workspace/.test(error.message) && !/member_list/.test(error.message));
+  // Neither when the value cannot be an id at all.
+  await assert.rejects(createModuleRecord(owner, {
+    module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Eve', owner: 'Priya Nair' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID(),
+  }), (error: Error & { details?: unknown }) => {
+    const told = JSON.stringify(error.details);
+    return /Must be a member ID, not a name/.test(told) && !/member_list/.test(told);
+  });
 });
 
 test('module_list gives the time zone of the workspace and the day it is there', options, async () => {
@@ -242,6 +249,85 @@ test('the same call with the same key hears that its proposal was rejected or ex
   assert.deepEqual([ended.code, ended.approval_id, ended.reason], ['PROPOSAL_EXPIRED', waiting.approval_id, 'Nobody decided in time']);
 });
 
+const batchOf = (...people: string[]) => ({
+  module_id: MANIFEST.id, collection_key: 'candidates', rows: people.map((name) => ({ data: { name } })), expected_manifest_digest: digest, idempotency_key: randomUUID(),
+});
+const bulk = (args: Record<string, unknown>) => write('module_record_bulk_create', args);
+const queuedAs = (result: ToolResult): string => {
+  assert.equal(parsed(result).status, 'queued_for_approval', said(result));
+  return parsed(result).approval_id;
+};
+const bulkCards = async () => Number((await ws.run(sql`SELECT count(*) AS n FROM agent_actions WHERE org_id = ${ws.orgId} AND action = 'module_record_bulk_create'`)).rows[0]!.n);
+
+test('a batch under a used key: its own end is told, other content is new unless something waits or was approved', options, async () => {
+  const first = batchOf('Hal');
+  const other = { ...first, rows: [{ data: { name: 'Ida' } }] };
+  const conflict = /Idempotency key was already used for a different batch/;
+  const one = queuedAs(await bulk(first));
+  assert.match(said(await bulk(other)), conflict, 'the first one waits');
+  await rejectAction(one, ownerId, 'Too many');
+  const two = queuedAs(await bulk(other));
+  assert.notEqual(two, one);
+  assert.match(said(await bulk(first)), conflict, 'now the other one waits');
+  await rejectAction(two, ownerId, 'Not Ida');
+  const count = await bulkCards();
+  assert.match(said(await bulk(first)), /A person rejected this change: Too many/, 'known behind the second');
+  assert.match(said(await bulk(other)), /A person rejected this change: Not Ida/);
+  assert.equal(await bulkCards(), count, 'no new card');
+});
+
+test('a partly failed batch whose retry was rejected answers rejected and makes no third card', options, async () => {
+  const batch = batchOf('Jo', 'Kim');
+  const other = { ...batch, rows: [{ data: { name: 'Lee' } }] };
+  await rejectAction(queuedAs(await bulk(other)), ownerId, 'Not Lee');
+  const parent = queuedAs(await bulk(batch));
+  await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), error = 'One row failed', result = '{"status":"partial_failed"}'::jsonb WHERE id = ${parent}`);
+  const retry = queuedAs(await bulk(batch));
+  assert.notEqual(retry, parent);
+  await rejectAction(retry, ownerId, 'Leave it');
+  const count = await bulkCards();
+  assert.match(said(await bulk(batch)), /A person rejected this change: Leave it/);
+  assert.match(said(await bulk(other)), /Idempotency key was already used for a different batch/, 'the approved one still holds the key');
+  assert.equal(await bulkCards(), count);
+});
+
+test('a batch that ended because its app was closed is known by its key, with the action it retries', options, async () => {
+  for (const [closed, open, why] of [
+    [{ agent_access: 'read' }, { agent_access: 'write' }, /Write access to this app was turned off/],
+    [{ enabled: false }, { enabled: true }, /The app was turned off/],
+  ] as const) {
+    const batch = batchOf('Max');
+    const parent = queuedAs(await bulk(batch));
+    await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${parent}`);
+    const retry = queuedAs(await bulk(batch));
+    await updateModuleInstallation(owner, 'hiring', closed);
+    await updateModuleInstallation(owner, 'hiring', open);
+    const count = await bulkCards();
+    const again = await bulk(batch);
+    assert.equal(again.isError, true, said(again));
+    assert.match(said(again), why);
+    assert.equal(await bulkCards(), count, 'no new card');
+    const [row] = (await ws.run(sql`SELECT approval_status, params FROM agent_actions WHERE id = ${retry}`)).rows as Array<{ approval_status: string; params: Record<string, unknown> }>;
+    assert.deepEqual([row!.approval_status, row!.params.__deft_bulk_retry_of_action_id, 'rows' in row!.params], ['expired', parent, false]);
+  }
+});
+
+test('what the queue noted is never the reason why a batch ended', options, async () => {
+  const plain = /^A person rejected this change\. Nothing was changed\./;
+  const batch = batchOf('Ned');
+  const parent = queuedAs(await bulk(batch));
+  await rejectAction(parent, ownerId);
+  assert.match(said(await bulk(batch)), plain, 'the note of a first proposal');
+  for (const note of ['Bulk create already requires human approval', "Approval policy changed to 'full'; action queued for fresh review"]) {
+    await ws.run(sql`UPDATE agent_actions SET error = ${note} WHERE id = ${parent}`);
+    assert.match(said(await bulk(batch)), plain, note);
+  }
+  const partly = batchOf('Oda');
+  await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(), result = '{"status":"partial_failed"}'::jsonb WHERE id = ${queuedAs(await bulk(partly))}`);
+  await rejectAction(queuedAs(await bulk(partly)), ownerId);
+  assert.match(said(await bulk(partly)), plain, 'the note of a retry');
+});
+
 test('a rejected link to a task is not proposed again under its key', options, async () => {
   const taskId = await ws.task(agent.userId, { assigneeId: agent.userId });
   const args = { resource_id: `module_record:${ids.ana}`, task_identifier: taskId, idempotency_key: randomUUID() };
@@ -296,6 +382,8 @@ test('the log of a key that may not read apps holds no ids of app records', opti
   for (const [event, metadata] of [
     ['mcp_tool_call', { tool_name: 'module_record_get', success: true, target_id: ids.ana, token_id: 'token-1', surface: 'jsonrpc' }],
     ['mcp_idempotency_result', { tool_name: 'module_record_task_link', idempotency_digest: 'd', input_digest: 'i', mutation_result: link }],
+    // A tool of an installed app: the app chose its name.
+    ['mcp_tool_call', { tool_name: 'find_candidate', success: true, target_id: ids.ben }],
     ['mcp_tool_call', { tool_name: 'task_get', success: true, target_id: 'task-1' }],
   ] as const) {
     await ws.run(sql`INSERT INTO oauth_audit_events (id, org_id, user_id, client_id, event, metadata, created_at)
@@ -303,9 +391,10 @@ test('the log of a key that may not read apps holds no ids of app records', opti
   }
   const log = async (scopes: string[]) => said(await humanActivityQuery({ limit: 10 }, { org_id: ws.orgId, user_id: ownerId, role: 'owner', scopes, client_id: 'c', token_id: 't' } as never));
   const closed = await log(['read:workspace']);
-  for (const secret of [ids.ana!, link.edge_id, link.task_id]) assert.ok(!closed.includes(secret), secret);
+  for (const secret of [ids.ana!, ids.ben!, link.edge_id, link.task_id]) assert.ok(!closed.includes(secret), secret);
   assert.match(closed, /module_record_get/, 'that a call happened stays');
+  assert.match(closed, /find_candidate/);
   assert.match(closed, /task-1/, 'other calls stay whole');
   const open = await log(['read:workspace', 'read:modules']);
-  for (const known of [ids.ana!, link.task_id]) assert.ok(open.includes(known), 'a key that reads apps sees them as before');
+  for (const known of [ids.ana!, ids.ben!, link.task_id]) assert.ok(open.includes(known), 'a key that reads apps sees them as before');
 });

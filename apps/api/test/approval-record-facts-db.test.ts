@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import type { DeftModuleManifest } from '@deft/shared/modules';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { recordActionFacts } from '../src/lib/approval-record-facts.js';
 import { archiveModuleRecord, createModuleRecord, humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
@@ -24,6 +24,7 @@ const MANIFEST = {
     fields: [
       { key: 'title', label: 'Title', type: 'text', required: true },
       { key: 'author', label: 'Author', type: 'member', required: false },
+      { key: 'brief', label: 'Brief', type: 'long_text', required: false },
       { key: 'campaign', label: 'Campaign', type: 'relation', target_collection: 'campaigns', required: false },
     ],
     search: { title_field: 'title', subtitle_fields: [], fields: ['title'] },
@@ -93,6 +94,11 @@ test('archive names its record, and a new record names its people and links', op
   assert.deepEqual(created.record_facts, { names: { [priya]: 'Priya Nair', [summer]: 'Meet the studio' } });
 });
 
+test('a cleared field gives the value it loses, and its person by name', options, async () => {
+  const facts = await factsOf(await propose('module_record_update', { record_id: piece, patch: { title: 'New title' }, unset_fields: ['author', 'brief'], expected_revision: 1 }));
+  assert.deepEqual(facts.record_facts, { names: { [tom]: 'Tom Berg' }, before: { title: 'How we plan a calmer checkout', author: tom } }, 'the brief was empty');
+});
+
 test('nobody is said to have asked unless the server recorded a request', options, async () => {
   const id = await propose('module_record_archive', { record_id: piece, expected_revision: 1 });
   assert.equal((await factsOf(id)).asked, false);
@@ -127,4 +133,58 @@ test('what this reader may not read is not named: a guest, a closed app, an arch
   await ws.run(sql`UPDATE agent_actions SET approval_status = 'pending', params = ${JSON.stringify(action!.params)}::jsonb WHERE id = ${id}`);
   const off = await factsOf(id);
   assert.deepEqual([off.target, off.record_facts?.names[linked], off.record_facts?.before], [null, null, undefined], 'an app that is off');
+});
+
+test('without the app file nobody is looked up, and a new record says that its app is not named', options, async () => {
+  await updateModuleInstallation(owner, 'content', { enabled: true });
+  const id = await propose('module_record_create', { module_id: MANIFEST.id, collection_key: 'pieces', data: { title: 'New', author: priya } });
+  assert.equal((await factsOf(id)).record_facts?.names[priya], 'Priya Nair', 'an app that is on');
+  const [action] = (await ws.run(sql`SELECT params FROM agent_actions WHERE id = ${id}`)).rows as Array<{ params: unknown }>;
+  await updateModuleInstallation(owner, 'content', { enabled: false });
+  await ws.run(sql`UPDATE agent_actions SET approval_status = 'pending', params = ${JSON.stringify(action!.params)}::jsonb WHERE id = ${id}`);
+  const off = await factsOf(id);
+  await updateModuleInstallation(owner, 'content', { enabled: true });
+  // Priya is somebody this reader may see: it is the field that is not known.
+  assert.deepEqual(off.record_facts, { names: { [priya]: null } });
+  assert.deepEqual(off.target, { kind: 'place', id: '', name: null });
+});
+
+test('one broken app is not named, says so once in the log, and leaves the other cards whole', options, async () => {
+  const other = { ...MANIFEST, id: 'workspace.other', slug: 'other', name: 'Other app' } as DeftModuleManifest;
+  const otherDigest = (await installModuleFromManifest(owner, other, { source: 'sideloaded' })).manifest_digest;
+  await updateModuleInstallation(owner, 'other', { agent_access: 'write' });
+  const create = await propose('module_record_create', { module_id: MANIFEST.id, collection_key: 'pieces', data: { title: 'Quiet words' } });
+  const change = await propose('module_record_update', { record_id: piece, patch: { author: priya }, relations: { campaign: [summer] }, expected_revision: 1 });
+  const whole = await propose('module_record_create', { module_id: other.id, collection_key: 'pieces', data: { title: 'Fine' }, expected_manifest_digest: otherDigest });
+  const warnings: string[] = [];
+  const warn = console.warn;
+  const read = async () => {
+    warnings.length = 0;
+    console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
+    try { return await approvalReviewFacts({ id: ownerId, org_id: ws.orgId, role: 'owner' }, [create, change, whole]); } finally { console.warn = warn; }
+  };
+  // A stored file never changes in Deft, so only a hand can break it: its digest is then wrong.
+  const storedName = (name: string) => db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL session_replication_role = 'replica'`);
+    await tx.execute(sql`UPDATE module_versions SET manifest = manifest || ${JSON.stringify({ name })}::jsonb WHERE org_id = ${ws.orgId} AND manifest->>'id' = ${MANIFEST.id}`);
+  });
+  const quiet = () => {
+    assert.equal(warnings.length, 1, warnings.join('; '));
+    assert.doesNotMatch(warnings[0]!, /Quiet words|calmer checkout|Meet the studio|Priya/);
+  };
+
+  await storedName('Changed by hand');
+  const broken = await read();
+  assert.deepEqual([broken.get(create)!.target, broken.get(change)!.target, broken.get(whole)!.target?.name], [{ kind: 'place', id: '', name: null }, null, 'Other app']);
+  assert.deepEqual(broken.get(change)!.record_facts?.names, { [priya]: null, [summer]: null });
+  quiet();
+  await storedName(MANIFEST.name);
+
+  // A record whose title cannot be made: here, one with a field that its app does not know.
+  await ws.run(sql`UPDATE module_records SET data = data || '{"unknown_field":"x"}'::jsonb WHERE id = ${summer}`);
+  const untitled = await read();
+  assert.equal(untitled.get(change)!.record_facts?.names[summer], null);
+  assert.equal(untitled.get(change)!.target?.name, 'Content calendar');
+  quiet();
+  await ws.run(sql`UPDATE module_records SET data = data - 'unknown_field' WHERE id = ${summer}`);
 });

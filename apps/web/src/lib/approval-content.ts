@@ -16,7 +16,8 @@ import { htmlToText } from './strip-html';
 export type ReviewRow = { title?: string; cells: { label: string; value: string }[] };
 export type ReviewBlock =
   /** `lead`: the name of the thing being made. Line breaks and code are the author's own. */
-  | { kind: 'text'; name: string; code?: string; label?: string; text: string; lead?: true }
+  /** `before`: the old text, only on a change to a record of an app. */
+  | { kind: 'text'; name: string; code?: string; label?: string; text: string; lead?: true; before?: string }
   /** `code`: the field's own name in a connected tool, exactly. `label` is then only words beside it, and may be empty. */
   | { kind: 'field'; name: string; code?: string; label: string; value: string; before?: string }
   | { kind: 'rows'; name: string; label: string; rows: ReviewRow[] };
@@ -230,7 +231,9 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     // Only the server knows which fields of an app hold a person or a link, and what this person may be told of them.
     const listed = [value].flat();
     if (listed.some((id) => typeof id === 'string' && Object.hasOwn(recordNames, id))) {
-      return [...new Set(listed.map((id) => recordNames[String(id)] ?? notNamed(codes, key, [String(id)])))].join('; ');
+      // Two that are called the same stand as two. Those without a name are told together.
+      return listed.map((id) => recordNames[String(id)] ?? notNamed(codes, key, [String(id)]))
+        .filter((name, index, all) => name !== NOT_NAMED || all.indexOf(name) === index).join('; ');
     }
     const task = taskNamed(key, value);
     if (task !== null) return task;
@@ -248,6 +251,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const facts: ReviewBlock[] = [];
   const texts: ReviewBlock[] = [];
   const lists: ReviewBlock[] = [];
+  const ofRecord = action.action.startsWith('module_record');
   let withheld = false;
   let part: string | null = null;
   const changes = Boolean(isRecord(params.patch)) || /(^|_)(update|assign|set|archive|write)(_|$)/.test(action.action);
@@ -256,7 +260,8 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     // A title the first line had to cut stands here whole.
     if (MAIN_TASK.has(key) && isRawId(value) && inHeadline.includes(value.trim()) && shortTaskName(known(value) ?? '') === (known(value) ?? '')) return;
     if (omitted(value)) withheld = true;
-    const old = key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
+    // What is kept from this reader is kept with its old value.
+    const old = !omitted(value) && key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
     if (isEmpty(value) || (typeof value === 'string' && rich(key) && readableText(value) === '')) {
       // Nothing given for a new thing is nothing to read; nothing given for a change is a change.
       // An empty list of things to add or take away changes nothing.
@@ -273,17 +278,17 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     }
     if (typeof value === 'string' && (MAIN_TEXT.includes(key) || value.length > LONG_TEXT || value.includes('\n'))) {
       const main = MAIN_TEXT.includes(key) && !texts.some((block) => block.kind === 'text' && !block.label);
-      texts.push({ kind: 'text', name: key, ...(main ? {} : { label }), text: rich(key) ? readableText(value) : value });
+      texts.push({ kind: 'text', name: key, ...(main ? {} : { label }), text: rich(key) ? readableText(value) : value, ...(ofRecord ? old : {}) });
       return;
     }
     facts.push({ kind: 'field', name: key, label, value: named(key, value), ...old });
   };
 
   /** Each field of a change, and what it empties. The id and the name of one person are one field. */
-  const addChanges = (fields: Params, words?: (field: string) => string) => {
+  const addChanges = (fields: Params, words?: (field: string) => string, cleared = true) => {
     for (const [field, next] of Object.entries(fields)) {
       if (next === undefined || (field === 'assignee_id' && isEmpty(next) && 'assignee_name' in fields)) continue;
-      add(field, next, { cleared: true, ...(words ? { label: words(field) } : {}) });
+      add(field, next, { cleared, ...(words ? { label: words(field) } : {}) });
     }
   };
 
@@ -295,13 +300,23 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (['project_name', 'project_title', 'project'].includes(key) && (target || filled(params.project_id))) continue;
     if (key === 'link_record' && filled(params.link_record_title)) continue;
     if (key === 'module_id' && filled(params.module_name)) continue;
+    // The server names the app of a new record. When it does not, its id is no name for it.
+    if (key === 'module_id' && unnamed && filled(value) && action.action === 'module_record_create') {
+      facts.push({ kind: 'field', name: key, label: labelOf(key), value: notNamed(codes, key, [value]) });
+      continue;
+    }
     if (key === 'collection_key' && filled(params.collection_name)) continue;
     if (key === 'row_count' && Array.isArray(params.rows)) continue;
     if (['patch', 'updates', 'relations'].includes(key) && isRecord(value) && (key !== 'relations' || action.action === 'module_record_update' || action.action === 'module_record_create')) {
-      addChanges(value, action.action.startsWith('module_record') ? (field) => field.replaceAll('_', ' ') : undefined);
+      // A new record has nothing to clear.
+      addChanges(value, ofRecord ? (field) => field.replaceAll('_', ' ') : undefined, action.action !== 'module_record_create');
       continue;
     }
-    if (key === 'data' && isRecord(value) && action.action.startsWith('module_record')) {
+    if (key === 'unset_fields' && action.action === 'module_record_update' && Array.isArray(value)) {
+      for (const field of value) if (filled(field)) add(field, null, { cleared: true, label: field.replaceAll('_', ' ') });
+      continue;
+    }
+    if (key === 'data' && isRecord(value) && ofRecord) {
       for (const [field, next] of Object.entries(value)) if (next !== undefined) add(field, next, { label: field.replaceAll('_', ' ') });
       continue;
     }
@@ -422,9 +437,12 @@ function firstPart(text: string): string {
 export function compactBlocks(blocks: ReviewBlock[]): { blocks: ReviewBlock[]; cut: boolean } {
   let cut = blocks.length > COMPACT_BLOCKS;
   const shown = blocks.slice(0, COMPACT_BLOCKS).map((block): ReviewBlock => {
-    if (block.kind === 'text' && block.text.length > COMPACT_TEXT) { cut = true; return { ...block, text: firstPart(block.text) }; }
+    const before = block.kind === 'rows' ? undefined : block.before;
+    const old = before !== undefined && before.length > COMPACT_TEXT ? { before: firstPart(before) } : {};
+    if ('before' in old) cut = true;
+    if (block.kind === 'text' && block.text.length > COMPACT_TEXT) { cut = true; return { ...block, ...old, text: firstPart(block.text) }; }
     if (block.kind === 'rows' && block.rows.length > COMPACT_ROWS) { cut = true; return { ...block, rows: block.rows.slice(0, COMPACT_ROWS) }; }
-    return block;
+    return { ...block, ...old };
   });
   return { blocks: shown, cut };
 }
