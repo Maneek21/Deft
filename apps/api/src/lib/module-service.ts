@@ -703,7 +703,7 @@ function emitModuleChange(orgId: string, payload: Record<string, unknown>): void
   getIO()?.to(`org-members:${orgId}`).emit('module:changed', payload);
 }
 
-function emitRecordChange(orgId: string, payload: Record<string, unknown>): void {
+export function emitRecordChange(orgId: string, payload: Record<string, unknown>): void {
   getIO()?.to(`org-members:${orgId}`).emit('module:record:changed', payload);
 }
 

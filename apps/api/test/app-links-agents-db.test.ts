@@ -7,17 +7,18 @@ import { closeDb } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import { MODULE_OPERATION_RESULT_SCHEMAS } from '@deft/shared/modules';
+import { MODULE_OPERATION_RESULT_SCHEMAS, type ModuleRecord } from '@deft/shared/modules';
 import { executeToolCall } from '../src/lib/agent-context.js';
-import { humanModuleActor } from '../src/lib/module-service.js';
+import { createModuleRecord, getModuleInstallation, humanModuleActor, updateModuleInstallation } from '../src/lib/module-service.js';
 import { executeModuleReadOperation } from '../src/lib/module-read-operations.js';
 import { MODULE_MCP_READ_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import { ROOM_GUEST_REFUSAL } from '../src/lib/mcp-tools/room-reads.js';
 import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
+import { withModuleRecordLinks } from '../src/lib/resource-relation-service.js';
 import { moduleResourceProviderAdapter } from '../src/lib/resource-provider-adapters.js';
-import { addRecord, archive, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, questionsDuring, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addRecord, archive, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, questionsDuring, ref, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -238,4 +239,42 @@ test('while a guest reads the conversation the agent gets no record and no link'
   assert.deepEqual(JSON.parse(members.first).record.links, both());
   const guest = await ask([org.owner, org.member, org.guest]);
   assert.deepEqual([guest.isError, guest.text], [true, ROOM_GUEST_REFUSAL]);
+});
+
+test('only the fields whose app may be read are asked for, by record type and field', { skip }, async () => {
+  await setApp(org, 'contacts', { agent_access: 'read' });
+  await setApp(org, 'invoices', { agent_access: 'none' });
+  const people = { module_id: CONTACTS_ID, resource_type: 'companies' };
+  const bills = { module_id: INVOICES_ID, resource_type: 'invoices' };
+  // Two record types with the same field key, `about`: open in one, closed in the other.
+  const collection = (key: string, targets: Record<string, typeof people>) => ({ key, name: key, singular_name: key,
+    fields: [{ key: 'name', label: 'Name', type: 'text', required: true }, ...Object.entries(targets).map(([field, target]) => ({ key: field, label: field, type: 'resource_ref', target }))],
+    search: { title_field: 'name', fields: ['name'] }, views: [{ key: 'all', name: 'All', type: 'table', fields: ['name'] }] });
+  const upload = await web(org, 'owner')('/sideload', { method: 'POST', body: { schema_version: '2', id: 'org.example.cases', slug: 'cases', version: '1.0.0', name: 'Cases',
+    collections: [collection('cases', { about: people, bill: bills }), collection('notes', { about: bills })] } });
+  assert.equal(upload.status, 201, upload.text);
+  const cases = await updateModuleInstallation(org.actor, 'cases', { agent_access: 'read' });
+  const holding: ModuleRecord[] = [];
+  for (const [type, links] of [['cases', { about: ref(org.contacts, 'companies', acme), bill: ref(org.invoices, 'invoices', invoice) }], ['notes', { about: ref(org.invoices, 'invoices', invoice) }]] as const) {
+    const { record } = await createModuleRecord(org.actor, { module_id: cases.module_id, collection_key: type, data: { name: type }, relations: {},
+      expected_manifest_digest: cases.manifest_digest, idempotency_key: randomUUID() });
+    holding.push(record!);
+    for (const [field, target] of Object.entries(links)) {
+      const saved = await web(org)(`/cases/records/${record!.id}/resource-relations/${field}`, { method: 'PUT', body: { refs: [target], expected_revision: 0, idempotency_key: randomUUID() } });
+      assert.equal(saved.status, 200, saved.text);
+    }
+  }
+  const reader = employeeActor(org);
+  const { answer, questions } = await questionsDuring(() => withModuleRecordLinks(reader, holding, (moduleId) => getModuleInstallation(reader, { moduleId })));
+  const none = { records: [], not_available: true };
+  assert.deepEqual(answer.map((record) => record.links), [
+    [{ field_key: 'about', records: [company(acme, 'Acme')], not_available: false }, { field_key: 'bill', ...none }],
+    [{ field_key: 'about', ...none }],
+  ]);
+  const stored = questions.filter(({ text }) => text.includes('"resource_relation_edges"'));
+  assert.equal(stored.length, 1);
+  assert.ok(!stored[0]!.values.includes('bill'));
+  // The same question, put to the database again: nothing of a closed field comes back.
+  const { rows } = await client.query({ text: stored[0]!.text, values: stored[0]!.values as unknown[], rowMode: 'array' });
+  assert.deepEqual(rows.map((row) => row.slice(0, 4)), [['cases', holding[0]!.id, 'about', acme]]);
 });

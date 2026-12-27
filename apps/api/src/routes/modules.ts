@@ -76,6 +76,7 @@ import {
   replaceResourceRelation,
   ResourceRelationError,
 } from '../lib/resource-relation-service.js';
+import { isResourceAuthorizationError } from '../lib/resource-authorization.js';
 import { resolveCandidates } from '../lib/resource-search-service.js';
 
 export const moduleRoutes = new Hono();
@@ -602,9 +603,11 @@ moduleRoutes.get('/:slug/records/:recordId/resource-relations/:fieldKey/options'
       { org_id: actor.org_id, actor },
       references.slice(0, limit).map((reference) => moduleResourceRef(target.id, field.target.resource_type, reference.id)),
     );
-    const options = outcomes.map((outcome) => {
-      if (!outcome.ok) throw outcome.error;
-      return outcome.projection;
+    const options = outcomes.flatMap((outcome) => {
+      if (outcome.ok) return [outcome.projection];
+      // Archived or closed since the search a moment ago: left out. A failure is never a short list.
+      if (isResourceAuthorizationError(outcome.error) && outcome.error.code !== 'RESOURCE_PROVIDER_FAILURE') return [];
+      throw outcome.error;
     });
     return c.json({ options, has_more: references.length > limit });
   } catch (error) {
