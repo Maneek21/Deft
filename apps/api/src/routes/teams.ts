@@ -31,7 +31,7 @@ import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membershi
 import type { AuthUser } from '../middleware/auth.js';
 import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../lib/guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
-import { lockNamedLead } from '../lib/project-lead.js';
+import { holdNamedPeopleInTx } from '../lib/project-lead.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
@@ -205,6 +205,9 @@ async function requireVisibleTeam(c: Context, user: AuthUser, teamId: string) {
 }
 
 const TEAM_MANAGER_REFUSAL = { error: 'Team lead or org admin role required', code: 'FORBIDDEN' } as const;
+const TEAM_PEOPLE_REFUSAL = { error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' } as const;
+type TeamRefusal = typeof TEAM_MANAGER_REFUSAL | typeof TEAM_PEOPLE_REFUSAL;
+const refuseTeam = (c: Context, refusal: TeamRefusal) => c.json(refusal, refusal.code === 'FORBIDDEN' ? 403 : 400);
 
 async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
   const visible = await requireVisibleTeam(c, user, teamId);
@@ -217,18 +220,19 @@ async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
 }
 
 /**
- * Whether the caller may name `leadId` as lead of this team, or of a new one (null), asked again in the step that writes
- * it, once the lead's account is held (lib/project-lead.ts): somebody who is made a guest does not name themselves again.
+ * Why the caller may not put these people in this team, or in a new one (null). Asked again in the step that writes it,
+ * once their accounts are held (lib/project-lead.ts): somebody who is made a guest does not name themselves again, and
+ * somebody who is removed does not come back.
  */
-async function mayNameLeadInTx(tx: Tx, user: AuthUser, teamId: string | null, leadId: string): Promise<boolean> {
-  await lockNamedLead(tx, leadId);
+async function teamPeopleRefusalInTx(tx: Tx, user: AuthUser, teamId: string | null, people: string[]): Promise<TeamRefusal | null> {
+  if (!(await holdNamedPeopleInTx(tx, user.org_id, people))) return TEAM_PEOPLE_REFUSAL;
   const [caller] = await tx
     .select({ role: orgMembers.role, leads: sql<boolean>`COALESCE(${teams.lead_user_id} = ${user.id} OR ${teamMembers.role} = 'lead', false)` })
     .from(orgMembers)
     .leftJoin(teams, and(eq(teams.org_id, orgMembers.org_id), teamId ? eq(teams.id, teamId) : sql`false`))
     .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, orgMembers.user_id)))
     .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)));
-  return caller?.role === 'owner' || caller?.role === 'admin' || caller?.leads === true;
+  return caller?.role === 'owner' || caller?.role === 'admin' || caller?.leads === true ? null : TEAM_MANAGER_REFUSAL;
 }
 
 async function getActiveOrgUserIds(viewer: PeopleViewer, userIds: string[]) {
@@ -762,7 +766,7 @@ teamRoutes.post('/', async (c) => {
   const memberIds = Array.from(new Set([...(parsed.data.member_ids ?? []), parsed.data.lead_user_id].filter(Boolean) as string[]));
   const viewer = await peopleViewer(user.org_id, user.id);
   if (!(await validateActiveOrgUsers(viewer, memberIds))) {
-    return c.json({ error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' }, 400);
+    return refuseTeam(c, TEAM_PEOPLE_REFUSAL);
   }
   const refused = await refusePersonalAgents(c, user, memberIds);
   if (refused) return refused;
@@ -780,7 +784,8 @@ teamRoutes.post('/', async (c) => {
 
   // The team and its people together: whoever is made a guest leads neither or both (routes/members.ts endLeadsInTx).
   const saved = await unlessHandleTaken(db.transaction(async (tx) => {
-    if (parsed.data.lead_user_id && !(await mayNameLeadInTx(tx, user, null, parsed.data.lead_user_id))) return { refused: true };
+    const refusal = await teamPeopleRefusalInTx(tx, user, null, memberIds);
+    if (refusal) return { refusal };
     const [team] = await tx
       .insert(teams)
       .values({
@@ -811,7 +816,7 @@ teamRoutes.post('/', async (c) => {
     return { team };
   }));
   if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
-  if (saved.refused) return c.json({ error: 'Owner or admin role required', code: 'FORBIDDEN' }, 403);
+  if (saved.refusal) return refuseTeam(c, saved.refusal);
 
   return c.json(saved.team, 201);
 });
@@ -895,8 +900,9 @@ teamRoutes.get('/:id', async (c) => {
  */
 async function updateTeam(user: AuthUser, teamId: string, updates: Record<string, unknown>) {
   const orgId = user.org_id;
-  const { refused, updated, stopped } = await db.transaction(async (tx) => {
-    if (typeof updates.lead_user_id === 'string' && !(await mayNameLeadInTx(tx, user, teamId, updates.lead_user_id))) return { refused: true };
+  const { refusal, updated, stopped } = await db.transaction(async (tx) => {
+    const refusal = typeof updates.lead_user_id === 'string' ? await teamPeopleRefusalInTx(tx, user, teamId, [updates.lead_user_id]) : null;
+    if (refusal) return { refusal };
     const [updated] = await tx
       .update(teams)
       .set(updates)
@@ -914,7 +920,7 @@ async function updateTeam(user: AuthUser, teamId: string, updates: Record<string
     return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
   });
   if (stopped) await finishStoppedAgentWork(stopped);
-  return { refused, team: updated };
+  return { refusal, team: updated };
 }
 
 teamRoutes.patch('/:id', async (c) => {
@@ -976,7 +982,7 @@ teamRoutes.patch('/:id', async (c) => {
 
   const saved = await unlessHandleTaken(updateTeam(user, manager.team.id, updates));
   if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
-  if (saved.refused) return c.json(TEAM_MANAGER_REFUSAL, 403);
+  if (saved.refusal) return refuseTeam(c, saved.refusal);
   const updated = saved.team;
 
   return c.json(updated && await teamForViewer(updated, manager.viewer));
@@ -1007,9 +1013,10 @@ teamRoutes.post('/:id/members', async (c) => {
   if (refused) return refused;
 
   // The team before its people, as when its lead is made a guest (routes/members.ts endLeadsInTx).
-  const member = await db.transaction(async (tx) => {
+  const { refusal, member } = await db.transaction(async (tx) => {
+    const refusal = await teamPeopleRefusalInTx(tx, user, manager.team.id, [parsed.data.user_id]);
+    if (refusal) return { refusal };
     if (parsed.data.role === 'lead') {
-      if (!(await mayNameLeadInTx(tx, user, manager.team.id, parsed.data.user_id))) return null;
       await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     }
     const [member] = await tx
@@ -1025,9 +1032,9 @@ teamRoutes.post('/:id/members', async (c) => {
         set: { role: parsed.data.role, updated_at: new Date() },
       })
       .returning();
-    return member;
+    return { member };
   });
-  if (!member) return c.json(TEAM_MANAGER_REFUSAL, 403);
+  if (refusal) return refuseTeam(c, refusal);
 
   return c.json(member, 201);
 });
@@ -1045,8 +1052,9 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
   if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   const refused = await refusePersonalAgents(c, user, [userId]);
   if (refused) return refused;
-  const updated = await db.transaction(async (tx) => {
-    if (parsed.data.role === 'lead' && !(await mayNameLeadInTx(tx, user, manager.team.id, userId))) return 'refused' as const;
+  const { refusal, updated } = await db.transaction(async (tx) => {
+    const refusal = parsed.data.role === 'lead' ? await teamPeopleRefusalInTx(tx, user, manager.team.id, [userId]) : null;
+    if (refusal) return { refusal };
     const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id)).for('update');
     const [updated] = await tx
       .update(teamMembers)
@@ -1057,9 +1065,9 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
     if (updated && (lead || team?.lead === userId)) {
       await tx.update(teams).set({ lead_user_id: lead ? userId : null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     }
-    return updated;
+    return { updated };
   });
-  if (updated === 'refused') return c.json(TEAM_MANAGER_REFUSAL, 403);
+  if (refusal) return refuseTeam(c, refusal);
   if (!updated) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
 
   return c.json(updated);

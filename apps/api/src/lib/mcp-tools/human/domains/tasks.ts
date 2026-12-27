@@ -37,7 +37,7 @@ import { allowedNextStatuses, isValidTransition } from '../../../task-status-mac
 import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { emitVisibleNotification } from '../../../notification-delivery.js';
 import { createNotificationIfAllowed } from '../../../notification-policy.js';
-import { leadChangeWriteCondition, lockNamedLead, projectLeadChangeRefusal } from '../../../project-lead.js';
+import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { personalAccountRefusal } from '../../../agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
@@ -1009,14 +1009,15 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     const lead_id = leadResult.user?.id ?? null;
     const created = await db.transaction(async (tx) => {
       if (lead_id) {
-        await lockNamedLead(tx, lead_id);
+        if (!(await holdNamedPeopleInTx(tx, ctx.org_id, [lead_id]))) return 'gone' as const;
         // Somebody who is made a guest at this moment does not start one and lead it.
-        if ((await peopleViewer(ctx.org_id, ctx.user_id, tx)).guest) return null;
+        if ((await peopleViewer(ctx.org_id, ctx.user_id, tx)).guest) return 'refused' as const;
       }
       const [project] = await tx.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id }).returning();
       return project!;
     });
-    if (!created) return refused();
+    if (created === 'gone') return errorResult('project_create: the lead must be an active member of this workspace');
+    if (created === 'refused') return refused();
     return textResult({ created: true, project: created, url: `/tasks?project=${created.id}` });
   });
 }
@@ -1072,7 +1073,7 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
       return errorResult('At least one editable project field is required');
     }
     const [updated] = await db.transaction(async (tx) => {
-      if (typeof updates.lead_id === 'string') await lockNamedLead(tx, updates.lead_id);
+      if (typeof updates.lead_id === 'string' && !(await holdNamedPeopleInTx(tx, ctx.org_id, [updates.lead_id]))) return [];
       return tx.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
         expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
     });

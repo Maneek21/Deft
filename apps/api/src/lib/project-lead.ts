@@ -5,7 +5,7 @@
 // Setting a lead when creating a project is not covered: a new project has
 // no tasks yet. The role is read from org_members for the project's
 // workspace, never from a session or token claim.
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { orgMembers, projects, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { isGuestRole } from './people-visibility-sql.js';
@@ -13,12 +13,19 @@ import { isGuestRole } from './people-visibility-sql.js';
 export type ProjectLeadChangeRefusal = { error: string; code: 'FORBIDDEN' };
 
 /**
- * Holds the account of somebody who is named as lead of a project or team, before that project or team itself: a change
- * of their role (lib/membership-guard.ts) takes them in this order too, and holds the account until it is done. Ask the
- * caller's right after it, in the same transaction: they may name themselves, and just have been made a guest.
+ * Holds the accounts of people who are put somewhere, as lead of a project or team or in its list, before that project or
+ * team itself: a change of their role and their removal (lib/membership-guard.ts) take them in this order too, and hold the
+ * account until they are done. False when somebody is not in the workspace (any more). Ask the caller's right after it, in
+ * the same transaction: they may name themselves, and just have been made a guest.
  */
-export const lockNamedLead = (tx: Pick<typeof db, 'select'>, userId: string) =>
-  tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
+export async function holdNamedPeopleInTx(tx: Pick<typeof db, 'select'>, orgId: string, userIds: string[]): Promise<boolean> {
+  const ids = [...new Set(userIds)];
+  if (ids.length === 0) return true;
+  await tx.select({ id: users.id }).from(users).where(inArray(users.id, ids)).orderBy(users.id).for('key share');
+  const here = await tx.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, ids), eq(orgMembers.is_active, true)));
+  return here.length === ids.length;
+}
 
 /**
  * The condition a lead-changing UPDATE of `projects` carries, so the change is

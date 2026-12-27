@@ -234,17 +234,17 @@ test('naming a lead and making them a guest never wait for each other', { skip }
 });
 
 /**
- * `person` names themselves in every way of `namings` while they are being made a guest: the role change holds their
- * account and is not done yet, so each of them asked as somebody who may. The status of each answer.
+ * `person` is named in every way of `namings` while they are being made a guest (or while `change` goes on): it holds
+ * their account and is not done yet, so each naming was asked while it was still allowed. The status of each answer.
  */
-async function namesDuring(person: string, namings: Array<() => Promise<{ status: number }>>) {
+async function namesDuring(person: string, namings: Array<() => Promise<{ status: number }>>, change = () => makeRole(person, 'guest')) {
   const hold = `hold_${randomUUID().replaceAll('-', '')}`;
   await fx.client.query(`CREATE FUNCTION ${hold}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('${hold}')); RETURN NEW; END $$`);
   try {
     await fx.client.query(`CREATE TRIGGER ${hold} BEFORE UPDATE ON org_members FOR EACH ROW WHEN (NEW.user_id = '${person}') EXECUTE FUNCTION ${hold}()`);
     await fx.client.query('BEGIN');
     await fx.client.query(`SELECT pg_advisory_xact_lock(hashtext('${hold}'))`);
-    const answer = makeRole(person, 'guest');
+    const answer = change();
     await waitForBlocked();
     const named = Promise.all(namings.map((naming) => naming()));
     await waitForBlocked(1 + namings.length, named);
@@ -308,6 +308,35 @@ test('an admin who is made a guest takes over nothing from somebody they remove 
   assert.deepEqual(await namesDuring(self, [() => fx.request(self, 'DELETE', `/api/members/${leaving}`, { replacement_user_id: self })]), [403]);
   assert.deepEqual([await leadOf(led), await teamLeadOf(ledTeam), await roleOf(self)], [leaving, leaving, 'guest']);
   assert.equal((await fx.client.query('SELECT is_active FROM org_members WHERE user_id = $1', [leaving])).rows[0].is_active, true);
+});
+
+test('somebody who is removed at that moment is in no team and leads no project afterwards', { skip }, async () => {
+  const leaving = await fx.addPerson();
+  const [edited, joined, led] = [await team(null), await team(null), await project(null)];
+  const handle = `t-${randomUUID().slice(0, 8)}`, prefix = `N${randomUUID().slice(0, 5).toUpperCase()}`;
+  const { owner } = fx.people;
+  assert.deepEqual(await namesDuring(leaving, [
+    () => fx.request(owner, 'PATCH', `/api/teams/${edited}`, { lead_user_id: leaving }),
+    () => fx.request(owner, 'POST', `/api/teams/${joined}/members`, { user_id: leaving }),
+    () => fx.request(owner, 'POST', '/api/teams', { name: 'New', handle, member_ids: [leaving] }),
+    () => fx.request(owner, 'PATCH', `/api/projects/${led}`, { lead_id: leaving }),
+    () => fx.request(owner, 'POST', '/api/projects', { name: 'New', prefix, lead_id: leaving }),
+  ], () => fx.request(owner, 'DELETE', `/api/members/${leaving}`)), [400, 400, 400, 409, 400]);
+  assert.equal(await ledBy(leaving), '0');
+  assert.equal((await fx.client.query('SELECT 1 FROM team_members WHERE user_id = $1', [leaving])).rowCount, 0);
+});
+
+test('whoever takes over from somebody who is removed gets no team that has another lead by then', { skip }, async () => {
+  const leaving = await fx.addPerson(), next = await fx.addPerson(), other = await fx.addPerson();
+  const theirs = await team(leaving), changed = await team(leaving);
+  await fx.client.query('BEGIN');
+  await fx.client.query('UPDATE teams SET lead_user_id = $2 WHERE id = $1', [changed, other]);
+  const answer = fx.request(fx.people.owner, 'DELETE', `/api/members/${leaving}`, { replacement_user_id: next });
+  await waitForBlocked();
+  await fx.client.query('COMMIT');
+  assert.equal((await answer).status, 200);
+  assert.deepEqual([await teamLeadOf(theirs), await teamLeadOf(changed)], [next, other]);
+  assert.deepEqual([await teamRoles(theirs), await teamRoles(changed)], [{ [next]: 'lead' }, {}]);
 });
 
 test('somebody named in the list of a team while they are made a guest leads it in both places or in neither', { skip }, async () => {

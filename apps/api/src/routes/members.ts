@@ -48,6 +48,7 @@ import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-r
 import { startTaskRules } from '../lib/task-rules.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
+import { holdNamedPeopleInTx } from '../lib/project-lead.js';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
@@ -464,8 +465,9 @@ type PersonalDriveHandOff = { actorId: string; handOver: boolean; handovers: Dri
  * with PrincipalCannotHoldAccessError.
  *
  * Lock order, after the caller's room-access lock and the member's users and
- * org_members rows (FOR UPDATE): the member's unfrozen personal drive FOR
- * UPDATE, then the replacement's org_members and employee rows FOR SHARE.
+ * org_members rows (FOR UPDATE): the replacement's users row, the member's
+ * unfrozen personal drive FOR UPDATE, then the replacement's org_members and
+ * employee rows FOR SHARE.
  * The owner's handover route takes the holder's rows FOR SHARE before a
  * frozen drive FOR UPDATE; the two never lock the same drive (see
  * routes/drives.ts, POST /:id/handover).
@@ -475,6 +477,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     throw new ReassignmentError('Replacement cannot be the member being removed');
   }
 
+  await holdNamedPeopleInTx(tx, orgId, [replacementUserId]);
   const personalDrive = drive.handOver ? await personalDriveToHandOverInTx(tx, orgId, memberId) : null;
   if (personalDrive && !(await canHoldDocumentAccessLocked(tx, orgId, replacementUserId))) {
     throw new PrincipalCannotHoldAccessError();
@@ -496,15 +499,6 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     'Only the owner of this personal agent can give it the work of someone who leaves. Choose someone else.');
 
   const reassignedAt = new Date();
-  const ledTeamRows = await tx
-    .select({ id: teams.id })
-    .from(teams)
-    .where(and(
-      eq(teams.org_id, orgId),
-      eq(teams.lead_user_id, memberId),
-      eq(teams.is_archived, false),
-    ));
-
   const reassignedTasks = await tx
     .update(tasks)
     .set({
@@ -543,7 +537,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     ))
     .returning({ id: teams.id });
 
-  for (const team of ledTeamRows) {
+  for (const team of reassignedTeams) {
     await tx
       .insert(teamMembers)
       .values({
