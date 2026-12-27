@@ -376,7 +376,7 @@ test('an app that answers for the first time while the list is asked again hears
   const { page, state, go } = await open(t, { at: '/apps/at/email', manner: 'silent', clock: true });
   await until(() => app.state.asked.length, 1, 'loaded');
   await page.clock.runFor(10_100);
-  await page.getByText('Nothing answers').waitFor();
+  await page.getByText('Email does not answer at').waitFor();
   await go('/tasks');
   let let_go = () => {};
   state.hold = new Promise((resolve) => { let_go = resolve; });
@@ -531,19 +531,19 @@ test('nothing answers for ten seconds: try again, or its own window; a late answ
   await page.getByText('Opening Email…').waitFor();
   await until(() => app.state.asked.length, 1, 'loaded');
   await page.clock.runFor(9_000);
-  assert.equal(await page.getByText('Nothing answers').count(), 0);
+  assert.equal(await page.getByText('Email does not answer at').count(), 0);
   await page.clock.runFor(1_500);
-  await page.getByRole('heading', { name: `Nothing answers at email.team.example:${app.port}. Either it is not running, or it belongs to another Deft.` }).waitFor();
+  await page.getByRole('heading', { name: `Email does not answer at email.team.example:${app.port}. Either it is not running, or something else is at that address: another page, or the Email of another Deft.` }).waitFor();
   assert.equal(await place(page).getByRole('link', { name: 'Open in its own window' }).count(), 2);
   await page.getByRole('button', { name: 'Try again' }).click();
   await page.getByText('Opening Email…').waitFor();
   await until(() => app.state.asked.length, 2, 'loaded again');
   await answers(page);
   await page.clock.runFor(10_500);
-  await page.getByText('Nothing answers').waitFor();
+  await page.getByText('Email does not answer at').waitFor();
   await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
   await inside(page).getByText('ada in org').waitFor();
-  assert.equal(await page.getByText('Nothing answers').count(), 0);
+  assert.equal(await page.getByText('Email does not answer at').count(), 0);
 });
 
 test('one that did not answer leads nowhere, and is tried again when the person comes back to it', async (t) => {
@@ -552,13 +552,13 @@ test('one that did not answer leads nowhere, and is tried again when the person 
   await inside(page).locator('#open').waitFor({ state: 'attached' });
   await appFrame(page).evaluate(() => { (window as any).say({ say: 'open', what: 'task', id: 'DEF-7' }); });
   await page.clock.runFor(10_500);
-  await page.getByText('Nothing answers').waitFor();
+  await page.getByText('Email does not answer at').waitFor();
   assert.equal(new URL(page.url()).pathname, '/apps/at/email', 'nobody sees it yet');
   await go('/tasks');
   app.state.manner = 'ready';
   await go('/apps/at/email');
   await inside(page).getByText('ada in org').waitFor();
-  assert.equal(await page.getByText('Nothing answers').count(), 0);
+  assert.equal(await page.getByText('Email does not answer at').count(), 0);
 });
 
 const card = (page: any) => page.getByRole('region', { name: 'Runs on your own server' });
@@ -619,7 +619,7 @@ test('a check that fails says why, and it can be added all the same; another add
   await check.click();
   await until(() => app.state.asked.length, 1, 'asked');
   await page.clock.runFor(10_100);
-  await dialog(page).getByText(`Nothing answers at email.team.example:${app.port}. Either it is not running, or it belongs to another Deft.`).waitFor();
+  await dialog(page).getByText(`Email does not answer at email.team.example:${app.port}. Either it is not running, or something else is at that address: another page, or the Email of another Deft.`).waitFor();
   await dialog(page).getByRole('button', { name: 'Add it all the same' }).waitFor();
   await field.fill('https://post.team.example');
   assert.equal(await dialog(page).getByRole('button', { name: /^Add it/ }).count(), 0);

@@ -38,7 +38,8 @@ export function whyApart(app: AddressApp, origin: string): string | null {
 }
 export const twoSites = (app: AddressApp) => `Its address and Deft’s belong to two sites, so a sign-in would not hold in here. G${nameIt(app)}`;
 export const BROWSER_REFUSES = 'This browser can’t show it inside Deft. A newer one may.';
-export const nothingAnswers = (origin: string) => `Nothing answers at ${hostOf(origin)}. Either it is not running, or it belongs to another Deft.`;
+/** Another page at that address says as little as none at all: the browser tells Deft nothing about it. */
+export const nothingAnswers = (app: AddressApp, origin: string) => `${app.name} does not answer at ${hostOf(origin)}. Either it is not running, or something else is at that address: another page, or the ${app.name} of another Deft.`;
 
 /** Opens the app in a window of its own, which keeps no handle to this one. */
 export function OwnWindowLink({ href, className, children }: { href: string; className: string; children: ReactNode }) {
@@ -162,7 +163,7 @@ function AddedApp({ app, origin, person, workspace, here, again }: Added) {
             <OwnWindowLink href={href} className="deft-btn deft-btn-primary">Open {app.name}</OwnWindowLink>
           </Notice>
         ) : silent ? (
-          <Notice title={nothingAnswers(origin)}>
+          <Notice title={nothingAnswers(app, origin)}>
             <button type="button" onClick={retry} className="deft-btn deft-btn-primary">Try again</button>
             <OwnWindowLink href={href} className="deft-btn deft-btn-secondary">Open in its own window</OwnWindowLink>
           </Notice>

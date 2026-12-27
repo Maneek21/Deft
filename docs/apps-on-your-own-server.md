@@ -64,7 +64,7 @@ Deft, and nowhere else.
 
 | What you read | What to do |
 |---|---|
-| Nothing answers at … | Look whether the app runs, whether its name leads to your server, and whether your proxy passes it on. An app that was set up for another Deft doesn't answer here either. |
+| Email does not answer at … | Look whether the app runs, whether its name leads to your server, and whether your proxy passes it on to the app and not to another page. An app that was set up for another Deft doesn't answer here either. |
 | Its address and Deft's belong to two sites | Give the app a name next to Deft's. Until then it opens in its own window. |
 | This browser can't show it inside Deft | Use a newer browser. Safari can do it since 16.4. A proxy in front of Deft has to pass on the browser's `Sec-Fetch-Site` and `Sec-Fetch-Dest` headers. |
 | This app is not here | Nobody added it to this workspace, it was removed, or you are a guest. |
