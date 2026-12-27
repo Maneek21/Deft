@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatDraftKey } from './chat-drafts';
 import { draftSession, keepDraft } from './composer-text';
-import { messageDeleted, messagesDrawn, roomLost, roomOutbox, roomsListed } from './room-outbox';
+import { messageDeleted, messagesRead, outboxSession, roomLost, roomOutbox, roomsListed } from './room-outbox';
 import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
 import { startTaskChange } from './task-saves';
@@ -122,12 +122,12 @@ test('an answer that failed counts while its thread can be opened, and a message
   counted(true, 'its words are in the box of the thread');
   messageDeleted('m2');
   counted(true, 'another message was deleted');
-  messagesDrawn([{ id: 'm1', is_deleted: true }]);
-  counted(false, 'the message above it is deleted');
-  messagesDrawn([{ id: 'm1', is_deleted: false }]);
-  counted(true, 'the deletion was refused');
+  messageDeleted('m1', outboxSession() - 1);
+  counted(true, 'a late answer to the person who was signed in before');
   messageDeleted('m1');
   counted(false, 'the server says that it is deleted');
+  messagesRead([{ id: 'm1', is_deleted: false }]);
+  counted(false, 'for good, also when an older answer comes after it');
   failed(thread, inThread!, 'sending:2', 'key-2');
   counted(false, 'it failed after that');
 

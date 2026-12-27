@@ -151,7 +151,15 @@ const UNSAVED_NOTICE = 'task-unsaved:';
 onUnsavedAsked(() => shownToasts().filter((name) => name.startsWith(UNSAVED_NOTICE))
   .map((name) => ({ kind: 'task', id: name.slice(UNSAVED_NOTICE.length).split(':')[0]! })));
 /** The name of the one that says it cannot be saved: its project was deleted, so nothing waits. */
-export const refusedNotice = (id: string, thing: string) => `task-refused:${id}:${thing}`;
+const refusedNotice = (id: string, thing: string) => `task-refused:${id}:${thing}`;
+/** Whether the same change would be refused again, whatever is tried. */
+export const isRefusedForGood = (code: unknown): boolean => code === 'PROJECT_DELETED';
+/** The name for the message about this refusal. One that offered the change again goes when that is of no use any more. */
+export function noticeOfRefusal(id: string, thing: string, code: unknown): string {
+  if (!isRefusedForGood(code)) return unsavedNotice(id, thing);
+  withdrawToast(unsavedNotice(id, thing));
+  return refusedNotice(id, thing);
+}
 /** The name of the one that says it is saved after all. */
 export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${thing}`;
 

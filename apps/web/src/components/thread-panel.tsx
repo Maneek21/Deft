@@ -42,7 +42,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { messagesDrawn, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { messageDeleted, outboxSession, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
@@ -343,7 +343,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
-  useEffect(() => messagesDrawn(replies), [replies]);
   // A line about a request that Deft took away again leaves nothing behind.
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
   // A deleted reply keeps its place and is not counted, as under the message in the room.
@@ -828,8 +827,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const handleDelete = async (id: string) => {
     const mark = (is_deleted: boolean) => setReplies((prev) => prev.map((reply) => (reply.id === id ? { ...reply, is_deleted } : reply)));
     mark(true);
+    const asked = outboxSession();
     // 404: the reply is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
+    if (done) messageDeleted(id, asked);
     if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); return; }
     mark(false);
     sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);

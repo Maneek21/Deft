@@ -4571,6 +4571,40 @@ const closeTask = async (page: any) => {
   await panelOf(page).getByRole('button', { name: 'Close task' }).click();
   await panelOf(page).waitFor({ state: 'detached' });
 };
+test('a change that failed is not asked about any more once its project is deleted, and is not offered again', async (t) => {
+  const sentence = "This project has been deleted. Its tasks can't be changed, and no new ones can be added.";
+  const gone = { status: 409, body: { error: sentence, code: 'PROJECT_DELETED' } };
+  const deleted = { 'PATCH /api/tasks/t4': gone, 'POST /api/tasks/t4/labels': gone };
+  const refusedForGood = async (page: any) => {
+    await messages(page).getByText(sentence).waitFor();
+    assert.equal(await messages(page).locator('[data-toast]').count(), 1);
+    assert.equal(await messages(page).getByRole('button', { name: 'Try again' }).count(), 0);
+    await untilUnsaved(page, []);
+  };
+  for (const { make, said } of Object.values(CHANGES)) {
+    const { page, errors } = await openLost(t);
+    await make(page);
+    if (said.startsWith('The title')) await closeTask(page);
+    await messages(page).getByText(said).waitFor();
+    await untilUnsaved(page, ['task t4']);
+    await refuse(page, deleted);
+    await messages(page).getByRole('button', { name: 'Try again' }).click();
+    await refusedForGood(page);
+    assert.deepEqual(errors, []);
+  }
+  const { page } = await openLost(t, { refused: deleted });
+  await CHANGES.label!.make(page);
+  await refusedForGood(page);
+
+  // The table, whose box keeps the words.
+  const table = await retitleInTable(t, { refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+  await messages(table.page).getByText('was not saved').waitFor();
+  await refuse(table.page, deleted);
+  await table.field.fill('Trim on Friday');
+  await table.field.press('Enter');
+  await refusedForGood(table.page);
+});
+
 const openT3 = async (page: any) => {
   await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
   await heading(page, 'Print run on Press 2').waitFor();

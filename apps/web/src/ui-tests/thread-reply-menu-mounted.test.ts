@@ -194,6 +194,11 @@ for (const place of ['room', 'thread'] as const) {
       await page.keyboard.press('Enter');
       await message.getByRole('alert').waitFor();
       assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      if (place === 'thread') {
+        await deliver(page, 'message:deleted', { id: 'm1', space_id: 's1', parent_id: null });
+        await page.getByText('This message was deleted').first().waitFor();
+        assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'the thread is open, and its edit can still be saved');
+      }
       await deliver(page, 'message:deleted', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null });
       await message.getByRole('textbox', { name: 'Edit message' }).waitFor({ state: 'detached' });
       assert.deepEqual(await unsaved(page), []);

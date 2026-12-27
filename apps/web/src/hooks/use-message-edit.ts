@@ -39,9 +39,12 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
   here.current = { spaceId, threadId };
   const openedIn = useRef(here.current);
   useEffect(() => { openedIn.current = here.current; }, [editingId]);
-  // Not saved, for as long as the words are kept and the person can get back to them.
-  useEffect(() => (editingId && editError
-    ? onUnsavedAsked(() => (canOpen(openedIn.current.spaceId, openedIn.current.threadId, editingId) ? [{ kind: 'edit' }] : [])) : undefined), [editingId, editError]);
+  // Not saved, for as long as the words are kept and the person can get back to them. A thread that is open stays open
+  // when its first message is deleted, and the edit can still be saved there.
+  useEffect(() => (editingId && editError ? onUnsavedAsked(() => {
+    const { spaceId: space, threadId: thread } = openedIn.current;
+    return canOpen(space, thread === here.current.threadId ? null : thread, editingId) ? [{ kind: 'edit' }] : [];
+  }) : undefined), [editingId, editError]);
 
   /** True once it is saved and the box is closed. */
   const saveEdit = async (id: string, hasFiles: boolean): Promise<boolean> => {

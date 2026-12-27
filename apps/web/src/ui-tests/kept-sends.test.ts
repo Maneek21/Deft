@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { chatDraftKey, keepOnlyChatDraftsFor, writeChatDraft } from '../lib/chat-drafts';
 import { keptDraft, takeCameBack } from '../lib/composer-text';
 import { resumeKeptSends, SEND_AGAIN_MS } from '../lib/resume-sends';
-import { postMessage, roomOutbox, type OutboxRow } from '../lib/room-outbox';
+import { messagesRead, postMessage, roomOutbox, type OutboxRow } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
 import { unsavedNow } from '../lib/unsaved-changes';
 
@@ -159,7 +159,7 @@ test('refused when it is sent again, only that message is in the box after a rel
   assert.deepEqual(posts.map((one) => one.key), [key]);
 });
 
-test('an answer whose message is deleted is not sent, and is not asked about, before and after a reload', async (t) => {
+for (const from of ['its refusal', 'the rows of its room'] as const) test(`an answer whose message is deleted, as ${from} said, is not asked about, before and after a reload`, async (t) => {
   const gone = () => Response.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, { status: 404 });
   const { posts } = server(t, { Yes: gone, No: () => Response.json({ error: 'Unavailable' }, { status: 503 }) });
   const answer = async (text: string, at: number) => {
@@ -175,12 +175,15 @@ test('an answer whose message is deleted is not sent, and is not asked about, be
   };
   await answer('No', ++sent);
   assert.deepEqual([unsavedNow(), keptCount()], [[{ kind: 'message' }], 1], 'it can be sent again');
-  await answer('Yes', ++sent);
+  await nextPage();
+  assert.deepEqual([unsavedNow(), keptCount()], [[{ kind: 'message' }], 1], 'also from the next page');
+  if (from === 'its refusal') await answer('Yes', ++sent);
+  else messagesRead([{ id: 'm0', is_deleted: false }, { id: 'm1', is_deleted: true }]);
   for (let page = 0; page < 2; page += 1) {
     assert.deepEqual([unsavedNow(), keptCount()], [[], 0]);
     await nextPage();
   }
-  assert.equal(posts.length, 2);
+  assert.equal(posts.length, from === 'its refusal' ? 2 : 1);
 });
 
 test('a scheduled message goes on after a reload under its key, and exists once', async (t) => {

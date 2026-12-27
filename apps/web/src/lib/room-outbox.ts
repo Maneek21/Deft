@@ -93,6 +93,7 @@ const NO_PARENT = 'Parent message not found'; // apps/api/src/routes/messages.ts
  * again under the same key, whether the server has it or not.
  */
 export async function postMessage(path: string, body: unknown, intentKey: string, kept = false): Promise<Response> {
+  const asked = session;
   let response: Response;
   let text: string;
   try {
@@ -108,7 +109,7 @@ export async function postMessage(path: string, body: unknown, intentKey: string
   }
   if (response.status === 404 && text.includes(DELETED)) throw new SavedThenDeletedError('Failed to send message');
   const parent = (body as { parent_id?: string } | null)?.parent_id;
-  if (response.status === 404 && parent && text.includes(NO_PARENT)) messageDeleted(parent);
+  if (response.status === 404 && parent && text.includes(NO_PARENT)) messageDeleted(parent, asked);
   // Read to its end: what is left to do with it does not depend on the page.
   return new Response(text || null, { status: response.status, headers: response.headers });
 }
@@ -143,16 +144,17 @@ onSessionEnd(() => {
 let listed: ReadonlySet<string> | null = null;
 export const roomsListed = (ids: ReadonlySet<string>): void => { listed = ids; };
 export const roomLost = (id: string): void => { listed = listed && new Set([...listed].filter((other) => other !== id)); };
-/** The messages that this page knows are deleted: nothing is written in their threads any more, nor in them. */
+/** The messages that the server says are deleted, for good: nothing is written in their threads any more, nor in them. */
 const deleted = new Set<string>();
 onSessionEnd(() => { listed = null; deleted.clear(); });
 const inDeletedThread = (draftKey: string | null) => Boolean(draftKey && deleted.has(draftThread(draftKey) ?? ''));
-/** As the messages are drawn: one whose deletion was refused is there again. */
-export function messagesDrawn(rows: readonly { id: string; is_deleted?: boolean }[]): void {
-  for (const { id, is_deleted } of rows) if (is_deleted) deleted.add(id); else deleted.delete(id);
+/** As the server answers them. A page hears of a deletion only from the room that is open. */
+export function messagesRead(rows: readonly { id: string; is_deleted?: boolean }[]): void {
+  for (const { id, is_deleted } of rows) if (is_deleted) messageDeleted(id);
 }
-/** The server says so. The replies that could not be sent there do not come back after a reload. */
-export function messageDeleted(id: string): void {
+/** The server says so, in the session `asked`. The replies that could not be sent there do not come back after a reload. */
+export function messageDeleted(id: string, asked = session): void {
+  if (asked !== session) return;
   deleted.add(id);
   for (const [room, state] of rooms) {
     const over = state.tried.filter((send) => send.kept && inDeletedThread(send.draftKey));

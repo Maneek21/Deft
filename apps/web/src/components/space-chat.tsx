@@ -119,7 +119,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { messagesDrawn, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
+import { messageDeleted, messagesRead, outboxSession, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -575,7 +575,6 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
-  useEffect(() => messagesDrawn(messages), [messages]);
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   // The room `messages` belong to: right after a switch they are still those of the room before.
   const [messagesSpaceId, setMessagesSpaceId] = useState<string | null>(null);
@@ -1133,6 +1132,7 @@ export function SpaceChat({
       // What the person reads stays where it is while these come in above it. Its end is held: its top may lose the day.
       const reading = listEnd.staying ? null : noteIn(scrollContainerRef.current, '[data-message-id]', 'data-message-id');
       if (reading) holdMessage(reading.id, 'bottom');
+      messagesRead(page.messages);
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
     } catch (error) {
@@ -1258,6 +1258,7 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
+      messagesRead(loaded);
       const withoutKept = takeKept();
       // Fetched rows are authoritative; live events received during the read
       // are replayed on top.
@@ -1318,6 +1319,7 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
+      messagesRead(loaded);
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
       beganWith(loaded);
@@ -1383,6 +1385,7 @@ export function SpaceChat({
     };
     const onDeleted = (data: { id: string }) => {
       deletedLive.current.add(data.id);
+      messageDeleted(data.id);
       live({ type: 'deleted', id: data.id });
     };
     // Read in this window or another; it says whether a later reply is still unread.
@@ -1450,6 +1453,7 @@ export function SpaceChat({
         const read = await readHistoryBackTo<Message>((path: string) => api.get(path), `/api/messages/${spaceId}`, shownBefore);
         const events = reads.settle(ticket);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
+        messagesRead(read.messages);
         const withoutKept = takeKept();
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
@@ -1667,8 +1671,10 @@ export function SpaceChat({
       message.id === id ? { ...message, is_deleted: true } : message
     )));
     setMoreMenuId(null);
+    const asked = outboxSession();
     // 404: the message is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
+    if (done) messageDeleted(id, asked);
     if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
