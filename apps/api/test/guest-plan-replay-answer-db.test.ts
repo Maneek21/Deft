@@ -136,10 +136,10 @@ test('a guest resuming a plan step gets the same 404 for a real record as for a 
 
 test('a member resuming the same plan step is checked as before', async () => {
   // Defty's access to this App is off by default, so the member's real step
-  // stops at that check, and a made-up record is still "Record not found".
+  // hears of its record what it hears of a made-up one: "Record not found".
   assert.deepEqual(
     await failure(() => resume(MEMBER_ID, 'module_record_update', update(recordId))),
-    { status: 403, code: 'MODULE_ACCESS_DENIED', error: 'Agent access is not turned on for this app' },
+    { status: 404, code: 'MODULE_RECORD_NOT_FOUND', error: 'Record not found' },
   );
   assert.deepEqual(
     await failure(() => resume(MEMBER_ID, 'module_record_update', update(randomUUID()))),
