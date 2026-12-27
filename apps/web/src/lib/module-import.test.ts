@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseModuleCsv, mapModuleImportRows } from './module-import';
+import { parseModuleCsv, mapModuleImportRows, readOwnModuleExport } from './module-import';
 import { normalizeModuleManifest } from './modules';
 
 test('CSV accepts BOM, escaped quotes, embedded commas/newlines and CRLF', () => {
@@ -28,4 +28,17 @@ test('CSV tag columns become unique tag arrays', () => {
     {key:'name',label:'Name',type:'text',required:true}, {key:'tags',label:'Tags',type:'tags'},
   ]}] }).collections[0];
   assert.deepEqual(mapModuleImportRows(collection, ['name','tags'], [['Ada',' demo ; partner;demo;; ']]), [{name:'Ada',tags:['demo','partner']}]);
+});
+
+test('a list this app exported is read back as it was, without the apostrophe before what a spreadsheet would run', () => {
+  const collection = normalizeModuleManifest({ schema_version:'1', id:'test.back', name:'Back', version:'1.0.0', slug:'back', collections:[{ key:'items',name:'Items', fields:[
+    {key:'name',label:'Name',type:'text',required:true}, {key:'change',label:'-/+ change',type:'number'}, {key:'who',label:'Who',type:'member'},
+    {key:'parts',label:'Parts',type:'multi_select',options:[{value:'lens',label:'+ Lens'},{value:'bag',label:'Bag'}]}, {key:'paid',label:'Paid',type:'boolean'},
+  ]}] }).collections[0];
+  const text = '\uFEFFName,\'-/+ change,Who,Parts,Paid\r\n"\'=SUM(1,2)",-12.5,\'-Bo Ek,\'+ Lens; Bag,Yes\r\n\'quoted,0,,,No\r\n';
+  const read = readOwnModuleExport(collection, parseModuleCsv(text));
+  assert.deepEqual(read, { headers: ['Name', '-/+ change', 'Who', 'Parts', 'Paid'], rows: [['=SUM(1,2)', '-12.5', '-Bo Ek', '+ Lens; Bag', 'Yes'], ["'quoted", '0', '', '', 'No']] });
+  assert.deepEqual(mapModuleImportRows(collection, ['name', 'change', '', 'parts', 'paid'], read.rows)[0], { name: '=SUM(1,2)', change: -12.5, parts: ['lens', 'bag'], paid: true });
+  const other = { headers: ['Name', 'Paid'], rows: [["'=1", 'Yes']] };
+  assert.deepEqual(readOwnModuleExport(collection, other), other, 'a file from elsewhere is left as it is');
 });

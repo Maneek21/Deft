@@ -21,7 +21,8 @@ const STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
 };
 const file = (at: string) => JSON.stringify(path.join(web, at));
-const ENTRY = `import { createElement as h } from 'react';
+const ENTRY = `import { createElement as h, Fragment } from 'react';
+import { Toasts } from '@/components/toast';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
@@ -39,7 +40,7 @@ const data = window.__deftTestData;
 const installed = () => normalizeModuleInstallation(data.installation);
 const nothing = () => {};
 const scenes = {
-  workspace: () => h(ModuleWorkspace),
+  workspace: () => h(Fragment, null, h(ModuleWorkspace), h(Toasts)),
   record: () => h(RecordPage),
   apps: () => h(AppsClient),
   app: () => h(AppsClient, { selectedId: 'app-1' }),
@@ -445,5 +446,59 @@ for (const width of [1440, 390]) test(`${width} px: a date can be narrowed to th
   assert.deepEqual(JSON.parse(new URL(page.url()).searchParams.get('filters')!), [{ field: 'due_on', operator: 'date_relative', value: 'next_30_days' }]);
   assert.equal(await value.inputValue(), 'next_30_days', 'the choice stays shown');
   assert.ok((await listCalls(page)).length > before, 'and the list is asked again');
+  assert.deepEqual(errors, []);
+});
+
+/** Answers the export of a list with a file, or with `refusal`; keeps it back until `__letGo`, and keeps what was sent. */
+const answerListExport = (page: any, refusal?: { status: number; body: unknown }) => page.evaluate((no: any) => {
+  const w = window as any;
+  const rest = w.__deftApiOverride;
+  const held = new Promise((resolve) => { w.__letGo = resolve; });
+  w.__deftApiOverride = (method: string, bare: string, full: string) => !bare.endsWith('/records/export') ? rest(method, bare, full) : held.then(() => no
+    ?? new Response('\uFEFFTitle\r\nCamera for Ola\r\n', { headers: { 'Content-Disposition': 'attachment; filename="loans-2026-12-27.csv"' } }));
+}, refusal ?? null);
+
+for (const [width, theme] of [[1440, 'light'], [390, 'dark']] as const) test(`${width} px, ${theme}: Export this list asks for the search, filters and order on screen, by keyboard, and saves one file`, async (t) => {
+  const filters = [{ field: 'status', operator: 'eq', value: 'out' }];
+  const { page, errors } = await open(t, 'workspace', { width, theme, touch: width < 700,
+    at: `/modules/${SLUG}/loans?view=all&q=Cam&sort=due_on&direction=desc&filters=${encodeURIComponent(JSON.stringify(filters))}` });
+  await answerListExport(page);
+  // A file is saved only for the person who asked: here somebody is signed in.
+  await page.evaluate((token: string) => { (window as any).__deftAccessToken = token; localStorage.setItem('deft-access-token', token); },
+    `x.${Buffer.from(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 'one' })).toString('base64url')}.x`);
+  await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+  const button = page.getByRole('button', { name: 'Export this list' });
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const busy = page.getByRole('button', { name: 'Exporting...' });
+  await busy.waitFor();
+  assert.equal(await busy.getAttribute('aria-busy'), 'true');
+  assert.ok(await busy.evaluate((el: Element) => el === document.activeElement), 'the keyboard stays on it');
+  await page.keyboard.press('Enter');
+  const sent = await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path.endsWith('/records/export')));
+  assert.equal(sent.length, 1, 'a second press starts nothing');
+  const { today, ...asked } = JSON.parse(sent[0].body);
+  assert.match(today, /^\d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(asked, { collection_key: 'loans', search: 'Cam', filters, sort: { field: 'due_on', direction: 'desc' } });
+  const download = page.waitForEvent('download');
+  await page.evaluate(() => (window as any).__letGo());
+  assert.equal((await download).suggestedFilename(), 'loans-2026-12-27.csv');
+  await page.getByRole('region', { name: 'Messages' }).getByText('List exported to loans-2026-12-27.csv').waitFor();
+  const box = await button.boundingBox();
+  assert.ok(box!.x >= 0 && box!.x + box!.width <= width, 'the button is on the screen');
+  if (width < 700) assert.ok(await takes44(button), 'a finger gets 44 by 44');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing scrolls sideways');
+  assert.deepEqual(errors, []);
+});
+
+test('a list too long to export says so on screen, and nothing is saved', async (t) => {
+  const { page, errors } = await open(t, 'workspace');
+  const said = 'This list has more than 10,000 records. Add a search or a filter, then export again.';
+  await answerListExport(page, { status: 422, body: { error: said, code: 'EXPORT_TOO_LARGE' } });
+  await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+  await page.getByRole('button', { name: 'Export this list' }).click();
+  await page.evaluate(() => (window as any).__letGo());
+  await page.getByRole('region', { name: 'Messages' }).getByText(said).waitFor();
+  await page.getByRole('button', { name: 'Export this list' }).waitFor();
   assert.deepEqual(errors, []);
 });

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { refreshModuleCaches } from '@/hooks/use-modules';
-import { parseModuleCsv, mapModuleImportRows } from '@/lib/module-import';
+import { parseModuleCsv, mapModuleImportRows, readOwnModuleExport } from '@/lib/module-import';
 import { moduleApiError, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
 
 type Preview = { preview_digest: string; new_count: number; skipped_count: number; invalid_count: number;
@@ -33,7 +33,7 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
           invalidate(); setHeaders([]); setRows([]);
           try {
             if (file.size > 2_000_000) throw new Error('Choose a CSV file smaller than 2 MB.');
-            const parsed = parseModuleCsv(await file.text()); setHeaders(parsed.headers); setRows(parsed.rows);
+            const parsed = readOwnModuleExport(collection, parseModuleCsv(await file.text())); setHeaders(parsed.headers); setRows(parsed.rows);
             setMapping(parsed.headers.map((header) => fields.find((field) => field.key.toLowerCase() === header.trim().toLowerCase() || field.label.toLowerCase() === header.trim().toLowerCase())?.key ?? ''));
           } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to read CSV.'); }
         }} /></label>

@@ -81,6 +81,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - **Export Excel** writes the current results of a spreadsheet, not its formulas, to one tab. Dates before March 1900 are written as text. Anyone who can open the spreadsheet can export it.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - **Export CSV** holds up to 10,000 tasks, subtasks included, and one export runs at a time for each person. **Completed** is empty for a task that was created as done. Text that a spreadsheet would run as a formula starts with an apostrophe.
+- **Export this list** in an app holds up to 10,000 records and says so when there are more. Every field is a column. The app's **Import CSV** reads such a file back, 100 records at a time, without people and linked records.
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
 - **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. It can take several minutes in a large workspace. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.

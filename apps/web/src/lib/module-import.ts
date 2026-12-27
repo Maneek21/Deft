@@ -28,6 +28,13 @@ export function parseModuleCsv(text: string): { headers: string[]; rows: string[
   return { headers, rows };
 }
 
+/** A file from "Export this list" of the same list: without the apostrophe the export puts before what a spreadsheet would run. */
+export function readOwnModuleExport(collection: ModuleCollection, { headers, rows }: { headers: string[]; rows: string[][] }) {
+  const plain = (cell: string) => cell.replace(/^'(?=\s*[=+\-@\t\r])/, '');
+  const own = headers.length === collection.fields.length && collection.fields.every((field, at) => plain(headers[at]!) === field.label);
+  return own ? { headers: headers.map(plain), rows: rows.map((cells) => cells.map(plain)) } : { headers, rows };
+}
+
 export function mapModuleImportRows(collection: ModuleCollection, mapping: string[], rows: string[][]) {
   const used = mapping.filter(Boolean);
   if (!used.length) throw new Error('Map at least one column.');

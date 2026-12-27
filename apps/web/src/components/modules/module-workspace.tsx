@@ -10,6 +10,7 @@ import {
   TableProperties,
 } from 'lucide-react';
 import { EmptyState } from '@/components/empty-state';
+import { TaskExportButton } from '@/components/task-export-button';
 import { ModuleCollectionNav } from '@/components/modules/module-collection-nav';
 import { ModuleRecordExplorer } from '@/components/modules/module-record-explorer';
 import { ModuleRecordSummary } from '@/components/modules/module-record-summary';
@@ -371,6 +372,9 @@ export function ModuleWorkspace() {
               {canWrite && <ModuleDuplicateReview key={`duplicates:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleArchiveDialog key={`archive:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection} />}
+              <TaskExportButton label="Export this list" what="List" className="deft-btn deft-btn-secondary"
+                path={`/api/modules/${encodeURIComponent(installedModule.slug)}/records/export`}
+                body={() => ({ collection_key: collection.key, ...(search.trim() ? { search: search.trim() } : {}), filters, ...(sort ? { sort } : {}), today })} />
               {canWrite && <ModuleSelectionCreate key={collection.key} installedModule={installedModule} collection={collection} records={recordsState.records}
                 hasMore={Boolean(recordsState.nextCursor)} loading={recordsState.isLoading || recordsState.isLoadingMore}
                 error={recordsState.error instanceof Error ? recordsState.error.message : undefined} loadMore={() => void recordsState.loadMore()} />}
