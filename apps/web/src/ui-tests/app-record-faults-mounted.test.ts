@@ -297,3 +297,45 @@ test('so do changing its links and linking a task', async (t) => {
   await refreshes(page, dialog);
   assert.deepEqual(errors, []);
 });
+
+const PEOPLE = `members: [{ id: 'u-mia', label: 'Mia Holt' }, { id: 'u-jonah', label: 'Jonah Reed' }]`;
+const LOAN = (id: string, borrower: string) => `{ id: '${id}', label: 'Camera', subtitle: null, revision: 1, archived_at: null, data: { title: 'Camera', borrower: '${borrower}' } }`;
+
+test('comparing duplicates, the merge preview and the archive show people by name', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { on: `(method, path) => {
+    if (path.endsWith('/duplicates')) return { body: { groups: [{ value: 'camera', count: 2, record_offset: 0, next_record_offset: null, records: [${LOAN('a1', 'u-mia')}, ${LOAN('a2', 'u-gone')}] }], ${PEOPLE}, next_offset: null } };
+    if (path.endsWith('/merge/preview')) return { body: { source: ${LOAN('a2', 'u-jonah')}, target: ${LOAN('a1', 'u-mia')}, preview_digest: 'd', ready: true, merged_data: { borrower: 'u-mia' }, related_records: [], relations: [],
+      conflicts: [{ kind: 'field', key: 'borrower', source: 'u-jonah', target: 'u-mia', choice: 'target' }], incoming_record_count: 0, task_count: 0, ${PEOPLE} } };
+    if (path.endsWith('/archive')) return { body: { records: [${LOAN('a3', 'u-mia')}], ${PEOPLE}, next_offset: null } };
+  }` });
+  await page.getByText('Tools & saved views').click();
+  await page.getByRole('button', { name: 'Review duplicates' }).click();
+  const dialog = page.getByRole('dialog');
+  for (const summary of await dialog.getByText('Compare field values').all()) await summary.click();
+  await dialog.getByText('Mia Holt', { exact: true }).waitFor();
+  assert.ok(await dialog.getByText('Former member', { exact: true }).isVisible());
+  assert.doesNotMatch(await dialog.innerText(), /u-mia|u-gone/);
+  await dialog.getByRole('button', { name: 'Keep as primary' }).first().click();
+  await dialog.getByRole('button', { name: 'Review merge into primary' }).click();
+  await dialog.getByRole('radio', { name: 'Primary: Mia Holt' }).waitFor();
+  assert.ok(await dialog.getByRole('radio', { name: 'Absorbed: Jonah Reed' }).isVisible());
+  await dialog.getByText('Review resulting field values').click();
+  assert.doesNotMatch(await dialog.innerText(), /u-mia|u-jonah/);
+  await dialog.getByRole('button', { name: 'Close duplicate review' }).click();
+  await page.getByRole('button', { name: 'Archived records' }).click();
+  await dialog.getByText('Review retained data').click();
+  assert.ok(await dialog.getByText('Mia Holt', { exact: true }).isVisible());
+  assert.deepEqual(errors, []);
+});
+
+test('the merge history of a record shows people by name', async (t) => {
+  const { page, errors } = await open(t, 'record', { on: `(method, path) => path.endsWith('/merge-history')
+    ? { body: { merges: [{ id: 'm1', source_record_id: 'a2', target_record_id: 'a1', created_at: '2026-12-20T10:00:00Z', source_data: { borrower: 'u-gone' }, target_data: { borrower: 'u-mia' } }], ${PEOPLE}, next_offset: null } } : undefined` });
+  await page.getByText('Record history and receipts').click();
+  await page.getByRole('button', { name: 'Merge history' }).click();
+  await page.getByText(/^Merge on/).click();
+  assert.ok(await page.getByText('Mia Holt', { exact: true }).isVisible());
+  assert.ok(await page.getByText('Former member', { exact: true }).isVisible());
+  assert.equal(await page.getByText(/u-mia|u-gone/).count(), 0);
+  assert.deepEqual(errors, []);
+});

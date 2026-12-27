@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after } from 'node:test';
 import { Hono } from 'hono';
+import { and, eq, inArray } from 'drizzle-orm';
 import { parseDeftModuleManifest } from '@deft/shared/modules';
-import { orgs, users, orgMembers } from '@deft/db/schema';
+import { moduleRecords, orgs, users, orgMembers } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { createModuleRecord, humanModuleActor, installModuleFromManifest } from '../src/lib/module-service.js';
 import { moduleRoutes } from '../src/routes/modules.js';
@@ -48,7 +49,7 @@ async function workspace(people: string[] = []) {
   };
   const create = async (data: Record<string, string | string[]>) => (await createModuleRecord(owner, { module_id: installation.module_id, collection_key: 'loans', data, relations: {},
     expected_manifest_digest: installation.manifest_digest, idempotency_key: randomUUID() })).record!;
-  return { orgId, ids, owner, installation, as, create };
+  return { orgId, ids, installation, as, create };
 }
 
 test('the import preview says in plain words what is wrong with a row', { skip: !canRun }, async () => {
@@ -75,4 +76,34 @@ test('the import preview says in plain words what is wrong with a row', { skip: 
     [],
   ]);
   assert.equal(preview.body.invalid_count, 5);
+});
+
+test('duplicates, merge preview, merge history and the archive name the people in a record, also one who has left', { skip: !canRun }, async () => {
+  const { orgId, ids, installation, as, create } = await workspace(['Mia Holt', 'Jonah Reed', 'Ola Lind']);
+  // Somebody of another workspace, whom a record of this one must never name.
+  const stranger = randomUUID();
+  await db.insert(users).values({ id: stranger, name: 'Stranger Danger', email: `${stranger}@example.test` });
+  const first = await create({ title: 'Camera', borrower: ids['Mia Holt']!, helpers: [ids['Jonah Reed']!, ids['Ola Lind']!] });
+  const second = await create({ title: 'camera', borrower: ids['Jonah Reed']! });
+  const third = await create({ title: 'CAMERA', borrower: ids['Ola Lind']! });
+  const nameOf = (body: any) => Object.fromEntries((body.members ?? []).map((member: any) => [member.id, member.label]));
+  const all = { [ids['Mia Holt']!]: 'Mia Holt', [ids['Jonah Reed']!]: 'Jonah Reed', [ids['Ola Lind']!]: 'Ola Lind' };
+  const input = { source_record_id: second.id, target_record_id: first.id, expected_manifest_digest: installation.manifest_digest, field_choices: { title: 'target', borrower: 'target' }, relation_choices: {} };
+
+  const preview = await as('member')('/merge/preview', input);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(nameOf(preview.body), all);
+  const merged = await as('member')('/merge/commit', { ...input, expected_preview_digest: preview.body.preview_digest, idempotency_key: randomUUID() });
+  assert.equal(merged.status, 200);
+
+  await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, [ids['Mia Holt']!, ids['Ola Lind']!])));
+  const duplicates = await as('member')('/duplicates?collection_key=loans&match_field=title');
+  assert.deepEqual(nameOf(duplicates.body), all);
+  assert.deepEqual(nameOf((await as('member')(`/records/${first.id}/merge-history`)).body), all);
+  assert.deepEqual(nameOf((await as('member')(`/records/${second.id}/merge-history`)).body), all);
+  assert.deepEqual(nameOf((await as('member')('/archive?collection_key=loans')).body), { [ids['Jonah Reed']!]: 'Jonah Reed' });
+
+  await db.update(moduleRecords).set({ data: { title: 'camera', borrower: stranger } }).where(eq(moduleRecords.id, third.id));
+  assert.doesNotMatch(JSON.stringify((await as('member')('/duplicates?collection_key=loans&match_field=title')).body), /Stranger/);
+  assert.equal((await as('guest')('/duplicates?collection_key=loans&match_field=title')).status, 404);
 });

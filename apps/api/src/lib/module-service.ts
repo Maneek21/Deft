@@ -5177,6 +5177,19 @@ export async function commitModuleImport(actorValue: ModuleActor, inputValue: un
 }
 
 
+/**
+ * The names of the people whom these stored values name in the record type's
+ * person fields, somebody who has left included. Only for people of this
+ * workspace, now or before: any other id gets no name.
+ */
+async function namedPeople(executor: DbExecutor, orgId: string, manifest: DeftModuleManifestV1, collectionKey: string, stored: unknown[]): Promise<Array<{ id: string; label: string }>> {
+  const ids = [...new Set(stored.flatMap((data) => [...storedMemberIdsByField(manifest, collectionKey, data).values()].flatMap((named) => [...named])))];
+  if (ids.length === 0) return [];
+  const rows = await executor.select({ id: users.id, name: users.name }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, ids)));
+  return rows.flatMap((row) => row.name.trim() ? [{ id: row.id, label: row.name.trim().slice(0, 500) }] : []);
+}
+
 export async function listArchivedModuleRecords(actorValue: ModuleActor, installationId: string, inputValue: unknown) {
   const actor = validatedActor(actorValue);
   if (actor.kind !== 'human') throw new ModuleError('Archive access requires a workspace member', 'MODULE_ACCESS_DENIED', 403);
@@ -5189,7 +5202,8 @@ export async function listArchivedModuleRecords(actorValue: ModuleActor, install
     eq(moduleRecords.collection_key, input.collection_key), eq(moduleRecords.is_deleted, true),
     ...(input.search ? [ilike(moduleRecords.search_title, `%${escapeModuleLikeLiteral(input.search)}%`)] : []),
   )).orderBy(desc(moduleRecords.deleted_at), desc(moduleRecords.id)).offset(input.offset).limit(input.limit + 1);
-  return { records: rows.slice(0, input.limit).map((row) => ({ id: row.id, collection_key: row.collection_key,
+  return { members: await namedPeople(db, actor.org_id, manifest, input.collection_key, rows.slice(0, input.limit).map((row) => row.data)),
+    records: rows.slice(0, input.limit).map((row) => ({ id: row.id, collection_key: row.collection_key,
     label: row.search_title || projectModuleRecordDisplayTitle(manifest, row.collection_key, row.data) || row.id,
     subtitle: row.search_subtitle, data: row.data,
     revision: row.revision, archived_at: row.deleted_at?.toISOString() ?? null })),
@@ -5276,7 +5290,8 @@ export async function listModuleDuplicateCandidates(actorValue: ModuleActor, ins
           subtitle: row.search_subtitle, revision: row.revision, data: row.data })),
         record_offset: recordOffset, next_record_offset: rows.length > 10 ? recordOffset + 10 : null });
     }
-    return { groups, next_offset: grouped.length > input.limit ? input.offset + input.limit : null };
+    const members = await namedPeople(tx, actor.org_id, manifest, collection.key, groups.flatMap((group) => group.records.map((row) => row.data)));
+    return { groups, members, next_offset: grouped.length > input.limit ? input.offset + input.limit : null };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
@@ -5357,6 +5372,7 @@ async function moduleMergeSnapshot(executor: DbExecutor, actor: ModuleActor, ins
     source: { ...referenceFor(source, manifest), data: source.data, revision: source.revision },
     target: { ...referenceFor(target, manifest), data: target.data, revision: target.revision },
     conflicts: plan.conflicts, ready: plan.ready, merged_data: data,
+    members: await namedPeople(executor, actor.org_id, manifest, collection.key, [source.data, target.data]),
     related_records: related.map((record) => referenceFor(record, manifest)),
     relations: Object.entries(plan.relations).map(([field_key, targets]) => ({ field_key, records: targets.map((id) => ({ ...referenceFor(byId.get(id)!, manifest), archived: byId.get(id)!.is_deleted })) })),
     incoming_record_count: plan.affected_record_ids.filter((id) => id !== target.id).length, task_count: taskContext.taskIds.length,
@@ -5435,12 +5451,18 @@ export async function listModuleMergeHistory(actorValue: ModuleActor, installati
   const input = ModuleMergeHistoryRequestSchema.parse(inputValue);
   const actor = validatedActor(actorValue);
   if (actor.kind !== 'human') throw new ModuleError('Merge history requires a workspace member', 'MODULE_ACCESS_DENIED', 403);
-  await findInstallation(db, actor, { installationId }, 'write');
+  const installation = await findInstallation(db, actor, { installationId }, 'write');
+  const manifest = await verifyManifest(installation.version);
   const rows = await db.select({ id: moduleRecordMerges.id, source_record_id: moduleRecordMerges.source_record_id,
     target_record_id: moduleRecordMerges.target_record_id, source_data: moduleRecordMerges.source_data,
     target_data: moduleRecordMerges.target_data, created_at: moduleRecordMerges.created_at }).from(moduleRecordMerges).where(and(eq(moduleRecordMerges.org_id, actor.org_id),
       eq(moduleRecordMerges.installation_id, installationId), or(eq(moduleRecordMerges.source_record_id, recordId), eq(moduleRecordMerges.target_record_id, recordId))))
       .orderBy(desc(moduleRecordMerges.created_at), desc(moduleRecordMerges.id)).offset(input.offset).limit(26);
   // Task context and IDs deliberately stay out of this response; live task endpoints enforce current visibility.
-  return { merges: rows.slice(0, 25), next_offset: rows.length > 25 ? input.offset + 25 : null };
+  const shown = rows.slice(0, 25);
+  // Both records of a merge are of the same record type.
+  const [record] = shown.length === 0 ? [] : await db.select({ collection_key: moduleRecords.collection_key }).from(moduleRecords).where(and(
+    eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installationId), eq(moduleRecords.id, recordId))).limit(1);
+  const members = record ? await namedPeople(db, actor.org_id, manifest, record.collection_key, shown.flatMap((row) => [row.source_data, row.target_data])) : [];
+  return { merges: shown, members, next_offset: rows.length > 25 ? input.offset + 25 : null };
 }

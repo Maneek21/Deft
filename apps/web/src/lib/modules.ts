@@ -915,6 +915,11 @@ export function formatModuleNumberValue(value: string | number): string {
   return `${sign}${integer!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction}`;
 }
 
+/** The people a list of records names, by id, from the "members" of its answer. */
+export function moduleMemberNames(members: ReadonlyArray<{ id: string; label: string }> | undefined): ReadonlyMap<string, string> {
+  return new Map((members ?? []).map((member) => [member.id, member.label]));
+}
+
 /** `names` are the people the workspace knows, by id. Without them a person is shown as stored. */
 export function formatModuleFieldValue(value: unknown, field?: Pick<ModuleField, 'type' | 'options'>, names?: ReadonlyMap<string, string>): string {
   if (value === null || value === undefined || value === '') return '—';
