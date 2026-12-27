@@ -260,6 +260,17 @@ test('on time or after the last try, too: who lost only the room is told, who le
   }
 });
 
+test('what an earlier version left with a failed job is ended by the next start', options, async () => {
+  const person = await ws.person('Kim');
+  const room = await ws.room('private', [person]);
+  const [late, next] = [await plan(room, person, 'late', 600), await plan(room, person, 'next', 0)];
+  for (const id of [late, next]) await queue(id);
+  await hand.query("UPDATE job_queue SET status = 'failed', attempts = 5, completed_at = now() WHERE org_id = $1", [ws.orgId]);
+  await rehydratePendingScheduledMessages();
+  await work();
+  assert.deepEqual([await status(late), await status(next), await sent(room), await notices(person)], ['cancelled', 'sent', ['next'], [notice('late')]]);
+});
+
 test('after the last try, somebody removed from the workspace at that moment is not told', options, async () => {
   const person = await ws.person('Pat');
   const id = await plan(await ws.room('private', [person]), person, 'words', 0);

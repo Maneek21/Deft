@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { api } from '@/lib/api';
+import { sessionHeld } from '@/lib/session-writer';
 import { Upload, X } from 'lucide-react';
 
 type UploadResult = {
@@ -69,7 +70,10 @@ export function useFileUpload() {
   const uploadFiles = useCallback(async (files: File[]): Promise<UploadResult[]> => {
     const done: UploadResult[] = [];
     const refused: string[] = [];
+    const held = sessionHeld();
     for (const file of files) {
+      // Signed out meanwhile: the rest is not for whoever comes next.
+      if (!held()) break;
       const { data, message } = await send(file);
       if (data) done.push(data);
       if (message !== null) refused.push(files.length > 1 ? `${file.name}: ${message}` : message);
