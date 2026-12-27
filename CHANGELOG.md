@@ -33,6 +33,8 @@ This is a core release with no Hermes compatibility claim.
 - When the person who made the general room is a guest who is not in it, nobody can take a guest out of that room with its own button. Add that person to the room again, or remove the guest from the workspace.
 - An agent's Access page that was open before the invitation, and is saved after it, shares the agent with that person again. Load the page again before you save.
 - Somebody who has not accepted their invitation yet needs a new invitation, not a recovery link. With a recovery link they can set a password and still not sign in.
+- **A browser you left before this update** may still show your notifications: if you logged out or changed your password there on an older version, or if you were removed on an older version and are invited back. Open Deft in that browser once, or remove it in the list of browsers in your profile.
+- When two-step verification is set up or replaced, your other browsers keep their notifications until Deft is opened there.
 
 ## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
 
