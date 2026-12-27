@@ -93,7 +93,7 @@ export function ModuleUploadReview({
         ) : (
           <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
             {upgrade
-              ? 'Deft tried this update: everything in the app fits it, and every record is kept.'
+              ? 'Every record is kept. Deft tried this update, and everything in the app fits it.'
               : `${summary ? '' : 'Owners, admins and members can use it. Guests can’t. '}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
           </p>
         )}
