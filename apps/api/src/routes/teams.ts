@@ -221,11 +221,11 @@ async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
 
 /**
  * Why the caller may not change this team, or put these people in it or in a new one (null). Asked again in the step that
- * writes it, once their accounts are held (lib/project-lead.ts), and then the team: somebody who is made a guest or taken
- * out of the team changes nothing in it any more, and somebody who is removed does not come back.
+ * writes it, once their accounts and the caller's are held (lib/project-lead.ts), and then the team: somebody who is made
+ * a guest or taken out of the team changes nothing in it any more, and somebody who is removed does not come back.
  */
 async function teamPeopleRefusalInTx(tx: Tx, user: AuthUser, teamId: string | null, people: string[]): Promise<TeamRefusal | null> {
-  if (!(await holdNamedPeopleInTx(tx, user.org_id, people))) return TEAM_PEOPLE_REFUSAL;
+  const allHere = await holdNamedPeopleInTx(tx, user.org_id, [user.id, ...people]);
   if (teamId) await tx.select({ id: teams.id }).from(teams).where(eq(teams.id, teamId)).for('update');
   const [caller] = await tx
     .select({ role: orgMembers.role, leads: sql<boolean>`COALESCE(${teams.lead_user_id} = ${user.id} OR ${teamMembers.role} = 'lead', false)` })
@@ -233,7 +233,8 @@ async function teamPeopleRefusalInTx(tx: Tx, user: AuthUser, teamId: string | nu
     .leftJoin(teams, and(eq(teams.org_id, orgMembers.org_id), teamId ? eq(teams.id, teamId) : sql`false`))
     .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, orgMembers.user_id)))
     .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)));
-  return caller?.role === 'owner' || caller?.role === 'admin' || caller?.leads === true ? null : TEAM_MANAGER_REFUSAL;
+  if (caller?.role !== 'owner' && caller?.role !== 'admin' && caller?.leads !== true) return TEAM_MANAGER_REFUSAL;
+  return allHere ? null : TEAM_PEOPLE_REFUSAL;
 }
 
 async function getActiveOrgUserIds(viewer: PeopleViewer, userIds: string[]) {

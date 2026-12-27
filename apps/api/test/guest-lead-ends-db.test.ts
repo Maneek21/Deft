@@ -276,14 +276,16 @@ test('whoever names themselves while they are made a guest leads nothing afterwa
 });
 
 test('a team lead who names themselves again while they are made a guest leads it no more', { skip }, async () => {
-  const lead = await fx.addPerson();
-  const byName = await team(lead, [[lead, 'lead']]), byPlace = await team(null, [[lead, 'lead']]);
+  const lead = await fx.addPerson(), other = await fx.addPerson();
+  const byName = await team(lead, [[lead, 'lead']]), byPlace = await team(null, [[lead, 'lead'], [other, 'member']]);
   assert.deepEqual(await namesDuring(lead, [
     () => fx.request(lead, 'PATCH', `/api/teams/${byName}`, { lead_user_id: lead }),
     () => fx.request(lead, 'POST', `/api/teams/${byPlace}/members`, { user_id: lead, role: 'lead' }),
-  ]), [403, 403]);
+    () => fx.request(lead, 'DELETE', `/api/teams/${byPlace}/members/${lead}`),
+    () => fx.request(lead, 'PATCH', `/api/teams/${byPlace}/members/${other}`, { role: 'viewer' }),
+  ]), [403, 403, 403, 403]);
   assert.equal(await ledBy(lead), '0');
-  assert.deepEqual([await teamRoles(byName), await teamRoles(byPlace)], [{ [lead]: 'member' }, { [lead]: 'member' }]);
+  assert.deepEqual([await teamRoles(byName), await teamRoles(byPlace)], [{ [lead]: 'member' }, { [lead]: 'member', [other]: 'member' }]);
 });
 
 test('the same holds for a project, new or not, in the app and through a tool', { skip }, async () => {
