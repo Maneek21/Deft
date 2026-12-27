@@ -495,6 +495,18 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
     const res = await makeApp(GUEST_SHARED_ID).request(path);
     assert.equal(res.status, 200, `shared guest should read visible employee ${path}`);
   }
+  // What the agent does is mostly for others: a guest gets none of it, a member does.
+  const calledAt = randomUUID();
+  await client.query("INSERT INTO agent_mcp_call_audit (id, org_id, employee_id, tool_name, success) SELECT $1, org_id, id, 'task_query', true FROM agent_employees WHERE id = $2", [calledAt, VISIBLE_EMPLOYEE_ID]);
+  const activityOf = async (uid: string) => (await (await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/activity`)).json()) as unknown[];
+  assert.deepEqual(await activityOf(GUEST_SHARED_ID), []);
+  for (const uid of [MEMBER_VISIBLE_ID, OWNER_ID]) assert.ok((await activityOf(uid)).length > 0, uid);
+  const elsewhere = randomUUID();
+  await client.query(`INSERT INTO agent_session_turns (id, org_id, employee_id, trigger_kind, space_id, input_messages_json, latency_ms, result, created_at)
+    VALUES ($1, $2, $3, 'mention', $4, '[]', 10, 'success', now())`, [elsewhere, ORG_ID, VISIBLE_EMPLOYEE_ID, PRIVATE_SPACE_ID]);
+  const turnsOf = async (uid: string) => ((await (await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/turns`)).json()) as { turns: Array<{ id: string }> }).turns.map((turn) => turn.id).sort();
+  assert.ok(!(await turnsOf(GUEST_SHARED_ID)).includes(elsewhere), 'a turn in a room the guest is not in');
+  assert.deepEqual(await turnsOf(MEMBER_VISIBLE_ID), [VISIBLE_TURN_ID, elsewhere].sort());
 
   for (const uid of [GUEST_SHARED_ID, MEMBER_VISIBLE_ID]) {
     const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
@@ -581,6 +593,33 @@ test('036 Counts: group and team member counts (and agent counts) follow person 
   const mcpMemberTeam = mcpMemberTeams.find((t) => t.id === TEAM_ID);
   assert.equal(mcpMemberTeam?.member_count, 4);
   assert.equal(mcpMemberTeam?.agent_count, 2);
+});
+
+test('a team page names to a guest only the linked agents of their own rooms, in REST and MCP', async () => {
+  await client.query('DELETE FROM team_resources WHERE org_id = $1', [ORG_ID]);
+  for (const [agent, label] of [[VISIBLE_EMPLOYEE_ID, 'Linked here'], [HIDDEN_EMPLOYEE_ID, 'Linked elsewhere']]) {
+    await client.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label, created_by) VALUES ($1, $2, $3, 'agent_employee', $4, $5, $6)`,
+      [randomUUID(), ORG_ID, TEAM_ID, agent, label, OWNER_ID]);
+  }
+  const told = async (uid: string) => {
+    const read = async (path: string) => {
+      const answer = await makeApp(uid).request(path);
+      assert.equal(answer.status, 200, path);
+      return answer.json() as Promise<any>;
+    };
+    const [list, page, summary, dashboard] = await Promise.all(['', `/${TEAM_ID}`, `/${TEAM_ID}/summary`, `/${TEAM_ID}/dashboard`].map((path) => read(`/api/teams${path}`)));
+    const access = { org_id: ORG_ID, user_id: uid, role: ROLES[uid]! };
+    const tools = [await listTeamSummaries(access, {}), await getTeamProfile(access, { team_id: TEAM_ID }), await getTeamContext(access, { team_id: TEAM_ID })];
+    const everything = JSON.stringify([list, page, summary, dashboard, tools]);
+    return {
+      labels: ['Linked here', 'Linked elsewhere'].filter((label) => everything.includes(label)), ids: [VISIBLE_EMPLOYEE_ID, HIDDEN_EMPLOYEE_ID].filter((id) => everything.includes(id)),
+      page: page.resources.length, counts: [list.find((team: any) => team.id === TEAM_ID).resource_count, page.summary.resources_by_type.agent_employee, summary.resources_by_type.agent_employee, dashboard.context.linked_agents],
+    };
+  };
+  assert.deepEqual(await told(GUEST_SHARED_ID), { labels: ['Linked here'], ids: [VISIBLE_EMPLOYEE_ID], page: 1, counts: [1, 1, 1, 1] });
+  for (const uid of [MEMBER_VISIBLE_ID, OWNER_ID]) {
+    assert.deepEqual(await told(uid), { labels: ['Linked here', 'Linked elsewhere'], ids: [VISIBLE_EMPLOYEE_ID, HIDDEN_EMPLOYEE_ID], page: 2, counts: [2, 2, 2, 2] }, ROLES[uid]);
+  }
 });
 
 test('N2 Realtime: agent:presence and agent:heartbeat:turn route by people visibility (hidden agent never reaches unshared guest)', async (t) => {

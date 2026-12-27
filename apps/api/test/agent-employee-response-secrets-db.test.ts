@@ -161,6 +161,8 @@ test('the prompt of an organisation template is listed only to owners and admins
     const res = await appFor(userId).request('/api/agent-employees/templates');
     assert.equal(res.status, 200);
     const text = await res.text();
+    const saved = (JSON.parse(text) as Array<{ name: string }>).map((template) => template.name).filter((name) => name.startsWith('Template t-'));
+    assert.deepEqual(saved, userId === GUEST_ID ? [] : ['Template t-creator', 'Template t-owner'], `${ROLES[userId]}: a guest gets the built-in ones only`);
     if (userId === OWNER_ID || userId === ADMIN_ID) {
       assert.match(text, /Secret operating instructions/, `${ROLES[userId]} sees org template prompts`);
     } else {

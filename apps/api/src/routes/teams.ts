@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { and, count, desc, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { publicSpaceVisibleSql } from '../lib/space-visibility.js';
 import {
   agentActions,
@@ -26,6 +26,7 @@ import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
+import { linkedAgentNamedSql } from '../lib/guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
@@ -287,14 +288,14 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
 }
 
 /**
- * False for a linked project the viewer, as a guest, may not see
- * (lib/project-visibility.ts): it is left out of resource lists and counts,
- * as if it were not linked. True for every other resource and every
+ * False for a linked project or agent the viewer, as a guest, may not see
+ * (lib/project-visibility.ts, lib/guest-names.ts): it is left out of resource
+ * lists and counts, as if it were not linked. True for every other resource and every
  * non-guest.
  */
-function teamResourceVisibleSql(viewerId: string, orgId: SQLWrapper | string) {
-  return sql`(${teamResources.resource_type} <> 'project'
-    OR NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, typeof orgId === 'string' ? sql`${orgId}` : orgId)})`;
+function teamResourceVisibleSql(viewerId: string, orgId: string) {
+  return sql`((${teamResources.resource_type} <> 'project'
+    OR NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, sql`${orgId}`)}) AND ${linkedAgentNamedSql(viewerId, orgId)})`;
 }
 
 async function decorateResourcesForUser(
@@ -660,7 +661,7 @@ teamRoutes.get('/', async (c) => {
         and ${personVisibleSql(viewer, sql`team_members.user_id`)})`,
       // A linked project a guest may not see is not counted (lib/project-visibility.ts).
       resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id
-        and ${teamResourceVisibleSql(user.id, sql`teams.org_id`)})`,
+        and ${teamResourceVisibleSql(user.id, user.org_id)})`,
       current_user_role: sql<string | null>`(
         select role::text from team_members
         where team_members.team_id = teams.id
@@ -804,7 +805,7 @@ teamRoutes.get('/:id', async (c) => {
   const resources = await db
     .select()
     .from(teamResources)
-    .where(and(eq(teamResources.org_id, user.org_id), eq(teamResources.team_id, visible.team.id)))
+    .where(and(eq(teamResources.org_id, user.org_id), eq(teamResources.team_id, visible.team.id), teamResourceVisibleSql(user.id, user.org_id)))
     .orderBy(teamResources.resource_type, teamResources.created_at);
 
   const decoratedResources = await decorateResourcesForUser(user.org_id, user.id, resources);

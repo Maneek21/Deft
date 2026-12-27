@@ -87,7 +87,20 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
   return <AppHeader onMenuClick={onMenuClick} pageContext={pageContext} />;
 }
 
+/**
+ * The frame holds a lot of whoever is signed in: rooms, an open thread, counts, who is online, a call and what rings, all
+ * heard over their connection. Another tab can sign in the next one while this frame stands, so a frame goes with the
+ * session it was for, also for a late answer. The next one waits for its session as the first did, already connected; a
+ * renewal is no new session.
+ */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  const { sessionCacheScope } = useAuth();
+  const [frame, setFrame] = useState({ of: sessionCacheScope, turn: 0 });
+  if (sessionCacheScope !== frame.of) setFrame({ of: sessionCacheScope, turn: frame.of ? frame.turn + 1 : frame.turn });
+  return <AppFrame key={frame.turn}>{children}</AppFrame>;
+}
+
+function AppFrame({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, sessionCacheScope } = useAuth();
   const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());

@@ -88,7 +88,7 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { currentDailyUsage } from '../lib/agent-daily-limit.js';
-import { agentDiagnosticsVisibleSql, agentForViewer } from '../lib/agent-diagnostics.js';
+import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../lib/agent-diagnostics.js';
 import { personalEmployeeSql, personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -102,6 +102,7 @@ import { DOCUMENT_EDIT_ACTION, syncSuggestionsWithActions } from '../lib/documen
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
 import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
+  canonicalDeftyEmployeeCondition,
   isCanonicalDeftyEmployee,
   isReservedDeftyEmployeeSlug,
   isReservedDeftyRuntimeKind,
@@ -142,6 +143,15 @@ function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string |
   return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
 }
 
+/**
+ * On agent_employees: the viewer is told that there is this agent. A guest of one in a room of theirs that is not deleted;
+ * anybody else also that it was removed. Defty's own row always says deleted, which keeps it out of the lists.
+ */
+const agentToldSql = (viewer: PeopleViewer) => and(
+  personVisibleSql(viewer, agentEmployees.user_id),
+  viewer.guest ? or(eq(agentEmployees.is_deleted, false), canonicalDeftyEmployeeCondition()) : undefined,
+);
+
 // ═══ TEMPLATES ═══
 
 // GET /templates — pre-built role templates read from DB.
@@ -151,15 +161,14 @@ function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string |
 agentEmployeeRoutes.get('/templates', async (c) => {
   const user = c.get('user');
 
+  // A template saved from an agent has its name and description. The agent may
+  // work in rooms a guest is not in, so a guest gets the built-in ones only.
+  const { guest } = await peopleViewer(user.org_id, user.id);
+  const builtIn = isNull(agentEmployeeTemplates.org_id);
   const rows = await db
     .select()
     .from(agentEmployeeTemplates)
-    .where(
-      or(
-        eq(agentEmployeeTemplates.org_id, user.org_id),
-        isNull(agentEmployeeTemplates.org_id),
-      ),
-    )
+    .where(guest ? builtIn : or(eq(agentEmployeeTemplates.org_id, user.org_id), builtIn))
     .orderBy(asc(agentEmployeeTemplates.source), asc(agentEmployeeTemplates.name));
 
   // An organisation template saved from an employee carries that employee's
@@ -244,7 +253,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }));
       });
 
-    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer));
+    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map((row) => agentForGuest(agentForViewer(row), viewer)));
 
     const channelRows = await db
       .select({
@@ -275,7 +284,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }),
       };
     });
-    if (!wantsStats) return c.json(employees.map(agentForViewer));
+    if (!wantsStats) return c.json(employees.map((row) => agentForGuest(agentForViewer(row), viewer)));
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -363,7 +372,7 @@ agentEmployeeRoutes.get('/', async (c) => {
       };
     });
 
-    return c.json(enriched.map(agentForViewer));
+    return c.json(enriched.map((row) => agentForGuest(agentForViewer(row), viewer)));
   } catch (err) {
     console.error('Failed to list agent employees:');
     return c.json({ error: 'Failed to list agent employees', code: 'INTERNAL_ERROR' }, 500);
@@ -392,7 +401,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
     if (!existing) {
@@ -424,6 +433,16 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       );
     }
 
+    const audience = sessionTurnContentVisibleSql({
+      orgId: user.org_id,
+      employeeId: id,
+      readerId: user.id,
+      defty: isCanonicalDeftyEmployee(existing),
+      role: user.role,
+    });
+    // What the agent does, and when, is mostly for others than a guest: they get the turns they may read.
+    if (viewer.guest) conds.push(eq(agentSessionTurns.org_id, user.org_id), audience);
+
     const turns = await db
       .select({
         id: agentSessionTurns.id,
@@ -446,7 +465,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .orderBy(desc(agentSessionTurns.created_at))
       .limit(limit);
 
-    // Any org member sees that a turn happened. Its content (input messages,
+    // Any member of the workspace but a guest sees that a turn happened. Its content (input messages,
     // tool calls, reply, error): for a Defty turn, the requester (the author
     // of the triggering message: the one link to the request that the server
     // itself records) while they can still read the space the request was
@@ -457,13 +476,6 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
     // they cannot read (W2-FIX-005, lib/agent-activity.ts).
     let contentIds = new Set<string>();
     if (turns.length > 0) {
-      const audience = sessionTurnContentVisibleSql({
-        orgId: user.org_id,
-        employeeId: id,
-        readerId: user.id,
-        defty: isCanonicalDeftyEmployee(existing),
-        role: user.role,
-      });
       contentIds = new Set((await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
         inArray(agentSessionTurns.id, turns.map((turn) => turn.id)),
         eq(agentSessionTurns.org_id, user.org_id),
@@ -598,7 +610,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
     if (!employee) {
@@ -664,7 +676,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     const [found] = await db
       .select(employeeReadFields(user))
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), agentToldSql(viewer)))
       .limit(1);
 
     if (!found) {
@@ -675,12 +687,12 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
     const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
-    return c.json({
+    return c.json(agentForGuest({
       ...agentForViewer(employeeForViewer(employee, user, ownerLeft)),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
       access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
-    });
+    }, viewer));
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -2375,7 +2387,7 @@ async function agentSettingsRefusal(
   if (member?.role === 'owner' || member?.role === 'admin') return null;
   const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
   const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(person.org_id) }).from(agentEmployees).where(and(
-    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
+    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), agentToldSql(viewer),
   )).limit(1);
   if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
   if (!adminOnly && !viewer.guest && agent.ownerId === person.id) return null;
@@ -3153,18 +3165,20 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
     // Verify employee belongs to org and is visible to viewer
     const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
-      .select()
+      .select({ ownerId: currentEmployeeOwnerSql(user.org_id) })
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
 
     if (!existing) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
+    // What the agent does, and when, is mostly for others than this guest (agentForGuest).
+    if (viewer.guest && existing.ownerId !== user.id) return c.json([]);
 
     const limit = Math.min(Math.max(Number.parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 100);
     return c.json(await loadAgentActivity({ orgId: user.org_id, employeeId: id, viewer: user, limit }));

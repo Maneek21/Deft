@@ -445,6 +445,34 @@ test('MCP project_list / resolve_project / resolve_targets / platform_context: o
   keep('list_my_tasks', text(await humanListMyTasks({ include_completed: true, limit: 100 }, mcp(guest))));
 });
 
+test('MCP project_list / project_get / resolve_project / resolve_targets: a guest is given the name of a lead only of their own rooms', async () => {
+  // `tasked`: the guest is named on one task. `linked`: the project of their own room.
+  const lead = (id: string | null) => c.query('UPDATE projects SET lead_id = $1 WHERE id = ANY($2::text[])', [id, [P.tasked.id, P.linked.id]]);
+  const told = async (viewer: string, p: ProjectRow) => {
+    const names = (rows: Array<{ id?: string; lead_name?: string | null }>) => rows.filter((row) => row.id === p.id).map((row) => row.lead_name);
+    const resolved = JSON.parse(text(await humanResolveProject({ query: nameOf(p) }, mcp(viewer))));
+    const targets = text(await humanResolveTargets({ projects: [nameOf(p)] }, mcp(viewer)));
+    return {
+      project_list: names(JSON.parse(text(await humanProjectList({ limit: 100 }, mcp(viewer))))),
+      project_get: names([JSON.parse(text(await humanProjectGet({ project_id: p.id }, mcp(viewer)))).project]),
+      resolve_project: names([resolved.selected, resolved.candidates[0]]),
+      resolve_targets: people.map(([, name]) => `${name} ${run}`).filter((name) => targets.includes(name)),
+    };
+  };
+  const all = (name: string | null) => ({ project_list: [name], project_get: [name], resolve_project: [name, name], resolve_targets: name ? [name] : [] });
+  const olive = `Olive Owner ${run}`, mo = `Mo Member ${run}`;
+  try {
+    await lead(owner);
+    for (const p of [P.tasked, P.linked]) {
+      assert.deepEqual(await told(guest, p), all(null), `${p.key}: a lead of none of the guest's rooms`);
+      for (const viewer of [member, owner]) assert.deepEqual(await told(viewer, p), all(olive), p.key);
+    }
+    await lead(member);
+    for (const p of [P.tasked, P.linked]) assert.deepEqual(await told(guest, p), all(mo), `${p.key}: a lead of the guest's room`);
+    assert.deepEqual(await told(guest, P.led), all(`Gus Guest ${run}`), 'the guest leads it');
+  } finally { await lead(null); }
+});
+
 test('MCP project_get / project_progress: unconnected is "not found" like a missing id; connected reads', async () => {
   const missingGet = await humanProjectGet({ project_id: randomUUID() }, mcp(guest));
   for (const p of UNCONNECTED) {

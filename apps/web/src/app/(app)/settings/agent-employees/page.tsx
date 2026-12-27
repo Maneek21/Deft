@@ -47,12 +47,13 @@ type AgentEmployee = {
   is_byoa: boolean;
   trust_level: string;
   max_daily_actions: number;
-  daily_action_count: number;
+  /** Not sent to a guest. */
+  daily_action_count?: number;
   avatar_url: string | null;
   created_at: string;
   last_heartbeat_at: string | null;
   last_mcp_call_at: string | null;
-  last_work_outcome_at: string | null;
+  last_work_outcome_at?: string | null;
   byoa_model_info: string | null;
   heartbeat_enabled: boolean;
   heartbeat_interval_min: number;
@@ -391,7 +392,7 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    {emp.viewer_can_use !== false && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {typeof emp.daily_action_count === 'number' && emp.viewer_can_use !== false && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>}
                     {limitReached && (

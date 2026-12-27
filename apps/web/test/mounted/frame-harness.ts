@@ -86,24 +86,71 @@ export const SERVER = `(() => { return (method, bare) => {
   if (bare.startsWith('/api/')) return { body: [] };
   return undefined; }; })()`;
 
+/**
+ * With the real sign-in, the frame reads the session from the page's storage and asks the page's network; a live
+ * connection is a stand-in in window.__lines, the newest last. window.__chat() is what the pages get from the frame, and
+ * __pictures what the frame held each time it was drawn, and for whom.
+ */
+const REAL_SIGN_IN = `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AuthProvider, useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
+import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
+window.__pictures = [];
+function Page() {
+  const chat = useChatContext();
+  const auth = useAuth();
+  const person = auth.user.id;
+  window.__chat = () => chat;
+  window.__checkSignIn = () => auth.refreshUser();
+  const { spaces, presence, threadMessage, unreadCounts, mentionCounts, orgMembers } = chat;
+  window.__pictures.push({ person, kept: JSON.stringify([spaces, [...presence], threadMessage, [...unreadCounts], [...mentionCounts], orgMembers]) });
+  return createElement('div', { id: 'page' }, 'The page', createElement('textarea', { id: 'half' }));
+}
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(AppLayout, null, createElement(Page))));`;
+const LINE = `window.__lines = [];
+export function io() {
+  const heard = new Map();
+  const line = {
+    connected: false, active: true, sent: [],
+    on(event, run) { heard.set(event, [...(heard.get(event) ?? []), run]); return line; },
+    off(event, run) { heard.set(event, run ? (heard.get(event) ?? []).filter((one) => one !== run) : []); return line; },
+    emit(event, ...rest) { line.sent.push([event, ...rest]); for (const one of rest) if (typeof one === 'function') queueMicrotask(() => one()); return line; },
+    timeout() { return line; },
+    connect() { line.active = true; setTimeout(() => line.active && !line.connected && line.deliver('connect'), 0); return line; },
+    disconnect() { const was = line.connected; line.active = false; if (was) line.deliver('disconnect', 'io client disconnect'); return line; },
+    deliver(event, payload) {
+      if (event === 'connect') line.connected = true;
+      if (event === 'disconnect') line.connected = false;
+      for (const run of [...(heard.get(event) ?? [])]) run(payload);
+    },
+  };
+  window.__lines.push(line);
+  return line.connect();
+}`;
+
 /** The script to run in a page that has a #root. `page` is a page's file under src/app, in place of the empty one. */
-export async function frameScript(page?: string): Promise<string> {
-  const entry = page ? `import RealPage from ${JSON.stringify(path.join(web, 'src/app', page))};\n${ENTRY.replace('createElement(Page)', 'createElement(RealPage)')}` : ENTRY;
+export async function frameScript(page?: string, { signIn = 'stand-in' }: { signIn?: 'stand-in' | 'real' } = {}): Promise<string> {
+  const real = signIn === 'real';
+  const entry = real ? REAL_SIGN_IN : page ? `import RealPage from ${JSON.stringify(path.join(web, 'src/app', page))};\n${ENTRY.replace('createElement(Page)', 'createElement(RealPage)')}` : ENTRY;
   const result = await build({
     stdin: { contents: entry, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } }; window.__deftLiveUser = true;' },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN), ...(real && { 'process.env.NEXT_PUBLIC_FEATURE_HUDDLES': '"true"' }) },
     alias: {
       'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
-      '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
-      '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
-      '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+      ...(!real && {
+        '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
+        '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
+        '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+      }),
       '@': path.join(web, 'src'),
     },
     plugins: [{ name: 'next-stubs', setup(b: any) {
       b.onResolve({ filter: /^(next\/(link|image)|simple-peer)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: STUBS[args.path], loader: 'js', resolveDir: web }));
+      if (real) b.onResolve({ filter: /^socket\.io-client$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: args.path === 'socket.io-client' ? LINE : STUBS[args.path], loader: 'js', resolveDir: web }));
     } }],
   });
   return result.outputFiles[0].text;

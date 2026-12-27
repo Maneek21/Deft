@@ -512,7 +512,8 @@ export default function AgentSettingsPage() {
                     </div>
                     <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="pointer-events-auto mt-2" />
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                      {triggers.length === 0 ? (
+                      {/* The server leaves them out for a guest. */}
+                      {emp.trigger_subscriptions === undefined ? null : triggers.length === 0 ? (
                         <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                           No triggers
                         </span>
@@ -537,7 +538,7 @@ export default function AgentSettingsPage() {
                     className="flex flex-col gap-0.5 text-[11px] sm:text-right"
                     style={{ color: 'var(--muted)' }}
                   >
-                    <span>{emp.recent_turn_count_24h ?? 0} turns / 24h</span>
+                    {emp.recent_turn_count_24h !== undefined && <span>{emp.recent_turn_count_24h} turns / 24h</span>}
                     <span>heartbeat {formatRelative(emp.last_heartbeat_at)}</span>
                   </div>
                   {pendingCount > 0 && (

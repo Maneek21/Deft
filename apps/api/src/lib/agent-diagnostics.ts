@@ -17,6 +17,18 @@ const diagnostics = [
   'channel_last_error', 'channel_has_error',
 ] as const;
 
+/** How much an agent does and when, and what people wrote about its connection and what wakes it. */
+const NOT_FOR_GUESTS = [
+  'daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'last_work_outcome_at', 'updated_at',
+  'last_turn_at', 'recent_turn_count_24h', 'avg_latency_ms_24h',
+  'connection_notes', 'heartbeat_config', 'heartbeat_overrides', 'trigger_subscriptions',
+];
+/** An agent as a guest gets it: they share a room with it, and may work with one customer of several. Their own stays whole. */
+export function agentForGuest<T extends object>(employee: T, viewer: { guest: boolean; userId: string }): T {
+  const { access_profile: profile } = employee as { access_profile?: { owner_user_id?: string | null } };
+  return viewer.guest && profile?.owner_user_id !== viewer.userId ? Object.fromEntries(Object.entries(employee).filter(([field]) => !NOT_FOR_GUESTS.includes(field))) as T : employee;
+}
+
 // Apply after computing the access notice and any expanded statistics.
 export function agentForViewer<T extends { canUse: boolean }>({ canUse, ...employee }: T) {
   if (!canUse) {

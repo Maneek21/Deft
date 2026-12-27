@@ -10,6 +10,27 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.8] — 2026-12-28 (prerelease)
+
+A small update for installations that stay on 171.7 for now. **If you already run preview.172, do not install this version:** it is older. The same repairs come for you with the next release after 172.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4 or a later 171 version, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.7 runs on the same database.
+
+### Changed
+
+- **When another person signs in in the same browser,** each open tab starts fresh for them. A call the person before was in ends. Renewing a sign-in changes nothing.
+- **Guests see less about AI agents:** no figures about how much an agent works, no notes about its connection, and only Deft's own agent templates.
+- **A team page** lists for a guest only the agents of the rooms they are in.
+- **AI apps connected by a guest** name the lead of a project only if the guest shares a room with that person, as the team tools already do.
+
+### Known limits
+
+- After the change of person, a tab can still be at the address of the chat or page that was open before. The new person sees that it was not found, and can go on from the sidebar.
+
 ## [0.3.0-preview.171.7] — 2026-12-27 (prerelease)
 
 Five repairs for installations that stay on 171.6 for now. **If you already run preview.172, do not install this version:** it is older. 172 already has the first repair below, except for AI agents; that and the others come with the next release.
