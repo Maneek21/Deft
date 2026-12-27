@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { humanProjectCreate, humanProjectUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { projectRoutes } from '../src/routes/projects.js';
@@ -25,6 +25,8 @@ let fx: DrivesFixture;
 
 before(async () => {
   if (!url) return;
+  // Up to seven requests stand still at once here; the app itself keeps four connections, and the rest would wait for one.
+  db.$client.options.max = 10;
   fx = await setupDrivesFixture('guest-lead-ends', { routes: [
     { path: '/api/members', app: memberRoutes }, { path: '/api/projects', app: projectRoutes },
     { path: '/api/tasks', app: taskRoutes }, { path: '/api/teams', app: teamRoutes },
@@ -293,7 +295,8 @@ test('the same holds for a project, new or not, in the app and through a tool', 
   const [edited, told] = [await project(null), await project(null)];
   const prefixes = [0, 1].map(() => `N${randomUUID().slice(0, 5).toUpperCase()}`);
   const ctx = { org_id: fx.orgId, user_id: self, role: 'admin', client_id: randomUUID(), scopes: ['read:workspace', 'write:workspace'] };
-  const tool = (answer: ReturnType<typeof humanProjectUpdate>) => answer.then((result) => ({ status: result.isError && JSON.parse(result.content[0]!.text!).code === 'FORBIDDEN' ? 403 : 200 }));
+  // Their own tool waits a step earlier, at the note it keeps of each call: by then the project is hidden from the guest they are.
+  const tool = (answer: ReturnType<typeof humanProjectUpdate>) => answer.then((result) => ({ status: result.isError && /^Project not found$|"FORBIDDEN"/.test(result.content[0]!.text!) ? 403 : 200 }));
   assert.deepEqual(await namesDuring(self, [
     () => fx.request(self, 'PATCH', `/api/projects/${edited}`, { lead_id: self }),
     () => fx.request(self, 'POST', '/api/projects', { name: 'Mine', prefix: prefixes[0], lead_id: self }),
