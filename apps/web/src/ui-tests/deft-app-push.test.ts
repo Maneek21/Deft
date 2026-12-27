@@ -54,13 +54,13 @@ function pushServer() {
       return reply(200, { ok: true });
     }
     if (pathname === '/api/auth/refresh') {
-      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'INVALID_TOKEN' });
       const id = whoHas(sent.refreshToken);
       if (state.delete === 'expired') state.delete = 'ok';
       return reply(200, { accessToken: token(id), refreshToken: token(id) });
     }
     const user = userOf(init);
-    if (!user) return reply(401, { code: 'UNAUTHORIZED' });
+    if (!user) return reply(401, { code: 'INVALID_TOKEN' });
     if (pathname === '/api/auth/me') {
       if (state.me !== 200) return reply(state.me, { code: 'REFUSED' });
       if (method === 'PATCH') preferences.set(user, sent.notification_preferences);
@@ -98,7 +98,7 @@ function pushServer() {
     }
     if (pathname.startsWith('/api/push/') && method === 'DELETE') {
       if (state.delete === 'fail') return reply(500, { code: 'INTERNAL' });
-      if (state.delete === 'expired') return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.delete === 'expired') return reply(401, { code: 'INVALID_TOKEN' });
       if (state.delete === 'offline') throw new TypeError('offline');
       if (state.delete === 'hang') return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
       const name = pathname.split('/').pop();

@@ -106,7 +106,7 @@ test('a refused connection goes on with a renewed token of its own session', asy
 });
 
 test('an open page whose sign-in was ended on another device ends the notifications of its browser, on the server too', async (t) => {
-  const { connects, sent, subscribed } = await refusedSocket(t, (jti) => token('ana', jti), () => new Response('{}', { status: 401 }));
+  const { connects, sent, subscribed } = await refusedSocket(t, (jti) => token('ana', jti), () => Response.json({ code: 'INVALID_TOKEN' }, { status: 401 }));
   assert.equal(connects(), 0);
   assert.equal(subscribed(), false);
   const [path, body] = sent.at(-1)!;
@@ -115,11 +115,13 @@ test('an open page whose sign-in was ended on another device ends the notificati
   assert.match(String(body.endpoint_hash), /^[0-9a-f]{64}$/);
 });
 
-test('a server that cannot answer now ends no notifications', async (t) => {
-  const { sent, subscribed } = await refusedSocket(t, (jti) => token('ana', jti), () => new Response('{}', { status: 503 }));
-  assert.equal(subscribed(), true);
-  assert.deepEqual(sent.map(([path]) => path), ['/api/auth/refresh']);
-});
+for (const [what, status] of [['a server that cannot answer now', 503], ['a refusal of something in between', 403]] as const) {
+  test(`${what} ends no notifications`, async (t) => {
+    const { sent, subscribed } = await refusedSocket(t, (jti) => token('ana', jti), () => new Response('{}', { status }));
+    assert.equal(subscribed(), true);
+    assert.deepEqual(sent.map(([path]) => path), ['/api/auth/refresh']);
+  });
+}
 
 test('a refused connection never goes on as someone else; theirs opens by itself', async (t) => {
   const { socket, connects, subscribed } = await refusedSocket(t, (jti) => token('ben', jti));

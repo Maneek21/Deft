@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, isSameWebSession, readStoredAccessToken, readStoredRefreshToken, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, readStoredAccessToken, readStoredRefreshToken, saysSessionIsOver, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, signedOutDestination, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -332,8 +332,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           api.useStoredTokens(null, null);
           leaveSession();
         } else {
+          const over = await saysSessionIsOver(res);
+          if (!authGeneration.current.isCurrent(generation) || replaced()) return;
           // The refused sign-in is still stored.
-          void endBrowserPush(null, { next: readStoredAccessToken() ?? readStoredRefreshToken() });
+          if (over) void endBrowserPush(null, { next: readStoredAccessToken() ?? readStoredRefreshToken() });
           clearSessionCacheScope();
           setUser(null);
           setOrg(null);

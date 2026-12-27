@@ -238,7 +238,7 @@ test('an expired session is refreshed once for all three, whichever is refused l
     const expired = (path: string, body: unknown) => async (token: string): Promise<Answer> => {
       if (token !== old) return { body };
       if (path === last) await late.opened;
-      return { status: 401, body: { error: 'Expired', code: 'UNAUTHORIZED' } };
+      return { status: 401, body: { error: 'Expired', code: 'INVALID_TOKEN' } };
     };
     const { page, count, until } = await open(t, '/chat?space=room-1', {
       '/api/auth/refresh': () => ({ body: { accessToken: session('one', 'v2'), refreshToken: session('one', 'v2') } }),
@@ -326,7 +326,7 @@ test('a start with only a refresh token refreshes once, for all three', async (t
 test('a revoked session tries one refresh and leaves for the sign-in page once', async (t) => {
   for (const last of [ME, ROOMS, MESSAGES]) {
     const late = gate();
-    const no = { status: 401, body: { error: 'Revoked', code: 'UNAUTHORIZED' } };
+    const no = { status: 401, body: { error: 'Revoked', code: 'INVALID_TOKEN' } };
     const refused = (path: string) => async () => { if (path === last) await late.opened; return no; };
     const { page, left, count, until } = await open(t, '/chat?space=room-1', { '/api/auth/refresh': () => no, [ME]: refused(ME), [ROOMS]: refused(ROOMS), [MESSAGES]: refused(MESSAGES) });
     await until(() => left.length > 0, 'left for the sign-in page');
@@ -345,7 +345,7 @@ test('a room link opened signed out is kept whole for after the sign-in', async 
 });
 
 test('a revoked session with only a refresh token does no more than the check alone', async (t) => {
-  const no = () => ({ status: 401, body: { error: 'Revoked', code: 'UNAUTHORIZED' } });
+  const no = () => ({ status: 401, body: { error: 'Revoked', code: 'INVALID_TOKEN' } });
   const seen: [number, number][] = [];
   for (const at of ['/chat', '/chat?space=room-1']) {
     const { left, count, until } = await open(t, at, { '/api/auth/refresh': no, [ME]: no, [ROOMS]: no, [MESSAGES]: no }, { access: null, refresh: session('one') });

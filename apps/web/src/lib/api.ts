@@ -168,6 +168,12 @@ function webSessionIdentity(token: string | null): string | null {
 export const readStoredAccessToken = (): string | null => readStoredToken('deft-access-token');
 export const readStoredRefreshToken = (): string | null => readStoredToken('deft-refresh-token');
 
+/** The server's own words for a sign-in that is over. Any other 401 or 403 may be of something in between. */
+const SESSION_OVER_CODES = new Set(['INVALID_TOKEN', 'NO_TOKEN', 'ORG_MEMBERSHIP_INACTIVE', 'TWO_STEP_REQUIRED', 'TWO_STEP_ENROLMENT_REQUIRED']);
+export async function saysSessionIsOver(response: Response): Promise<boolean> {
+  return (response.status === 401 || response.status === 403) && SESSION_OVER_CODES.has((await response.json().catch(() => null))?.code);
+}
+
 /** Null too where the browser refuses storage: nobody is signed in there. */
 function readStoredToken(key: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -284,7 +290,7 @@ export async function refreshAccessToken(): Promise<string | null> {
       }
       refreshRateLimitStreak = 0;
       setSharedRefreshNotBefore(0);
-      if (r.status === 401 || r.status === 403) return null;
+      if (!r.ok && await saysSessionIsOver(r)) return null;
       if (!r.ok) throw new SessionRefreshUnavailableError();
       const j = await r.json();
       if (typeof j.accessToken !== 'string' || typeof j.refreshToken !== 'string') throw new SessionRefreshUnavailableError();
