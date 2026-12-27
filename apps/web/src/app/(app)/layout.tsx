@@ -45,6 +45,7 @@ import {
   onSpaceAccessLost,
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
+import { draftSession } from '@/lib/composer-text';
 import { roomLost, roomsListed } from '@/lib/room-outbox';
 import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
@@ -293,15 +294,18 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const loadSpaces = useCallback(() => liveUnread.track(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
+    const session = draftSession();
+    /** No newer load, and still the same session: another tab can end it while the answer is on its way. */
+    const current = () => loadGeneration === spacesLoadGeneration.current && session === draftSession();
     const acceptLevels = notificationLevels.beginRead();
     const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
     const ownRoom = ownRoomKey();
     const res = await api.get('/api/spaces');
-    if (!res.ok || loadGeneration !== spacesLoadGeneration.current) return null;
+    if (!res.ok || !current()) return null;
     const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
-    if (loadGeneration !== spacesLoadGeneration.current) return null;
+    if (!current()) return null;
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
@@ -321,9 +325,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     // Fetch initial unread counts from DB
     const unreadRes = await api.get('/api/spaces/unread');
-    if (unreadRes.ok && loadGeneration === spacesLoadGeneration.current) {
+    if (unreadRes.ok && current()) {
       const counts: { space_id: string; unread: number }[] = await unreadRes.json();
-      if (loadGeneration !== spacesLoadGeneration.current) return loadedSpaces;
+      if (!current()) return loadedSpaces;
       const serverCounts = new Map(counts.map((count) => [count.space_id, count.unread]));
       setUnreadCounts((previous) => {
         const next = new Map<string, number>();
