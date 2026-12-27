@@ -24,7 +24,7 @@
 // - At phone width the secondary columns are dropped; only the title and
 //   status stay in the row.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
@@ -50,6 +50,9 @@ import {
   TASK_VIEW_REFRESH_EVENTS, TASK_VIEW_REFRESH_MS, createSingleFlightRefetch, rowsForScope, taskViewAssigneeLabel, taskViewRefreshesOn,
   type ScopedRows,
 } from '@/lib/task-view-refresh';
+import { changeShownTask } from '@/lib/change-task';
+import { changedMeanwhileText } from '@/lib/task-change';
+import { chosenNow, taskChangeSent, tasksRead } from '@/lib/task-saves';
 import { taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { statusLabel } from '@/lib/task-status-labels';
 import { priorityVisual } from '@/lib/task-visuals';
@@ -88,12 +91,18 @@ export function taskViewConfigOf(value: unknown): DocumentTaskViewConfig {
 const rowsKey = (scope: SessionScope, config: DocumentTaskViewConfig) =>
   scope ? ['task-view-rows', scope, JSON.stringify(config)] as const : null;
 
+/** When the read of these rows began, among the changes sent from this page. */
+const readBegan = new WeakMap<object, number>();
+
 /** The rows for a key, tagged with the session scope that fetched them (rowsForScope shows them only under it). */
 async function fetchRows([, scope, config]: readonly [string, string, string]): Promise<ScopedRows<TaskViewRow>> {
+  const began = taskChangeSent();
   const res = await api.post('/api/task-views/rows', { config: JSON.parse(config) as unknown });
   if (!res.ok) throw new Error(`Request failed (${res.status})`);
   const body = await res.json() as { rows?: TaskViewRow[] };
-  return { scope, rows: Array.isArray(body.rows) ? body.rows : [] };
+  const read = { scope, rows: Array.isArray(body.rows) ? body.rows : [] };
+  readBegan.set(read, began);
+  return read;
 }
 
 function formatDue(value: string | null): string {
@@ -218,6 +227,9 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
   row: TaskViewRow; columns: readonly Column[]; members: Member[]; readOnly: boolean;
   onStatus: (row: TaskViewRow, status: Status) => void; onAssignee: (row: TaskViewRow, assigneeId: string | null) => void;
 }) {
+  // A choice that is on its way shows already, so that the one before it can be picked again.
+  const status = (chosenNow(row.id, 'status')?.value ?? row.status) as Status;
+  const chosenAssignee = chosenNow(row.id, 'assignee_id') as { value: string | null } | undefined;
   const statusOptions: MenuSelectOption<Status>[] = [row.status, ...row.allowed_next_statuses]
     .filter((status, at, all) => all.indexOf(status) === at)
     .map((status) => ({ value: status, label: statusLabel(status) }));
@@ -248,8 +260,8 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
           <span className="relative z-[1] shrink-0 text-[13px] print:order-1 print:[font-size:inherit] print:text-[var(--on-surface-variant)]">
             {readOnly || statusOptions.length < 2
               ? <StatusMark status={row.status} label className={PAPER.status} />
-              : <MenuSelect ariaLabel={`Status of ${row.key}`} size="sm" variant="flat" value={row.status} options={statusOptions}
-                  onChange={(status) => onStatus(row, status)} renderValue={() => <StatusMark status={row.status} label className={PAPER.status} />} />}
+              : <MenuSelect ariaLabel={`Status of ${row.key}`} size="sm" variant="flat" value={status} options={statusOptions}
+                  onChange={(status) => onStatus(row, status)} renderValue={() => <StatusMark status={status} label className={PAPER.status} />} />}
           </span>
         )}
       </div>
@@ -269,7 +281,7 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
               {readOnly
                 ? <span className="block truncate">{taskViewAssigneeLabel(row)}</span>
                 : <MenuSelect ariaLabel={`Assignee of ${row.key}`} size="sm" variant="flat"
-                    value={row.assignee?.id ?? (row.assignee_hidden ? HIDDEN_ASSIGNEE : UNASSIGNED)} options={assigneeOptions}
+                    value={chosenAssignee ? chosenAssignee.value ?? UNASSIGNED : row.assignee?.id ?? (row.assignee_hidden ? HIDDEN_ASSIGNEE : UNASSIGNED)} options={assigneeOptions}
                     renderValue={(option) => <span className="block max-w-[160px] truncate">{option?.label}</span>}
                     onChange={(value) => { if (value !== HIDDEN_ASSIGNEE) onAssignee(row, value === UNASSIGNED ? null : value); }} />}
             </span>
@@ -286,6 +298,7 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
   // No keepPreviousData: rows never carry over to another key, and so never to another scope.
   const rows = useSWR(rowsKey(scope, config), fetchRows, {
     refreshInterval: TASK_VIEW_REFRESH_MS, refreshWhenHidden: false, revalidateOnFocus: true, revalidateOnReconnect: true,
+    onSuccess: (read) => tasksRead(read.rows.map((row) => row.id), readBegan.get(read) ?? 0),
   });
   const shown = rowsForScope(rows.data, scope);
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
@@ -329,33 +342,37 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
     };
   }, [scope, revalidate]);
 
-  const change = useCallback(async (row: TaskViewRow, body: Record<string, unknown>, failure: string) => {
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  /** `shown`: the value as the person saw it, unless it may not be named to them. `words`: a value as it is read. */
+  const change = useCallback((row: TaskViewRow, field: 'status' | 'assignee_id', value: string | null, shown: string | null | undefined, name: string, words: (value: string) => string, failure: string) => {
     setProblem(null);
-    try {
-      const res = await api.patch(`/api/tasks/${encodeURIComponent(row.id)}`, body);
-      if (res.status === 403 || res.status === 404) {
+    void changeShownTask(row.id, { [field]: value }, shown === undefined ? undefined : { [field]: shown }, ({ row: saved, refusal }) => {
+      const notice = (saved?.agent_dispatch_notice as { message?: unknown } | undefined)?.message;
+      if (typeof notice === 'string') setProblem(notice);
+      if (refusal?.status === 403 || refusal?.status === 404) {
         if (scope) setReadOnly((current) => ({ scope, ids: new Set([...(current && current.scope === scope ? current.ids : []), row.id]) }));
         setProblem(`You can’t change ${row.key}.`);
-      } else if (!res.ok) {
-        const refusal = await res.json().catch(() => null) as { error?: unknown } | null;
-        setProblem(typeof refusal?.error === 'string' && refusal.error.trim() ? refusal.error : failure);
-      } else {
-        const saved = await res.json().catch(() => null) as { agent_dispatch_notice?: { message?: unknown } | null } | null;
-        if (typeof saved?.agent_dispatch_notice?.message === 'string') setProblem(saved.agent_dispatch_notice.message);
+      } else if (refusal?.current) {
+        const now = refusal.current[field];
+        setProblem(changedMeanwhileText(name, now ? words(String(now)) : null, value === null ? null : words(value)));
+      } else if (refusal?.status === 0) {
+        setProblem('Could not reach the server. Check your connection and try again.');
+      } else if (refusal) {
+        setProblem(refusal.error?.trim() ? refusal.error : failure);
       }
-    } catch {
-      setProblem('Could not reach the server. Check your connection and try again.');
-    }
-    void revalidate();
+      // What was chosen stays on the screen until the rows are read again.
+      void revalidate().catch(() => undefined).then(redraw);
+    });
+    redraw();
   }, [revalidate, scope, setProblem]);
 
   const onStatus = useCallback((row: TaskViewRow, status: Status) => {
-    if (status !== row.status) void change(row, { status }, `Couldn’t change the status of ${row.key}.`);
+    change(row, 'status', status, row.status, 'Status', statusLabel, `Couldn’t change the status of ${row.key}.`);
   }, [change]);
   const onAssignee = useCallback((row: TaskViewRow, assigneeId: string | null) => {
-    // A hidden assignee reads as null too: unassigning such a task is still a change.
-    if (assigneeId !== (row.assignee?.id ?? null) || (assigneeId === null && row.assignee_hidden)) void change(row, { assignee_id: assigneeId }, `Couldn’t change who ${row.key} is assigned to.`);
-  }, [change]);
+    const nameOf = (id: string) => (Array.isArray(members.data) ? members.data : []).find((member) => member.id === id)?.name || 'someone else';
+    change(row, 'assignee_id', assigneeId, row.assignee_hidden ? undefined : row.assignee?.id ?? null, 'Assignee', nameOf, `Couldn’t change who ${row.key} is assigned to.`);
+  }, [change, members.data]);
   const onConfig = useCallback((next: DocumentTaskViewConfig) => {
     const parsed = TaskViewConfigV1Schema.safeParse(next);
     if (parsed.success && editor.isEditable) updateAttributes({ config: parsed.data });

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { isSignedInStill } from './session-writer';
-import type { ExpectedValues } from './task-saves';
+import { onUnsavedAsked } from './unsaved-changes';
+import { onItsWay, type ExpectedValues } from './task-saves';
 
 const SAVE_AFTER_MS = 500;
 
@@ -77,7 +78,7 @@ export function useTaskTitle(options: Options) {
       const title = one.waiting;
       one.waiting = null;
       one.failed = null;
-      if (!isSignedInStill(one.session) || (title === one.saved && !one.changed)) continue;
+      if (!isSignedInStill(one.session) || (title === one.saved && !one.changed && !onItsWay(one.taskId, 'title'))) continue;
       const refusal = await latest.current.save(one.taskId, title, one.from, how(one));
       if (refusal === null) {
         one.saved = one.from = title;
@@ -111,11 +112,13 @@ export function useTaskTitle(options: Options) {
       clearTimeout(one.timer);
       const title = one.waiting;
       one.waiting = null;
-      if (isSignedInStill(one.session) && (title !== one.saved || one.sending)) void latest.current.save(one.taskId, title, one.from, how(one, true));
+      if (isSignedInStill(one.session) && (title !== one.saved || one.sending || onItsWay(one.taskId, 'title'))) void latest.current.save(one.taskId, title, one.from, how(one, true));
     };
+    const stopSaying = onUnsavedAsked(() => (one.waiting !== null || one.failed ? [{ kind: 'task', id: one.taskId }] : []));
     window.addEventListener('pagehide', leave);
     return () => {
       mounted.current = false;
+      stopSaying();
       window.removeEventListener('pagehide', leave);
       if (one.waiting !== null) void send(one);
       else if (!one.sending) sayLeft(one);

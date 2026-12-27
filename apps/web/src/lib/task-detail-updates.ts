@@ -3,10 +3,11 @@ import { sendTaskChange } from './task-change';
 export async function saveSubtaskStatus(
   request: () => Promise<Response>,
   wanted?: string,
-): Promise<string> {
+): Promise<string | undefined> {
   const answer = await sendTaskChange(request);
   if (!answer.ok) {
     if (answer.unchanged && wanted) return wanted;
+    if (answer.outdated) return undefined;
     throw new Error(answer.code === 'PROJECT_DELETED' ? answer.reason : `Subtask status was not saved. ${answer.reason}`);
   }
   const saved: unknown = answer.data;
