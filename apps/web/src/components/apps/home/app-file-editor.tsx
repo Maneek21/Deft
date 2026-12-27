@@ -111,6 +111,9 @@ export function AppFileEditor({
       setResult(checked.ok
         ? { tone: 'success', text: `Looks good. Saving will update ${name} to v${checked.version}.` }
         : { tone: 'error', text: checked.lines.join('\n') });
+    } catch (error) {
+      if (sourceRef.current !== checking) return;
+      setResult({ tone: 'error', text: error instanceof Error && error.message ? error.message : 'Unable to check this app.' });
     } finally { setBusy(null); }
   };
 
@@ -135,7 +138,7 @@ export function AppFileEditor({
             {name} <span className="font-normal" style={{ color: 'var(--on-surface-variant)' }}>v{base.version || '—'}</span>
           </h2>
         </div>
-        <button type="button" onClick={onClose} disabled={busy !== null} aria-label={`Close the ${name} file`} className="deft-icon-button shrink-0">
+        <button type="button" onClick={onClose} disabled={busy === 'save'} aria-label={`Close the ${name} file`} className="deft-icon-button shrink-0">
           <X size={15} aria-hidden />
         </button>
       </div>

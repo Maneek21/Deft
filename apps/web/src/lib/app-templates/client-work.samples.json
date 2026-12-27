@@ -1,0 +1,22 @@
+[
+  { "ref": "bluebird", "collection": "clients", "data": { "name": "Corner bakery", "state": "active", "contact_name": "Ines M.", "contact_email": "ines@example.com" } },
+  { "ref": "fernhill", "collection": "clients", "data": { "name": "Bike shop", "state": "active", "contact_name": "Karl B.", "contact_email": "karl@example.com" } },
+  { "ref": "oakline", "collection": "clients", "data": { "name": "Dental practice", "state": "active", "contact_name": "Amara C.", "contact_email": "amara@example.com" } },
+  { "ref": "marlow", "collection": "clients", "data": { "name": "Book shop", "state": "past" } },
+  { "collection": "retainers", "data": { "name": "Dental practice design days", "monthly_amount": 2400, "currency": "gbp", "hours": 32, "state": "active" }, "links": { "client_id": "oakline" } },
+  { "collection": "retainers", "data": { "name": "Bike shop website care", "monthly_amount": 1200, "currency": "eur", "hours": 12, "renews_on": "today+48", "state": "active" }, "links": { "client_id": "fernhill" } },
+  { "collection": "retainers", "data": { "name": "Bakery photos and social posts", "monthly_amount": 1800, "currency": "gbp", "hours": 24, "renews_on": "today+5", "state": "active" }, "links": { "client_id": "bluebird" } },
+  { "collection": "retainers", "data": { "name": "Book shop newsletter", "monthly_amount": 600, "currency": "gbp", "hours": 8, "renews_on": "today-40", "state": "ended" }, "links": { "client_id": "marlow" } },
+  { "collection": "sign_offs", "data": { "title": "Product photo list", "version": "1", "state": "with_client" }, "links": { "client_id": "fernhill" } },
+  { "collection": "sign_offs", "data": { "title": "Waiting room poster", "version": "1", "state": "draft", "decider": "Amara C.", "due_on": "today+10" }, "links": { "client_id": "oakline" } },
+  { "collection": "sign_offs", "data": { "title": "Homepage design", "version": "2", "state": "changes_asked", "decider": "Karl B.", "due_on": "today+6", "file_url": "https://example.com/homepage-v2", "note": "Karl wants the test ride button higher up." }, "links": { "client_id": "fernhill" } },
+  { "collection": "sign_offs", "data": { "title": "Shop front sign", "version": "1", "state": "with_client", "decider": "Ines M.", "due_on": "today+3", "file_url": "https://example.com/sign-v1" }, "links": { "client_id": "bluebird" } },
+  { "collection": "sign_offs", "data": { "title": "New menu layout", "version": "3", "state": "with_client", "decider": "Ines M.", "due_on": "today-4", "file_url": "https://example.com/menu-v3" }, "links": { "client_id": "bluebird" } },
+  { "collection": "sign_offs", "data": { "title": "Appointment page text", "version": "4", "state": "approved", "decider": "Amara C.", "due_on": "today-34", "decided_on": "today-33", "file_url": "https://example.com/appointments-v4", "note": "Amara said yes to version 4 on the call. The extra text took 4 hours." }, "links": { "client_id": "oakline" } },
+  { "collection": "invoices", "data": { "number": "HL-106", "amount": 2400, "currency": "eur", "state": "draft" }, "links": { "client_id": "fernhill" } },
+  { "collection": "invoices", "data": { "number": "HL-105", "amount": 2400, "currency": "gbp", "state": "sent", "sent_on": "today-2" }, "links": { "client_id": "oakline" } },
+  { "collection": "invoices", "data": { "number": "HL-104", "amount": 1800, "currency": "gbp", "state": "sent", "sent_on": "today-8", "due_on": "today+6", "file_url": "https://example.com/hl-104" }, "links": { "client_id": "bluebird" } },
+  { "collection": "invoices", "data": { "number": "HL-103", "amount": 2720, "currency": "gbp", "state": "disputed", "sent_on": "today-21", "due_on": "today-7", "file_url": "https://example.com/hl-103", "note": "The practice says the 4 hours of extra text were never agreed. Our note of the call says they were." }, "links": { "client_id": "oakline" } },
+  { "collection": "invoices", "data": { "number": "HL-101", "amount": 1800, "currency": "gbp", "state": "paid", "sent_on": "today-38", "due_on": "today-8", "paid_on": "today-10", "file_url": "https://example.com/hl-101" }, "links": { "client_id": "bluebird" } },
+  { "collection": "invoices", "data": { "number": "HL-102", "amount": 1200, "currency": "eur", "state": "sent", "sent_on": "today-39", "due_on": "today-9", "file_url": "https://example.com/hl-102" }, "links": { "client_id": "fernhill" } }
+]

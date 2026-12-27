@@ -10,6 +10,7 @@ export type ModuleErrorCode =
   | 'MODULE_RECORD_NOT_FOUND'
   | 'MODULE_ALREADY_INSTALLED'
   | 'MODULE_UPDATE_NOT_AVAILABLE'
+  | 'MODULE_CHECK_BUSY'
   | 'MODULE_IDENTITY_MISMATCH'
   | 'MODULE_IDENTITY_RESERVED'
   | 'MODULE_MANIFEST_INVALID'
@@ -23,7 +24,7 @@ export class ModuleError extends Error {
   constructor(
     message: string,
     readonly code: ModuleErrorCode,
-    readonly status: 400 | 403 | 404 | 409 | 413 | 415 = 400,
+    readonly status: 400 | 403 | 404 | 409 | 413 | 415 | 429 = 400,
     readonly details?: Record<string, unknown>,
   ) {
     super(message);

@@ -1,0 +1,53 @@
+{
+  "starter": "equipment",
+  "questions": [
+    {
+      "question": "Who should have brought something back by now?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "handovers",
+          "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "past" }]
+        }
+      },
+      "expected": ["Noor H."]
+    },
+    {
+      "question": "Who has Camera 1 now?",
+      "read": { "operation": "module_record_latest_related", "record": "Camera 1", "input": {} },
+      "expected": ["Noor H."]
+    },
+    {
+      "question": "What is free to take?",
+      "read": {
+        "operation": "module_record_query",
+        "input": { "collection_key": "items", "filters": [{ "field": "state", "operator": "eq", "value": "here" }] }
+      },
+      "expected": ["Projector"]
+    },
+    {
+      "question": "Whose handover ended with damage or a loss, the newest first?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "handovers",
+          "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }],
+          "sort": { "field": "out_on", "direction": "desc" }
+        }
+      },
+      "expected": ["Tom B.", "Sam R., freelancer"]
+    },
+    {
+      "question": "Which items need a check this week or are late for one?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "items",
+          "filters": [{ "field": "check_on", "operator": "lt", "value": "today+7" }],
+          "sort": { "field": "check_on", "direction": "asc" }
+        }
+      },
+      "expected": ["Drone", "Projector"]
+    }
+  ]
+}

@@ -4,14 +4,18 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { Loader2 } from 'lucide-react';
 import { AppDialog } from '@/components/overlay-primitives';
 import { useModuleMembers } from '@/hooks/use-modules';
+import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
 import { ModuleRelationInput } from './module-relation-input';
 import { initialModuleRelationValues, moduleFormRelationPatch } from '@/lib/module-form-relations';
+import { mergeModuleRecordEdit, type ModuleRecordConflict } from '@/lib/module-record-conflict';
 import {
   diffModuleRecordUpdate,
+  formatModuleFieldValue,
   getModuleCollectionFields,
   getModuleCreatePrimaryFields,
   initialModuleRecordValues,
   moduleRecordPayload,
+  ModuleRequestError,
   selectableModuleMembers,
   validateModuleRecordValues,
   type ModuleCollection,
@@ -31,6 +35,7 @@ export function ModuleRecordFormDialog({
   record,
   onClose,
   onSubmit,
+  onReload,
 }: {
   open: boolean;
   collection: ModuleCollection;
@@ -40,7 +45,10 @@ export function ModuleRecordFormDialog({
   initialData?: Record<string, unknown>;
   record?: ModuleRecord | null;
   onClose: () => void;
-  onSubmit: (data: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>) => Promise<void>;
+  /** `base` is the saved version that the change is against. */
+  onSubmit: (data: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>, base?: ModuleRecord) => Promise<void>;
+  /** Reads the record as it is saved now, for when somebody else changed it meanwhile. */
+  onReload?: () => Promise<ModuleRecord>;
 }) {
   const memberState = useModuleMembers(collection.fields.some((field) => field.type === 'member'));
   const initialValues = useMemo(
@@ -51,9 +59,21 @@ export function ModuleRecordFormDialog({
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  /** Lines of the error above the form that a choice has settled since. */
+  const [settled, setSettled] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [optionalOpen, setOptionalOpen] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(createIntentKey);
+  /** The version the edit is against: the one it was opened with, or a newer one after somebody else's change. */
+  const [newest, setNewest] = useState<ModuleRecord | null>(null);
+  const base = newest ?? record ?? null;
+  const [conflicts, setConflicts] = useState<ModuleRecordConflict[]>([]);
+  const [mergeNotice, setMergeNotice] = useState<string | null>(null);
+  const [relationLabels, setRelationLabels] = useState<Record<string, string>>({});
+  const heldReason = useModulePageHold(open);
+  // What is in the form at this moment, for an answer that comes back while the person types on.
+  const typedRef = useRef({ values, changedFields, conflicts });
+  typedRef.current = { values, changedFields, conflicts };
   const wasOpenRef = useRef(false);
   const submitErrorRef = useRef<HTMLDivElement>(null);
 
@@ -62,18 +82,23 @@ export function ModuleRecordFormDialog({
       setValues(initialValues);
       setErrors({});
       setSubmitError(null);
+      setSettled([]);
       setChangedFields(new Set());
       setIdempotencyKey(createIntentKey());
       setOptionalOpen(false);
+      setNewest(null);
+      setConflicts([]);
+      setMergeNotice(null);
+      setRelationLabels({});
     }
     wasOpenRef.current = open;
   }, [initialValues, open]);
 
   useEffect(() => {
-    if (!submitError) return;
+    if (!submitError && !mergeNotice) return;
     submitErrorRef.current?.focus();
     submitErrorRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [submitError]);
+  }, [submitError, mergeNotice]);
 
   const fields = useMemo(() => {
     const configuredFields = getModuleCollectionFields(collection, 'form');
@@ -100,6 +125,8 @@ export function ModuleRecordFormDialog({
   const setValue = (key: string, value: unknown) => {
     setValues((current) => ({ ...current, [key]: value }));
     setChangedFields((current) => new Set(current).add(key));
+    // Typing on in a field that both changed is a choice for one's own value.
+    setConflicts((current) => current.map((conflict) => conflict.key === key ? { ...conflict, mine: value, choice: 'mine' } : conflict));
     setErrors((current) => {
       if (!(key in current)) return current;
       const next = { ...current };
@@ -108,8 +135,58 @@ export function ModuleRecordFormDialog({
     });
   };
 
+  const choose = (conflict: ModuleRecordConflict, choice: 'mine' | 'theirs') => {
+    setConflicts((current) => current.map((item) => item.key === conflict.key ? { ...item, choice } : item));
+    setValues((current) => ({ ...current, [conflict.key]: conflict[choice] }));
+    setChangedFields((current) => {
+      const next = new Set(current);
+      if (choice === 'mine') next.add(conflict.key); else next.delete(conflict.key);
+      return next;
+    });
+    // It was about the value that is no longer there.
+    const said = errors[conflict.key];
+    if (said) setSettled((current) => [...current, ...said.split('\n')]);
+    setErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== conflict.key)));
+  };
+
+  /** Somebody else saved first: bring the form up to their version, without losing or overwriting anything. */
+  const takeNewest = async (from: ModuleRecord, reload: () => Promise<ModuleRecord>) => {
+    let latest: ModuleRecord;
+    try {
+      latest = await reload();
+    } catch (error) {
+      setSubmitError(`Someone else changed this record, and the newest version could not be loaded. What you typed is still here. ${error instanceof Error ? error.message : ''}`.trim());
+      return;
+    }
+    const typed = typedRef.current;
+    const yours = new Set(typed.conflicts.filter((conflict) => conflict.choice === 'mine').map((conflict) => conflict.key));
+    const merged = mergeModuleRecordEdit(collection, from, latest, typed.values, typed.changedFields, yours);
+    const open = merged.conflicts.filter((conflict) => conflict.choice === null);
+    const labels = (keys: string[]) => fields.filter((field) => keys.includes(field.key)).map((field) => field.label).join(', ');
+    const updated = labels(merged.updated);
+    setValues(merged.values);
+    setChangedFields(merged.changed);
+    setConflicts(merged.conflicts);
+    setNewest(latest);
+    setIdempotencyKey(createIntentKey());
+    // The names of linked records may be known only from the version before.
+    setRelationLabels((current) => ({ ...Object.fromEntries([from, latest].flatMap((item) => item.relations.flatMap((group) => group.records.map((row) => [row.id, row.label])))), ...current }));
+    setMergeNotice([
+      'Someone else changed this record while you were editing. What you typed is still here.',
+      updated && `New values from them: ${updated}.`,
+      open.length > 0
+        ? `You both changed: ${labels(open.map((conflict) => conflict.key))}. Choose which value to keep, then save.`
+        : 'Look it over, then save again.',
+    ].filter(Boolean).join('\n'));
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    const open = conflicts.find((conflict) => conflict.choice === null);
+    if (open) {
+      document.getElementById(`module-conflict-${open.key}`)?.focus();
+      return;
+    }
     const validation = validateModuleRecordValues(collection, values);
     setErrors(validation);
     if (optionalFields.some((field) => field.key in validation)) setOptionalOpen(true);
@@ -117,7 +194,7 @@ export function ModuleRecordFormDialog({
 
     const payload = moduleRecordPayload(collection, values);
     const relations = moduleFormRelationPatch(collection, values, changedFields, Boolean(record));
-    const update = record ? diffModuleRecordUpdate(record.data, payload, changedFields) : null;
+    const update = base ? diffModuleRecordUpdate(base.data, payload, changedFields) : null;
     const outgoing = update?.patch ?? payload;
     if (record && Object.keys(outgoing).length === 0 && update?.unsetFields.length === 0 && Object.keys(relations).length === 0) {
       onClose();
@@ -126,16 +203,82 @@ export function ModuleRecordFormDialog({
 
     setBusy(true);
     setSubmitError(null);
+    setSettled([]);
+    setMergeNotice(null);
     try {
-      await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations);
+      await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations, base ?? undefined);
       onClose();
     } catch (error) {
+      if (base && onReload && error instanceof ModuleRequestError && error.code === 'MODULE_REVISION_CONFLICT') {
+        await takeNewest(base, onReload);
+        return;
+      }
+      if (error instanceof ModuleRequestError) {
+        setErrors(error.fieldErrors);
+        if (optionalFields.some((field) => field.key in error.fieldErrors)) setOptionalOpen(true);
+      }
       setSubmitError(error instanceof Error ? error.message : 'Unable to save this record.');
     } finally {
       setBusy(false);
     }
   };
 
+  const memberNames = new Map([
+    ...(base?.members ?? []).flatMap((group) => group.members.map((member) => [member.id, member.label] as const)),
+    ...memberState.members.map((member) => [member.id, member.name] as const),
+  ]);
+  /** A value of the form in words, as the record's page would show it. */
+  const inWords = (field: ModuleField, value: unknown) => {
+    const text = field.type === 'relation'
+      ? (Array.isArray(value) ? value : []).map((id) => relationLabels[String(id)] ?? 'Selected record').join(', ')
+      : formatModuleFieldValue(moduleRecordPayload(collection, { [field.key]: value })[field.key], field, memberNames);
+    return text && text !== '—' ? text : 'Empty';
+  };
+  const linkedRecords = record ? [...(newest?.relations ?? []), ...record.relations] : initialRelations;
+  const renderField = (field: ModuleField) => {
+    const conflict = conflicts.find((candidate) => candidate.key === field.key);
+    return (
+      <div key={field.key}>
+        {field.type === 'relation' ? (
+          <ModuleRelationInput slug={slug} field={field} targetCollection={collections.find((candidate) => candidate.key === field.targetCollection)} value={values[field.key]}
+            initial={[{ fieldKey: field.key, records: linkedRecords.filter((group) => group.fieldKey === field.key).flatMap((group) => group.records) }]}
+            error={errors[field.key]} disabled={busy} onChange={(ids, labels) => { if (labels) setRelationLabels((current) => ({ ...current, ...labels })); setValue(field.key, ids); }} />
+        ) : (
+          <ModuleFieldInput
+            field={field}
+            value={values[field.key]}
+            error={errors[field.key]}
+            members={selectableModuleMembers(memberState.members, base?.data[field.key])}
+            onChange={(value) => setValue(field.key, value)}
+          />
+        )}
+        {conflict && (
+          <fieldset className="mt-2 min-w-0 rounded-lg border px-3 pb-2" style={{ borderColor: 'var(--input-border)' }} disabled={busy}>
+            <legend className="px-1 text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>Which value of {field.label} should stay?</legend>
+            {(['mine', 'theirs'] as const).map((choice) => (
+              <label key={choice} className="flex min-h-11 cursor-pointer items-start gap-3 py-2 text-[0.8125rem]" style={{ color: 'var(--on-surface)' }}>
+                <input
+                  type="radio"
+                  id={choice === 'mine' ? `module-conflict-${field.key}` : undefined}
+                  name={`module-conflict-${field.key}`}
+                  required
+                  checked={conflict.choice === choice}
+                  onChange={() => choose(conflict, choice)}
+                  className="mt-1 h-4 w-4 shrink-0 accent-[var(--primary-container)]"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{choice === 'mine' ? 'Yours' : 'Theirs'}</span>
+                  <span className="block max-h-40 overflow-y-auto whitespace-pre-wrap break-words" style={{ color: 'var(--on-surface-variant)' }}>{inWords(field, choice === 'theirs' && field.type === 'datetime' ? base?.data[field.key] : conflict[choice])}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+      </div>
+    );
+  };
+
+  const shownError = submitError?.split('\n').filter((line) => !settled.includes(line)).join('\n');
   const title = record ? `Edit ${collection.singularName}` : `New ${collection.singularName}`;
   return (
     <AppDialog
@@ -167,33 +310,23 @@ export function ModuleRecordFormDialog({
       }
     >
       <form id="module-record-form" className="space-y-4" onSubmit={handleSubmit}>
-        {submitError && (
+        {heldReason && <ModuleHeldNotice>{`${heldReason} What you typed is still here.`}</ModuleHeldNotice>}
+        {(shownError || mergeNotice) && (
           <div
             ref={submitErrorRef}
             role="alert"
             tabIndex={-1}
-            className="rounded-lg px-3 py-2 text-[0.8125rem]"
-            style={{ color: 'var(--on-surface)', background: 'var(--danger-subtle)' }}
+            className="whitespace-pre-line break-words rounded-lg px-3 py-2 text-[0.8125rem]"
+            style={{ color: 'var(--on-surface)', background: shownError ? 'var(--danger-subtle)' : 'var(--surface-container-high)' }}
           >
-            {submitError}
+            {shownError || mergeNotice}
           </div>
         )}
         {fields.length === 0 ? (
           <div className="rounded-lg px-4 py-5 text-[0.8125rem]" style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}>
             This record type has no editable fields.
           </div>
-        ) : visibleFields.map((field) => field.type === 'relation' ? (
-          <ModuleRelationInput key={field.key} slug={slug} field={field} targetCollection={collections.find((candidate) => candidate.key === field.targetCollection)} value={values[field.key]} initial={record?.relations ?? initialRelations} error={errors[field.key]} disabled={busy} onChange={(ids) => setValue(field.key, ids)} />
-        ) : (
-          <ModuleFieldInput
-            key={field.key}
-            field={field}
-            value={values[field.key]}
-            error={errors[field.key]}
-            members={selectableModuleMembers(memberState.members, record?.data[field.key])}
-            onChange={(value) => setValue(field.key, value)}
-          />
-        ))}
+        ) : visibleFields.map(renderField)}
         {optionalFields.length > 0 && (
           <details
             open={optionalOpen}
@@ -205,18 +338,7 @@ export function ModuleRecordFormDialog({
               More details <span className="ml-1 text-[0.6875rem] font-normal" style={{ color: 'var(--on-surface-variant)' }}>Optional</span>
             </summary>
             <div className="space-y-4 pb-2">
-              {optionalFields.map((field) => field.type === 'relation' ? (
-                <ModuleRelationInput key={field.key} slug={slug} field={field} targetCollection={collections.find((candidate) => candidate.key === field.targetCollection)} value={values[field.key]} initial={record?.relations ?? initialRelations} error={errors[field.key]} disabled={busy} onChange={(ids) => setValue(field.key, ids)} />
-              ) : (
-                <ModuleFieldInput
-                  key={field.key}
-                  field={field}
-                  value={values[field.key]}
-                  error={errors[field.key]}
-                  members={selectableModuleMembers(memberState.members, record?.data[field.key])}
-                  onChange={(value) => setValue(field.key, value)}
-                />
-              ))}
+              {optionalFields.map(renderField)}
             </div>
           </details>
         )}
@@ -278,6 +400,8 @@ function ModuleFieldInput({
           type="checkbox"
           checked={Boolean(value)}
           onChange={(event) => onChange(event.target.checked)}
+          aria-invalid={Boolean(error)}
+          aria-describedby={field.description || error ? helpId : undefined}
           className="h-4 w-4 accent-[var(--primary-container)]"
         />
       </label>
@@ -303,7 +427,7 @@ function ModuleFieldInput({
       ? members.map((member) => ({ value: member.id, label: member.name }))
       : field.options;
     control = (
-      <div className={`grid max-h-64 gap-2 overflow-y-auto rounded-lg p-2 sm:grid-cols-2 ${boxClass}`}>
+      <div role="group" aria-label={field.label} aria-describedby={field.description || error ? helpId : undefined} className={`grid max-h-64 gap-2 overflow-y-auto rounded-lg p-2 sm:grid-cols-2 ${boxClass}`}>
         {options.length === 0 ? (
           <p className="px-2 py-1 text-[0.75rem] sm:col-span-2" style={{ color: 'var(--on-surface-variant)' }}>
             {field.type === 'member' ? 'No workspace members are available.' : 'No options are configured.'}

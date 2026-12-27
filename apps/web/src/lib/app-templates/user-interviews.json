@@ -1,0 +1,337 @@
+{
+  "schema_version": "1",
+  "id": "com.example.user-interviews",
+  "slug": "user-interviews",
+  "version": "1.0.0",
+  "name": "User interviews",
+  "description": "Write up what users say, and link every claim to the interviews behind it.",
+  "icon": "book",
+  "collections": [
+    {
+      "key": "interviews",
+      "name": "Interviews",
+      "singular_name": "Interview",
+      "fields": [
+        { "key": "name", "label": "Interview", "type": "text", "required": true },
+        { "key": "person_id", "label": "Person", "type": "relation", "target_collection": "people" },
+        { "key": "held_on", "label": "Date", "type": "date" },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "planned",
+          "options": [
+            { "value": "planned", "label": "Planned" },
+            { "value": "held", "label": "To write up" },
+            { "value": "written_up", "label": "Written up" },
+            { "value": "missed", "label": "Did not happen" }
+          ]
+        },
+        { "key": "interviewer", "label": "Interviewer", "type": "member" },
+        { "key": "said", "label": "What they said", "type": "long_text" }
+      ],
+      "search": {
+        "title_field": "name",
+        "subtitle_fields": ["status", "held_on"],
+        "fields": ["name", "status", "held_on", "said"]
+      },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "person_id", "held_on", "interviewer"],
+          "quick_filters": [
+            { "key": "write_up", "name": "To write up", "filters": [{ "field": "status", "operator": "eq", "value": "held" }] },
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "past",
+              "name": "Past, still planned",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "held_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "no_one",
+              "name": "No interviewer",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "interviewer", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Dates",
+          "type": "timeline",
+          "start_field": "held_on",
+          "fields": ["name", "person_id", "status"],
+          "quick_filters": [
+            { "key": "write_up", "name": "To write up", "filters": [{ "field": "status", "operator": "eq", "value": "held" }] },
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "past",
+              "name": "Past, still planned",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "held_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "no_one",
+              "name": "No interviewer",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "interviewer", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All interviews",
+          "type": "table",
+          "fields": ["name", "person_id", "held_on", "status", "interviewer", "said"],
+          "quick_filters": [
+            { "key": "write_up", "name": "To write up", "filters": [{ "field": "status", "operator": "eq", "value": "held" }] },
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "past",
+              "name": "Past, still planned",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "held_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "no_one",
+              "name": "No interviewer",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "planned" },
+                { "field": "interviewer", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add an interview",
+          "type": "form",
+          "fields": ["name", "person_id", "held_on", "status", "interviewer", "said"]
+        },
+        {
+          "key": "detail",
+          "name": "Interview",
+          "type": "detail",
+          "fields": ["name", "person_id", "held_on", "status", "interviewer", "said"]
+        }
+      ]
+    },
+    {
+      "key": "learnings",
+      "name": "What we learned",
+      "singular_name": "Claim",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Claim",
+          "type": "text",
+          "description": "One sentence that could turn out to be wrong.",
+          "required": true
+        },
+        {
+          "key": "quote",
+          "label": "In their words",
+          "type": "long_text",
+          "description": "The sentence someone said that made you write this down.",
+          "required": true
+        },
+        {
+          "key": "shown_by",
+          "label": "Supporting interviews",
+          "type": "relation",
+          "target_collection": "interviews",
+          "multiple": true
+        },
+        {
+          "key": "against",
+          "label": "Opposing interviews",
+          "type": "relation",
+          "target_collection": "interviews",
+          "multiple": true
+        },
+        {
+          "key": "state",
+          "label": "Certainty",
+          "type": "single_select",
+          "required": true,
+          "default": "once",
+          "options": [
+            { "value": "once", "label": "Heard once" },
+            { "value": "often", "label": "Heard often" },
+            { "value": "disputed", "label": "In dispute" },
+            { "value": "dropped", "label": "Dropped" }
+          ]
+        }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["state"], "fields": ["name", "state", "quote"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By certainty",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["name", "shown_by", "against", "quote"],
+          "quick_filters": [
+            {
+              "key": "unsure",
+              "name": "Not sure yet",
+              "filters": [{ "field": "state", "operator": "in", "value": ["once", "disputed"] }]
+            },
+            { "key": "sure", "name": "We can rely on it", "filters": [{ "field": "state", "operator": "eq", "value": "often" }] }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All claims",
+          "type": "table",
+          "fields": ["name", "state", "shown_by", "against"],
+          "quick_filters": [
+            {
+              "key": "unsure",
+              "name": "Not sure yet",
+              "filters": [{ "field": "state", "operator": "in", "value": ["once", "disputed"] }]
+            },
+            { "key": "sure", "name": "We can rely on it", "filters": [{ "field": "state", "operator": "eq", "value": "often" }] }
+          ]
+        },
+        { "key": "form", "name": "Add a claim", "type": "form", "fields": ["name", "quote", "shown_by", "against", "state"] },
+        { "key": "detail", "name": "Claim", "type": "detail", "fields": ["name", "quote", "shown_by", "against", "state"] }
+      ]
+    },
+    {
+      "key": "people",
+      "name": "People",
+      "singular_name": "Person",
+      "latest_related": [
+        {
+          "key": "last_talk",
+          "label": "Last interview",
+          "source_collection": "interviews",
+          "relation_field": "person_id",
+          "date_field": "held_on",
+          "where": [{ "field": "status", "values": ["held", "written_up"] }]
+        }
+      ],
+      "fields": [
+        { "key": "name", "label": "Name", "type": "text", "required": true },
+        { "key": "about", "label": "About them", "type": "text" },
+        {
+          "key": "kind",
+          "label": "How they know us",
+          "type": "single_select",
+          "options": [
+            { "value": "customer", "label": "Uses us" },
+            { "value": "trying", "label": "Trying us out" },
+            { "value": "left", "label": "Left us" },
+            { "value": "never", "label": "Never used us" }
+          ]
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "to_ask",
+          "options": [
+            { "value": "to_ask", "label": "To ask" },
+            { "value": "asked", "label": "Asked" },
+            { "value": "booked", "label": "Booked" },
+            { "value": "talked", "label": "Talked to" },
+            { "value": "declined", "label": "Said no" }
+          ]
+        },
+        { "key": "asked_on", "label": "Asked on", "type": "date" },
+        { "key": "email", "label": "Email", "type": "email" },
+        {
+          "key": "may_quote",
+          "label": "May we quote them in public?",
+          "type": "single_select",
+          "required": true,
+          "default": "not_asked",
+          "options": [
+            { "value": "not_asked", "label": "Not asked" },
+            { "value": "yes", "label": "Yes" },
+            { "value": "no", "label": "No" }
+          ]
+        }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["about"], "fields": ["name", "about", "email"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "about", "kind", "asked_on"],
+          "quick_filters": [
+            { "key": "waiting", "name": "No answer yet", "filters": [{ "field": "status", "operator": "eq", "value": "asked" }] },
+            { "key": "to_ask", "name": "To ask", "filters": [{ "field": "status", "operator": "eq", "value": "to_ask" }] },
+            { "key": "quote", "name": "May be quoted", "filters": [{ "field": "may_quote", "operator": "eq", "value": "yes" }] },
+            { "key": "left", "name": "Left us", "filters": [{ "field": "kind", "operator": "eq", "value": "left" }] }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "Everyone",
+          "type": "table",
+          "fields": ["name", "about", "kind", "status", "asked_on", "may_quote", "email"],
+          "quick_filters": [
+            { "key": "waiting", "name": "No answer yet", "filters": [{ "field": "status", "operator": "eq", "value": "asked" }] },
+            { "key": "to_ask", "name": "To ask", "filters": [{ "field": "status", "operator": "eq", "value": "to_ask" }] },
+            { "key": "quote", "name": "May be quoted", "filters": [{ "field": "may_quote", "operator": "eq", "value": "yes" }] },
+            { "key": "left", "name": "Left us", "filters": [{ "field": "kind", "operator": "eq", "value": "left" }] }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a person",
+          "type": "form",
+          "fields": ["name", "about", "kind", "status", "asked_on", "email", "may_quote"]
+        },
+        {
+          "key": "detail",
+          "name": "Person",
+          "type": "detail",
+          "fields": ["name", "about", "kind", "status", "asked_on", "email", "may_quote"]
+        }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "interviews", "default_view": "board" }
+}

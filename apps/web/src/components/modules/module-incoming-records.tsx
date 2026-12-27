@@ -6,7 +6,7 @@ import { ChevronRight, Clock3, Loader2, Plus } from 'lucide-react';
 import { useIncomingModuleLinks, useIncomingModuleRecords, refreshModuleCaches } from '@/hooks/use-modules';
 import { incomingCreateRelations, incomingModuleFields } from '@/lib/module-form-relations';
 import { api } from '@/lib/api';
-import { formatModuleFieldValue, getModuleRecordTitle, getModuleRecordSubtitle, moduleRecordHref, moduleApiError, type ModuleCollection, type ModuleField, type ModuleInstallation, type ModuleRecord } from '@/lib/modules';
+import { formatModuleFieldValue, getModuleRecordTitle, getModuleRecordSubtitle, moduleRecordHref, moduleRequestError, type ModuleCollection, type ModuleField, type ModuleInstallation, type ModuleRecord } from '@/lib/modules';
 import { incomingTimelineDateField } from '@/lib/module-form-relations';
 import { ModuleRecordFormDialog } from './module-record-form';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
@@ -96,7 +96,7 @@ function IncomingCollection({ installedModule, collection, field, target, target
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
-    if (!response.ok) throw new Error(await moduleApiError(response, `Unable to create ${collection.singularName.toLowerCase()}.`));
+    if (!response.ok) throw await moduleRequestError(response, `Unable to create ${collection.singularName.toLowerCase()}.`, { collection, data });
     await refreshModuleCaches(installedModule.slug);
     await state.mutate();
     setNotice(`${collection.singularName} created${relations[field.key]?.includes(target.id) ? ` and linked to ${targetLabel}` : ''}.`);

@@ -20,7 +20,7 @@ Follow [Build your first app](tutorials/first-module.md) for the whole path, fro
 
 An app holds data and views. It can't run code of its own, add custom screens or buttons, send email, run on a schedule, or connect to outside services.
 
-An update keeps every record. Deft refuses an update that would break a record that already exists, and names the first records that stand in the way. For a field that links records it names the field only. The app's id and slug can't change.
+An update keeps every record. Deft refuses an update that would break a record that already exists, and names the first records that stand in the way. For a field that links records it names the field only. **Check** in the editor tells you the same before you save. The app's id and slug can't change.
 
 An installed app can be turned off, which hides it and keeps its records, but not deleted. Its id and slug stay taken. Names that belong to apps that ship with Deft, such as `contacts` or any id starting `com.deft.` or `io.deft.`, can't be used, and an App package can't carry an app that ships with Deft.
 

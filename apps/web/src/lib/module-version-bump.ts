@@ -2,7 +2,7 @@ import { nextPatchVersion } from '@deft/shared/modules';
 import {
   ModuleManifestError,
   formatModuleManifestError,
-  moduleApiError,
+  moduleUpdateError,
   previewModuleManifestJson,
   type ModuleManifestPreview,
 } from './modules';
@@ -174,6 +174,32 @@ async function defaultFetch(path: string, init: RequestInit): Promise<Response> 
   return api.fetch(path, init);
 }
 
+const CHECK_TIMEOUT_MS = 60_000;
+
+/**
+ * Asks the server for a Check, and stops waiting after a minute. A Check saves
+ * nothing, so nothing is lost with it.
+ */
+export async function fetchModuleCheck(path: string, init: RequestInit, fetcher: Fetcher = defaultFetch): Promise<Response> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('The check took too long and could not be finished. Nothing was saved. Try again.'));
+      stop.abort();
+    }, CHECK_TIMEOUT_MS);
+  });
+  const answer = async () => {
+    const response = await fetcher(path, { ...init, signal: stop.signal });
+    return new Response(await response.text(), { status: response.status, headers: response.headers });
+  };
+  try {
+    return await Promise.race([answer(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export type ModuleManifestSaveResult = {
   version: string;
   /** The text that was saved (bumped when needed), to keep in the editor. */
@@ -181,33 +207,49 @@ export type ModuleManifestSaveResult = {
   module: unknown;
 };
 
-/**
- * Save an edited app file as an update. Checks it first, bumps the patch
- * version when needed, and sends the active digest as If-Match. Throws an
- * Error with readable text: the check's lines, or the server's (which name
- * the records that do not fit a new version).
- */
-export async function saveModuleManifestEdit(options: {
+type ModuleManifestEdit = {
   slug: string;
   source: string;
   activeDigest: string;
   activeVersion: string;
   moduleId?: string;
   fetch?: Fetcher;
-}): Promise<ModuleManifestSaveResult> {
+};
+
+/** Checks the file here, then sends it to the server's update, or to the same update that is only tried. */
+async function sendModuleManifestEdit(options: ModuleManifestEdit, path: 'upgrade' | 'upgrade/check') {
   const check = await checkModuleManifestEdit(options.source, {
     version: options.activeVersion,
     moduleId: options.moduleId,
     slug: options.slug,
   });
-  if (!check.ok) throw new Error(check.lines.join('\n'));
-  const fetcher = options.fetch ?? defaultFetch;
-  const response = await fetcher(`/api/modules/${encodeURIComponent(options.slug)}/upgrade`, {
+  if (!check.ok) return check;
+  const address = `/api/modules/${encodeURIComponent(options.slug)}/${path}`;
+  const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'If-Match': options.activeDigest },
     body: check.source,
-  });
-  if (!response.ok) throw new Error(await moduleApiError(response, `Unable to save ${check.preview.name}.`));
-  const body = await response.json().catch(() => ({})) as { module?: unknown };
+  };
+  const trying = path === 'upgrade/check';
+  const response = await (trying ? fetchModuleCheck(address, init, options.fetch) : (options.fetch ?? defaultFetch)(address, init));
+  if (response.ok) return { ...check, response };
+  return { ok: false as const, lines: (await moduleUpdateError(response, `Unable to ${trying ? 'check' : 'save'} ${check.preview.name}.`)).split('\n') };
+}
+
+/** Whether Save would work now: the server tries the same update and takes it back. Nothing is saved. */
+export async function tryModuleManifestEdit(options: ModuleManifestEdit): Promise<ModuleManifestEditCheck> {
+  return sendModuleManifestEdit(options, 'upgrade/check');
+}
+
+/**
+ * Save an edited app file as an update. Checks it first, bumps the patch
+ * version when needed, and sends the active digest as If-Match. Throws an
+ * Error with readable text: the check's lines, or the server's (which name
+ * the records that do not fit a new version).
+ */
+export async function saveModuleManifestEdit(options: ModuleManifestEdit): Promise<ModuleManifestSaveResult> {
+  const check = await sendModuleManifestEdit(options, 'upgrade');
+  if (!check.ok) throw new Error(check.lines.join('\n'));
+  const body = await check.response.json().catch(() => ({})) as { module?: unknown };
   return { version: check.preview.version, source: check.source, module: body.module ?? null };
 }

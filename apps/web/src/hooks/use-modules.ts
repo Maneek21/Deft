@@ -18,6 +18,7 @@ import { moduleSessionRequestPath } from '@/lib/module-session-cache';
 import { onSessionEnd } from '@/lib/session-local-data';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
 import {
+  ModuleRequestError,
   normalizeBundledModulesResponse,
   normalizeIncomingLinksPage,
   normalizeInstalledModulesResponse,
@@ -26,7 +27,6 @@ import {
   normalizeModuleMembersResponse,
   normalizeModuleRecordPage,
   normalizeModuleRecordResponse,
-  normalizeModuleRelationsResponse,
   normalizeResourceOptionsResponse,
   normalizeResourceRelationResponse,
   type BundledModule,
@@ -46,8 +46,12 @@ async function fetchModuleJson(path: string): Promise<unknown> {
   path = sessionSWRPath(path);
   const response = await api.get(path);
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: unknown };
-    throw new Error(typeof body.error === 'string' ? body.error : 'Unable to load app data.');
+    const body = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown };
+    throw new ModuleRequestError(
+      typeof body.error === 'string' ? body.error : 'Unable to load app data.',
+      typeof body.code === 'string' ? body.code : null,
+      response.status,
+    );
   }
   return response.json();
 }
@@ -276,19 +280,6 @@ export function useModuleRecord(slug: string, collectionKey: string, recordId: s
   });
   const record = useMemo(() => normalizeModuleRecordResponse(swr.data), [swr.data]);
   return { ...swr, record };
-}
-
-export function useModuleRelations(slug: string, recordId: string, enabled = true) {
-  const { sessionCacheScope } = useAuth();
-  const key = slug && recordId && enabled
-    ? `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/relations`
-    : null;
-  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
-    revalidateOnFocus: true,
-    revalidateOnReconnect: true,
-  });
-  const relations = useMemo(() => normalizeModuleRelationsResponse(swr.data), [swr.data]);
-  return { ...swr, relations };
 }
 
 export function useResourceRelation(
