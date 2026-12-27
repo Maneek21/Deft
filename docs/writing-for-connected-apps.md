@@ -13,8 +13,7 @@ You must be an owner or admin, and the workspace needs an AI provider of its own
 2. Under **Model routing**, see which provider and model **Reason** uses. That is
    the one that writes. If nothing is chosen there and the one it shows comes from
    the server's environment, the workspace's own key or Ollama address is used.
-3. Open **Web search**. Under it is **Writing for connected apps**. Turn on
-   **Defty can write for connected apps**.
+3. Open **Connected apps** and turn on **Defty can write for connected apps**.
 4. Each person then allows it once for their own app. The app sends them to Deft's
    page for that, where the permission is called `ask:defty`.
 

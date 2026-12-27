@@ -1556,11 +1556,12 @@ test('writing for connected apps: a refusal says what to do and the switch stays
   const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
   toggle.click();
   await page.until('the refusal', () => page.document.querySelector('[role="alert"]')?.textContent.includes(error));
+  assert.ok(page.document.querySelector('.deft-soft-card').contains(page.document.querySelector('[role="alert"]')), 'beside the switch it is about');
   assert.equal(page.document.querySelector('[role="switch"]').getAttribute('aria-checked'), 'false');
   assert.equal(page.document.querySelector('[role="switch"]').disabled, false);
 });
 
-test('writing for connected apps stands under Web search, and not at all on hosted Deft', async () => {
+test('writing for connected apps has a tab of its own, and not at all on hosted Deft', async () => {
   const provider = { configured: false, mask: null };
   const config = { api_keys: { anthropic: provider, openai: provider, openrouter: provider, ollama: provider }, ai_models: {}, ollama_url: null, has_provider: false,
     env_fallback: { anthropic: false, openai: false, openrouter: false, ollama: false }, embed: { provider: 'off', base_url: '', model: '', has_key: false }, transcription: { provider: 'local', effective: 'none' } };
@@ -1571,7 +1572,11 @@ test('writing for connected apps stands under Web search, and not at all on host
     await page.click('Web search');
     await page.until('web search', () => page.text().includes('Defty can search the web'));
     if (hosted) assert.doesNotMatch(page.text(), /connected apps/i);
-    else await page.until('the card', () => page.text().includes('Defty can write for connected apps'));
+    else {
+      assert.ok(!page.text().includes('Defty can write for connected apps'));
+      await page.click('Connected apps');
+      await page.until('the card', () => page.text().includes('Defty can write for connected apps'));
+    }
     assert.equal(page.calls.some((call) => call.path === '/api/connected-writing'), !hosted);
   }
 });

@@ -538,6 +538,17 @@ function accessSummary(selected: string[], guest: boolean | null, existing = fal
   return [summary, asksDefty, ...reads, ...writes, warning].filter(Boolean).join(' ');
 }
 
+/** The same in a few words: one app can have a connection for each thing that it was allowed to do. */
+function accessInShort(selected: string[], guest: boolean | null) {
+  if (guest === null) return '';
+  const scopes = appAccess(selected, guest, 'existing').effective.filter(scope => scope !== 'offline_access');
+  const work = scopes.filter(scope => scope !== 'ask:defty');
+  return [
+    work.length > 0 && (work.every(scope => scope.startsWith('read:')) ? 'Read-only' : 'Can make changes'),
+    scopes.length > work.length && 'Can ask Defty to write',
+  ].filter(Boolean).join(' · ') || 'No access';
+}
+
 function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean | null }) {
   return (
     <details className="mt-3 text-sm">
@@ -949,6 +960,7 @@ export default function McpAccessPage() {
     },
   ];
 
+  const inShort = (scopes: string[]) => { const words = accessInShort(scopes, guest); return words && ` · ${words}`; };
   const connections = [
     ...tokens.map((token) => ({
       ...token,
@@ -1143,7 +1155,7 @@ export default function McpAccessPage() {
                         <span className="min-w-0 flex-1">
                           <span className="block break-words text-sm font-semibold">{connection.displayName}</span>
                           <span className="mt-1 block text-xs leading-5" style={muted}>
-                            {connection.label} ·{' '}
+                            {connection.label}{inShort(connection.scopes)} ·{' '}
                             {connection.last_used_at
                               ? `Last used ${formatDate(connection.last_used_at)}`
                               : 'Not used yet'}

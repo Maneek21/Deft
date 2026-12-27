@@ -1,6 +1,6 @@
 'use client';
 
-// Settings → AI configuration → Web search, under it, for owners and admins:
+// Settings → AI configuration → Connected apps, for owners and admins:
 // whether an app that somebody connected to their own account may ask Defty to
 // write from a text it sends along. Not on hosted Deft.
 
@@ -73,6 +73,7 @@ export function ConnectedWritingSetting() {
             </span>
           </button>
         </div>
+        {error && <div className="mt-4"><Callout tone="error" urgent onClose={() => setError(null)}>{error}</Callout></div>}
         <ul className="mt-3 list-disc space-y-1 pl-5 text-[13px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
           <li>It uses this workspace&apos;s AI provider and its key, and members see the provider&apos;s name.</li>
           <li>At most {settings.per_person_a_day} times a day for each person, {settings.per_workspace_a_day} for the workspace.</li>
@@ -83,7 +84,6 @@ export function ConnectedWritingSetting() {
         </p>
       </div>
       <p role="status" className={said ? 'text-[13px]' : 'sr-only'} style={{ color: 'var(--on-surface-variant)' }}>{said}</p>
-      {error && <Callout tone="error" urgent onClose={() => setError(null)}>{error}</Callout>}
     </div>
   );
 }

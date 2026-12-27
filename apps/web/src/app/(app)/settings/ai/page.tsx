@@ -87,7 +87,7 @@ export default function AISettingsPage() {
   const [cfg, setCfg] = useState<AIConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
-  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice' | 'web'>('providers');
+  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice' | 'web' | 'apps'>('providers');
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
@@ -243,6 +243,7 @@ export default function AISettingsPage() {
             { id: 'search', label: 'Search' },
             { id: 'voice', label: 'Voice' },
             { id: 'web', label: 'Web search' },
+            ...(cfg.hosted ? [] : [{ id: 'apps' as const, label: 'Connected apps' }]),
           ]}
           value={section}
           onChange={setSection}
@@ -317,9 +318,9 @@ export default function AISettingsPage() {
         </section>
 
         {!cfg.hosted && (
-          <section hidden={section !== 'web'} className="mt-8">
+          <section hidden={section !== 'apps'}>
             <h3 className="deft-section-title mb-3 text-[var(--on-surface)]">Writing for connected apps</h3>
-            {section === 'web' && <ConnectedWritingSetting />}
+            {section === 'apps' && <ConnectedWritingSetting />}
           </section>
         )}
       </div>

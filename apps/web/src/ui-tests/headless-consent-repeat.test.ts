@@ -302,10 +302,11 @@ test('an existing connection with inactive invocation explains how to reconnect'
   assert.doesNotMatch(access.textContent!, /choose.*here/i);
 });
 
-for (const [who, guest, scopes, says, not] of [
-  ['alone', false, ['ask:defty', 'offline_access'], /Can ask Defty to write from a text it sends along\..*It uses your workspace's AI provider and its key\./, /Can make changes|Read-only/],
-  ['with something to read', false, ['read:workspace', 'ask:defty'], /Read-only access within its granted permissions\. Can ask Defty to write/, /Can make changes/],
-  ['of a guest', true, ['ask:defty'], /No permissions granted\..*Unavailable to guests\./, /Can ask Defty/],
+for (const [who, guest, scopes, says, not, short] of [
+  ['alone', false, ['ask:defty', 'offline_access'], /Can ask Defty to write from a text it sends along\..*It uses your workspace's AI provider and its key\./, /Can make changes|Read-only/, 'Can ask Defty to write'],
+  ['with something to read', false, ['read:workspace', 'ask:defty'], /Read-only access within its granted permissions\. Can ask Defty to write/, /Can make changes/, 'Read-only · Can ask Defty to write'],
+  ['not, but may write', false, ['read:tasks', 'write:tasks', 'offline_access'], /Can make changes within its granted permissions\./, /Can ask Defty/, 'Can make changes'],
+  ['of a guest', true, ['ask:defty'], /No permissions granted\..*Unavailable to guests\./, /Can ask Defty/, 'No access'],
 ] as const) {
   test(`a connection that may ask Defty to write, ${who}, says what that means`, async t => {
     const { document } = await mount(t, settings, {
@@ -314,6 +315,8 @@ for (const [who, guest, scopes, says, not] of [
     const access = Array.from(document.querySelectorAll('h3')).find(node => node.textContent === 'Access')!.parentElement!;
     assert.match(access.textContent!, says);
     assert.doesNotMatch(access.textContent!, not);
+    // Its row says it too: an app has a connection for each thing it was allowed to do, all by the same name.
+    assert.equal(access.closest('details')!.querySelector('summary')!.textContent, `SamplePersonal token · ${short} · Not used yet`);
   });
 }
 
