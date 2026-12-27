@@ -22,6 +22,8 @@ Choose **New vendor** and create **Example Studio** with the contact email `hell
 
 **Check:** the contract shows its vendor, and the vendor's page lists the contract. To link a task, open **Draft the launch checklist** from the [workspace tutorial](first-workspace.md) and use its **References** tab to attach **Example Studio**. Return to the vendor and confirm the task appears under **Linked tasks**.
 
+To take a list out of Deft, open **Tools & saved views** above it and choose **Export this list**: you get a CSV file with the records that match your search and filters. An export takes up to 10,000 records. **Import CSV**, in the same place, reads up to 100 rows at a time, so split a bigger exported file before you read it back, with the header row in each part. People and links are in the file but are not read back.
+
 ## 3. Change the app in the browser
 
 Back in **Settings → Apps**, choose **Edit** on the Vendor tracker card. The editor shows the app file: plain JSON that lists record types (`collections`), their fields and their views. Add a field to the Vendors `fields` list, after `notes`:

@@ -131,10 +131,12 @@ export function ModuleWorkspace() {
   const deferredSearch = useDeferredValue(search);
   const fieldFilter = collection ? moduleQueryFilterToFieldFilter(collection, filters) : null;
   const recordSort = moduleSavedViewSortToRecordSort(sort);
+  /** What the rows on screen answer; the export asks the same, not a search that is typed but not shown yet. */
+  const shownQuery = { search: deferredSearch.trim(), filters, today, ...(sort ? { sort } : {}) };
   const recordsState = useModuleRecords(
     slug,
     installedModule?.enabled && !showFollowUps ? collection?.key ?? '' : '',
-    { search: deferredSearch, filters, today, ...(sort ? { sort } : {}) },
+    shownQuery,
   );
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -374,7 +376,7 @@ export function ModuleWorkspace() {
               {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection} />}
               <TaskExportButton label="Export this list" what="List" className="deft-btn deft-btn-secondary"
                 path={`/api/modules/${encodeURIComponent(installedModule.slug)}/records/export`}
-                body={() => ({ collection_key: collection.key, ...(search.trim() ? { search: search.trim() } : {}), filters, ...(sort ? { sort } : {}), today })} />
+                body={() => ({ collection_key: collection.key, ...shownQuery, search: shownQuery.search || undefined })} />
               {canWrite && <ModuleSelectionCreate key={collection.key} installedModule={installedModule} collection={collection} records={recordsState.records}
                 hasMore={Boolean(recordsState.nextCursor)} loading={recordsState.isLoading || recordsState.isLoadingMore}
                 error={recordsState.error instanceof Error ? recordsState.error.message : undefined} loadMore={() => void recordsState.loadMore()} />}

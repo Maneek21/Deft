@@ -12,7 +12,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ### Added
 
-- **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen, up to 10,000. People, linked records and choices are written by name.
+- **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
 - A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)

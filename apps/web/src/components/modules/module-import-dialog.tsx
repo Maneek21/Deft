@@ -27,7 +27,7 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
     <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setOpen(true)}>Import CSV</button>
     <AppDialog open={open} onClose={() => { if (!busy) setOpen(false); }} width={900} title={`Import ${collection.name.toLowerCase()}`} footer={<button type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={() => setOpen(false)}>Close import</button>}>
       <div className="space-y-4">
-        <p className="text-sm">Preview up to 100 rows. Existing matches, including archived records, are skipped; their data and relationships stay unchanged. Separate tags and multiple choices with semicolons. Link related records and assign owners after import.</p>
+        <p className="text-sm">The import reads up to 100 rows at a time, so split a bigger exported file first, with the header row in each part. Existing matches, including archived records, are skipped; their data and relationships stay unchanged. Separate tags and multiple choices with semicolons. People and links are in an exported file but are not read back: link related records and assign owners after import.</p>
         <label className="block text-sm font-medium">CSV file<input type="file" accept=".csv,text/csv" disabled={busy} className="mt-2 block w-full text-sm" onChange={async (event) => {
           const file = event.target.files?.[0]; if (!file) return;
           invalidate(); setHeaders([]); setRows([]);
