@@ -16,6 +16,12 @@ import vendorTracker from './app-templates/vendor-tracker.json';
 import vendorTrackerSamples from './app-templates/vendor-tracker.samples.json';
 import contentCalendar from './app-templates/content-calendar.json';
 import contentCalendarSamples from './app-templates/content-calendar.samples.json';
+import shootPlanner from './app-templates/shoot-planner.json';
+import shootPlannerSamples from './app-templates/shoot-planner.samples.json';
+import eventPlanner from './app-templates/event-planner.json';
+import eventPlannerSamples from './app-templates/event-planner.samples.json';
+import userInterviews from './app-templates/user-interviews.json';
+import userInterviewsSamples from './app-templates/user-interviews.samples.json';
 import { resolveSampleData } from './sample-dates';
 import { dateKeyInUserTimezone } from './time';
 import { moduleApiError, type ModuleInstallation } from './modules';
@@ -38,8 +44,12 @@ export type AppTemplateSample = {
   links?: Record<string, string | string[]>;
 };
 
+/** Where a starter stands on the Apps page: at most six on the first shelf, the rest under "More starters". */
+export type AppTemplateShelf = 'first' | 'more';
+
 export type AppTemplate = {
   key: string;
+  shelf: AppTemplateShelf;
   name: string;
   description: string;
   icon: string;
@@ -48,10 +58,11 @@ export type AppTemplate = {
   samples: AppTemplateSample[];
 };
 
-function template(source: unknown, samples: unknown): AppTemplate {
+function template(source: unknown, samples: unknown, shelf: AppTemplateShelf): AppTemplate {
   const manifest = parseSupportedDeftModuleManifest(source);
   return {
     key: manifest.slug,
+    shelf,
     name: manifest.name,
     description: manifest.description ?? '',
     icon: manifest.icon ?? 'database',
@@ -61,12 +72,15 @@ function template(source: unknown, samples: unknown): AppTemplate {
 }
 
 export const APP_TEMPLATES: readonly AppTemplate[] = Object.freeze([
-  template(clientWork, clientWorkSamples),
-  template(customerFeedback, customerFeedbackSamples),
-  template(contentCalendar, contentCalendarSamples),
-  template(vendorTracker, vendorTrackerSamples),
-  template(equipment, equipmentSamples),
-  template(hiringPipeline, hiringPipelineSamples),
+  template(clientWork, clientWorkSamples, 'first'),
+  template(customerFeedback, customerFeedbackSamples, 'first'),
+  template(contentCalendar, contentCalendarSamples, 'first'),
+  template(vendorTracker, vendorTrackerSamples, 'first'),
+  template(equipment, equipmentSamples, 'first'),
+  template(hiringPipeline, hiringPipelineSamples, 'first'),
+  template(shootPlanner, shootPlannerSamples, 'more'),
+  template(eventPlanner, eventPlannerSamples, 'more'),
+  template(userInterviews, userInterviewsSamples, 'more'),
 ]);
 
 export function getAppTemplate(key: string): AppTemplate | null {

@@ -1,0 +1,567 @@
+{
+  "schema_version": "1",
+  "id": "com.example.shoot-planner",
+  "slug": "shoot-planner",
+  "version": "1.0.0",
+  "name": "Shoot planner",
+  "description": "Plan shots day by day and see what is still missing for each shoot.",
+  "icon": "calendar",
+  "collections": [
+    {
+      "key": "shots",
+      "name": "Shots",
+      "singular_name": "Shot",
+      "fields": [
+        { "key": "name", "label": "Shot", "type": "text", "required": true },
+        { "key": "production_id", "label": "Production", "type": "relation", "target_collection": "productions" },
+        { "key": "shoot_on", "label": "Shoot day", "type": "date" },
+        { "key": "place_id", "label": "Place", "type": "relation", "target_collection": "places" },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "idea",
+          "options": [
+            { "value": "idea", "label": "To plan" },
+            { "value": "planned", "label": "Planned" },
+            { "value": "filmed", "label": "Filmed" },
+            { "value": "approved", "label": "Approved" },
+            { "value": "dropped", "label": "Dropped" }
+          ]
+        },
+        {
+          "key": "priority",
+          "label": "Priority",
+          "type": "single_select",
+          "options": [{ "value": "must", "label": "Must have" }, { "value": "nice", "label": "Nice to have" }]
+        },
+        {
+          "key": "picture",
+          "label": "What we see",
+          "type": "long_text",
+          "description": "Who and what is in the picture, and what has to match other shots."
+        }
+      ],
+      "search": {
+        "title_field": "name",
+        "subtitle_fields": ["status", "shoot_on"],
+        "fields": ["name", "status", "shoot_on", "picture"]
+      },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "shoot_on", "place_id", "production_id", "priority"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "today",
+              "name": "Today",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "today" }
+              ]
+            },
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_day",
+              "name": "No day yet",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "must",
+              "name": "Must have, not filmed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "priority", "operator": "eq", "value": "must" }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Shoot days",
+          "type": "timeline",
+          "start_field": "shoot_on",
+          "fields": ["name", "place_id", "status"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "today",
+              "name": "Today",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "today" }
+              ]
+            },
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_day",
+              "name": "No day yet",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "must",
+              "name": "Must have, not filmed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "priority", "operator": "eq", "value": "must" }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All shots",
+          "type": "table",
+          "fields": ["name", "shoot_on", "status", "priority", "place_id", "production_id", "picture"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "today",
+              "name": "Today",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "today" }
+              ]
+            },
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_day",
+              "name": "No day yet",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "shoot_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "must",
+              "name": "Must have, not filmed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+                { "field": "priority", "operator": "eq", "value": "must" }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a shot",
+          "type": "form",
+          "fields": ["name", "production_id", "shoot_on", "place_id", "status", "priority", "picture"]
+        },
+        {
+          "key": "detail",
+          "name": "Shot",
+          "type": "detail",
+          "fields": ["name", "production_id", "shoot_on", "place_id", "status", "priority", "picture"]
+        }
+      ]
+    },
+    {
+      "key": "needs",
+      "name": "Gear and people",
+      "singular_name": "Gear or person",
+      "fields": [
+        { "key": "name", "label": "What or who", "type": "text", "required": true },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "type": "single_select",
+          "options": [
+            { "value": "gear", "label": "Gear" },
+            { "value": "person", "label": "Person" },
+            { "value": "prop", "label": "Prop or clothes" },
+            { "value": "other", "label": "Other" }
+          ]
+        },
+        { "key": "needed_on", "label": "Shoot day", "type": "date", "description": "Move this when the shot moves." },
+        { "key": "shots", "label": "Shots", "type": "relation", "target_collection": "shots", "multiple": true },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "missing",
+          "options": [
+            { "value": "missing", "label": "Missing" },
+            { "value": "asked", "label": "Asked for" },
+            { "value": "disputed", "label": "In dispute" },
+            { "value": "ready", "label": "Ready" }
+          ]
+        },
+        { "key": "owner", "label": "Owner", "type": "member" },
+        { "key": "notes", "label": "Notes", "type": "long_text" }
+      ],
+      "search": {
+        "title_field": "name",
+        "subtitle_fields": ["status", "needed_on"],
+        "fields": ["name", "status", "needed_on", "notes"]
+      },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "kind", "needed_on", "shots", "owner"],
+          "quick_filters": [
+            {
+              "key": "week",
+              "name": "Missing, next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "needed_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "late",
+              "name": "Missing and late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "needed_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "gear",
+              "name": "Gear still missing",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "kind", "operator": "eq", "value": "gear" }
+              ]
+            },
+            {
+              "key": "people",
+              "name": "People still missing",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "kind", "operator": "eq", "value": "person" }
+              ]
+            },
+            {
+              "key": "no_owner",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "By day",
+          "type": "timeline",
+          "start_field": "needed_on",
+          "fields": ["name", "status", "shots"],
+          "quick_filters": [
+            {
+              "key": "week",
+              "name": "Missing, next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "needed_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "late",
+              "name": "Missing and late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "needed_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "gear",
+              "name": "Gear still missing",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "kind", "operator": "eq", "value": "gear" }
+              ]
+            },
+            {
+              "key": "people",
+              "name": "People still missing",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "kind", "operator": "eq", "value": "person" }
+              ]
+            },
+            {
+              "key": "no_owner",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "Full list",
+          "type": "table",
+          "fields": ["name", "kind", "status", "needed_on", "shots", "notes"],
+          "quick_filters": [
+            {
+              "key": "week",
+              "name": "Missing, next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "needed_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "late",
+              "name": "Missing and late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "needed_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "gear",
+              "name": "Gear still missing",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "kind", "operator": "eq", "value": "gear" }
+              ]
+            },
+            {
+              "key": "people",
+              "name": "People still missing",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "kind", "operator": "eq", "value": "person" }
+              ]
+            },
+            {
+              "key": "no_owner",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add gear or a person",
+          "type": "form",
+          "fields": ["name", "kind", "needed_on", "shots", "status", "owner", "notes"]
+        },
+        {
+          "key": "detail",
+          "name": "Gear or person",
+          "type": "detail",
+          "fields": ["name", "kind", "needed_on", "shots", "status", "owner", "notes"]
+        }
+      ]
+    },
+    {
+      "key": "places",
+      "name": "Places",
+      "singular_name": "Place",
+      "fields": [
+        { "key": "name", "label": "Place", "type": "text", "required": true },
+        {
+          "key": "permission",
+          "label": "Permission",
+          "type": "single_select",
+          "required": true,
+          "default": "not_asked",
+          "options": [
+            { "value": "not_asked", "label": "Not asked" },
+            { "value": "asked", "label": "Asked" },
+            { "value": "agreed", "label": "Agreed" },
+            { "value": "disputed", "label": "In dispute" },
+            { "value": "refused", "label": "Refused" }
+          ]
+        },
+        { "key": "address", "label": "Address", "type": "text" },
+        { "key": "contact", "label": "Who lets us in", "type": "text" },
+        { "key": "notes", "label": "Good to know", "type": "long_text", "description": "Parking, power, noise, hours." }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["address"], "fields": ["name", "address", "contact", "notes"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By permission",
+          "type": "board",
+          "group_by": "permission",
+          "fields": ["name", "address", "contact"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "Not agreed yet",
+              "filters": [{ "field": "permission", "operator": "in", "value": ["not_asked", "asked", "disputed"] }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All places",
+          "type": "table",
+          "fields": ["name", "permission", "address", "contact", "notes"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "Not agreed yet",
+              "filters": [{ "field": "permission", "operator": "in", "value": ["not_asked", "asked", "disputed"] }]
+            }
+          ]
+        },
+        { "key": "form", "name": "Add a place", "type": "form", "fields": ["name", "permission", "address", "contact", "notes"] },
+        { "key": "detail", "name": "Place", "type": "detail", "fields": ["name", "permission", "address", "contact", "notes"] }
+      ]
+    },
+    {
+      "key": "productions",
+      "name": "Productions",
+      "singular_name": "Production",
+      "fields": [
+        { "key": "name", "label": "Production", "type": "text", "required": true },
+        {
+          "key": "stage",
+          "label": "Stage",
+          "type": "single_select",
+          "required": true,
+          "default": "planning",
+          "options": [
+            { "value": "planning", "label": "Planning" },
+            { "value": "shooting", "label": "Shooting" },
+            { "value": "editing", "label": "Editing" },
+            { "value": "delivered", "label": "Delivered" }
+          ]
+        },
+        { "key": "starts_on", "label": "First shoot day", "type": "date" },
+        { "key": "due_on", "label": "Due on", "type": "date" },
+        { "key": "lead", "label": "Owner", "type": "member" }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["stage", "due_on"], "fields": ["name", "stage", "due_on"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By stage",
+          "type": "board",
+          "group_by": "stage",
+          "fields": ["name", "starts_on", "due_on", "lead"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "stage", "operator": "neq", "value": "delivered" },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "open",
+              "name": "Not delivered yet",
+              "filters": [{ "field": "stage", "operator": "neq", "value": "delivered" }]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Timeline",
+          "type": "timeline",
+          "start_field": "starts_on",
+          "end_field": "due_on",
+          "fields": ["name", "stage"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "stage", "operator": "neq", "value": "delivered" },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "open",
+              "name": "Not delivered yet",
+              "filters": [{ "field": "stage", "operator": "neq", "value": "delivered" }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All productions",
+          "type": "table",
+          "fields": ["name", "stage", "starts_on", "due_on", "lead"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "stage", "operator": "neq", "value": "delivered" },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "open",
+              "name": "Not delivered yet",
+              "filters": [{ "field": "stage", "operator": "neq", "value": "delivered" }]
+            }
+          ]
+        },
+        { "key": "form", "name": "Add a production", "type": "form", "fields": ["name", "stage", "starts_on", "due_on", "lead"] },
+        { "key": "detail", "name": "Production", "type": "detail", "fields": ["name", "stage", "starts_on", "due_on", "lead"] }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "shots", "default_view": "board" }
+}

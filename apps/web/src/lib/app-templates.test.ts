@@ -149,6 +149,13 @@ test('the installer sends real dates of the person\'s day, not of the server\'s'
   }
 });
 
+test('a starter says on which shelf it stands, and at most six stand on the first', () => {
+  for (const template of APP_TEMPLATES) assert.ok(template.shelf === 'first' || template.shelf === 'more', template.key);
+  const first = APP_TEMPLATES.filter((template) => template.shelf === 'first').length;
+  assert.ok(first >= 1 && first <= 6, `${first} starters on the first shelf`);
+  assert.deepEqual(APP_TEMPLATES.filter((template) => template.shelf === 'more').map((template) => template.key), ['shoot-planner', 'event-planner', 'user-interviews']);
+});
+
 test('every sample record is valid, and links only point at earlier samples of the linked record type', () => {
   for (const template of APP_TEMPLATES) {
     assert.ok(template.samples.length >= 3, template.key);

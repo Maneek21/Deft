@@ -1,0 +1,82 @@
+[
+  {
+    "question": "Which vendor is late with something?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "owed",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+            { "field": "due_on", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Power plan for the stage"], "relations": { "supplier_id": ["Sound and light crew"] } }
+  },
+  {
+    "question": "What does the lunch caterer still owe us?",
+    "reads": [
+      { "operation": "module_record_query", "input": { "collection_key": "suppliers", "search": "Lunch caterer" } },
+      {
+        "operation": "module_record_incoming",
+        "input": { "record_id": "{{record_id}}", "collection_key": "owed", "field_key": "supplier_id" }
+      }
+    ],
+    "expected": { "titles": ["Bill without the service charge", "Final menu with allergens"] }
+  },
+  {
+    "question": "Which speakers should have answered by now?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "guests",
+          "filters": [
+            { "field": "role", "operator": "eq", "value": "speaker" },
+            { "field": "answer", "operator": "eq", "value": "waiting" },
+            { "field": "answer_by", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Marlon K."] }
+  },
+  {
+    "question": "Who is coming and needs something special?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "guests",
+          "filters": [
+            { "field": "answer", "operator": "eq", "value": "yes" },
+            { "field": "needs", "operator": "is_empty", "value": false }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Dev P.", "Ines T."] }
+  },
+  {
+    "question": "What happens on the open day, in order?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "schedule",
+          "filters": [
+            { "field": "starts_at", "operator": "gte", "value": "today+12T00:00" },
+            { "field": "starts_at", "operator": "lt", "value": "today+13T00:00" }
+          ],
+          "sort": { "field": "starts_at", "direction": "asc" }
+        }
+      }
+    ],
+    "expected": {
+      "ordered": true,
+      "titles": ["Doors open", "Welcome", "Talk: what we changed this year", "Customers answer questions", "Lunch"]
+    }
+  }
+]

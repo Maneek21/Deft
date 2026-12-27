@@ -1,0 +1,539 @@
+{
+  "schema_version": "1",
+  "id": "com.example.event-planner",
+  "slug": "event-planner",
+  "version": "1.0.0",
+  "name": "Event planner",
+  "description": "See what vendors still have to send you, who is coming, and how the day runs.",
+  "icon": "users",
+  "collections": [
+    {
+      "key": "events",
+      "name": "Events",
+      "singular_name": "Event",
+      "fields": [
+        { "key": "name", "label": "Event", "type": "text", "required": true },
+        { "key": "held_on", "label": "Date", "type": "date" },
+        { "key": "venue", "label": "Venue", "type": "text" },
+        { "key": "headcount", "label": "Expected guests", "type": "number" },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "planning",
+          "options": [
+            { "value": "planning", "label": "Planning" },
+            { "value": "confirmed", "label": "Confirmed" },
+            { "value": "done", "label": "Done" },
+            { "value": "called_off", "label": "Called off" }
+          ]
+        },
+        { "key": "lead", "label": "Owner", "type": "member" }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["held_on", "venue"], "fields": ["name", "held_on", "venue"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "held_on", "venue", "headcount", "lead"],
+          "quick_filters": [
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planning", "confirmed"] },
+                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "open",
+              "name": "Still ahead",
+              "filters": [{ "field": "status", "operator": "in", "value": ["planning", "confirmed"] }]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Dates",
+          "type": "timeline",
+          "start_field": "held_on",
+          "fields": ["name", "venue", "status"],
+          "quick_filters": [
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planning", "confirmed"] },
+                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "open",
+              "name": "Still ahead",
+              "filters": [{ "field": "status", "operator": "in", "value": ["planning", "confirmed"] }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All events",
+          "type": "table",
+          "fields": ["name", "held_on", "venue", "headcount", "status", "lead"],
+          "quick_filters": [
+            {
+              "key": "week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["planning", "confirmed"] },
+                { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "open",
+              "name": "Still ahead",
+              "filters": [{ "field": "status", "operator": "in", "value": ["planning", "confirmed"] }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add an event",
+          "type": "form",
+          "fields": ["name", "held_on", "venue", "headcount", "status", "lead"]
+        },
+        {
+          "key": "detail",
+          "name": "Event",
+          "type": "detail",
+          "fields": ["name", "held_on", "venue", "headcount", "status", "lead"]
+        }
+      ]
+    },
+    {
+      "key": "schedule",
+      "name": "Run of the day",
+      "singular_name": "Slot",
+      "fields": [
+        { "key": "name", "label": "What happens", "type": "text", "required": true },
+        { "key": "event_id", "label": "Event", "type": "relation", "target_collection": "events" },
+        { "key": "starts_at", "label": "Starts at", "type": "datetime", "required": true },
+        { "key": "minutes", "label": "Minutes", "type": "number" },
+        { "key": "room", "label": "Room", "type": "text" },
+        { "key": "people", "label": "Speakers", "type": "relation", "target_collection": "guests", "multiple": true },
+        { "key": "lead", "label": "Who runs it", "type": "member" }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["starts_at", "room"], "fields": ["name", "starts_at", "room"] },
+      "views": [
+        {
+          "key": "dates",
+          "name": "In order",
+          "type": "timeline",
+          "start_field": "starts_at",
+          "fields": ["name", "starts_at", "room", "people"],
+          "quick_filters": [
+            { "key": "no_place", "name": "No room yet", "filters": [{ "field": "room", "operator": "is_empty", "value": true }] },
+            {
+              "key": "no_lead",
+              "name": "Nobody runs it",
+              "filters": [{ "field": "lead", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All slots",
+          "type": "table",
+          "fields": ["name", "starts_at", "minutes", "room", "people", "lead", "event_id"],
+          "quick_filters": [
+            { "key": "no_place", "name": "No room yet", "filters": [{ "field": "room", "operator": "is_empty", "value": true }] },
+            {
+              "key": "no_lead",
+              "name": "Nobody runs it",
+              "filters": [{ "field": "lead", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a slot",
+          "type": "form",
+          "fields": ["name", "event_id", "starts_at", "minutes", "room", "people", "lead"]
+        },
+        {
+          "key": "detail",
+          "name": "Slot",
+          "type": "detail",
+          "fields": ["name", "event_id", "starts_at", "minutes", "room", "people", "lead"]
+        }
+      ]
+    },
+    {
+      "key": "guests",
+      "name": "Guests and speakers",
+      "singular_name": "Guest",
+      "fields": [
+        { "key": "name", "label": "Name", "type": "text", "required": true },
+        { "key": "event_id", "label": "Event", "type": "relation", "target_collection": "events" },
+        {
+          "key": "role",
+          "label": "Role",
+          "type": "single_select",
+          "required": true,
+          "default": "guest",
+          "options": [{ "value": "guest", "label": "Guest" }, { "value": "speaker", "label": "Speaker" }]
+        },
+        {
+          "key": "answer",
+          "label": "Answer",
+          "type": "single_select",
+          "required": true,
+          "default": "to_invite",
+          "options": [
+            { "value": "to_invite", "label": "To invite" },
+            { "value": "waiting", "label": "Waiting" },
+            { "value": "yes", "label": "Coming" },
+            { "value": "no", "label": "Not coming" }
+          ]
+        },
+        { "key": "answer_by", "label": "Answer due", "type": "date" },
+        { "key": "needs", "label": "Food or access needs", "type": "text" },
+        { "key": "email", "label": "Email", "type": "email" }
+      ],
+      "search": {
+        "title_field": "name",
+        "subtitle_fields": ["role", "answer"],
+        "fields": ["name", "role", "answer", "needs", "email"]
+      },
+      "views": [
+        {
+          "key": "board",
+          "name": "By answer",
+          "type": "board",
+          "group_by": "answer",
+          "fields": ["name", "role", "answer_by", "needs", "event_id"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Answer is late",
+              "filters": [
+                { "field": "answer", "operator": "eq", "value": "waiting" },
+                { "field": "answer_by", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            { "key": "speakers", "name": "Speakers", "filters": [{ "field": "role", "operator": "eq", "value": "speaker" }] },
+            {
+              "key": "speakers_open",
+              "name": "Speakers without a yes",
+              "filters": [
+                { "field": "role", "operator": "eq", "value": "speaker" },
+                { "field": "answer", "operator": "in", "value": ["to_invite", "waiting"] }
+              ]
+            },
+            { "key": "coming", "name": "Coming", "filters": [{ "field": "answer", "operator": "eq", "value": "yes" }] },
+            {
+              "key": "needs",
+              "name": "Coming, with needs",
+              "filters": [
+                { "field": "answer", "operator": "eq", "value": "yes" },
+                { "field": "needs", "operator": "is_empty", "value": false }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "Everyone",
+          "type": "table",
+          "fields": ["name", "role", "answer", "answer_by", "needs", "email", "event_id"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Answer is late",
+              "filters": [
+                { "field": "answer", "operator": "eq", "value": "waiting" },
+                { "field": "answer_by", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            { "key": "speakers", "name": "Speakers", "filters": [{ "field": "role", "operator": "eq", "value": "speaker" }] },
+            {
+              "key": "speakers_open",
+              "name": "Speakers without a yes",
+              "filters": [
+                { "field": "role", "operator": "eq", "value": "speaker" },
+                { "field": "answer", "operator": "in", "value": ["to_invite", "waiting"] }
+              ]
+            },
+            { "key": "coming", "name": "Coming", "filters": [{ "field": "answer", "operator": "eq", "value": "yes" }] },
+            {
+              "key": "needs",
+              "name": "Coming, with needs",
+              "filters": [
+                { "field": "answer", "operator": "eq", "value": "yes" },
+                { "field": "needs", "operator": "is_empty", "value": false }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a guest",
+          "type": "form",
+          "fields": ["name", "event_id", "role", "answer", "answer_by", "needs", "email"]
+        },
+        {
+          "key": "detail",
+          "name": "Guest",
+          "type": "detail",
+          "fields": ["name", "event_id", "role", "answer", "answer_by", "needs", "email"]
+        }
+      ]
+    },
+    {
+      "key": "suppliers",
+      "name": "Vendors",
+      "singular_name": "Vendor",
+      "fields": [
+        { "key": "name", "label": "Vendor", "type": "text", "required": true },
+        { "key": "event_id", "label": "Event", "type": "relation", "target_collection": "events" },
+        { "key": "service", "label": "What they bring", "type": "text" },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "to_ask",
+          "options": [
+            { "value": "to_ask", "label": "To ask" },
+            { "value": "asked", "label": "Asked" },
+            { "value": "agreed", "label": "Agreed" },
+            { "value": "declined", "label": "Declined" }
+          ]
+        },
+        { "key": "price", "label": "Price", "type": "number" },
+        {
+          "key": "currency",
+          "label": "Currency",
+          "type": "single_select",
+          "options": [
+            { "value": "usd", "label": "USD" },
+            { "value": "eur", "label": "EUR" },
+            { "value": "gbp", "label": "GBP" },
+            { "value": "inr", "label": "INR" },
+            { "value": "cad", "label": "CAD" },
+            { "value": "aud", "label": "AUD" },
+            { "value": "jpy", "label": "JPY" },
+            { "value": "cny", "label": "CNY" },
+            { "value": "sgd", "label": "SGD" },
+            { "value": "aed", "label": "AED" },
+            { "value": "chf", "label": "CHF" },
+            { "value": "nzd", "label": "NZD" }
+          ]
+        },
+        { "key": "email", "label": "Email", "type": "email" }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["service"], "fields": ["name", "service", "email"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "summary": { "value_field": "price", "unit_field": "currency" },
+          "fields": ["name", "service", "price", "currency", "event_id"],
+          "quick_filters": [
+            { "key": "agreed", "name": "Agreed", "filters": [{ "field": "status", "operator": "eq", "value": "agreed" }] },
+            {
+              "key": "open",
+              "name": "Not agreed yet",
+              "filters": [{ "field": "status", "operator": "in", "value": ["to_ask", "asked"] }]
+            },
+            {
+              "key": "no_price",
+              "name": "No price yet",
+              "filters": [
+                { "field": "status", "operator": "neq", "value": "declined" },
+                { "field": "price", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All vendors",
+          "type": "table",
+          "fields": ["name", "service", "status", "price", "currency", "email", "event_id"],
+          "quick_filters": [
+            { "key": "agreed", "name": "Agreed", "filters": [{ "field": "status", "operator": "eq", "value": "agreed" }] },
+            {
+              "key": "open",
+              "name": "Not agreed yet",
+              "filters": [{ "field": "status", "operator": "in", "value": ["to_ask", "asked"] }]
+            },
+            {
+              "key": "no_price",
+              "name": "No price yet",
+              "filters": [
+                { "field": "status", "operator": "neq", "value": "declined" },
+                { "field": "price", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a vendor",
+          "type": "form",
+          "fields": ["name", "event_id", "service", "status", "price", "currency", "email"]
+        },
+        {
+          "key": "detail",
+          "name": "Vendor",
+          "type": "detail",
+          "fields": ["name", "event_id", "service", "status", "price", "currency", "email"]
+        }
+      ]
+    },
+    {
+      "key": "owed",
+      "name": "Still owed",
+      "singular_name": "Owed item",
+      "fields": [
+        { "key": "name", "label": "What they owe us", "type": "text", "required": true },
+        { "key": "supplier_id", "label": "Vendor", "type": "relation", "target_collection": "suppliers" },
+        { "key": "due_on", "label": "Due on", "type": "date" },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "single_select",
+          "required": true,
+          "default": "waiting",
+          "options": [
+            { "value": "waiting", "label": "Waiting" },
+            { "value": "disputed", "label": "In dispute" },
+            { "value": "received", "label": "Received" }
+          ]
+        },
+        { "key": "notes", "label": "Notes", "type": "long_text" }
+      ],
+      "search": {
+        "title_field": "name",
+        "subtitle_fields": ["status", "due_on"],
+        "fields": ["name", "status", "due_on", "notes"]
+      },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "supplier_id", "due_on"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "week",
+              "name": "Due next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "disputed", "name": "In dispute", "filters": [{ "field": "status", "operator": "eq", "value": "disputed" }] }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "By date",
+          "type": "timeline",
+          "start_field": "due_on",
+          "fields": ["name", "supplier_id", "status"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "week",
+              "name": "Due next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "disputed", "name": "In dispute", "filters": [{ "field": "status", "operator": "eq", "value": "disputed" }] }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "Full list",
+          "type": "table",
+          "fields": ["name", "supplier_id", "due_on", "status", "notes"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "week",
+              "name": "Due next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
+                { "field": "due_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "disputed", "name": "In dispute", "filters": [{ "field": "status", "operator": "eq", "value": "disputed" }] }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add an owed item",
+          "type": "form",
+          "fields": ["name", "supplier_id", "due_on", "status", "notes"]
+        },
+        { "key": "detail", "name": "Owed item", "type": "detail", "fields": ["name", "supplier_id", "due_on", "status", "notes"] }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "events", "default_view": "board" }
+}
