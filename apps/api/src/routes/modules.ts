@@ -72,9 +72,12 @@ import {
   replaceResourceRelation,
   ResourceRelationError,
 } from '../lib/resource-relation-service.js';
-import { resourceAuthorizationService } from '../lib/resource-provider-adapters.js';
+import { resolveCandidates } from '../lib/resource-search-service.js';
 
 export const moduleRoutes = new Hono();
+
+/** How many records the picker of a link shows at once; the rest are found by name. */
+const RESOURCE_OPTIONS_PAGE = 25;
 
 const lifecycleSchema = z.strictObject({
   enabled: z.boolean().optional(),
@@ -539,16 +542,18 @@ moduleRoutes.get('/:slug/records/:recordId/resource-relations/:fieldKey/options'
       actor,
       target.slug,
       field.target.resource_type,
+      undefined,
+      { search: query, limit: RESOURCE_OPTIONS_PAGE + 1 },
     );
-    const options = [];
-    for (const reference of references) {
-      if (query && !reference.label.toLocaleLowerCase().includes(query.toLocaleLowerCase())) continue;
-      options.push(await resourceAuthorizationService.resolve(
-        { org_id: actor.org_id, actor },
-        moduleResourceRef(target.id, field.target.resource_type, reference.id),
-      ));
-    }
-    return c.json({ options });
+    const outcomes = await resolveCandidates(
+      { org_id: actor.org_id, actor },
+      references.slice(0, RESOURCE_OPTIONS_PAGE).map((reference) => moduleResourceRef(target.id, field.target.resource_type, reference.id)),
+    );
+    const options = outcomes.map((outcome) => {
+      if (!outcome.ok) throw outcome.error;
+      return outcome.projection;
+    });
+    return c.json({ options, has_more: references.length > RESOURCE_OPTIONS_PAGE });
   } catch (error) {
     return moduleFailure(c, error);
   }

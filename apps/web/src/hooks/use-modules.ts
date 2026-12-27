@@ -295,7 +295,7 @@ export function useResourceRelationOptions(
     () => normalizeResourceOptionsResponse(swr.data),
     [swr.data],
   );
-  return { ...swr, options };
+  return { ...swr, options, hasMore: (swr.data as { has_more?: unknown } | undefined)?.has_more === true };
 }
 
 export function useModuleRecordActivity(recordId: string, enabled = true) {

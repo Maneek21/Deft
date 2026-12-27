@@ -31,6 +31,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **The task board of a big project no longer freezes.** A column draws its first 50 cards and the next ones as you scroll, so opening a task in a project with thousands of them takes a moment, not seconds.
 - The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
 - An Inbox entry closed more than a year ago could come back as new.
+- **A link from one app to another finds every record.** The list to choose from shows the first 25 and searches all of them by name. Until now it only knew the first hundred.
 
 ### Known limits
 

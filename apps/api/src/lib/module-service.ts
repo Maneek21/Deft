@@ -4771,6 +4771,8 @@ export async function listModuleRecordReferences(
   slug: string,
   collectionKey: string,
   ids?: string[],
+  /** Without ids: only records whose name contains `search`, at most `limit` of them. */
+  page: { search?: string; limit?: number } = {},
 ): Promise<ModuleRecordReference[]> {
   const actor = validatedActor(actorValue);
   const installation = await findInstallation(db, actor, { slug }, 'read');
@@ -4784,12 +4786,13 @@ export async function listModuleRecordReferences(
     eq(moduleRecords.is_deleted, false),
   ];
   if (ids) conditions.push(inArray(moduleRecords.id, ids));
+  else if (page.search) conditions.push(literalModuleIlike(moduleRecords.search_title, page.search));
   const rows = await db
     .select()
     .from(moduleRecords)
     .where(and(...conditions))
     .orderBy(asc(moduleRecords.search_title), asc(moduleRecords.id))
-    .limit(ids ? Math.min(ids.length, 100) : 100);
+    .limit(Math.min(ids?.length ?? page.limit ?? 100, 100));
   return rows.map((row) => referenceFor(row, manifest));
 }
 

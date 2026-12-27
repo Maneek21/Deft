@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Check, ChevronRight, Link2, Loader2, Pencil, Search, X } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -68,8 +68,12 @@ function ResourceReferenceField({
   const relationState = useResourceRelation(slug, recordId, field.key);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
-  const optionsState = useResourceRelationOptions(slug, recordId, field.key, query, editing);
+  const [searched, setSearched] = useState('');
+  const optionsState = useResourceRelationOptions(slug, recordId, field.key, searched, editing);
   const [selected, setSelected] = useState<ResourceRef[]>([]);
+  // Names of what was picked here: a later search no longer lists them.
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const searchRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +81,11 @@ function ResourceReferenceField({
   useEffect(() => {
     if (editing) setSelected(relationState.relation.items.map((item) => item.ref));
   }, [editing, relationState.relation.items]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearched(query), query ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
   const toggle = (ref: ResourceRef) => {
     const key = resourceRefKey(ref);
@@ -86,10 +95,14 @@ function ResourceReferenceField({
       return field.multiple ? [...current, ref] : [ref];
     });
   };
-  const selectedUnavailable = relationState.relation.items.filter((item) => (
-    item.state === 'unavailable'
-    && selected.some((candidate) => resourceRefKey(candidate) === resourceRefKey(item.ref))
-  ));
+  const labels = new Map(Object.entries(picked));
+  for (const item of relationState.relation.items) if (item.resource) labels.set(resourceRefKey(item.ref), item.resource.label);
+  const isNamed = (ref: ResourceRef) => labels.has(resourceRefKey(ref));
+  // What cannot be opened is one line, whatever there is of it: no name and no number.
+  const chosen = [
+    ...selected.filter(isNamed).map((ref) => ({ key: resourceRefKey(ref), label: labels.get(resourceRefKey(ref))!, remove: () => toggle(ref) })),
+    ...(selected.every(isNamed) ? [] : [{ key: 'not-available', label: 'Not available', remove: () => setSelected((current) => current.filter(isNamed)) }]),
+  ];
 
   const save = async () => {
     setBusy(true);
@@ -150,7 +163,7 @@ function ResourceReferenceField({
       ) : !editing ? (
         relationState.relation.items.length > 0 ? (
           <div className="mt-3 space-y-1.5">
-            {relationState.relation.items.map((item) => item.state === 'available' && item.resource ? (
+            {relationState.relation.items.map((item) => item.resource && (
               <Link
                 key={resourceRefKey(item.ref)}
                 href={item.resource.href ?? '#'}
@@ -160,47 +173,46 @@ function ResourceReferenceField({
                 <span className="min-w-0 flex-1 truncate text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>{item.resource.label}</span>
                 <ChevronRight size={13} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
               </Link>
-            ) : (
+            ))}
+            {relationState.relation.items.some((item) => !item.resource) && (
               <div
-                key={resourceRefKey(item.ref)}
                 className="flex min-h-10 items-center rounded-lg px-2.5 text-[0.75rem]"
                 style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}
               >
-                Unavailable resource
+                Not available
               </div>
-            ))}
+            )}
           </div>
         ) : <p className="mt-3 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>No connected resources.</p>
       ) : (
         <div className="mt-3">
-          {selectedUnavailable.length > 0 && (
-            <div className="mb-2 space-y-1 rounded-lg p-2" style={{ background: 'var(--surface-container-low)' }}>
-              {selectedUnavailable.map((item) => (
-                <div key={resourceRefKey(item.ref)} className="flex min-h-9 items-center gap-2 px-1">
-                  <span className="min-w-0 flex-1 truncate text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                    Unavailable resource
-                  </span>
+          {chosen.length > 0 && (
+            <ul aria-label={`${field.label}: chosen`} className="mb-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-2" style={{ background: 'var(--surface-container-low)' }}>
+              {chosen.map((item) => (
+                <li key={item.key} className="flex min-h-9 items-center gap-2 px-1">
+                  <span className="min-w-0 flex-1 truncate text-[0.75rem]" style={{ color: 'var(--on-surface)' }}>{item.label}</span>
                   <button
                     type="button"
-                    onClick={() => toggle(item.ref)}
-                    className="flex min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium"
+                    aria-label={`Remove ${item.label}`}
+                    onClick={() => { item.remove(); searchRef.current?.focus(); }}
+                    className="flex min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1 rounded-md px-2 text-[0.75rem] font-medium"
                     style={{ color: 'var(--error)' }}
                   >
                     <X size={11} /> Remove
                   </button>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
           <label className="relative block">
             <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--outline)' }} />
             <span className="sr-only">Search {field.label}</span>
             <input
+              ref={searchRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={`Search ${humanizeIdentifier(field.targetResourceType ?? 'resources').toLowerCase()}`}
               className="deft-input pl-9! pr-3!"
-             
             />
           </label>
           <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
@@ -218,7 +230,8 @@ function ResourceReferenceField({
                 <button
                   key={resourceRefKey(option.ref)}
                   type="button"
-                  onClick={() => toggle(option.ref)}
+                  aria-pressed={checked}
+                  onClick={() => { setPicked((current) => ({ ...current, [resourceRefKey(option.ref)]: option.label })); toggle(option.ref); }}
                   className="flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 text-left"
                   style={{ background: checked ? 'var(--bg-active)' : 'transparent' }}
                 >
@@ -233,6 +246,9 @@ function ResourceReferenceField({
               );
             })}
           </div>
+          <p role="status" className="mt-2 text-[0.75rem] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>
+            {optionsState.hasMore && `Showing the first ${optionsState.options.length}. Search to find others.`}
+          </p>
           {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
