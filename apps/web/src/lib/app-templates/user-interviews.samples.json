@@ -1,0 +1,17 @@
+[
+  { "collection": "people", "data": { "name": "Jonas D.", "about": "Keeps his lists on paper", "kind": "never", "status": "asked", "asked_on": "today-2", "email": "jonas@example.com" } },
+  { "collection": "people", "data": { "name": "Mei C.", "about": "Runs a small choir", "kind": "trying", "status": "asked", "asked_on": "today-11", "email": "mei@example.com" } },
+  { "ref": "lucas", "collection": "people", "data": { "name": "Lucas E.", "about": "Plans trips for a school", "kind": "trying", "status": "booked", "asked_on": "today-5", "email": "lucas@example.com" } },
+  { "ref": "priya", "collection": "people", "data": { "name": "Priya H.", "about": "Used us for a month, then left", "kind": "left", "status": "talked", "asked_on": "today-12", "email": "priya@example.com", "may_quote": "no" } },
+  { "ref": "tomas", "collection": "people", "data": { "name": "Tomas W.", "about": "Studio manager, team of 12", "kind": "customer", "status": "talked", "asked_on": "today-15", "email": "tomas@example.com" } },
+  { "ref": "nadia", "collection": "people", "data": { "name": "Nadia F.", "about": "Owns a bike repair shop", "kind": "customer", "status": "talked", "asked_on": "today-20", "email": "nadia@example.com", "may_quote": "yes" } },
+  { "collection": "interviews", "data": { "name": "Lucas brings in his first file", "status": "planned", "held_on": "today+3", "said": "To ask: what did he expect to see after the upload?" }, "links": { "person_id": "lucas" } },
+  { "collection": "interviews", "data": { "name": "Second talk with Tomas", "status": "missed", "held_on": "today-1", "said": "He had to cancel. Ask for a new date." }, "links": { "person_id": "tomas" } },
+  { "ref": "left", "collection": "interviews", "data": { "name": "Why Priya left", "status": "held", "held_on": "today-6" }, "links": { "person_id": "priya" } },
+  { "ref": "team", "collection": "interviews", "data": { "name": "How Tomas sets up his team", "status": "written_up", "held_on": "today-9", "said": "Brought in his old list, checked it, then invited two people. The price was fine: less than what he paid before." }, "links": { "person_id": "tomas" } },
+  { "ref": "week", "collection": "interviews", "data": { "name": "First week with Nadia", "status": "written_up", "held_on": "today-14", "said": "Spent the first evening on her customer list. Deleted a row by mistake and typed it in again. Reads the Monday email over coffee." }, "links": { "person_id": "nadia" } },
+  { "collection": "learnings", "data": { "name": "The Monday email brings people back", "state": "dropped", "quote": "I read it with my coffee. I would open the app anyway." }, "links": { "shown_by": "week", "against": "left" } },
+  { "collection": "learnings", "data": { "name": "People do not find the undo button", "state": "once", "quote": "I just typed the whole row in again." }, "links": { "shown_by": "week" } },
+  { "collection": "learnings", "data": { "name": "The price puts small teams off", "state": "disputed", "quote": "For three people it was too much." }, "links": { "shown_by": "left", "against": "team" } },
+  { "collection": "learnings", "data": { "name": "People bring in their own list before they invite anyone", "state": "often", "quote": "I wanted my own list in there first." }, "links": { "shown_by": ["week", "team"] } }
+]
