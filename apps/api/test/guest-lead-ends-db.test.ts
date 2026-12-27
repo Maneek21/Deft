@@ -187,29 +187,49 @@ test('a new lead named during the role change is asked for again, and nobody is 
   assert.equal(await leadOf(led), next);
 });
 
-test('a team that is edited at the same moment does not make the guest its lead again', { skip }, async () => {
-  const lead = await fx.addPerson();
-  const edited = await team(lead, [[lead, 'lead']]);
+/** `person` is made a guest while `naming` stands still inside its own step, where `trigger` says. Both answers. */
+async function guestWhile(naming: () => Promise<Response>, trigger: string, person: string) {
   const hold = `hold_${randomUUID().replaceAll('-', '')}`;
   await fx.client.query(`CREATE FUNCTION ${hold}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('${hold}')); RETURN NEW; END $$`);
   try {
-    await fx.client.query(`CREATE TRIGGER ${hold} BEFORE INSERT ON team_members FOR EACH ROW WHEN (NEW.team_id = '${edited}') EXECUTE FUNCTION ${hold}()`);
+    await fx.client.query(`CREATE TRIGGER ${hold} BEFORE ${trigger} EXECUTE FUNCTION ${hold}()`);
     await fx.client.query('BEGIN');
     await fx.client.query(`SELECT pg_advisory_xact_lock(hashtext('${hold}'))`);
-    // The edit names the lead once more, and stands between the team and that lead's place in it.
-    const edit = fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { description: 'New words', lead_user_id: lead });
+    const named = naming();
     await waitForBlocked();
-    const answer = makeRole(lead, 'guest');
+    const answer = makeRole(person, 'guest');
     await waitForBlocked(2, answer);
+    // Longer than the database lets a deadlock stand: the role change has looked for one, so it would be the naming that ends.
+    await fx.client.query('SELECT pg_sleep(1.3)');
     await fx.client.query('COMMIT');
-    assert.deepEqual([(await edit).status, (await answer).status], [200, 200]);
+    return [(await named).status, (await answer).status];
   } finally {
     await fx.client.query('ROLLBACK');
     await fx.client.query(`DROP FUNCTION ${hold}() CASCADE`);
   }
+}
+
+test('a team that is edited at the same moment does not make the guest its lead again', { skip }, async () => {
+  const lead = await fx.addPerson();
+  const edited = await team(lead, [[lead, 'lead']]);
+  // The edit names the lead once more, and stands between the team and that lead's place in it.
+  assert.deepEqual(await guestWhile(() => fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { description: 'New words', lead_user_id: lead }),
+    `INSERT ON team_members FOR EACH ROW WHEN (NEW.team_id = '${edited}')`, lead), [200, 200]);
   assert.equal(await teamLeadOf(edited), null);
   assert.deepEqual(await teamRoles(edited), { [lead]: 'member' });
   assert.equal((await fx.request(lead, 'PATCH', `/api/teams/${edited}`, { description: 'Mine' })).status, 403);
+});
+
+test('naming a lead and making them a guest never wait for each other', { skip }, async () => {
+  const other = await fx.addPerson(), byRole = await fx.addPerson(), byName = await fx.addPerson();
+  // One leads by their role only, and is named in the list; the other has no place in the team yet, and the edit names them.
+  const first = await team(other, [[other, 'lead'], [byRole, 'lead']]), second = await team(byName);
+  assert.deepEqual(await guestWhile(() => fx.request(fx.people.owner, 'PATCH', `/api/teams/${first}/members/${byRole}`, { role: 'lead' }),
+    `UPDATE ON teams FOR EACH ROW WHEN (NEW.id = '${first}')`, byRole), [200, 200], 'in the list');
+  assert.deepEqual(await guestWhile(() => fx.request(fx.people.owner, 'PATCH', `/api/teams/${second}`, { lead_user_id: byName }),
+    `INSERT ON team_members FOR EACH ROW WHEN (NEW.team_id = '${second}')`, byName), [200, 200], 'in the edit');
+  assert.deepEqual([await teamLeadOf(first), await teamLeadOf(second)], [null, null]);
+  assert.deepEqual([await teamRoles(first), await teamRoles(second)], [{ [other]: 'lead', [byRole]: 'member' }, { [byName]: 'member' }]);
 });
 
 test('somebody named in the list of a team while they are made a guest leads it in both places or in neither', { skip }, async () => {

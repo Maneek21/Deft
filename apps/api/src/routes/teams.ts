@@ -865,6 +865,10 @@ teamRoutes.get('/:id', async (c) => {
   });
 });
 
+/** The account of somebody who is named as lead, before the team: a change of their role (lib/membership-guard.ts) takes them in this order too. */
+const lockNamedLead = (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], userId: string) =>
+  tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
+
 /**
  * Changes a team. A lead who is named is in it as one, in the same step: somebody who is made a guest at that moment
  * leads it no more, before or after. Any other change leaves its people alone: the lead of before may have left.
@@ -872,6 +876,7 @@ teamRoutes.get('/:id', async (c) => {
  */
 async function updateTeam(orgId: string, teamId: string, updates: Record<string, unknown>) {
   const { updated, stopped } = await db.transaction(async (tx) => {
+    if (typeof updates.lead_user_id === 'string') await lockNamedLead(tx, updates.lead_user_id);
     const [updated] = await tx
       .update(teams)
       .set(updates)
@@ -980,9 +985,10 @@ teamRoutes.post('/:id/members', async (c) => {
   const refused = await refusePersonalAgents(c, user, [parsed.data.user_id]);
   if (refused) return refused;
 
-  // The team first, as when its lead is made a guest (routes/members.ts endLeadsInTx).
+  // The team before its people, as when its lead is made a guest (routes/members.ts endLeadsInTx).
   const member = await db.transaction(async (tx) => {
     if (parsed.data.role === 'lead') {
+      await lockNamedLead(tx, parsed.data.user_id);
       await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     }
     const [member] = await tx
@@ -1018,6 +1024,7 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
   const refused = await refusePersonalAgents(c, user, [userId]);
   if (refused) return refused;
   const updated = await db.transaction(async (tx) => {
+    if (parsed.data.role === 'lead') await lockNamedLead(tx, userId);
     const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id)).for('update');
     const [updated] = await tx
       .update(teamMembers)
@@ -1043,19 +1050,17 @@ teamRoutes.delete('/:id/members/:userId', async (c) => {
   const userId = c.req.param('userId');
   if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   const { deleted, stopped } = await db.transaction(async (tx) => {
+    const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id)).for('update');
     const [deleted] = await tx
       .delete(teamMembers)
       .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
       .returning({ id: teamMembers.id });
+    if (deleted && team?.lead === userId) await tx.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     // What they asked an agent through this team stops with it.
     return { deleted, stopped: deleted ? await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, askerId: userId }) : null };
   });
   if (!deleted) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   if (stopped) await finishStoppedAgentWork(stopped);
-
-  if (manager.team.lead_user_id === userId) {
-    await db.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  }
 
   return c.json({ success: true });
 });
