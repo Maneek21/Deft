@@ -279,8 +279,11 @@ export function leadsWorkspaceSql(userId: string | SQL, orgId: SQL): SQL {
  * its records are (module-access-policy.ts). Never null.
  */
 export function readsAppSql(userId: string | SQL, appId: SQL, orgId: SQL): SQL {
-  return sql`(${fullWorkspaceViewSql(userId, orgId)} AND COALESCE((SELECT named_app.is_enabled AND NOT named_app.is_deleted
-    FROM module_installations named_app WHERE named_app.id = ${appId} AND named_app.org_id = ${orgId}), false))`;
+  // Two lookups by key, one inside the other: PostgreSQL plans this for every notice.
+  return sql`COALESCE((SELECT app_reader.is_active AND app_reader.role <> 'guest' AND (
+      SELECT named_app.is_enabled AND NOT named_app.is_deleted FROM module_installations named_app
+      WHERE named_app.id = ${appId} AND named_app.org_id = ${orgId})
+    FROM org_members app_reader WHERE app_reader.org_id = ${orgId} AND app_reader.user_id = ${userId}), false)`;
 }
 
 /** The shape covering every one of `rows`, read with `noticeShapeColumns`. */

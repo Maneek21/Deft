@@ -203,6 +203,8 @@ function ReminderForm({ manifest, people, path, reminder, onSave, onCancel }: {
     stand_in_user_id: standIn, skip_field: skipField || null, skip_value: skipField ? skipValue : null,
   };
   const asked = input ? JSON.stringify(input) : '';
+  // What was said of the last try is over once something changes.
+  useEffect(() => { setProblem(null); }, [asked, days, who, standIn]);
   useEffect(() => {
     setNames(null);
     if (!asked) return undefined;

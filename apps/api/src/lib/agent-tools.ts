@@ -64,6 +64,7 @@ export const APP_ACTION_AGENT_TOOLS: Anthropic.Tool[] = APP_ACTION_OPERATION_NAM
  * not one of them: runs of connected tools exist without an App.
  */
 export const APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  APP_REMINDER_ACTION,
   'app_runtime_action_request',
   ...[...RUNTIME_WORKFLOW_TOOL_SCHEMAS, ...MODULE_AGENT_TOOLS, ...APP_ACTION_AGENT_TOOLS]
     .map((tool) => tool.name).filter((name) => name !== 'app_run_get'),
