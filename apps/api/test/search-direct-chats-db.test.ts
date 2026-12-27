@@ -15,8 +15,8 @@ const { spaceRoutes } = await import('../src/routes/spaces.js');
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const org = randomUUID();
-const id = Object.fromEntries(['nora', 'riya', 'tom', 'left', 'paused', 'added', 'guest', 'twin', 'kaitlyn', 'kai'].map((name) => [name, randomUUID()])) as Record<string, string>;
-const chat = Object.fromEntries(['channel', 'riya', 'left', 'paused', 'group', 'alone', 'twin', 'old', 'guests', 'kaitlyn'].map((name) => [name, randomUUID()])) as Record<string, string>;
+const id = Object.fromEntries(['nora', 'riya', 'tom', 'left', 'paused', 'added', 'guest', 'twin', 'kaitlyn', 'kai', 'renamed'].map((name) => [name, randomUUID()])) as Record<string, string>;
+const chat = Object.fromEntries(['channel', 'riya', 'left', 'paused', 'group', 'alone', 'twin', 'old', 'guests', 'kaitlyn', 'renamed', 'titled'].map((name) => [name, randomUUID()])) as Record<string, string>;
 const nameOf = new Map(Object.entries(chat).map(([name, key]) => [key, name]));
 
 async function person(key: string, name: string, role = 'member', active = true, agent?: boolean) {
@@ -56,6 +56,7 @@ before(async () => {
   await person('twin', 'Nora Vale');
   await person('kaitlyn', 'Kaitlyn Park');
   await person('kai', 'Kai', 'member', true, true);
+  await person('renamed', 'New Bot', 'member', true, true);
   await room('riya', 'Nora Vale, Riya Sen', 'dm', ['nora', 'riya']);
   await room('left', 'Nora Vale, Lena Gone', 'dm', ['nora', 'left']);
   await room('paused', 'Nora Vale, Forge Bot', 'dm', ['nora', 'paused']);
@@ -65,6 +66,8 @@ before(async () => {
   await room('old', 'Nora Vale, Tom Hale', 'dm', ['nora', 'tom'], true);
   await room('guests', 'Nora Vale, Gus Guest, Forge Bot', 'group_dm', ['nora', 'guest', 'paused', 'added']);
   await room('kaitlyn', 'Kaitlyn Park, Gus Guest', 'group_dm', ['kaitlyn', 'guest', 'kai']);
+  await room('renamed', 'Gus Guest, Old Bot', 'dm', ['guest', 'renamed']);
+  await room('titled', 'Garden plans', 'group_dm', ['guest', 'added', 'kai']);
   await room('channel', 'vale-garden', 'public', ['nora']);
   for (const key of ['old', 'channel', 'group']) {
     await c.query('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [randomUUID(), org, chat[key], id.nora, 'Marmalade at nine']);
@@ -115,17 +118,43 @@ test('a found message names its chat, also an archived one', async () => {
 });
 
 test('a guest is told no name the chat did not show them', async () => {
-  assert.deepEqual(await found('guest', 'nora'), [['guests', 'Nora Vale, Forge Bot, Someone']]);
+  assert.deepEqual(await found('guest', 'nora'), [['guests', 'Nora Vale, Forge Bot']]);
   assert.deepEqual(await found('guest', 'hidden'), []);
-  assert.deepEqual(await found('guest', 'kaitlyn'), [['kaitlyn', 'Kaitlyn Park, Someone']], 'Kai is no part of the name Kaitlyn');
-  const row = (await get('guest', '/spaces') as Array<Record<string, any>>).find((one) => one.id === chat.guests);
-  assert.deepEqual(row!.past_members.map((one: { name: string }) => one.name).sort(), ['Forge Bot', 'Someone']);
+  assert.deepEqual(await found('guest', 'kaitlyn'), [['kaitlyn', 'Kaitlyn Park']], 'Kai is no part of the name Kaitlyn');
+  const list = await get('guest', '/spaces') as Array<Record<string, any>>;
+  const past = (key: string) => list.find((one) => one.id === chat[key])!.past_members;
+  assert.deepEqual(past('guests'), [{ id: id.paused, name: 'Forge Bot', left: false }]);
+  assert.equal(past('kaitlyn'), undefined);
+  for (const hidden of ['added', 'kai', 'renamed']) assert.ok(!JSON.stringify(list).includes(id[hidden]!), `${hidden}: not even an id`);
+});
+
+test('a chat of a guest in which they are told of nobody else keeps the names it was made with, or its title', async () => {
+  const list = await get('guest', '/spaces') as Array<Record<string, any>>;
+  for (const [key, name] of [['renamed', 'Old Bot'], ['titled', 'Garden plans']]) {
+    const row = list.find((one) => one.id === chat[key!]);
+    assert.deepEqual([row!.member_ids, row!.past_members], [[id.guest], [{ id: `${chat[key!]}:0`, name, left: false }]]);
+  }
+  assert.deepEqual(await found('guest', 'garden'), [['titled', 'Garden plans']]);
+  assert.deepEqual(await found('guest', 'old bot'), [['renamed', 'Old Bot']]);
+  assert.deepEqual(await found('guest', 'new bot'), []);
+});
+
+test('a guest is not told whether an agent they do not see is paused or gone', async () => {
+  const left = async (who: string) => (await get(who, '/spaces') as Array<Record<string, any>>).find((one) => one.id === chat.guests)!
+    .past_members.map((one: { name: string; left: boolean }) => [one.name, one.left]).sort();
+  await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [id.added]);
+  try {
+    assert.deepEqual(await left('nora'), [['Forge Bot', false], ['Hidden Bot', true]]);
+    assert.deepEqual(await left('guest'), [['Forge Bot', false]]);
+  } finally {
+    await c.query('UPDATE org_members SET is_active = true WHERE user_id = $1', [id.added]);
+  }
 });
 
 test('the list of chats names the people member_ids leaves out', async () => {
   const rows = new Map((await get('nora', '/spaces') as Array<Record<string, any>>).map((row) => [nameOf.get(row.id), row]));
-  assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone' }]]);
-  assert.deepEqual(rows.get('paused')!.past_members, [{ id: id.paused, name: 'Forge Bot' }]);
+  assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone', left: true }]]);
+  assert.deepEqual(rows.get('paused')!.past_members, [{ id: id.paused, name: 'Forge Bot', left: false }]);
   assert.deepEqual([[...rows.get('riya')!.member_ids].sort(), rows.get('riya')!.past_members], [[id.nora, id.riya].sort(), undefined]);
   assert.equal(rows.get('channel')!.member_ids, undefined);
 });

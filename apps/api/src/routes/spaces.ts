@@ -6,7 +6,7 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { directChatPersonNameSql } from '../lib/direct-chat-people.js';
+import { directChatPersonToldSql, namedOthersSql } from '../lib/direct-chat-people.js';
 import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
@@ -15,6 +15,7 @@ import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '.
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
 import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
+import { fullWorkspaceViewSql } from '../lib/people-visibility-sql.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -35,14 +36,23 @@ export const spaceRoutes = new Hono();
 const NOT_A_MEMBER = { error: 'Not a member of this space', code: 'FORBIDDEN' } as const;
 
 /**
+ * Whether this person manages the space as its creator: renames it, takes
+ * people out, closes it. A guest only while they are in it; anyone else also
+ * after leaving it, as before.
+ */
+async function managesAsCreator(space: { id: string; created_by: string | null }, user: { id: string; org_id: string }) {
+  return space.created_by === user.id
+    && (!(await peopleViewer(user.org_id, user.id)).guest || requireSpaceMembership(space.id, user.id, user.org_id));
+}
+
+/**
  * Creator-only routes: a missing space, a space in another org and a same-org
- * space the caller is neither in nor created all get the one denial the
+ * space the caller is neither in nor manages all get the one denial the
  * membership-guarded routes use (W1-g), so the creator check cannot be used to
- * probe for a private space's existence (S4-f). The creator keeps access even
- * after leaving the space, as before.
+ * probe for a private space's existence (S4-f).
  */
 async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: string | null }, user: { id: string; org_id: string }) {
-  return space.created_by === user.id || requireSpaceMembership(space.id, user.id, user.org_id);
+  return (await managesAsCreator(space, user)) || requireSpaceMembership(space.id, user.id, user.org_id);
 }
 
 /**
@@ -296,13 +306,19 @@ spaceRoutes.get('/', async (c) => {
     const dmSpaceIds = orgSpaces.filter((s) => s.type === 'dm' || s.type === 'group_dm').map((s) => s.id);
     let memberIdsBySpace = new Map<string, string[]>();
     // The people in them that member_ids leaves out: they left the workspace, or are a paused agent.
-    const pastMembersBySpace = new Map<string, Array<{ id: string; name: string }>>();
+    const pastMembersBySpace = new Map<string, Array<{ id: string; name: string; left: boolean }>>();
     if (dmSpaceIds.length > 0) {
       const memberRows = await db.select({
         space_id: spaceMembers.space_id,
         user_id: spaceMembers.user_id,
-        name: directChatPersonNameSql(user),
+        name: users.name,
+        told: directChatPersonToldSql(user),
+        // Of an agent a guest is not told: their list of people names neither a paused nor a removed one.
+        left: sql<boolean>`(NOT COALESCE(${orgMembers.is_active}, false) AND (${users.kind} <> 'agent' OR ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)}))`,
         present: sql<boolean>`(COALESCE(${orgMembers.is_active}, false) AND ${visibleLiveSpaceMemberForOrg(user.org_id)})`,
+        // On the reader's own row: who else the chat is named after, and whether to say that they are not in it any more.
+        named: sql<string | null>`CASE WHEN ${users.id} = ${user.id} THEN ${namedOthersSql(users.name)} END`,
+        tells: sql<boolean>`(${users.id} = ${user.id} AND ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)})`,
       })
         .from(spaceMembers)
         .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
@@ -313,13 +329,23 @@ spaceRoutes.get('/', async (c) => {
         ))
         .where(inArray(spaceMembers.space_id, dmSpaceIds));
       for (const row of memberRows) {
+        if (!row.present && !row.told) continue;
         if (!row.present) {
-          pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name }]);
+          pastMembersBySpace.set(row.space_id, [...pastMembersBySpace.get(row.space_id) ?? [], { id: row.user_id, name: row.name, left: row.left }]);
           continue;
         }
         const existing = memberIdsBySpace.get(row.space_id) ?? [];
         existing.push(row.user_id);
         memberIdsBySpace.set(row.space_id, existing);
+      }
+      // Somebody removed from the workspace has no row in the chat any more: where the reader is told of nobody else, its name tells who they were.
+      const others = new Set(memberRows.flatMap((row) => (row.user_id !== user.id && (row.present || row.told) ? row.space_id : [])));
+      const chats = new Map(orgSpaces.map((space) => [space.id, space]));
+      for (const row of memberRows) {
+        if (!row.named || others.has(row.space_id)) continue;
+        const { name, type } = chats.get(row.space_id)!;
+        pastMembersBySpace.set(row.space_id, (type === 'group_dm' ? row.named.split(', ') : [row.named])
+          .map((person, index) => ({ id: `${row.space_id}:${index}`, name: person, left: row.tells && row.named !== name })));
       }
     }
 
@@ -383,6 +409,7 @@ spaceRoutes.get('/unread', async (c) => {
 const browseQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
   include_joined: z.enum(['1', 'true', '0', 'false']).optional(),
 });
 
@@ -398,7 +425,7 @@ spaceRoutes.get('/browse', async (c) => {
     if (!(await canSelfJoinPublicSpaces(user.id, user.org_id))) {
       return c.json({ error: 'Browsing spaces is not available', code: 'FORBIDDEN' }, 403);
     }
-    const { q, limit } = parsed.data;
+    const { q, limit, offset } = parsed.data;
     const includeJoined = parsed.data.include_joined === '1' || parsed.data.include_joined === 'true';
     const isMember = sql<boolean>`(${spaceMembers.id} IS NOT NULL)`;
     const memberCount = sql<number>`(
@@ -427,7 +454,8 @@ spaceRoutes.get('/browse', async (c) => {
       .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, user.id)))
       .where(and(...conditions))
       .orderBy(sql`lower(${nameOrderSql(spaces.name)})`, asc(spaces.id))
-      .limit(limit);
+      .limit(limit)
+      .offset(offset);
 
     return c.json({ spaces: rows });
   } catch (err) {
@@ -640,7 +668,7 @@ spaceRoutes.patch('/:id', async (c) => {
     if (!existing || !(await canSeeSpaceForCreatorRoute(existing, user))) return c.json(NOT_A_MEMBER, 403);
 
     // Only creator can update (could extend to admin/owner check)
-    if (existing.created_by !== user.id) {
+    if (!(await managesAsCreator(existing, user))) {
       return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
     }
 
@@ -954,11 +982,11 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
 });
 
 /**
- * Who may take `userId` out of the space: its creator; an owner a guest from
- * the general room when its creator is gone (lib/general-guests.ts).
+ * Who may take `userId` out of the space: whoever manages it as its creator; an
+ * owner a guest from the general room when nobody does (lib/general-guests.ts).
  */
 async function mayRemoveMember(space: typeof spaces.$inferSelect, user: { id: string; org_id: string }, userId: string): Promise<boolean> {
-  return space.created_by === user.id || (space.is_default && !space.is_archived && space.type === 'public'
+  return (await managesAsCreator(space, user)) || (space.is_default && !space.is_archived && space.type === 'public'
     && await ownerMayRemoveGuest(db, { orgId: user.org_id, actorId: user.id, roomId: space.id, userId }));
 }
 
@@ -1003,10 +1031,10 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
 
     // Anyone who may not is answered without a lock; the owner is asked about
     // again under it.
-    const isCreator = space.created_by === user.id;
+    const isCreator = await managesAsCreator(space, user);
     const ownerMay = (reader: Pick<typeof db, 'select'>) =>
       ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
-    const deleted = await mayRemoveMember(space, user, userId) ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
+    const deleted = isCreator || await mayRemoveMember(space, user, userId) ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
     if (!deleted) {
       return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
     }
@@ -1047,7 +1075,7 @@ spaceRoutes.delete('/:id', async (c) => {
     }
 
     // Only creator or admin can delete
-    if (space.created_by !== user.id) {
+    if (!(await managesAsCreator(space, user))) {
       return c.json({ error: 'Only the space creator can delete it', code: 'FORBIDDEN' }, 403);
     }
 

@@ -8,6 +8,7 @@ import { isSignedInStill } from './session-writer';
 import { copyFromMessage } from '@/lib/copy-text';
 import { hasUnsavedDescription } from './task-detail-updates';
 import { startTaskChange } from './task-saves';
+import { onUnsavedAsked } from './unsaved-changes';
 import { taskDescriptionPreview } from './editor/task-description';
 import {
   combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
@@ -347,13 +348,15 @@ export function useTaskDescription(options: Options) {
     try { await (save ? save() : saveDescription(writing.html)); } catch { /* The save notice offers a retry. */ }
   };
   useEffect(() => {
+    const unsaved = () => hasUnsavedDescription(writing.pending ? '' : undefined, writing.dirty);
+    const stopSaying = onUnsavedAsked(() => (unsaved() ? [{ kind: 'task', id: taskId }] : []));
     const warn = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedDescription(writing.pending ? '' : undefined, writing.dirty)) {
+      if (unsaved()) {
         event.preventDefault(); event.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', warn);
-    return () => { window.removeEventListener('beforeunload', warn); };
+    return () => { stopSaying(); window.removeEventListener('beforeunload', warn); };
   }, [writing]);
 
   const editDescription = (html: string) => {

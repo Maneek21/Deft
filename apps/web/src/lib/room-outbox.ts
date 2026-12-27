@@ -10,6 +10,7 @@ import { api } from '@/lib/api';
 import { dropSend, failSend, keepSend, type KeptSend } from './kept-sends';
 import { beginSend, endSend, ownIds, type BeforeSend, type PendingSend } from './pending-sends';
 import { onSessionEnd } from './session-local-data';
+import { onUnsavedAsked } from './unsaved-changes';
 
 export type OutboxRow = Parameters<typeof beginSend>[0];
 type Row = OutboxRow;
@@ -132,6 +133,8 @@ onSessionEnd(() => {
   known.clear();
   for (const listener of [...listeners]) listener.changed();
 });
+
+onUnsavedAsked(() => ([...rooms.values()].some(({ sends, scheduling }) => sends.length + scheduling.length > 0) ? [{ kind: 'message' }] : []));
 
 /** For the tab's storage: where it is posted, and what stood in the box of this draft. `kept` is told when it was taken. */
 export type Keep = { draftKey: string | null; path: string; post: unknown; doc: JSONContent; kept: () => void };

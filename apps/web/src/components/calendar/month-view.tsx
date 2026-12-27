@@ -6,6 +6,7 @@ import { eventKey } from '@/lib/event-repeat';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
 import { dateKeyInUserTimezone, formatEventTime } from '@/lib/time';
+import { onItsWay } from '@/lib/task-saves';
 import {
   DndContext, DragOverlay, PointerSensor, useSensor, useSensors,
   useDroppable, useDraggable,
@@ -71,7 +72,8 @@ export function MonthView({
       const targetDateKey = over.id as string;
       // Find which day the task is currently on
       const currentDay = findTaskDay(taskId, buckets);
-      if (currentDay && currentDay !== targetDateKey) {
+      // Put back where it still shows while a move is on its way: that is the last choice.
+      if (currentDay && (currentDay !== targetDateKey || onItsWay(taskId, 'due_date'))) {
         onTaskReschedule(taskId, targetDateKey);
       }
     }

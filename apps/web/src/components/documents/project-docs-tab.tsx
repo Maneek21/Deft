@@ -94,7 +94,7 @@ function LinkProjectDrive({ sessionScope, projectId, linked, onChanged }: {
   );
 }
 
-export function ProjectDocsTab({ sessionScope, projectId, projectName }: { sessionScope: SessionScope; projectId: string; projectName: string }) {
+export function ProjectDocsTab({ sessionScope, projectId, projectName, canLink }: { sessionScope: SessionScope; projectId: string; projectName: string; canLink: boolean }) {
   const state = useLinkedDocuments(sessionScope, 'project', projectId);
   const names = useEditorNames(sessionScope);
   const [unlinking, setUnlinking] = useState<string | null>(null);
@@ -133,7 +133,7 @@ export function ProjectDocsTab({ sessionScope, projectId, projectName }: { sessi
             <p className="px-2 py-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No drive linked to {projectName} yet.</p>
           )}
           {drives.map((drive) => (
-            <LinkedDrive key={drive.id} scope={sessionScope} drive={drive} action={(
+            <LinkedDrive key={drive.id} scope={sessionScope} drive={drive} action={canLink && (
               <button type="button" disabled={unlinking !== null} onClick={() => { void unlink(drive); }}
                 aria-label={`Unlink ${drive.name}`} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">
                 {unlinking === drive.id ? 'Unlinking…' : 'Unlink'}
@@ -141,9 +141,9 @@ export function ProjectDocsTab({ sessionScope, projectId, projectName }: { sessi
             )} />
           ))}
           {driveError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{driveError}</p>}
-          <LinkProjectDrive sessionScope={sessionScope} projectId={projectId} linked={drives} onChanged={state.refresh} />
+          {canLink && <LinkProjectDrive sessionScope={sessionScope} projectId={projectId} linked={drives} onChanged={state.refresh} />}
           <div className={heading}>Linked documents</div>
-          <LinkedDocuments sessionScope={sessionScope} kind="project" id={projectId} state={state} names={names} />
+          <LinkedDocuments sessionScope={sessionScope} kind="project" id={projectId} state={state} names={names} canLink={canLink} />
         </div>
       )}
     </div>

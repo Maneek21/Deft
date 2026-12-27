@@ -5,12 +5,14 @@
 //
 // A person always sees their own views. A shared view (is_shared) is also
 // seen by:
-// - anyone who can see its project (`visibleProjectSql`), when it has one
-//   and the project is not deleted (archived projects still open);
+// - when it has a project that is not deleted (archived projects still
+//   open), everyone the project is shared with: owners, admins, members, and
+//   a guest in a room linked to it or who leads it. A guest who sees the
+//   project only through a task that names them does not see its views;
 // - every owner, admin and member (not a guest), when it has none.
 // A shared view whose config names a project (config.projectId or
-// config.filters.projectId) the reader cannot see, or a deleted one, is
-// hidden from them too.
+// config.filters.projectId) not shared with the reader in that way, or a
+// deleted one, is hidden from them too.
 // Owners, admins and members see every project, so for them this changes
 // nothing; it keeps a guest from reading the names and filters of views
 // about projects they are not connected to.
@@ -23,16 +25,16 @@ import { projects, savedViews } from '@deft/db/schema';
 import { db } from './db.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
+import { projectAliasColumns, readsListedProjectUpdatesSql, visibleProjectSql } from './project-visibility.js';
 
 const CONFIG_PROJECT_REFS = [
   sql`${savedViews.config}->>'projectId'`,
   sql`${savedViews.config}->'filters'->>'projectId'`,
 ];
 
-/** True unless `ref` names a project of the view's workspace that `userId` may not see, or a deleted one. Never NULL. */
+/** True unless `ref` names a project of the view's workspace that is not shared with `userId`, or a deleted one. Never NULL. */
 function configRefNotHiddenSql(userId: string, orgId: string, ref: SQL): SQL {
-  return sql`NOT COALESCE((SELECT saved_view_ref_project.is_deleted OR NOT ${visibleListedProjectSql(userId, orgId, projectAliasColumns('saved_view_ref_project'))}
+  return sql`NOT COALESCE((SELECT saved_view_ref_project.is_deleted OR NOT ${readsListedProjectUpdatesSql(userId, orgId, projectAliasColumns('saved_view_ref_project'))}
     FROM ${projects} saved_view_ref_project
     WHERE saved_view_ref_project.id = ${ref} AND saved_view_ref_project.org_id = ${orgId}), false)`;
 }
@@ -44,7 +46,7 @@ export function visibleSavedViewSql(userId: string, orgId: string): SQL {
     OR (${savedViews.is_shared} = true
       AND CASE WHEN ${savedViews.project_id} IS NULL
         THEN ${fullWorkspaceViewSql(userId, sql`${orgId}`)}
-        ELSE COALESCE((SELECT NOT saved_view_project.is_deleted AND ${visibleListedProjectSql(userId, orgId, projectAliasColumns('saved_view_project'))}
+        ELSE COALESCE((SELECT NOT saved_view_project.is_deleted AND ${readsListedProjectUpdatesSql(userId, orgId, projectAliasColumns('saved_view_project'))}
           FROM ${projects} saved_view_project
           WHERE saved_view_project.id = ${savedViews.project_id} AND saved_view_project.org_id = ${orgId}), false)
       END

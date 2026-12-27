@@ -1,3 +1,4 @@
+import { REST_BY_NOBODY_COPY } from '../src/lib/agent-approval-copy.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -421,4 +422,13 @@ test('ordinary CRM wiki clarification rejects task substitution without weakenin
   assert.match(resolveCompiledIntentOutcome('Update the CRM contact but do not create any tasks.', [task], compileContext, question).clarification ?? '', /will not queue/i);
   assert.equal(resolveCompiledIntentOutcome('Update the CRM contact and create a task titled Review launch in project Pilot Marketing Launch.', [task], compileContext, question).substitutionRejected, false);
   assert.equal(resolveCompiledIntentOutcome('Update the CRM contact and also create an urgent follow-up task titled Review launch in project Pilot Marketing Launch.', [task], compileContext, question).substitutionRejected, false);
+});
+
+test('what nobody can approve here stays said where a proposal beside it was not prepared', () => {
+  const content = reconcilePersistedProposalContent(`I suggested the change.\n\n${REST_BY_NOBODY_COPY}`, [], ['edit_document'], {});
+  assert.match(content, /Not prepared: edit document\./);
+  assert.ok(content.endsWith(`\n\n${REST_BY_NOBODY_COPY}`));
+  const notMade = 'One step could not be carried out. Ask me to try it again.';
+  const both = reconcilePersistedProposalContent(`I suggested the change.\n\n${notMade}\n\n${REST_BY_NOBODY_COPY}`, [], ['edit_document'], {}, [], notMade);
+  for (const line of [notMade, REST_BY_NOBODY_COPY]) assert.equal(both.split(line).length, 2, 'each is said once');
 });

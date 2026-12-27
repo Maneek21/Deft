@@ -67,7 +67,7 @@ type Reader = Pick<Tx, 'select'>;
 
 export type MembershipActor = { userId: string } | 'operator';
 export type LockedMembership = {
-  account: { id: string; password_version: number; email: string | null; password_hash: string | null; kind: string } | null;
+  account: { id: string; password_version: number; email: string | null; password_hash: string | null; email_verified: boolean; kind: string } | null;
   membership: { id: string; role: string; is_active: boolean } | null;
   /** Is or was owner or admin. */
   protected: boolean;
@@ -97,7 +97,8 @@ async function readProtection(reader: Reader, orgId: string, userId: string, rol
 /** Step 1: the target's account row, then their membership row, locked. */
 export async function lockMembership(tx: Tx, input: { orgId: string; targetUserId: string }): Promise<LockedMembership> {
   const [account] = await tx.select({
-    id: users.id, password_version: users.password_version, email: users.email, password_hash: users.password_hash, kind: users.kind,
+    id: users.id, password_version: users.password_version, email: users.email, password_hash: users.password_hash,
+    email_verified: users.email_verified, kind: users.kind,
   }).from(users).where(eq(users.id, input.targetUserId)).for('update');
   const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role, is_active: orgMembers.is_active }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.targetUserId))).for('update');

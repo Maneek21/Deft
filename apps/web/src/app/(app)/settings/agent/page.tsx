@@ -535,7 +535,7 @@ export default function AgentSettingsPage() {
                     className="flex flex-col gap-0.5 text-[11px] sm:text-right"
                     style={{ color: 'var(--muted)' }}
                   >
-                    <span>{emp.recent_turn_count_24h ?? 0} turns / 24h</span>
+                    {emp.recent_turn_count_24h !== undefined && <span>{emp.recent_turn_count_24h} turns / 24h</span>}
                     <span>heartbeat {formatRelative(emp.last_heartbeat_at)}</span>
                   </div>
                   {pendingCount > 0 && (

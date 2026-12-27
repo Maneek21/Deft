@@ -32,6 +32,38 @@ test('Responses adapter does not execute partial tool arguments from an incomple
   await assert.rejects(createAgentMessage(params), /incomplete/);
 });
 
+test('a chat answer that stopped at its length limit is told apart from a finished one', async (t) => {
+  const ask = async (provider: 'openai' | 'openrouter' | 'ollama', reply: unknown) => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json(reply));
+    return (await createAgentMessage({ ...params, tools: [], resolved: { provider, model: 'some-model', apiKey: 'test-key', baseUrl: 'https://models.example.test/v1' } })).stop_reason;
+  };
+  const message = { role: 'assistant', content: 'First, the pl' };
+  assert.equal(await ask('openrouter', { choices: [{ message, finish_reason: 'length' }] }), 'max_tokens');
+  assert.equal(await ask('openrouter', { choices: [{ message, finish_reason: 'stop' }] }), 'end_turn');
+  assert.equal(await ask('ollama', { message, done_reason: 'length' }), 'max_tokens');
+  assert.equal(await ask('ollama', { message, done_reason: 'stop' }), 'end_turn');
+  assert.equal(await ask('ollama', { message }), 'end_turn');
+  const call = { ...message, tool_calls: [{ function: { name: 'create_task', arguments: { title: 'Book' } } }] };
+  assert.equal(await ask('ollama', { message: call, done_reason: 'length' }), 'max_tokens');
+  assert.equal(await ask('ollama', { message: call, done_reason: 'stop' }), 'tool_use');
+});
+
+test('a call whose details cannot be read is named, and not taken for one without details', async (t) => {
+  const calls = ['{"title":"Book the ha', '{"title":"Book"}', '', '["Book"]'].map((text, i) => ({ id: `c${i}`, function: { name: 'create_task', arguments: text } }));
+  for (const [provider, reply] of [['openrouter', { choices: [{ message: { tool_calls: calls }, finish_reason: 'tool_calls' }] }], ['ollama', { message: { tool_calls: calls } }]] as const) {
+    t.mock.method(globalThis, 'fetch', async () => Response.json(reply));
+    const result = await createAgentMessage({ ...params, resolved: { provider, model: 'some-model', apiKey: 'test-key', baseUrl: 'https://models.example.test/v1' } });
+    const ids = result.content.map((block) => (block as { id: string }).id);
+    assert.deepEqual(result.unreadable_calls, [ids[0], ids[3]], provider);
+    assert.deepEqual(result.content.map((block) => (block as { input: unknown }).input), [{}, { title: 'Book' }, {}, {}]);
+  }
+  // Ollama sends them already read.
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ message: { tool_calls: [[], { title: 'Book' }, null].map((given) => ({ function: { name: 'create_task', arguments: given } })) } }));
+  const result = await createAgentMessage({ ...params, resolved: { provider: 'ollama', model: 'some-model', apiKey: null, baseUrl: 'https://models.example.test' } as any });
+  assert.deepEqual(result.unreadable_calls, ['call_0']);
+  assert.deepEqual(result.content.map((block) => (block as { input: unknown }).input), [{}, { title: 'Book' }, {}]);
+});
+
 test('Responses adapter rejects a completed response without usable text or tool calls', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [] }));
   await assert.rejects(createAgentMessage(params), /empty/);

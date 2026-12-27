@@ -46,6 +46,7 @@ import {
   onSpaceAccessLost,
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
+import { draftSession } from '@/lib/composer-text';
 import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -74,6 +75,7 @@ import { BottomNotices } from '@/components/bottom-notices';
 import { dropCopyByHand } from '@/lib/copy-text';
 import { NotificationToasts } from '@/components/notification-toasts';
 import { isToastShown, Toasts, useToast, withdrawToast } from '@/components/toast';
+import { PushOffNotice } from '@/components/push-off-notice';
 import { LostChangesNotice } from '@/components/documents/lost-changes-notice';
 import {
   addNotificationToast,
@@ -84,6 +86,7 @@ import {
   rememberRecent,
   type NotificationToast,
 } from '@/lib/notification-toast';
+import { appPushAccount, appPushRings, keepAppPushCurrent } from '@/lib/deft-app';
 import { ownRoomKey, rememberOwnRoom } from '@/lib/first-reads';
 import { ShownReceipts } from '@/lib/shown-receipts';
 import { PausedBannerHost } from '@/components/paused-banner';
@@ -107,7 +110,20 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 const FRAME_LISTS = { use: [readByTheFrame] };
 
+/**
+ * The frame holds a lot of whoever is signed in: rooms, an open thread, counts, who is online, a call and what rings, all
+ * heard over their connection. Another tab can sign in the next one while this frame stands, so a frame goes with the
+ * session it was for, also for a late answer. The next one waits for its session as the first did, already connected; a
+ * renewal is no new session.
+ */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  const { sessionCacheScope } = useAuth();
+  const [frame, setFrame] = useState({ of: sessionCacheScope, turn: 0 });
+  if (sessionCacheScope !== frame.of) setFrame({ of: sessionCacheScope, turn: frame.of ? frame.turn + 1 : frame.turn });
+  return <AppFrame key={frame.turn}>{children}</AppFrame>;
+}
+
+function AppFrame({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
   useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
@@ -252,6 +268,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     onboardingGate.current?.setAccount(onboardingAccount);
   }, [onboardingAccount]);
 
+  // In the phone app: the server hears when this phone's push address changes (lib/deft-app.ts).
+  const pushAccount = appPushAccount(user, org);
+  useEffect(() => keepAppPushCurrent(pushAccount), [pushAccount]);
+  const phoneRings = useCallback(() => appPushRings(pushAccount), [pushAccount]);
+
   // Redirect users with incomplete onboarding to /welcome. Owners who
   // bootstrap a workspace go through /setup; everyone else (invited members)
   // flows through /welcome. Skip if we're already there to avoid loops.
@@ -286,15 +307,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const loadSpaces = useCallback(() => liveUnread.track(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
+    const session = draftSession();
+    // Another tab can end the session while an answer is on its way. The list is nobody's then.
+    const over = () => session !== draftSession();
+    const current = () => loadGeneration === spacesLoadGeneration.current && !over();
     const acceptLevels = notificationLevels.beginRead();
     const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
     const ownRoom = ownRoomKey();
     const res = await api.get('/api/spaces');
-    if (!res.ok || loadGeneration !== spacesLoadGeneration.current) return null;
-    const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
-    if (loadGeneration !== spacesLoadGeneration.current) return null;
+    if (!res.ok || !current()) return null;
+    const rows = await res.json();
+    if (!current()) return null;
+    const loadedSpaces = lostSpaces.current.filterRead<Space>(rows, lossMark);
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
@@ -313,9 +339,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     // Fetch initial unread counts from DB
     const unreadRes = await api.get('/api/spaces/unread');
-    if (unreadRes.ok && loadGeneration === spacesLoadGeneration.current) {
+    if (unreadRes.ok && current()) {
       const counts: { space_id: string; unread: number }[] = await unreadRes.json();
-      if (loadGeneration !== spacesLoadGeneration.current) return loadedSpaces;
+      if (!current()) return over() ? null : loadedSpaces;
       const serverCounts = new Map(counts.map((count) => [count.space_id, count.unread]));
       setUnreadCounts((previous) => {
         const next = new Map<string, number>();
@@ -336,7 +362,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       });
       setUnreadCountsLoaded(true);
     }
-    return loadedSpaces;
+    return over() ? null : loadedSpaces;
   }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {
@@ -574,10 +600,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     });
   }, [user?.id, loadSpaces]);
 
+  // The room of the notice opens again as soon as a list has it, also when no
+  // event said so (the connection is cut while a role changes).
   useEffect(() => {
-    const decision = readdReopen(reopenAfterReadd.current, spaces.map((space) => space.id), accessLostSpaceIdRef.current);
-    if (decision === 'none' || decision === 'wait') return;
-    const spaceId = reopenAfterReadd.current!;
+    const spaceId = reopenAfterReadd.current ?? accessLostSpaceIdRef.current;
+    const decision = readdReopen(spaceId, spaces.map((space) => space.id), accessLostSpaceIdRef.current);
+    if (!spaceId || decision === 'none' || decision === 'wait') return;
     reopenAfterReadd.current = null;
     if (decision !== 'reopen') return;
     setAccessLostSpaceId(null);
@@ -962,6 +990,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 rings={huddleState.pendingRings}
                 spaces={spaces}
                 busy={huddleState.busy}
+                phoneRings={phoneRings}
                 onJoin={huddleState.joinHuddleBySpace}
                 onDismiss={huddleState.dismissRing}
               />
@@ -970,6 +999,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
             )}
             <Toasts key={user.id} />
+            <PushOffNotice />
             <LostChangesNotice />
             <NotificationToasts
               stack={notificationToasts}

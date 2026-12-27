@@ -14,6 +14,8 @@ export type TaskRule = {
   project_id?: string | null;
   project_name?: string | null;
   project_deleted?: boolean;
+  /** The kinds of its steps that do nothing: their person left the workspace, or their label was deleted. */
+  gone_steps?: string[];
   /** Whether it also sends to a web address; the address itself only for owners and admins. */
   sends_to_address?: boolean;
   web_address?: WebAddress;
@@ -66,6 +68,17 @@ export function ruleStartText(rule: Pick<TaskRule, 'trigger_type' | 'trigger_con
 export function ruleStepsText(rule: Pick<TaskRule, 'action_type' | 'action_config' | 'sends_to_address' | 'web_address'>): string {
   const sends = rule.web_address ? `send to ${webAddressHost(rule.web_address.url)}` : rule.sends_to_address ? 'send to a web address' : null;
   return [...ruleSteps(rule).map((step) => STEP_NAMES[step.kind] ?? step.kind), ...(sends ? [sends] : [])].join(', ');
+}
+
+const GONE: Record<string, string> = {
+  assign_to: 'the person it assigns tasks to is no longer in the workspace', notify: 'a person it notifies is no longer in the workspace', add_label: 'its label was deleted',
+};
+
+/** What a rule can no longer do, because a person or label it names is gone, and how to go on; null when nothing is missing. */
+export function ruleGapText(rule: Pick<TaskRule, 'action_type' | 'action_config' | 'gone_steps'>): string | null {
+  const missing = (rule.gone_steps ?? []).flatMap((kind) => GONE[kind] ?? []);
+  if (missing.length === 0) return null;
+  return `Part of this rule does nothing: ${missing.join(', and ')}. ${stepsFitForm(ruleSteps(rule)) ? 'Edit the rule to choose again.' : 'Its actions can’t be edited here, so make a new rule and delete this one.'}`;
 }
 
 export type WebAddress = {

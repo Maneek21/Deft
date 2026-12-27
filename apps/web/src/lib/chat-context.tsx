@@ -20,6 +20,9 @@ type Space = {
   notification_level?: string;
   last_read_message_id?: string | null;
   last_read_at?: string | null;
+  /** Of a direct chat: who is in it, and who of them left the workspace or is paused. */
+  member_ids?: string[];
+  past_members?: Array<{ id: string; name: string; left?: boolean }>;
 };
 
 type ThreadMessage = {

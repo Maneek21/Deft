@@ -137,7 +137,7 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     }
   });
 
-  await t.test('someone who was removed and invited again is pending until they sign in, then no longer', async () => {
+  await t.test('someone who was removed and invited again is in at once when they have a password, and signing in closes their invitations', async () => {
     const made = (await invite('noor')).json;
     const id = made.user_id;
     assert.equal((await accept(tokenOf(made))).status, 200);
@@ -145,12 +145,16 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     assert.equal((await request('DELETE', `/api/members/${id}`, {}, here.tokens.owner)).status, 200);
     const back = await invite('noor');
     await invite('noor', 'member', there.tokens.far);
-    assert.equal((await inPeople('noor')).status, 'pending');
+    assert.deepEqual(await inPeople('noor'), { status: 'active', invite: null, open: 0 });
+    assert.equal((await invite('noor')).json.code, 'ALREADY_MEMBER', 'nothing to send again');
+    assert.equal(await open('noor'), 1);
     // Another spelling of the address, as older invitations have it.
     await db.insert(invites).values({ org_id: here.orgId, email: address('noor').toUpperCase(), token: `older-${run}`, invited_by: id });
+    assert.deepEqual(await inPeople('noor'), { status: 'active', invite: null, open: 0 }, 'whatever its capital letters');
     // Signing in takes any active workspace of theirs: this one is the only one.
     await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, there.orgId), eq(orgMembers.user_id, id)));
     assert.ok((await login('noor')).accessToken);
+    assert.equal(await open('noor'), 0);
     assert.deepEqual(await inPeople('noor'), { status: 'active', invite: null, open: 0 });
     assert.equal((await accept(tokenOf(back.json))).json.code, 'INVITE_ALREADY_ACCEPTED');
     assert.equal((await request('POST', '/api/invites/preview', { token: tokenOf(back.json) })).json.already_accepted, true);
@@ -167,12 +171,12 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     assert.equal(await open('kim'), 0);
   });
 
-  await t.test('someone who was in already is no longer pending once their session is renewed, also while another invitation is held', async () => {
+  await t.test('older invitations of someone who is in close once their session is renewed, also while another invitation is held', async () => {
     const made = await invite('lea');
     const session = (await accept(tokenOf(made.json))).json;
     const [stale, held] = [randomUUID(), randomUUID()];
     await db.insert(invites).values([stale, held].map((id) => ({ id, org_id: here.orgId, email: address('lea'), token: `${id}-${run}`, invited_by: made.json.user_id })));
-    assert.equal((await inPeople('lea')).status, 'pending');
+    assert.deepEqual([(await inPeople('lea')).status, await open('lea')], ['active', 2]);
     await db.transaction(async (tx) => {
       await tx.select().from(invites).where(eq(invites.id, held)).for('update');
       const renewed = await request('POST', '/api/auth/refresh', { refreshToken: session.refreshToken });
@@ -191,6 +195,20 @@ test('open invitations', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL o
     await db.insert(orgMembers).values({ org_id: here.orgId, user_id: other, role: 'member' });
     assert.ok((await login('Twin')).accessToken);
     assert.equal(await open('twin'), 1);
+    const detail = async (id: string) => (await request('GET', `/api/members/${id}/detail`, undefined, here.tokens.owner)).json.member.lifecycle_status;
+    const both = async () => {
+      const said = [await inPeople('twin'), await inPeople('Twin')].map(({ status, open }) => [status, open]);
+      assert.deepEqual([await detail(one.user_id), await detail(other)], said.map(([status]) => status));
+      return said;
+    };
+    assert.deepEqual(await both(), [['pending', 1], ['active', 0]], 'the one of them who is in does not stand for the other');
+    // An invitation whose link names no account is for the exact address, beside the other one and alone.
+    await db.insert(invites).values({ org_id: here.orgId, email: address('twin'), token: `unnamed-${run}`, invited_by: other });
+    assert.deepEqual(await both(), [['pending', 2], ['active', 0]]);
+    const named = and(eq(invites.org_id, here.orgId), eq(invites.token, tokenOf(one)));
+    await db.update(invites).set({ email: address('elsewhere') }).where(named);
+    assert.deepEqual(await both(), [['pending', 1], ['active', 0]]);
+    await db.update(invites).set({ email: address('twin') }).where(named);
     assert.equal((await accept(tokenOf(one))).status, 200);
   });
 });

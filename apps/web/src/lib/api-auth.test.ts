@@ -131,7 +131,7 @@ for (const failure of ['network', 'unavailable', 'invalid-response'] as const) {
 test('an explicitly denied refresh still clears the login and preserves the return route', async (t) => {
   const browser = installBrowserGlobals(t, '/apps/inbox');
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(null, { status: 401 })) as typeof fetch;
+  globalThis.fetch = (async () => Response.json({ code: 'INVALID_TOKEN' }, { status: 401 })) as typeof fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   t.mock.method(console, 'warn', () => {});
   api.setTokens('existing-access', 'existing-refresh');
@@ -140,6 +140,22 @@ test('an explicitly denied refresh still clears the login and preserves the retu
   assert.equal(browser.location.href, '/login?expired=1');
   assert.equal(browser.session.getItem('deft-redirect-after-login'), '/apps/inbox');
 });
+
+for (const [what, answer] of Object.entries({
+  'an empty 401': () => new Response(null, { status: 401 }), 'a page': () => new Response('<html>', { status: 403 }),
+  'another code': () => Response.json({ code: 'BLOCKED' }, { status: 403 }),
+})) {
+  test(`a refresh answered by something in between with ${what} keeps the login`, async (t) => {
+    const browser = installBrowserGlobals(t, '/apps/inbox');
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input) => (String(input).endsWith('/api/auth/refresh') ? answer() : new Response(null, { status: 401 }))) as typeof fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    api.setTokens('existing-access', 'existing-refresh');
+    await assert.rejects(api.get('/api/private-read'), { name: 'SessionRefreshUnavailableError' });
+    assert.equal(browser.local.getItem('deft-refresh-token'), 'existing-refresh');
+    assert.equal(browser.location.href, '/apps/inbox');
+  });
+}
 
 test('cold-start refresh failure dispatches no resource request and a later call recovers the same session', async (t) => {
   const browser = installBrowserGlobals(t, '/apps/inbox');
@@ -207,6 +223,32 @@ test('a protected resource still refreshes the session and retries once', async 
   assert.deepEqual(authorizations, [`Bearer ${staleAccess}`, `Bearer ${freshAccess}`]);
   assert.equal(browser.local.getItem('deft-access-token'), freshAccess);
   assert.equal(browser.location.href, '/tasks');
+});
+
+test('a request that is given up while the session is renewed is not sent again', async (t) => {
+  const browser = installBrowserGlobals(t, '/inbox');
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const token = (n: number) => `h.${Buffer.from(JSON.stringify({ id: 'u', org_id: 'o', sid: 's', n })).toString('base64url')}.s`;
+  api.setTokens(token(1), token(2));
+  const stop = new AbortController();
+  let arrived = 0;
+  let renewals = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith('/api/auth/refresh')) {
+      renewals += 1;
+      stop.abort();
+      return Response.json({ accessToken: token(3), refreshToken: token(4) });
+    }
+    init?.signal?.throwIfAborted();
+    arrived += 1;
+    return Response.json({ code: 'UNAUTHORIZED' }, { status: 401 });
+  }) as typeof fetch;
+
+  await assert.rejects(api.post('/api/attention/mark-all-seen', { lane: 'updates' }, { signal: stop.signal }), { name: 'AbortError' });
+  assert.equal(renewals, 1);
+  assert.equal(arrived, 1);
+  assert.equal(browser.local.getItem('deft-access-token'), token(3), 'the session is renewed all the same');
 });
 
 test('a protected request with only a refresh token starts once under the refreshed same session', async (t) => {
@@ -871,7 +913,7 @@ for (const [what, half] of Object.entries(MIXED)) {
           const renewal = String(input).endsWith('/api/auth/refresh');
           if (renewal) renewals += 1;
           if (renewal === (when === 'during')) half(browser.local);
-          return new Response(null, { status: 401 });
+          return Response.json({ code: 'INVALID_TOKEN' }, { status: 401 });
         }) as typeof fetch;
         api.setTokens(webToken('session', 'access-old'), webToken('session', 'refresh-old'));
         const stored = () => ['deft-access-token', 'deft-refresh-token'].map((key) => browser.local.getItem(key));
