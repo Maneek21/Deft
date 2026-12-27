@@ -8,7 +8,7 @@ import type { DeftModuleManifest } from '@deft/shared/modules';
 import { resourceRelationSets } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { parseCsv } from '../src/lib/module-csv-import.js';
-import { exporting } from '../src/lib/task-csv-export.js';
+import { exporting, fileNamePart } from '../src/lib/task-csv-export.js';
 import { archiveModuleRecord, createModuleRecord, humanModuleActor, installModuleFromManifest, readModuleListForExport, updateModuleInstallation, type ModuleInstallationView } from '../src/lib/module-service.js';
 import { replaceResourceRelation } from '../src/lib/resource-relation-service.js';
 import { moduleRoutes } from '../src/routes/modules.js';
@@ -178,6 +178,13 @@ test('a list whose name has no letters or digits is called list, and asks nothin
   };
   assert.equal((await tablesFor('workspace.signs', 'signs')).includes(resourceRelationSets), false);
   assert.equal((await tablesFor('workspace.loans', 'loans')).includes(resourceRelationSets), true);
+});
+
+test('a name without a letter or a digit is not the name of a file, whatever sign it leaves', () => {
+  for (const name of ['\u2764\uFE0F', '\u2764\uFE0F \u2B50\uFE0F', '\u2605 & \u2605', '']) assert.equal(fileNamePart(name, 'list'), 'list', JSON.stringify(name));
+  assert.equal(fileNamePart('\u2764\uFE0F'), 'project');
+  assert.equal(fileNamePart('Caf\u00e9 7', 'list'), 'caf\u00e9-7');
+  assert.equal(fileNamePart('\u0928\u093f\u0927\u093f', 'list'), '\u0928\u093f\u0927\u093f', 'the marks of a script stay');
 });
 
 test('all pages are in the file, in the order of the list', options, async () => {

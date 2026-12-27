@@ -127,12 +127,14 @@ test('a quick filter says the days it takes, and is the same in every layout', (
   }
 });
 
-test('a board or a table that is narrowed by a date shows that date', () => {
+test('a board, a table or a timeline that is narrowed by a date shows that date', () => {
   for (const template of APP_TEMPLATES) {
     for (const { collection, view, preset } of presetsOf(template)) {
-      if (view.type !== 'board' && view.type !== 'table') continue;
+      if (view.type !== 'board' && view.type !== 'table' && view.type !== 'timeline') continue;
+      // A timeline shows its own dates by where a record stands.
+      const shown = view.type === 'timeline' ? [...view.fields, view.start_field, view.end_field] : view.fields;
       for (const { field, operator } of preset.filters) {
-        if (operator === 'date_relative') assert.ok(view.fields.includes(field), `${template.key}: ${collection.key}/${view.key}, ${preset.name} shows ${field}`);
+        if (operator === 'date_relative') assert.ok(shown.includes(field), `${template.key}: ${collection.key}/${view.key}, ${preset.name} shows ${field}`);
       }
     }
   }
