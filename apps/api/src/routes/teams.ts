@@ -757,38 +757,40 @@ teamRoutes.post('/', async (c) => {
     .limit(1);
   if (existing) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
 
-  const saved = await unlessHandleTaken(db
-    .insert(teams)
-    .values({
-      org_id: user.org_id,
-      name: parsed.data.name,
-      handle,
-      description: parsed.data.description ?? null,
-      type: parsed.data.type,
-      visibility: parsed.data.visibility,
-      avatar_url: parsed.data.avatar_url ?? null,
-      color: parsed.data.color ?? null,
-      lead_user_id: parsed.data.lead_user_id ?? null,
-      default_space_id: parsed.data.default_space_id ?? null,
-      created_by: user.id,
-    })
-    .returning());
-  if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
-  const [team] = saved;
-
-  if (team && memberIds.length > 0) {
-    await db
-      .insert(teamMembers)
-      .values(memberIds.map((userId) => ({
+  // The team and its people together: whoever is made a guest leads neither or both (routes/members.ts endLeadsInTx).
+  const saved = await unlessHandleTaken(db.transaction(async (tx) => {
+    const [team] = await tx
+      .insert(teams)
+      .values({
         org_id: user.org_id,
-        team_id: team.id,
-        user_id: userId,
-        role: userId === parsed.data.lead_user_id ? 'lead' as const : 'member' as const,
-      })))
-      .onConflictDoNothing();
-  }
+        name: parsed.data.name,
+        handle,
+        description: parsed.data.description ?? null,
+        type: parsed.data.type,
+        visibility: parsed.data.visibility,
+        avatar_url: parsed.data.avatar_url ?? null,
+        color: parsed.data.color ?? null,
+        lead_user_id: parsed.data.lead_user_id ?? null,
+        default_space_id: parsed.data.default_space_id ?? null,
+        created_by: user.id,
+      })
+      .returning();
+    if (team && memberIds.length > 0) {
+      await tx
+        .insert(teamMembers)
+        .values(memberIds.map((userId) => ({
+          org_id: user.org_id,
+          team_id: team.id,
+          user_id: userId,
+          role: userId === parsed.data.lead_user_id ? 'lead' as const : 'member' as const,
+        })))
+        .onConflictDoNothing();
+    }
+    return { team };
+  }));
+  if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
 
-  return c.json(team, 201);
+  return c.json(saved.team, 201);
 });
 
 teamRoutes.get('/:id/dashboard', async (c) => {
@@ -863,7 +865,10 @@ teamRoutes.get('/:id', async (c) => {
   });
 });
 
-/** Changes a team. Archiving it ends the agent access it gave, and stops what its people asked through it. */
+/**
+ * Changes a team. Its lead is in it as one, saved in the same step: somebody who is made a guest at that moment leads
+ * it no more, before or after. Archiving it ends the agent access it gave, and stops what its people asked through it.
+ */
 async function updateTeam(orgId: string, teamId: string, updates: Record<string, unknown>) {
   const { updated, stopped } = await db.transaction(async (tx) => {
     const [updated] = await tx
@@ -871,6 +876,15 @@ async function updateTeam(orgId: string, teamId: string, updates: Record<string,
       .set(updates)
       .where(and(eq(teams.org_id, orgId), eq(teams.id, teamId)))
       .returning();
+    if (updated?.lead_user_id) {
+      await tx
+        .insert(teamMembers)
+        .values({ org_id: orgId, team_id: updated.id, user_id: updated.lead_user_id, role: 'lead' })
+        .onConflictDoUpdate({
+          target: [teamMembers.team_id, teamMembers.user_id],
+          set: { role: 'lead', updated_at: new Date() },
+        });
+    }
     return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
   });
   if (stopped) await finishStoppedAgentWork(stopped);
@@ -937,16 +951,6 @@ teamRoutes.patch('/:id', async (c) => {
   const saved = await unlessHandleTaken(updateTeam(user.org_id, manager.team.id, updates).then((team) => ({ team })));
   if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
   const updated = saved.team;
-
-  if (updated?.lead_user_id) {
-    await db
-      .insert(teamMembers)
-      .values({ org_id: user.org_id, team_id: updated.id, user_id: updated.lead_user_id, role: 'lead' })
-      .onConflictDoUpdate({
-        target: [teamMembers.team_id, teamMembers.user_id],
-        set: { role: 'lead', updated_at: new Date() },
-      });
-  }
 
   return c.json(updated && await teamForViewer(updated, manager.viewer));
 });

@@ -211,19 +211,21 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean; 
   ].filter(Boolean).join(' ');
 }
 
-/** Which projects or teams nobody leads afterwards: up to three names, and how many more. */
-function leadlessText(kind: 'project' | 'team', led: Array<{ name: string }>, total: number): string {
-  if (led.length === 0) return '';
-  const names = led.slice(0, 3).map(({ name }) => name), more = total - names.length;
+/** "project Apollo", or "projects" with up to three names and how many more. */
+function someNamed(kind: 'project' | 'team', all: Array<{ name: string }>, total: number): string {
+  const names = all.slice(0, 3).map(({ name }) => name), more = Math.max(total, all.length) - names.length;
   const list = new Intl.ListFormat('en', { type: 'conjunction' }).format(more > 0 ? [...names, `${more} more`] : names);
-  return `The ${kind}${total === 1 ? '' : 's'} ${list} will have no lead.`;
+  return `${kind}${names.length + more === 1 ? '' : 's'} ${list}`;
 }
 
-function becomingGuestText({ leaves_as_guest: room, needs_reassignment: { led_projects, led_teams }, counts }: OffboardingPreview): string {
+function becomingGuestText({ leaves_as_guest: room, revoke_now, needs_reassignment: { led_projects, led_teams }, counts }: OffboardingPreview): string {
+  // A team can have more than one lead; its named one stands in `led_teams`.
+  const alsoLed = revoke_now.teams.filter((team) => team.role === 'lead' && !led_teams.some(({ id }) => id === team.id));
+  const teams = [...led_teams, ...alsoLed];
   return [
     room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.',
-    leadlessText('project', led_projects, counts.led_projects),
-    leadlessText('team', led_teams, counts.led_teams),
+    led_projects.length ? `The ${someNamed('project', led_projects, counts.led_projects)} will have no lead.` : '',
+    teams.length ? `They stop leading the ${someNamed('team', teams, counts.led_teams + alsoLed.length)}.` : '',
   ].filter(Boolean).join(' ');
 }
 

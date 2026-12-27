@@ -133,11 +133,11 @@ test('any other role change, and one that is refused, ends no lead', { skip }, a
 
 test('a change that fails later in the same step ends no lead', { skip }, async () => {
   const lead = await fx.addPerson();
-  const led = await project(lead);
+  const led = await project(lead), ledTeam = await team(lead);
   await fx.client.query('BEGIN');
   try {
-    // Somebody holds the project: the change waits for it, then loses its connection.
-    await fx.client.query('SELECT 1 FROM projects WHERE id = $1 FOR UPDATE', [led]);
+    // Somebody holds the team: the change has ended the project's lead, waits, then loses its connection.
+    await fx.client.query('SELECT 1 FROM teams WHERE id = $1 FOR UPDATE', [ledTeam]);
     const answer = makeRole(lead, 'guest');
     await waitForBlocked();
     await fx.client.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
@@ -145,7 +145,7 @@ test('a change that fails later in the same step ends no lead', { skip }, async 
   } finally {
     await fx.client.query('ROLLBACK');
   }
-  assert.deepEqual([await roleOf(lead), await leadOf(led)], ['member', lead]);
+  assert.deepEqual([await roleOf(lead), await leadOf(led), await teamLeadOf(ledTeam)], ['member', lead, lead]);
 });
 
 test('a guest an owner names as lead on purpose stays it when saved as a guest again, and until somebody else is named', { skip }, async () => {
@@ -157,11 +157,11 @@ test('a guest an owner names as lead on purpose stays it when saved as a guest a
   assert.equal(await status(guest, `/api/projects/${led}`), 200);
 });
 
-test('a lead change saved at the same moment is kept, whichever comes first', { skip }, async () => {
+test('a new lead named just before the role change is kept', { skip }, async () => {
   const lead = await fx.addPerson(), next = await fx.addPerson();
   const changed = await project(lead), untouched = await project(lead);
   await fx.client.query('BEGIN');
-  // Somebody else is being named; the role change waits for that and then leaves them alone.
+  // The role change waits for the new lead and then leaves them alone.
   await fx.client.query('UPDATE projects SET lead_id = $2 WHERE id = $1', [changed, next]);
   const answer = makeRole(lead, 'guest');
   await waitForBlocked();
@@ -170,15 +170,62 @@ test('a lead change saved at the same moment is kept, whichever comes first', { 
   assert.deepEqual([await leadOf(changed), await leadOf(untouched)], [next, null]);
 });
 
-/** Until another connection waits for this one, for ten seconds at most. */
-async function waitForBlocked() {
+test('a new lead named during the role change is asked for again, and nobody is left as lead by accident', { skip }, async () => {
+  const lead = await fx.addPerson(), next = await fx.addPerson();
+  const led = await project(lead), ledTeam = await team(lead);
+  const name = () => fx.request(fx.people.owner, 'PATCH', `/api/projects/${led}`, { lead_id: next });
+  await fx.client.query('BEGIN');
+  await fx.client.query('SELECT 1 FROM teams WHERE id = $1 FOR UPDATE', [ledTeam]);
+  const answer = makeRole(lead, 'guest');
+  await waitForBlocked();
+  const naming = name();
+  await waitForBlocked(2, naming);
+  await fx.client.query('COMMIT');
+  assert.deepEqual([(await answer).status, (await naming).status], [200, 409]);
+  assert.equal(await leadOf(led), null);
+  assert.equal((await name()).status, 200);
+  assert.equal(await leadOf(led), next);
+});
+
+test('a team that is edited at the same moment does not make the guest its lead again', { skip }, async () => {
+  const lead = await fx.addPerson();
+  const edited = await team(lead, [[lead, 'lead']]);
+  const hold = `hold_${randomUUID().replaceAll('-', '')}`;
+  await fx.client.query(`CREATE FUNCTION ${hold}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('${hold}')); RETURN NEW; END $$`);
+  try {
+    await fx.client.query(`CREATE TRIGGER ${hold} BEFORE INSERT ON team_members FOR EACH ROW WHEN (NEW.team_id = '${edited}') EXECUTE FUNCTION ${hold}()`);
+    await fx.client.query('BEGIN');
+    await fx.client.query(`SELECT pg_advisory_xact_lock(hashtext('${hold}'))`);
+    // The edit stands between the team and its lead's place in it.
+    const edit = fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { description: 'New words' });
+    await waitForBlocked();
+    const answer = makeRole(lead, 'guest');
+    await waitForBlocked(2, answer);
+    await fx.client.query('COMMIT');
+    assert.deepEqual([(await edit).status, (await answer).status], [200, 200]);
+  } finally {
+    await fx.client.query('ROLLBACK');
+    await fx.client.query(`DROP FUNCTION ${hold}() CASCADE`);
+  }
+  assert.equal(await teamLeadOf(edited), null);
+  assert.deepEqual(await teamRoles(edited), { [lead]: 'member' });
+  assert.equal((await fx.request(lead, 'PATCH', `/api/teams/${edited}`, { description: 'Mine' })).status, 403);
+});
+
+/** Until this many connections wait, the first for this one, or `done` has its answer; for ten seconds at most. */
+async function waitForBlocked(count = 1, done?: Promise<unknown>) {
+  let answered = false;
+  void done?.finally(() => { answered = true; });
   const watcher = new pg.Client({ connectionString: url! });
   await watcher.connect();
   try {
     const { rows: [own] } = await fx.client.query('SELECT pg_backend_pid() AS pid');
     for (let tries = 0; tries < 200; tries += 1) {
-      const { rows } = await watcher.query('SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))', [own.pid]);
-      if (rows.length > 0) return;
+      const { rows } = await watcher.query(`WITH RECURSIVE waits AS (
+          SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))
+          UNION SELECT later.pid FROM pg_stat_activity later, waits WHERE waits.pid = ANY(pg_blocking_pids(later.pid)))
+        SELECT pid FROM waits`, [own.pid]);
+      if (rows.length >= count || answered) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.fail('the role change never waited');

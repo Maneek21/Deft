@@ -2146,10 +2146,11 @@ memberRoutes.patch('/:id', async (c) => {
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
       const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
+      // Projects and teams before agents, as when one of them is archived.
+      if (becomingGuest) await endLeadsInTx(tx, currentUser.org_id, memberId);
       const { pausedAccounts, pausedEmployeeIds, stoppedSchedules } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
         : { pausedAccounts: [], pausedEmployeeIds: [], stoppedSchedules: [] };
-      if (becomingGuest) await endLeadsInTx(tx, currentUser.org_id, memberId);
       // A guest joins no default room, so the general one goes with the role.
       // What they had through it, or as a lead, ends below with everything else.
       const leftRoomId = becomingGuest ? (await generalRoomOf(tx, currentUser.org_id, memberId))?.id : undefined;
