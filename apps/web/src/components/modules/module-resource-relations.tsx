@@ -6,25 +6,30 @@ import { Check, ChevronRight, Link2, Loader2, Pencil, Search, X } from 'lucide-r
 import { api } from '@/lib/api';
 import {
   humanizeIdentifier,
-  moduleApiError,
+  moduleActionFailure,
+  moduleRequestError,
   resourceRefKey,
   resourceRefPayload,
+  type ModuleActionFailure,
   type ModuleCollection,
   type ModuleField,
   type ResourceRef,
 } from '@/lib/modules';
 import { useResourceRelation, useResourceRelationOptions } from '@/hooks/use-modules';
+import { ModuleActionError } from './module-primitives';
 
 export function ModuleResourceRelations({
   slug,
   collection,
   recordId,
   canWrite,
+  onRefresh,
 }: {
   slug: string;
   collection: ModuleCollection;
   recordId: string;
   canWrite: boolean;
+  onRefresh: () => Promise<unknown>;
 }) {
   const fields = collection.fields.filter((field) => field.type === 'resource_ref');
   if (fields.length === 0) return null;
@@ -47,6 +52,7 @@ export function ModuleResourceRelations({
             recordId={recordId}
             field={field}
             canWrite={canWrite}
+            onRefresh={onRefresh}
           />
         ))}
       </div>
@@ -59,11 +65,13 @@ function ResourceReferenceField({
   recordId,
   field,
   canWrite,
+  onRefresh,
 }: {
   slug: string;
   recordId: string;
   field: ModuleField;
   canWrite: boolean;
+  onRefresh: () => Promise<unknown>;
 }) {
   const relationState = useResourceRelation(slug, recordId, field.key);
   const [editing, setEditing] = useState(false);
@@ -72,7 +80,7 @@ function ResourceReferenceField({
   const [selected, setSelected] = useState<ResourceRef[]>([]);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ModuleActionFailure | null>(null);
 
   useEffect(() => {
     if (editing) setSelected(relationState.relation.items.map((item) => item.ref));
@@ -105,13 +113,13 @@ function ResourceReferenceField({
           idempotency_key: activeIntentKey,
         },
       );
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${field.label.toLowerCase()}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to update ${field.label.toLowerCase()}.`);
       await relationState.mutate();
       setIntentKey(null);
       setQuery('');
       setEditing(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to update connected resources.');
+      setError(moduleActionFailure(caught, 'Unable to update connected resources.'));
     } finally {
       setBusy(false);
     }
@@ -233,7 +241,7 @@ function ResourceReferenceField({
               );
             })}
           </div>
-          {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
+          {error && <ModuleActionError failure={error} className="mt-2" onRefresh={() => { setError(null); setIntentKey(null); void Promise.all([relationState.mutate(), onRefresh()]); }} />}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"

@@ -6,11 +6,12 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { useModuleMembers } from '@/hooks/use-modules';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { moduleApiError } from '@/lib/modules';
+import { moduleActionFailure, moduleRequestError, type ModuleActionFailure } from '@/lib/modules';
 import { moduleTaskCalendarDay } from '@/lib/module-task-links';
+import { ModuleActionError } from './module-primitives';
 
-export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, onLinked }: {
-  resourceId: string; title: string; onClose: () => void; onLinked: () => Promise<void>;
+export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, onLinked, onRefresh }: {
+  resourceId: string; title: string; onClose: () => void; onLinked: () => Promise<void>; onRefresh: () => Promise<unknown>;
 }) {
   const [title, setTitle] = useState(`Follow up with ${recordTitle}`);
   const [projectId, setProjectId] = useState('');
@@ -22,7 +23,7 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
   const [attempt, setAttempt] = useState(0);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ModuleActionFailure | null>(null);
   const members = useModuleMembers();
   const intent = useRef(createNativeCreateIntent(`module-follow-up:${resourceId}`));
   const taskRef = useRef<string | null>(null);
@@ -64,19 +65,19 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
         const body = { project_id: projectId, title: title.trim(), ...(assigneeId ? { assignee_id: assigneeId } : {}), ...(dueDate ? { due_date: dueDate } : {}) };
         requestKey.current = await intent.current.keyFor(body);
         const response = await api.post('/api/tasks', body, { headers: { 'Idempotency-Key': requestKey.current } });
-        if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to create follow-up.'));
+        if (!response.ok) throw await moduleRequestError(response, 'Unable to create follow-up.');
         const task: unknown = await response.json();
         if (!task || typeof task !== 'object' || !('id' in task) || typeof task.id !== 'string') throw new Error('The task response was incomplete. Retry with the same details to recover it.');
         taskRef.current = task.id;
         setTaskId(task.id);
       }
       const response = await api.post(`/api/tasks/${encodeURIComponent(taskRef.current)}/module-records`, { resource_id: resourceId });
-      if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to link follow-up.'));
+      if (!response.ok) throw await moduleRequestError(response, 'Unable to link follow-up.');
       if (requestKey.current) intent.current.acknowledgeSuccess(requestKey.current);
       await onLinked();
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to save follow-up.');
+      setError(moduleActionFailure(reason, 'Unable to save follow-up.'));
     } finally { setBusy(false); }
   };
 
@@ -87,7 +88,7 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
   </div>}>
     <form id="module-followup-form" onSubmit={(event) => void submit(event)} className="space-y-4">
       {taskId && <div role="status" className="rounded-lg p-3 text-sm" style={noticeStyle}>Task created. Linking to this record is still pending. <Link href={`/tasks?task=${encodeURIComponent(taskId)}`} className="underline">Open task</Link>. You can also attach this record from its References tab.</div>}
-      {error && <p role="alert" className="rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
+      {error && <ModuleActionError failure={error} onRefresh={() => { setError(null); void onRefresh(); }} />}
       {loadError && <div role="alert" className="text-sm">{loadError} <button type="button" onClick={() => setAttempt((value) => value + 1)} className="min-h-11 underline">Try again</button></div>}
       {!loading && !loadError && projects.length === 0 && <p className="text-sm">Create a project in Tasks before adding a follow-up.</p>}
       <fieldset disabled={busy || Boolean(taskId)} className="space-y-4 disabled:opacity-60">

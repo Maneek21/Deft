@@ -915,10 +915,14 @@ export function formatModuleNumberValue(value: string | number): string {
   return `${sign}${integer!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction}`;
 }
 
-export function formatModuleFieldValue(value: unknown, field?: Pick<ModuleField, 'type' | 'options'>): string {
+/** `names` are the people the workspace knows, by id. Without them a person is shown as stored. */
+export function formatModuleFieldValue(value: unknown, field?: Pick<ModuleField, 'type' | 'options'>, names?: ReadonlyMap<string, string>): string {
   if (value === null || value === undefined || value === '') return '—';
+  if (Array.isArray(value) && value.length === 0) return '—';
+  if (field?.type === 'member' && names) {
+    return (Array.isArray(value) ? value : [value]).map((id) => names.get(String(id)) ?? 'Former member').join(', ');
+  }
   if (Array.isArray(value)) {
-    if (value.length === 0) return '—';
     return value.map((item) => optionLabel(String(item), field?.options ?? [])).join(', ');
   }
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -1061,23 +1065,26 @@ export class ModuleRequestError extends Error {
     readonly status: number,
     /** Why a field was refused, by field key. */
     readonly fieldErrors: Record<string, string> = {},
+    /** What the page shows is out of date: loading it again is the way on. */
+    readonly refresh = false,
   ) {
     super(message);
     this.name = 'ModuleRequestError';
   }
 }
 
+/** Said about a 409 that no fresh read clears: a reserved name and a version that is not higher name what to change instead. */
+const NOT_CLEARED_BY_REFRESH = new Set(['MODULE_SAVED_VIEW_CONFLICT', 'MODULE_IDENTITY_RESERVED', 'MODULE_UPDATE_NOT_AVAILABLE', 'MODULE_DISABLED']);
+const needsRefresh = (status: number, body: { code?: unknown }) => status === 409 && !NOT_CLEARED_BY_REFRESH.has(String(body.code));
+
 function moduleErrorMessage(status: number, body: { code?: unknown }, fallback: string): string {
   const lines = readableErrorLines(body);
   if (lines) return lines;
   const detail = readableErrorText(body) ?? fallback;
-  if (status === 409 && body.code === 'MODULE_SAVED_VIEW_CONFLICT') return `${detail.replace(/[.!?]$/, '')}. Choose a different name.`;
-  // A reserved name never clears on refresh: the message says what to change.
-  if (status === 409 && body.code === 'MODULE_IDENTITY_RESERVED') return detail;
-  // Nor does a version that is not higher: the message names the version to use.
-  if (status === 409 && body.code === 'MODULE_UPDATE_NOT_AVAILABLE') return detail;
-  if (status === 409) return /\brefresh\b/i.test(detail) ? detail : `${detail} Refresh and try again.`;
-  return detail;
+  const sentence = /[.!?]$/.test(detail) ? detail : `${detail}.`;
+  if (status === 409 && body.code === 'MODULE_SAVED_VIEW_CONFLICT') return `${sentence} Choose a different name.`;
+  if (!needsRefresh(status, body)) return detail;
+  return /\brefresh\b/i.test(detail) ? detail : `${sentence} Refresh and try again.`;
 }
 
 /** The server's reasons for refusing a record, by the field each is about ('' for the record as a whole). */
@@ -1113,7 +1120,14 @@ export async function moduleRequestError(
     ...(Array.isArray(people) ? people.map((key) => [String(key), people.length === 1 ? message : 'Clear or replace the people named here.']) : []),
     ...[...reasons].filter(([key]) => key),
   ]) as Record<string, string>;
-  return new ModuleRequestError(reasons.size > 0 ? [...reasons.values()].join('\n') : message, asString(body.code), response.status, fieldErrors);
+  return new ModuleRequestError(reasons.size > 0 ? [...reasons.values()].join('\n') : message, asString(body.code), response.status, fieldErrors, needsRefresh(response.status, body));
+}
+
+/** What to show about an action that failed, and whether a Refresh button belongs beside it. */
+export type ModuleActionFailure = { message: string; refresh: boolean };
+
+export function moduleActionFailure(reason: unknown, fallback: string): ModuleActionFailure {
+  return { message: reason instanceof Error ? reason.message : fallback, refresh: reason instanceof ModuleRequestError && reason.refresh };
 }
 
 export async function moduleApiError(response: Response, fallback: string): Promise<string> {

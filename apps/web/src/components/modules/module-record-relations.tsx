@@ -9,13 +9,16 @@ import {
   getModuleRecordSubtitle,
   getModuleRecordTitle,
   humanizeIdentifier,
-  moduleApiError,
+  moduleActionFailure,
   moduleRecordHref,
+  moduleRequestError,
+  type ModuleActionFailure,
   type ModuleCollection,
   type ModuleField,
   type ModuleRelationGroup,
 } from '@/lib/modules';
 import { useModuleRecords, useModuleRelations } from '@/hooks/use-modules';
+import { ModuleActionError } from './module-primitives';
 
 export function ModuleRecordRelations({
   slug,
@@ -107,7 +110,7 @@ function RelationField({
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ModuleActionFailure | null>(null);
   const targetCollection = field.targetCollection ?? '';
   const displayCollection = targetDefinition ?? {
     key: targetCollection,
@@ -146,12 +149,12 @@ function RelationField({
           idempotencyKey: activeIntentKey,
         }),
       );
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${field.label.toLowerCase()}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to update ${field.label.toLowerCase()}.`);
       await onSaved();
       setIntentKey(null);
       setEditing(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to update this relationship.');
+      setError(moduleActionFailure(caught, 'Unable to update this relationship.'));
     } finally {
       setBusy(false);
     }
@@ -236,7 +239,7 @@ function RelationField({
               })}
             </div>
           )}
-          {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
+          {error && <ModuleActionError failure={error} className="mt-2" onRefresh={() => { setError(null); setIntentKey(null); void onSaved(); }} />}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"

@@ -594,7 +594,7 @@ test('a person field offers members and AI employees, not guests, and keeps a gu
 test('saved-view name conflicts suggest renaming while stale records suggest refresh', async () => {
   const response = (code: string) => new Response(JSON.stringify({ error: 'Conflict', code }), { status: 409, headers: { 'Content-Type': 'application/json' } });
   assert.equal(await moduleApiError(response('MODULE_SAVED_VIEW_CONFLICT'), 'Failed'), 'Conflict. Choose a different name.');
-  assert.equal(await moduleApiError(response('MODULE_RECORD_CONFLICT'), 'Failed'), 'Conflict Refresh and try again.');
+  assert.equal(await moduleApiError(response('MODULE_RECORD_CONFLICT'), 'Failed'), 'Conflict. Refresh and try again.');
 });
 
 test('a refused record says which field is wrong, by its label, and keeps the reason for that field', async () => {

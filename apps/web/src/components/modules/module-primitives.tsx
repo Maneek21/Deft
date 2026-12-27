@@ -16,6 +16,7 @@ import {
   UsersRound,
   type LucideIcon,
 } from 'lucide-react';
+import type { ModuleActionFailure } from '@/lib/modules';
 
 const MODULE_ICONS: Record<string, LucideIcon> = {
   book: BookOpen,
@@ -74,6 +75,24 @@ export function ModuleErrorState({
           className="deft-btn deft-btn-secondary"
         >
           <RefreshCw size={14} /> Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Why an action on a record failed. When the record on the page is out of date, a button loads it again. */
+export function ModuleActionError({ failure, onRefresh, className = '' }: {
+  failure: ModuleActionFailure;
+  onRefresh: () => void;
+  className?: string;
+}) {
+  return (
+    <div role="alert" className={`rounded-lg px-3 py-2 text-[0.8125rem] ${className}`} style={{ color: 'var(--on-surface)', background: 'var(--danger-subtle)' }}>
+      <p className="whitespace-pre-line break-words">{failure.message}</p>
+      {failure.refresh && (
+        <button type="button" onClick={onRefresh} className="deft-btn deft-btn-secondary mt-2">
+          <RefreshCw size={14} aria-hidden /> Refresh
         </button>
       )}
     </div>

@@ -158,3 +158,142 @@ for (const [scene, width, theme] of [['record', 1280, 'light'], ['workspace', 39
     assert.deepEqual(errors, []);
   });
 }
+
+/** Somebody else saves the record: what the server holds from now on. */
+const elsewhere = (page: any, data: Record<string, unknown>, item?: string) => page.evaluate(({ data, item }: any) => {
+  const s = (window as any).__server;
+  s.record = { ...s.record, revision: s.record.revision + 1, data: { ...s.record.data, ...data }, ...(item ? { relations: [{ field_key: 'item_id', records: [{ id: item, collection_key: 'items', label: s.items[item] }] }] } : {}) };
+}, { data, item });
+const patches = (page: any) => page.evaluate(() => (window as any).__server.patches);
+const saved = (page: any) => page.evaluate(() => (window as any).__server.record);
+
+test('two people edit one record: the form stays, other fields are taken over, and a field both changed is a choice', async (t) => {
+  const { page, errors } = await open(t, 'record');
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Title').fill('My title');
+  await dialog.getByLabel('Labels').fill('studio, mine');
+  await elsewhere(page, { title: 'Their title', notes: 'Their notes', due_on: '2026-12-30' }, 'i2');
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const notice = dialog.getByRole('alert');
+  await notice.waitFor();
+  const said = await notice.innerText();
+  assert.match(said, /Someone else changed this record while you were editing\. What you typed is still here\./);
+  assert.match(said, /New values from them: Item, Due on, Notes\./);
+  assert.match(said, /You both changed: Title\. Choose which value to keep, then save\./);
+  assert.ok(await notice.evaluate((el: Element) => el === document.activeElement), 'the notice is read out');
+  assert.equal(await dialog.getByLabel('Title', { exact: false }).first().inputValue(), 'My title');
+  assert.equal(await dialog.getByLabel('Labels').inputValue(), 'studio, mine');
+  assert.equal(await dialog.getByLabel('Notes').inputValue(), 'Their notes');
+  assert.equal(await dialog.getByLabel('Due on').inputValue(), '2026-12-30');
+  assert.ok(await dialog.getByRole('list', { name: 'Selected item' }).getByText('Tripod').isVisible());
+
+  // No choice, no save.
+  const choice = dialog.getByRole('group', { name: 'Which value of Title should stay?' });
+  assert.match(await choice.innerText(), /Yours\s+My title\s+Theirs\s+Their title/);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  assert.equal((await patches(page)).length, 1, 'nothing is sent before the choice');
+  assert.ok(await choice.getByRole('radio').first().evaluate((el: Element) => el === document.activeElement));
+
+  // By keyboard: theirs, and back to one's own.
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await choice.getByRole('radio', { name: /^Theirs/ }).isChecked(), true);
+  assert.equal(await dialog.locator('#module-field-title').inputValue(), 'Their title');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await dialog.locator('#module-field-title').inputValue(), 'My title');
+
+  // A further change in between starts the same again.
+  await elsewhere(page, { title: 'Third title', labels: ['theirs'] });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.getByRole('group', { name: 'Which value of Labels should stay?' }).waitFor();
+  await dialog.getByRole('group', { name: /Title/ }).getByRole('radio', { name: /^Theirs Third title/ }).check();
+  await dialog.getByRole('group', { name: /Labels/ }).getByRole('radio', { name: /^Yours studio, mine/ }).check();
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  const sent = await patches(page);
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.map((patch: any) => patch.expected_revision), [1, 2, 3]);
+  assert.equal(new Set(sent.map((patch: any) => patch.idempotency_key)).size, 3);
+  assert.deepEqual(sent[2].patch, { labels: ['studio', 'mine'] });
+  assert.deepEqual((await saved(page)).data, { title: 'Third title', status: 'requested', notes: 'Their notes', due_on: '2026-12-30', labels: ['studio', 'mine'] });
+  await page.getByText('Changes saved.').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('typing on settles a field both changed, and what is typed while the newest version loads is kept (390 px, dark)', async (t) => {
+  const { page, errors } = await open(t, 'record', { width: 390, theme: 'dark' });
+  // The newest version waits at a gate.
+  await page.evaluate(`(() => { const usual = window.__deftApiOverride; window.__deftApiOverride = async (method, bare, full) => { if (window.__gate && method === 'GET' && bare.endsWith('/records/r1')) await window.__gate; return usual(method, bare, full); }; })()`);
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  const notes = dialog.locator('#module-field-notes');
+  await notes.fill('Mine');
+  await elsewhere(page, { notes: `Theirs ${'verylongword'.repeat(20)}` });
+  await page.evaluate(() => { const w = window as any; w.__gate = new Promise((done) => { w.__openGate = done; }); });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await notes.fill('Mine, and more');
+  await page.evaluate(() => (window as any).__openGate());
+  const choice = dialog.getByRole('group', { name: /Which value of Notes/ });
+  await choice.waitFor();
+  assert.equal(await notes.inputValue(), 'Mine, and more');
+  await noSidewaysScroll(page);
+  await notes.fill('Both, joined');
+  assert.equal(await choice.getByRole('radio', { name: /^Yours Both, joined/ }).isChecked(), true);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal((await saved(page)).data.notes, 'Both, joined');
+  assert.deepEqual(errors, []);
+});
+
+test('the newest version cannot be loaded: that is said, and the typed values stay', async (t) => {
+  const { page } = await open(t, 'record');
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#module-field-title').fill('My title');
+  await elsewhere(page, { title: 'Their title' });
+  await page.evaluate(() => { (window as any).__server.on = (method: string, at: string) => method === 'GET' && at.endsWith('/records/r1') ? { status: 500, body: { error: 'App request failed' } } : undefined; });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  assert.match(await dialog.getByRole('alert').innerText(), /newest version could not be loaded\. What you typed is still here/);
+  assert.equal(await dialog.locator('#module-field-title').inputValue(), 'My title');
+  await page.evaluate(() => { (window as any).__server.on = undefined; });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.getByRole('group', { name: /Which value of Title/ }).waitFor();
+  assert.equal((await saved(page)).data.title, 'Their title');
+});
+
+const STALE = "{ status: 409, body: { error: 'The record changed since it was read', code: 'MODULE_REVISION_CONFLICT' } }";
+const SAID = 'The record changed since it was read. Refresh and try again.';
+/** Presses Refresh and waits until the page shows what somebody else saved. */
+async function refreshes(page: any, scope: any) {
+  await scope.getByRole('alert').getByText(SAID, { exact: true }).waitFor();
+  await elsewhere(page, { title: 'Newest title' });
+  await scope.getByRole('alert').getByRole('button', { name: 'Refresh' }).click();
+  await page.locator('h1', { hasText: 'Newest title' }).waitFor();
+  assert.equal(await scope.getByText(SAID).count(), 0);
+}
+
+test('archiving a record that changed says so in a full sentence, with a button that loads it again', async (t) => {
+  const { page, errors } = await open(t, 'record', { width: 390, on: `(method) => method === 'DELETE' ? ${STALE} : undefined` });
+  await page.getByRole('button', { name: 'More record actions' }).click();
+  await page.getByRole('menuitem', { name: 'Archive' }).click();
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await refreshes(page, page);
+  await noSidewaysScroll(page);
+  assert.deepEqual(errors, []);
+});
+
+test('so do changing its links and linking a task', async (t) => {
+  const { page, errors } = await open(t, 'record', { on: `(method, path) => method === 'PUT' || (method === 'POST' && path.endsWith('/module-records')) ? ${STALE} : undefined` });
+  const related = page.getByRole('region', { name: 'Related records' });
+  await related.getByRole('button', { name: 'Edit' }).click();
+  await related.getByRole('button', { name: /Tripod/ }).click();
+  await related.getByRole('button', { name: 'Save' }).click();
+  await refreshes(page, related);
+  await elsewhere(page, { title: 'Older again' });
+  await page.getByRole('button', { name: 'Link task' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Search existing tasks').fill('camera');
+  await dialog.getByRole('button', { name: /Collect the camera/ }).click();
+  await refreshes(page, dialog);
+  assert.deepEqual(errors, []);
+});

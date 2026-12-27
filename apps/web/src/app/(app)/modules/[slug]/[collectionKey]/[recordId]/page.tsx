@@ -17,7 +17,7 @@ import { ModuleIncomingRecords } from '@/components/modules/module-incoming-reco
 import { ModuleResourceRelations } from '@/components/modules/module-resource-relations';
 import { ModuleMergeHistory } from '@/components/modules/module-merge-history';
 import { ModuleRecordTaskLinks } from '@/components/modules/module-record-task-links';
-import { ModuleErrorState, ModuleLoadingState } from '@/components/modules/module-primitives';
+import { ModuleActionError, ModuleErrorState, ModuleLoadingState } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { moduleListBackHref, moduleRecordHrefFromReturnContext } from '@/lib/module-list-context';
@@ -27,8 +27,10 @@ import {
   getModuleCollectionFields,
   getModuleRecordTitle,
   getModuleRecordSubtitle,
-  moduleApiError,
+  moduleActionFailure,
   moduleRequestError,
+  normalizeModuleRecordResponse,
+  type ModuleActionFailure,
   type ModuleField,
   type ModuleMember,
   type ModuleRecord,
@@ -60,7 +62,7 @@ export default function ModuleRecordDetailPage() {
   const [archiveIntentKey, setArchiveIntentKey] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [archivedRecord, setArchivedRecord] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ModuleActionFailure | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const actionsRef = useRef<HTMLButtonElement>(null);
@@ -76,13 +78,13 @@ export default function ModuleRecordDetailPage() {
   const backHref = moduleListBackHref(slug, collectionKey, searchParams);
   const recordReturnHref = moduleRecordHrefFromReturnContext(slug, collectionKey, recordId, searchParams);
 
-  const handleUpdate = async (patch: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>) => {
+  const handleUpdate = async (patch: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>, revision?: number) => {
     if (!installedModule?.manifestDigest || !record || !collection || !editingRecord) throw new Error('This app’s current version is unavailable. Reload the page and try again.');
     const response = await api.patch(`/api/modules/${encodeURIComponent(installedModule.slug)}/records/${encodeURIComponent(record.id)}`, {
       patch,
       unset_fields: unsetFields,
       relations,
-      expected_revision: editingRecord.revision,
+      expected_revision: revision ?? editingRecord.revision,
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
@@ -90,6 +92,22 @@ export default function ModuleRecordDetailPage() {
     await recordState.mutate();
     await refreshModuleCaches(installedModule.slug);
     setNotice('Changes saved.');
+  };
+
+  const loadNewest = async () => {
+    const response = await api.get(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}?collection_key=${encodeURIComponent(collectionKey)}`);
+    if (!response.ok) throw await moduleRequestError(response, 'Try again in a moment.');
+    const body = await response.json() as unknown;
+    const latest = normalizeModuleRecordResponse(body);
+    if (!latest) throw new Error('Try again in a moment.');
+    // The page behind the form shows it too.
+    void recordState.mutate(body, { revalidate: false });
+    return latest;
+  };
+
+  const refreshRecord = async () => {
+    await recordState.mutate();
+    await refreshModuleCaches(slug);
   };
 
   const handleDelete = async () => {
@@ -102,7 +120,7 @@ export default function ModuleRecordDetailPage() {
         expected_manifest_digest: installedModule.manifestDigest,
         idempotency_key: archiveIntentKey ?? createIntentKey(),
       });
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to archive ${collection.singularName.toLowerCase()}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to archive ${collection.singularName.toLowerCase()}.`);
       setArchivedRecord(`${slug}/${recordId}`);
       try {
         await refreshModuleCaches(installedModule.slug);
@@ -110,7 +128,13 @@ export default function ModuleRecordDetailPage() {
         router.replace(backHref);
       }
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Unable to archive this record.');
+      const failure = moduleActionFailure(error, 'Unable to archive this record.');
+      setActionError(failure);
+      // The question goes, so that the reason and its Refresh button can be reached.
+      if (failure.refresh) {
+        setConfirmingDelete(false);
+        setArchiveIntentKey(null);
+      }
     } finally {
       setDeleting(false);
     }
@@ -194,13 +218,11 @@ export default function ModuleRecordDetailPage() {
           )}
         </div>
 
-        {(actionError || notice) && (
-          <div
-            role={actionError ? 'alert' : 'status'}
-            className="mt-4 rounded-lg px-3 py-2 text-[0.8125rem]"
-            style={{ color: actionError ? 'var(--error)' : 'var(--status-green)', background: actionError ? 'var(--danger-subtle)' : 'var(--status-done-bg)' }}
-          >
-            {actionError ?? notice}
+        {actionError ? (
+          <ModuleActionError failure={actionError} className="mt-4" onRefresh={() => { setActionError(null); void refreshRecord(); }} />
+        ) : notice && (
+          <div role="status" className="mt-4 rounded-lg px-3 py-2 text-[0.8125rem]" style={{ color: 'var(--status-green)', background: 'var(--status-done-bg)' }}>
+            {notice}
           </div>
         )}
 
@@ -210,7 +232,7 @@ export default function ModuleRecordDetailPage() {
               enabled={canWrite}
               resourceRef={resourceRef}
             />
-            <ModuleRecordTaskLinks key={`tasks:${record.id}`} slug={installedModule.slug} recordId={record.id} resourceId={record.resourceId} title={title} returnHref={recordReturnHref} canWrite={canWrite} />
+            <ModuleRecordTaskLinks key={`tasks:${record.id}`} slug={installedModule.slug} recordId={record.id} resourceId={record.resourceId} title={title} returnHref={recordReturnHref} canWrite={canWrite} onRefresh={refreshRecord} />
           {collection.hasRelatedLatest && <ModuleRelatedLatest key={`latest:${record.id}`} slug={installedModule.slug} recordId={record.id} />}
           <ModuleIncomingRecords key={`incoming:${record.id}`} installedModule={installedModule} collection={collection} record={record} canWrite={canWrite} />
           <details className="deft-soft-card">
@@ -250,16 +272,14 @@ export default function ModuleRecordDetailPage() {
               recordRevision={record.revision}
               manifestDigest={installedModule.manifestDigest ?? ''}
               canWrite={canWrite}
-              onRecordChanged={async () => {
-                await recordState.mutate();
-                await refreshModuleCaches(installedModule.slug);
-              }}
+              onRecordChanged={refreshRecord}
             />
             <ModuleResourceRelations
               slug={installedModule.slug}
               collection={collection}
               recordId={record.id}
               canWrite={canWrite}
+              onRefresh={refreshRecord}
             />
           </aside>
         </div>
@@ -273,6 +293,7 @@ export default function ModuleRecordDetailPage() {
         record={editingRecord}
         onClose={() => setEditingRecord(null)}
         onSubmit={handleUpdate}
+        onReload={loadNewest}
       />
       {confirmingDelete && (
         <ConfirmDialog
