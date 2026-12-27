@@ -683,6 +683,17 @@ test('MCP task_update, agent_employee_list/get and idempotent replays follow the
   assert.equal((await humanAgentEmployeeGet({ employee_id: hiddenAgentEmployee }, mcp(guest))).isError, true);
   assert.ok(parse(await humanAgentEmployeeList({ include_paused: true }, mcp(sharer))).some((row: any) => row.id === hiddenAgentEmployee));
 
+  // How much an agent did today, and when, is for others than a guest of a room it is in; what it may do stays.
+  await c.query('UPDATE agent_employees SET daily_action_count = 7, max_daily_actions = 50, daily_action_reset_at = now(), last_work_outcome_at = now() WHERE id = $1', [agentEmployee]);
+  const agentTold = async (viewer: string) => {
+    const listed = parse(await humanAgentEmployeeList({ include_paused: true }, mcp(viewer))).find((row: any) => row.id === agentEmployee);
+    const one = parse(await humanAgentEmployeeGet({ employee_id: agentEmployee }, mcp(viewer)));
+    return { count: one.daily_action_count, limit: one.max_daily_actions, worked: [listed, one].map((row) => typeof row.last_work_outcome_at), names: [listed.name, one.name] };
+  };
+  const names = ['Agatha Agent', 'Agatha Agent'];
+  assert.deepEqual(await agentTold(guest), { count: undefined, limit: 50, worked: ['undefined', 'undefined'], names });
+  for (const viewer of [sharer, admin, owner]) assert.deepEqual(await agentTold(viewer), { count: 7, limit: 50, worked: ['string', 'string'], names });
+
   // A result stored while Stella Friend was a member is not repeated to her as a guest.
   const key = `gpv-replay-${run}`;
   const first = await humanTaskUpdate({ task_id: task, patch: { priority: 'p1' }, idempotency_key: key }, writer(friend));

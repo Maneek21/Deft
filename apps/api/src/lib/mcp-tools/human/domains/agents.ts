@@ -5,7 +5,7 @@ import { currentDailyUsage } from '../../../agent-daily-limit.js';
 import { changeAgentState } from '../../../agent-state.js';
 import { agentEmployees } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { peopleViewer, personVisibleSql, type PeopleViewer } from '../../../people-visibility.js';
 import { type HumanToolContext, requireScope, canManageWorkspace, type HumanToolDescriptor } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit } from '../schema-helpers.js';
@@ -21,9 +21,13 @@ function employeeFields(ctx: HumanToolContext) {
   };
 }
 
-function forViewer<T extends { id: string; canUse: boolean }>(row: T) {
-  return { ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` };
-}
+/** How much an agent does, and when, is for others than a guest: they may work with one customer of several (agentForGuest). */
+const WORK_DONE = ['daily_action_count', 'last_work_outcome_at'];
+
+const forViewer = (viewer: PeopleViewer) => <T extends { id: string; canUse: boolean }>(row: T) => {
+  const seen = { ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` };
+  return viewer.guest ? Object.fromEntries(Object.entries(seen).filter(([field]) => !WORK_DONE.includes(field))) : seen;
+};
 
 export async function humanAgentEmployeeList(args: { include_paused?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
@@ -33,7 +37,7 @@ export async function humanAgentEmployeeList(args: { include_paused?: boolean; l
     eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     args.include_paused ? sql`true` : eq(agentEmployees.is_active, true), personVisibleSql(viewer, agentEmployees.user_id),
   )).orderBy(agentEmployees.name).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult(rows.map(forViewer));
+  return textResult(rows.map(forViewer(viewer)));
 }
 
 export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -48,7 +52,7 @@ export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx:
     eq(agentEmployees.id, args.employee_id), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     personVisibleSql(viewer, agentEmployees.user_id),
   )).limit(1);
-  return row ? textResult(forViewer(row)) : errorResult('Agent employee not found');
+  return row ? textResult(forViewer(viewer)(row)) : errorResult('Agent employee not found');
 }
 
 export async function humanAgentEmployeeUpdateState(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
