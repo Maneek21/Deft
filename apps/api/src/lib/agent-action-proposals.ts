@@ -8,6 +8,7 @@ import { isDatabaseError } from './defty-reply-guard.js';
 import { db } from './db.js';
 import { RetryLaterJobError } from './queues.js';
 import { getOrgAIConfig } from './org-ai-config.js';
+import { REST_BY_NOBODY_COPY } from './agent-approval-copy.js';
 import { isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -222,6 +223,8 @@ export function reconcilePersistedProposalContent(reply: string, actionNames: st
     omitted.length ? `Not prepared: ${omitted.map(humanizeAction).join(', ')}. Verify the exact targets, current record revision, manifest digest, field changes and access before preparing these changes.` : '',
     existingActionNames.length ? `An existing request already represents: ${existingActionNames.map(humanizeAction).join(', ')}.` : '',
     ...warnings,
+    // What nobody can approve here is no outcome of a proposal: that stays said.
+    content.includes(REST_BY_NOBODY_COPY) ? REST_BY_NOBODY_COPY : '',
     stepsWithoutCard,
   ].filter(Boolean).join('\n\n');
 }

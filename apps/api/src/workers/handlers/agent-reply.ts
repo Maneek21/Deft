@@ -7,7 +7,8 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
-import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
+import { APPROVAL_BY_NOBODY_COPY, DOCUMENT_CHANGED_COPY, nobodyApprovesCopy, normalizeApprovalSurfaceCopy, REST_BY_NOBODY_COPY, withoutProposalClaims } from '../../lib/agent-approval-copy.js';
+import { ownerOrAdminReviewsFrom } from '../../lib/pending-approval-audience.js';
 import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
@@ -61,7 +62,7 @@ import {
   AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
 } from '../../lib/document-audience.js';
 import {
-  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY,
+  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY, WRITE_SHEET_CELLS_ACTION,
 } from '../../lib/agent-document-write-tools.js';
 import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-access.js';
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
@@ -104,6 +105,20 @@ function stripMentionSyntax(content: string): string {
     .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const DOCUMENT_NOUN = String.raw`(?:documents?|docs?|spreadsheets?|sheets?|paragraphs?|sections?|parts?|chapters?|headings?|cells?|rows?|columns?|tables?)`;
+const NAMES_DOCUMENT = new RegExp(String.raw`\b${DOCUMENT_NOUN}\b`, 'i');
+const INTO_DOCUMENT = new RegExp(String.raw`\b(?:in|into|to|of|from|on)\s+(?:(?:the|this|that|my|our|your)\s+(?:[\w-]+\s+){0,2}?)?${DOCUMENT_NOUN}\b`, 'i');
+const NEW_DOCUMENT = /\b(?:create|make|start|draft|write|add|open|need|want)\s+(?:me\s+)?(?:an?|another|new)\s+(?:[\w-]+\s+){0,2}?(?:documents?|docs?|spreadsheets?|sheets?)\b/i;
+const SENDS_OR_ASSIGNS = /\b(?:post|send|share|remind|assign|invite|notify|comment|tell\s+(?!me\b)\w+)\b/i;
+const OTHER_OBJECT = /\b(?:tasks?|todos?|tickets?|messages?|announcements?|channels?|rooms?|spaces?|reminders?|wiki|notes?|decisions?|events?|meetings?|labels?|records?|contacts?|[A-Z][A-Z0-9]{1,11}-\d+)\b/i;
+
+/** Whether a request names a document to change, and no part of it asks for anything else to be made, sent or changed. */
+export function asksOnlyToChangeDocument(content: string): boolean {
+  const plain = stripMentionSyntax(content.replace(/\n+/g, '. '));
+  return NAMES_DOCUMENT.test(plain) && !plain.split(/[,.;:!?]+|\b(?:and|then)\b/i).some((part) =>
+    SENDS_OR_ASSIGNS.test(part) || NEW_DOCUMENT.test(part) || (OTHER_OBJECT.test(part) && !INTO_DOCUMENT.test(part)));
 }
 
 /** "Who works on this task?", "Can you tell me who has the task for the launch?" */
@@ -385,8 +400,9 @@ export async function resolvePendingActionTargets(
    * claim row records (agent-document-write-tools.ts claimEditRequest). An
    * edit that links an existing action is kept only when that action is this
    * request's own (pendingEditLinkIsOwn); without it, none is.
+   * `documentWarnings` gets those of the warnings that are about a change to a document.
    */
-  run?: { requestMessageId: string } | null,
+  run?: { requestMessageId: string; documentWarnings?: string[] } | null,
 ): Promise<{ actions: any[]; warnings: string[] }> {
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
@@ -677,13 +693,14 @@ export async function resolvePendingActionTargets(
       // it keeps the document, the summary and the operations its suggestion is
       // made from (persistAgentReplyWithActions stores { document_id, summary }).
       const documentId = typeof action.params.document_id === 'string' ? action.params.document_id : '';
+      const refuse = (warning: string) => { warnings.push(warning); run?.documentWarnings?.push(warning); };
       const role = documentId ? await documentRoleFor(userId, orgId, documentId) : null;
       if (!role) {
-        warnings.push('I could not find that document.');
+        refuse('I could not find that document.');
         continue;
       }
       if (!roleAtLeast(role, 'edit')) {
-        warnings.push(EDIT_REFUSAL_COPY.asker_cannot_edit);
+        refuse(EDIT_REFUSAL_COPY.asker_cannot_edit);
         continue;
       }
       // R (8 Dec): a sheet edit carries `sheetOps`, a document edit `ops`
@@ -697,7 +714,7 @@ export async function resolvePendingActionTargets(
       if (action.existing_action_id !== undefined
         && !(await pendingEditLinkIsOwn(orgId, userId, sourceSpaceId, run?.requestMessageId ?? null, action, documentId))) {
         // Not this request's own pending edit: dropped, never linked to this reply.
-        warnings.push('I could not attach that edit suggestion to this reply.');
+        refuse('I could not attach that edit suggestion to this reply.');
         continue;
       }
       resolvedActions.push({
@@ -791,6 +808,8 @@ export async function resolvePendingActionTargets(
 
   return { actions: resolvedActions, warnings };
 }
+
+const isDocumentEdit = (action: unknown): boolean => action === DOCUMENT_EDIT_ACTION || action === WRITE_SHEET_CELLS_ACTION;
 
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
@@ -2017,6 +2036,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     let fallbackProjectName: string | null = null;
     let compiledActionDraft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null = null;
     let actionCompilerRecoveryAttempted = false;
+    /** The answer's text is the compiler's own line about its drafts. */
+    let answeredByCompiler = false;
     if (pendingDraft && !followed) {
       actionCompilerRecoveryAttempted = true;
       try {
@@ -2076,6 +2097,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const webSearch = followed || wantsDiscussionTask ? null : await openWebSearch(orgId, userId, { spaceId, message: content }).catch(() => null);
     try {
       if (compiledActionDraft && (compiledActionDraft.actions.length > 0 || compiledActionDraft.clarification)) {
+        answeredByCompiler = true;
         result = {
           text: compiledActionDraft.summary
             ?? compiledActionDraft.clarification
@@ -2421,11 +2443,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const validatedPendingActions: any[] = [];
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
-    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
+    let documentWarnings: string[] = [];
+    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId, documentWarnings });
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);
-      else proposalValidationWarnings.push(validation.message);
+      else {
+        proposalValidationWarnings.push(validation.message);
+        if (isDocumentEdit(action.action)) documentWarnings.push(validation.message);
+      }
     }
     let pendingActions = validatedPendingActions.map(normalizePendingApprovalTier);
     const pendingActionTargetWarnings = [...proposalValidationWarnings, ...resolvedPendingActions.warnings];
@@ -2469,16 +2495,53 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // another failure that needs to be shown alongside the project problem.
     const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
       && rawPendingActions.every((action: any) => action.action === 'create_task');
-    // A guest's proposals are decided by an owner or admin; a change to a document waits for the guest's own review.
-    const decidedByOthers = pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION) && await isGuestMember(orgId, userId);
+    // A guest's proposals are decided by an owner or admin; a change to a document waits for the guest's own review. So a question
+    // about such a change is asked as it is: what was proposed tells what it is about, and the request itself where nothing was.
+    const drafted = [...rawPendingActions, ...(compiledActionDraft?.pendingActions ?? [])];
+    const onlyDocumentWanted = !wantsDiscussionTask && drafted.every((action: any) => isDocumentEdit(action.action)) && !result.text.includes(APPROVAL_BY_NOBODY_COPY)
+      && (drafted.length > 0 || result.executedActions.some((action: any) => isDocumentEdit(action.action))
+        || asksOnlyToChangeDocument(pendingDraft ? `${pendingDraft.request_text}\n${promptContent}` : promptContent));
+    if (onlyDocumentWanted) documentWarnings = pendingActionTargetWarnings;
+    const otherWanted = pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION)
+      || pendingActionTargetWarnings.length > documentWarnings.length || (!onlyDocumentWanted && Boolean(writeIntentClarificationMessage));
+    const askedByGuest = (otherWanted || Boolean(writeIntentClarificationMessage)) && await isGuestMember(orgId, userId);
+    const proposesForGuest = otherWanted && askedByGuest;
+    // The fixed questions ask for a task, a status or a channel: about a document, Defty's own words say more.
+    if (askedByGuest && onlyDocumentWanted && !compiledActionDraft?.clarification) {
+      writeIntentClarificationMessage = hasApprovalQueuedClaim(result.text) ? buildWriteIntentClarification('', result.text) : '';
+    }
+    // Where none of them reads the conversation nobody could ever decide: no proposal is kept, and no question asked for one.
+    const nobodyDecidesHere = proposesForGuest && !await ownerOrAdminReviewsFrom(orgId, spaceId);
+    const undecidable = new Set<any>();
+    if (proposesForGuest) {
+      for (const action of pendingActions) {
+        if (action.action !== DOCUMENT_EDIT_ACTION
+          && (nobodyDecidesHere || !await ownerOrAdminReviewsFrom(orgId, spaceId, action.params?.source_message_id))) undecidable.add(action);
+      }
+      pendingActions = pendingActions.filter((action: any) => !undecidable.has(action));
+    }
+    const cannotDoHere = nobodyDecidesHere || undecidable.size > 0;
+    // The reply is made from what is handed on with it, so what nobody can approve is no part of that.
+    const undecidableNodes = new Set([...undecidable].map((action) => action.node_id));
+    const decidableNodes = compiledActionDraft?.graph?.actions.filter((node) => !undecidableNodes.has(node.id) && (!nobodyDecidesHere || isDocumentEdit(node.tool)));
+    const actionGraph = !cannotDoHere ? compiledActionDraft?.graph
+      : compiledActionDraft?.graph && decidableNodes?.length ? { ...compiledActionDraft.graph, actions: decidableNodes } : undefined;
+    const keptWarnings = nobodyDecidesHere ? documentWarnings : pendingActionTargetWarnings;
+    const targetQuestion = nobodyDecidesHere ? buildTargetClarificationMessage(documentWarnings) : targetClarificationMessage;
+    // Beside a change to a document that waits for the guest's own yes, was made, or is asked about, only the rest can't be done here.
+    const documentChanged = result.executedActions.some((action: any) => isDocumentEdit(action.action) && action.success);
+    const documentChange = documentChanged || pendingActions.some((action: any) => isDocumentEdit(action.action));
+    const restCannotBeDone = cannotDoHere || (documentChange && result.text.includes(APPROVAL_BY_NOBODY_COPY));
+    const ownWords = answeredByCompiler ? '' : result.text;
+    const decidedByOthers = proposesForGuest && pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION);
     const approvalCopy = (text: string) => normalizeApprovalSurfaceCopy(text, decidedByOthers);
-    const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
+    const referentialApprovalReplyText = !cannotDoHere && fallbackReferentialStatusUpdates?.length
       ? approvalCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
         ...fallbackReferentialStatusUpdates.map((action: any) => `- ${action.params.task_identifier} → ${action.params.new_status}`),
       ].join('\n'))
       : null;
-    const literalPostApprovalReplyText = literalPostMessageOverride
+    const literalPostApprovalReplyText = !cannotDoHere && literalPostMessageOverride
       ? approvalCopy(`I drafted a message for #${pendingActions.find((action: any) => action.action === 'post_message')?.params.space_name ?? literalPostMessageOverride.params.space_name}.`)
       : null;
     const taskTargets = pendingActions.flatMap((action: any) =>
@@ -2493,10 +2556,19 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalTasks = askerApprovalTasks.filter((task) => approvalTasksEveryoneSees.has(task.id));
     const concrete = formatDeftyApprovalReply(pendingActions, approvalTasks);
     const concreteApprovalReplyText = concrete && decidedByOthers ? approvalCopy(concrete) : concrete;
-    const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
+    const restReply = () => {
+      const said = decidedByOthers ? ownWords.replaceAll(APPROVAL_BY_NOBODY_COPY, '').trim() : withoutProposalClaims(ownWords, documentChange);
+      return [
+        pendingActions.length > 0 ? concreteApprovalReplyText ?? approvalCopy(said).trim() : said || (documentChanged && !triggerEdits?.lines.length ? DOCUMENT_CHANGED_COPY : ''),
+        targetQuestion, REST_BY_NOBODY_COPY,
+      ].filter(Boolean).join('\n\n');
+    };
+    const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (!cannotDoHere && compiledActions && compiledActionDraft?.summary
       ? approvalCopy(compiledActionDraft.summary)
       : approvalCopy(result.text));
-    const primaryReply = targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
+    const primaryReply = restCannotBeDone
+      ? pendingActions.length > 0 || documentChange || targetQuestion ? restReply() : nobodyApprovesCopy(ownWords)
+      : targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
         ? [approvalReplyText, targetClarificationMessage].filter(Boolean).join('\n\n')
@@ -2519,9 +2591,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
     const planned = doneAtOnce.flatMap((action: any) => action.action === 'create_plan' && Array.isArray(action.params?.steps)
       ? action.params.steps.filter((step: any) => typeof step?.tool === 'string' && step.tool !== '').map((step: any) => ({ action: step.tool, params: step.params })) : []);
-    const prepared = new Set(pendingActions.map((action: any) => action[PREPARED]));
-    const surviving = [...pendingActions, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
-    const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
+    const prepared = new Set([...pendingActions, ...undecidable].map((action: any) => action[PREPARED]));
+    const surviving = [...pendingActions, ...undecidable, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
+    const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && (!nobodyDecidesHere || isDocumentEdit(write.action)) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
     // Over the limit, its own warning says how to go on.
     const agentReplyContent = readOnlyRequest || inlineLimitExceeded || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
       : withStepsNote(answeredContent, refusedWritesNote(dropped, pendingDraft?.request_text ?? content, askerApprovalTasks));
@@ -2535,7 +2607,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       is_agent_reply: true,
       reply_to_message_id: messageId,
       // The no-project answer asks nothing, so the next message is not an answer to it.
-      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
+      defty_pending: !cannotDoHere && !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
           kind: 'action_draft' as const, request_message_id: requestMessageId,
           request_text: pendingDraft?.request_text ?? cleanContent,
@@ -2544,7 +2616,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: (noProjectAnswer
+      agent_blocks: (noProjectAnswer || restCannotBeDone
         ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
         : result.assistantBlocks) ?? undefined,
       model: result.model,
@@ -2554,8 +2626,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       web_search: webSearchForStorage(webSearch),
       pending_actions: pendingActions.length > 0 ? pendingActions : undefined,
       action_compiler_metrics: compiledActionDraft?.metrics,
-      action_graph: compiledActionDraft?.graph,
-      proposal_preparation_warnings: pendingActionTargetWarnings.length ? pendingActionTargetWarnings : undefined,
+      action_graph: actionGraph,
+      proposal_preparation_warnings: keptWarnings.length ? keptWarnings : undefined,
       agent_run_metrics: result.metrics,
       read_diagnostics: projectAgentReadDiagnostics(result.executedActions),
       // M9 carry-forward 4: each edit that went straight in, references only, for the reply's Undo button

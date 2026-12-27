@@ -155,7 +155,7 @@ import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
-import { storableAppName } from './person-app-name.js';
+import { knownAppName } from './person-app-name.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -354,7 +354,7 @@ function summaryOf(params: unknown): string {
 }
 
 /** The app a person's own edit came through, or null. */
-const appNameOf = (params: unknown) => (isRecord(params) ? storableAppName(params.app_name) : null);
+const appNameOf = (params: unknown) => (isRecord(params) ? knownAppName(params.app_name) : null);
 
 // ---------------------------------------------------------------------------
 // Proposing
