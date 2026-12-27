@@ -416,9 +416,8 @@ test('every table is read by the export or named in what it leaves out', { skip 
     [/^(api_keys|connected_accounts|integrations|mcp_\w+|tools|oauth_\w+|ics_\w+|channel_hooks|triggers|agent_(schedules|webhooks|employee_templates|employee_skills)|workflow_(rules|rule_settings|web_sends)|workspace_web_search|capability_provider_snapshots|invites|web_sessions|revoked_tokens|two_step_challenges|user_two_step|user_two_step_recovery_codes)$/, /^Integration settings/],
     [/^(message_bookmarks|saved_views|module_saved_views|favorites|doc_favorites|drive_file_favorites|space_sections|space_section_channels|user_appearance|document_user_settings|onboarding_state|(message|note|wiki_page)_versions)$/, /^Personal preferences/],
     [/^document_block_authors$/, /^The live-editing state/],
-    [/^(audit_log|org_member_privilege_history|thread_reads|document_access_requests|task_imports|user_mail|user_mail_links|workspace_storage_warnings|seat_statements|member_exports|member_export_settings|job_queue|attachment_derivatives|drives_move_runs|module_mutation_receipts|module_record_merges|native_reference_states|deft_\w+)$/, /^Records Deft keeps/],
+    [/^(audit_log|org_member_privilege_history|thread_reads|document_access_requests|task_imports|user_mail|user_mail_links|workspace_storage_warnings|seat_statements|member_exports|member_export_settings|job_queue|attachment_derivatives|drives_move_runs|module_mutation_receipts|module_record_merges|resource_relation_receipts|native_reference_states|deft_\w+)$/, /^Records Deft keeps/],
     [/^(teams|team_members|team_resources|user_groups|user_group_members|tags|entity_tags|task_templates|task_activity|pinned_messages|document_suggestions|cross_references|(project_document|project_drive|task_document)_links|wiki_citations|skills|custom_emoji|app_\w+)$/, /^Teams and groups/],
-    [/^resource_relation_(edges|receipts|sets)$/, /^Links from module records/],
   ];
   const { rows } = await client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`);
   const tables = rows.map((row) => row.table_name as string);

@@ -32,6 +32,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
 - An Inbox entry closed more than a year ago could come back as new.
 - **A link from one app to another finds every record.** The list to choose from shows the first 25 and searches all of them by name. Until now it only knew the first hundred.
+- **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
 
 ### Known limits
 

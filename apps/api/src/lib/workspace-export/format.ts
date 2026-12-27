@@ -78,5 +78,5 @@ export const NOT_INCLUDED: readonly string[] = [
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.',
   'Records Deft keeps for its own work: the audit log, what somebody has read, requests for access to documents, imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.',
   'Teams and groups for mentions, tags, task templates, the activity list of a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what a connected App keeps for itself.',
-  'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.',
+  'Links from app records (such as Contacts) to other Deft items, such as tasks. Links between app records are included when both records are.',
 ];
