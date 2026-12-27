@@ -10,6 +10,30 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.7] — 2026-12-27 (prerelease)
+
+Five repairs for installations that stay on 171.6 for now. **If you already run preview.172, do not install this version:** it is older. 172 already has the first repair below, except for AI agents; that and the others come with the next release.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4, 171.5 or 171.6, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.6 runs on the same database.
+
+### Fixed
+
+- **Somebody who is invited back starts fresh.** Drives, documents and AI agents that were shared with them by name, and the projects and teams they led, are no longer theirs when they come back, whether as a guest, member or admin. Nothing is deleted: share what they need again. Tasks they are named on stay as they are. This works from the next invitation on: for somebody who came back before this update, check the drives, documents, agents and leads yourself.
+- **Withdrawing an invitation says what it does.** Somebody who is invited back and still has a password is in the workspace at once. People now shows them as active, and withdrawing the invitation tells you to remove them under People. Before, it said that it worked and left them in. Whoever cannot sign in yet is taken out with the invitation, as before.
+- **Notifications end with the sign-in.** A browser stops showing them when you log out there, when somebody else signs in there, or when you are removed from the workspace. They end in all your browsers when you change your password or sign in with a recovery code. After that, or when your sign-in runs out after 30 days, turn them on again in your profile. A browser that was signed out from elsewhere may still show them until Deft is opened there.
+- **A guest manages a room they made only while they are in it**: renaming it, taking people out and closing it. Members, admins and owners keep this after leaving the room, as before.
+- **A file added to a task appears at once** for everybody who has the task open. Before, it appeared when they opened the task again.
+
+### Known limits
+
+- When the person who made the general room is a guest who is not in it, nobody can take a guest out of that room with its own button. Add that person to the room again, or remove the guest from the workspace.
+- An agent's Access page that was open before the invitation, and is saved after it, shares the agent with that person again. Load the page again before you save.
+- Somebody who has not accepted their invitation yet needs a new invitation, not a recovery link. With a recovery link they can set a password and still not sign in.
+
 ## [0.3.0-preview.171.6] — 2026-12-26 (prerelease)
 
 A small update for people who run Deft on their own server. If you open Deft by a plain `http` address, install it: sending messages and creating tasks did not work there.
