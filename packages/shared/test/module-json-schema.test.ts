@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { parseSupportedDeftModuleManifest } from '../src/modules.js';
+import {
+  MODULE_LIMITS,
+  MODULE_RESERVED_FIELD_KEYS,
+  ModuleFieldV2Schema,
+  ModuleQueryFilterSchema,
+  ModuleViewSchema,
+  parseSupportedDeftModuleManifest,
+} from '../src/modules.js';
 import { validateJsonSchema } from './json-schema-subset.js';
 
 const published = JSON.parse(readFileSync(new URL('../../../docs/schemas/deft.module.v1.schema.json', import.meta.url), 'utf8')) as Record<string, unknown>;
@@ -66,5 +73,50 @@ describe('the published app file JSON Schema', () => {
     }
     const emoji = String.fromCodePoint(0x1f600);
     assert.deepEqual(validateJsonSchema({ type: 'string', pattern: '^.$' }, emoji), []);
+  });
+});
+
+describe('the app file reference people and their AI write from', () => {
+  const guide = readFileSync(new URL('../../../docs/module-reference.md', import.meta.url), 'utf8');
+
+  test('its example is an app file Deft accepts', () => {
+    const example = JSON.parse(/```json\n([\s\S]*?)```/u.exec(guide)![1]!) as Record<string, unknown>;
+    assert.deepEqual(validateJsonSchema(published, example), []);
+    parseSupportedDeftModuleManifest(example);
+  });
+
+  test('it names every property, field type, view type, filter operator and reserved key', () => {
+    const properties = new Set<string>();
+    const collect = (node: unknown): void => {
+      if (!node || typeof node !== 'object') return;
+      const named = (node as { properties?: Record<string, unknown> }).properties;
+      if (named) for (const key of Object.keys(named)) properties.add(key);
+      Object.values(node).forEach(collect);
+    };
+    collect(published);
+    assert.ok(properties.size > 30);
+    const names = [
+      ...properties,
+      ...ModuleFieldV2Schema.options.map((option) => option.shape.type.value),
+      ...ModuleViewSchema.options.map((option) => option.shape.type.value),
+      ...ModuleQueryFilterSchema.shape.operator.options,
+      ...MODULE_RESERVED_FIELD_KEYS,
+    ];
+    assert.deepEqual(names.filter((name) => !guide.includes(`\`${name}\``)
+      && !guide.includes(`\`search.${name}\``)), []);
+  });
+
+  test('it gives the limits that refuse a file', () => {
+    const said = (text: string) => assert.ok(guide.includes(text), text);
+    said(`${MODULE_LIMITS.manifest_bytes / 1024} KiB`);
+    said(`1–${MODULE_LIMITS.collections_per_module} record types`);
+    said(`1–${MODULE_LIMITS.fields_per_collection} \`fields\``);
+    said(`1–${MODULE_LIMITS.select_options_per_field} \`options\``);
+    said(`up to ${MODULE_LIMITS.views_per_collection} views`);
+    said(`1–${MODULE_LIMITS.fields_per_view} distinct field keys`);
+    said(`1–${MODULE_LIMITS.search_fields_per_collection} distinct keys`);
+    said(`up to ${MODULE_LIMITS.search_subtitle_fields} distinct keys`);
+    said(`1–${MODULE_LIMITS.display_name_chars} characters`);
+    said(`1–${MODULE_LIMITS.description_chars}`);
   });
 });

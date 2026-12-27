@@ -44,9 +44,9 @@ export function mapModuleImportRows(collection: ModuleCollection, mapping: strin
     const field = collection.fields.find((item) => item.key === key);
     if (!field || ['relation', 'resource_ref', 'member'].includes(field.type)) throw new Error('Choose a supported destination field.');
     const raw = cells[index]!.trim(); let value: unknown = raw;
-    if (field.type === 'number') { value = Number(raw); if (!Number.isFinite(value)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs a number.`); }
+    if (field.type === 'number') { value = Number(raw); if (!Number.isFinite(value)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs a number. Found "${raw.slice(0, 40)}".`); }
     if (field.type === 'boolean') {
-      if (!/^(true|false|yes|no|1|0)$/i.test(raw)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs true/false or yes/no.`);
+      if (!/^(true|false|yes|no|1|0)$/i.test(raw)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs yes or no. Found "${raw.slice(0, 40)}".`);
       value = /^(true|yes|1)$/i.test(raw);
     }
     if (field.type === 'single_select') value = field.options.find((option) => option.value.toLowerCase() === raw.toLowerCase() || option.label.toLowerCase() === raw.toLowerCase())?.value ?? raw;

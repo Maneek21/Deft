@@ -9,6 +9,7 @@ import {
 import { askForAccess } from './agent-access';
 import {
   cleanIssueText,
+  describeRecordIssue,
   formatManifestError,
   limitIssueLines,
   type ReadableIssueReport,
@@ -914,10 +915,19 @@ export function formatModuleNumberValue(value: string | number): string {
   return `${sign}${integer!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction}`;
 }
 
-export function formatModuleFieldValue(value: unknown, field?: Pick<ModuleField, 'type' | 'options'>): string {
+/** The people a list of records names, by id, from the "members" of its answer. */
+export function moduleMemberNames(members: ReadonlyArray<{ id: string; label: string }> | undefined): ReadonlyMap<string, string> {
+  return new Map((members ?? []).map((member) => [member.id, member.label]));
+}
+
+/** `names` are the people the workspace knows, by id. Without them a person is shown as stored. */
+export function formatModuleFieldValue(value: unknown, field?: Pick<ModuleField, 'type' | 'options'>, names?: ReadonlyMap<string, string>): string {
   if (value === null || value === undefined || value === '') return '—';
+  if (Array.isArray(value) && value.length === 0) return '—';
+  if (field?.type === 'member' && names) {
+    return (Array.isArray(value) ? value : [value]).map((id) => names.get(String(id)) ?? 'Former member').join(', ');
+  }
   if (Array.isArray(value)) {
-    if (value.length === 0) return '—';
     return value.map((item) => optionLabel(String(item), field?.options ?? [])).join(', ');
   }
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -1052,19 +1062,126 @@ export function diffModuleRecordUpdate(
   return { patch, unsetFields };
 }
 
-export async function moduleApiError(response: Response, fallback: string): Promise<string> {
-  const raw = await response.json().catch(() => null) as unknown;
-  const body = (raw && typeof raw === 'object' ? raw : {}) as { error?: unknown; code?: unknown };
+/** A refused request: what to say, and what the server said about it. */
+export class ModuleRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: string | null,
+    readonly status: number,
+    /** Why a field was refused, by field key. */
+    readonly fieldErrors: Record<string, string> = {},
+    /** What the page shows is out of date: loading it again is the way on. */
+    readonly refresh = false,
+  ) {
+    super(message);
+    this.name = 'ModuleRequestError';
+  }
+}
+
+/** The answer about an app that is turned off. Whoever gets it may know that much, and nothing else about the app. */
+export function isModuleOffError(error: unknown): boolean {
+  return error instanceof ModuleRequestError && error.code === 'MODULE_DISABLED';
+}
+
+/** Why an app's page can no longer be shown, for somebody who is still editing on it. */
+export function modulePageTrouble(error: unknown, off = false): string {
+  if (off || isModuleOffError(error)) return 'This app was turned off. Nothing can be saved until a workspace owner or admin turns it on again.';
+  if (error instanceof ModuleRequestError) {
+    if (error.code === 'MODULE_RECORD_NOT_FOUND') return 'This record is no longer available. Someone may have archived it.';
+    if (error.status === 403 || error.status === 404) return 'This app is no longer available to you.';
+  }
+  return error ? 'The newest version could not be loaded.' : 'This app was changed, and this page no longer fits it.';
+}
+
+/** Said about a 409 that no fresh read clears: a reserved name and a version that is not higher name what to change instead. */
+const NOT_CLEARED_BY_REFRESH = new Set(['MODULE_SAVED_VIEW_CONFLICT', 'MODULE_IDENTITY_RESERVED', 'MODULE_UPDATE_NOT_AVAILABLE', 'MODULE_DISABLED']);
+const needsRefresh = (status: number, body: { code?: unknown }) => status === 409 && !NOT_CLEARED_BY_REFRESH.has(String(body.code));
+
+function moduleErrorMessage(status: number, body: { code?: unknown }, fallback: string): string {
   const lines = readableErrorLines(body);
   if (lines) return lines;
   const detail = readableErrorText(body) ?? fallback;
-  if (response.status === 409 && body.code === 'MODULE_SAVED_VIEW_CONFLICT') return `${detail.replace(/[.!?]$/, '')}. Choose a different name.`;
-  // A reserved name never clears on refresh: the message says what to change.
-  if (response.status === 409 && body.code === 'MODULE_IDENTITY_RESERVED') return detail;
-  // Nor does a version that is not higher: the message names the version to use.
-  if (response.status === 409 && body.code === 'MODULE_UPDATE_NOT_AVAILABLE') return detail;
-  if (response.status === 409) return /\brefresh\b/i.test(detail) ? detail : `${detail} Refresh and try again.`;
-  return detail;
+  const sentence = /[.!?]$/.test(detail) ? detail : `${detail}.`;
+  if (status === 409 && body.code === 'MODULE_SAVED_VIEW_CONFLICT') return `${sentence} Choose a different name.`;
+  if (!needsRefresh(status, body)) return detail;
+  return /\brefresh\b/i.test(detail) ? detail : `${sentence} Refresh and try again.`;
+}
+
+/** The server's reasons for refusing a record, by the field each is about ('' for the record as a whole). */
+function recordIssueMessages(body: unknown, collection: ModuleCollection, sent: Record<string, unknown>): Map<string, string> {
+  const details = asRecord(asRecord(body).details);
+  const reasons = new Map<string, string>();
+  for (const entry of Array.isArray(details.issues) ? details.issues : []) {
+    const issue = asRecord(entry);
+    // The record check names the field; the request check gives the way to it (data or patch, then the field).
+    const path = Array.isArray(issue.path) ? issue.path : [];
+    // An import has rows; the only thing the request check refuses in a cell is a list that is too long.
+    if (path[0] === 'rows' && typeof path[1] === 'number') {
+      const cell = collection.fields.find((field) => field.key === path[2]);
+      reasons.set(path.join('.'), `Row ${path[1] + 1}: ${cell?.label ?? 'A value'} has too many values. ${MODULE_LIMITS.relation_values_per_field} is the most.`);
+      continue;
+    }
+    const key = asString(issue.field) ?? asString(path[1]) ?? '';
+    const field = collection.fields.find((candidate) => candidate.key === key);
+    // The one thing the request check refuses about a whole field of links is their number.
+    if (path[0] === 'relations' && path.length === 2 && field) {
+      reasons.set(key, `${field.label} has too many links. ${MODULE_LIMITS.relation_values_per_field} is the most.`);
+      continue;
+    }
+    if (!key && issue.code !== 'record_too_large') continue;
+    if (!reasons.has(key)) reasons.set(key, describeRecordIssue(field, { ...issue, field: key }, sent[key]));
+  }
+  const linked = collection.fields.find((field) => field.key === details.invalid_relation_field);
+  if (linked) reasons.set(linked.key, `${linked.label} links to a record that is no longer available. Choose another one.`);
+  return reasons;
+}
+
+export async function moduleRequestError(
+  response: Response,
+  fallback: string,
+  /** The record that was sent, to say which of its fields was refused. */
+  record?: { collection: ModuleCollection; data: Record<string, unknown> },
+): Promise<ModuleRequestError> {
+  const raw = await response.json().catch(() => null) as unknown;
+  const body = asRecord(raw);
+  const message = moduleErrorMessage(response.status, body, fallback);
+  const reasons = record ? recordIssueMessages(body, record.collection, record.data) : new Map<string, string>();
+  const people = asRecord(body.details).invalid_member_fields;
+  const fieldErrors = Object.fromEntries([
+    ...(Array.isArray(people) ? people.map((key) => [String(key), people.length === 1 ? message : 'Clear or replace the people named here.']) : []),
+    ...[...reasons].filter(([key]) => key),
+  ]) as Record<string, string>;
+  return new ModuleRequestError(reasons.size > 0 ? [...reasons.values()].join('\n') : message, asString(body.code), response.status, fieldErrors, needsRefresh(response.status, body));
+}
+
+/** What to show about an action that failed, and whether a Refresh button belongs beside it. */
+export type ModuleActionFailure = { message: string; refresh: boolean };
+
+export function moduleActionFailure(reason: unknown, fallback: string): ModuleActionFailure {
+  return { message: reason instanceof Error ? reason.message : fallback, refresh: reason instanceof ModuleRequestError && reason.refresh };
+}
+
+export async function moduleApiError(response: Response, fallback: string): Promise<string> {
+  return (await moduleRequestError(response, fallback)).message;
+}
+
+/**
+ * Why an update of an installed app was refused, for Check, Save and an
+ * uploaded new version alike. When what is already in the app stands in the
+ * way, it says that the file is fine and what to do.
+ */
+export async function moduleUpdateError(response: Response, fallback: string): Promise<string> {
+  const body = await response.clone().json().catch(() => null) as { code?: unknown; details?: { record_count?: unknown } } | null;
+  if (body?.code !== 'MODULE_VALIDATION_ERROR') return moduleApiError(response, fallback);
+  const count = body.details?.record_count;
+  const misfits = typeof count === 'number'
+    ? `${count} record${count === 1 ? '' : 's'} in this app ${count === 1 ? 'does' : 'do'}`
+    : 'what is already in this app does';
+  return [
+    `The file is fine, but ${misfits} not fit it:`,
+    readableErrorLines(body) ?? readableErrorText(body) ?? fallback,
+    'Nothing was saved. Fix that in the app first, in archived records too, or change the file so that it fits.',
+  ].join('\n');
 }
 
 export function moduleRecordHref(slug: string, collectionKey: string, recordId: string): string {

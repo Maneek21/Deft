@@ -60,6 +60,7 @@ import {
   summarizeModuleRecords,
   replaceModuleRecordRelations,
   updateBundledModule,
+  checkModuleInstallationUpgrade,
   upgradeModuleInstallationToManifest,
   updateModuleInstallation,
   updateModuleRecord,
@@ -253,6 +254,22 @@ moduleRoutes.post('/:slug/upgrade', async (c) => {
         expected_active_manifest_digest: upload.expected_active_digest,
       }),
     });
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+/** The same update, tried and taken back: a refusal here is the refusal the update would give. */
+moduleRoutes.post('/:slug/upgrade/check', async (c) => {
+  try {
+    const actor = moduleManagerFromContext(c);
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
+    await checkModuleInstallationUpgrade(actor, slug, upload.manifest, {
+      source: 'sideloaded',
+      expected_active_manifest_digest: upload.expected_active_digest,
+    });
+    return c.json({ ok: true, version: upload.manifest.version });
   } catch (error) {
     return moduleFailure(c, error);
   }

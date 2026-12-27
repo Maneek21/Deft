@@ -1,28 +1,36 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { Check, ChevronRight, Link2, Loader2, Pencil, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { chosenLinks, toggleLink, type LinkChoice } from '@/lib/module-link-choice';
 import {
   buildModuleRelationReplacePayload,
   getModuleRecordSubtitle,
   getModuleRecordTitle,
   humanizeIdentifier,
-  moduleApiError,
+  moduleActionFailure,
   moduleRecordHref,
+  moduleRequestError,
+  type ModuleActionFailure,
   type ModuleCollection,
   type ModuleField,
+  type ModuleRecord,
+  type ModuleRecordRelation,
   type ModuleRelationGroup,
 } from '@/lib/modules';
 import { useModuleRecords, useModuleRelations } from '@/hooks/use-modules';
+import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
+import { ModuleActionError } from './module-primitives';
+
+const linkId = (link: ModuleRecordRelation) => link.id;
 
 export function ModuleRecordRelations({
   slug,
   collection,
   collections,
-  recordId,
-  recordRevision,
+  record,
   manifestDigest,
   canWrite,
   onRecordChanged,
@@ -30,14 +38,13 @@ export function ModuleRecordRelations({
   slug: string;
   collection: ModuleCollection;
   collections: ModuleCollection[];
-  recordId: string;
-  recordRevision: number;
+  record: ModuleRecord;
   manifestDigest: string;
   canWrite: boolean;
   onRecordChanged: () => Promise<unknown>;
 }) {
   const relationFields = collection.fields.filter((field) => field.type === 'relation' && field.targetCollection);
-  const relationState = useModuleRelations(slug, recordId, relationFields.length > 0);
+  const relationState = useModuleRelations(slug, record.id, relationFields.length > 0);
 
   if (relationFields.length === 0) return null;
   return (
@@ -55,7 +62,7 @@ export function ModuleRecordRelations({
         <div className="flex items-center gap-2 px-4 py-5 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
           <Loader2 size={14} className="animate-spin" /> Loading relationships…
         </div>
-      ) : relationState.error ? (
+      ) : relationState.error && !relationState.data ? (
         <div className="px-4 py-4 text-[0.75rem]" style={{ color: 'var(--error)' }}>
           Relationships could not be loaded.
           <button type="button" onClick={() => void relationState.mutate()} className="ml-2 font-medium underline">Retry</button>
@@ -68,8 +75,7 @@ export function ModuleRecordRelations({
               slug={slug}
               field={field}
               targetDefinition={collections.find((candidate) => candidate.key === field.targetCollection) ?? null}
-              recordId={recordId}
-              recordRevision={recordRevision}
+              record={record}
               manifestDigest={manifestDigest}
               group={relationState.relations.find((candidate) => candidate.fieldKey === field.key)}
               canWrite={canWrite}
@@ -86,8 +92,7 @@ function RelationField({
   slug,
   field,
   targetDefinition,
-  recordId,
-  recordRevision,
+  record,
   manifestDigest,
   group,
   canWrite,
@@ -96,18 +101,20 @@ function RelationField({
   slug: string;
   field: ModuleField;
   targetDefinition: ModuleCollection | null;
-  recordId: string;
-  recordRevision: number;
+  record: ModuleRecord;
   manifestDigest: string;
   group?: ModuleRelationGroup;
   canWrite: boolean;
   onSaved: () => Promise<unknown>;
 }) {
   const [editing, setEditing] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [choice, setChoice] = useState<LinkChoice<ModuleRecordRelation>>(new Map());
+  // The links saved when this person last chose, to say when somebody else replaced the one link of a field since.
+  const [seen, setSeen] = useState('');
+  const heldReason = useModulePageHold(editing);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ModuleActionFailure | null>(null);
   const targetCollection = field.targetCollection ?? '';
   const displayCollection = targetDefinition ?? {
     key: targetCollection,
@@ -121,14 +128,15 @@ function RelationField({
   };
   const candidates = useModuleRecords(slug, editing ? targetCollection : '');
 
-  useEffect(() => {
-    if (editing) setSelected(group?.records.map((record) => record.id) ?? []);
-  }, [editing, group?.records]);
+  // From the record itself, whose revision is sent: the two always come from one answer.
+  const saved = record.relations.find((candidate) => candidate.fieldKey === field.key)?.records ?? [];
+  const savedKey = saved.map(linkId).join();
+  const selected = chosenLinks(saved, choice, linkId, field.multiple).map(linkId);
+  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey;
 
-  const toggle = (id: string) => {
-    setSelected((current) => field.multiple
-      ? current.includes(id) ? current.filter((candidate) => candidate !== id) : [...current, id]
-      : current.includes(id) ? [] : [id]);
+  const toggle = (link: ModuleRecordRelation) => {
+    setSeen(savedKey);
+    setChoice(toggleLink(saved, choice, link, linkId, field.multiple));
   };
 
   const save = async () => {
@@ -138,20 +146,20 @@ function RelationField({
     if (!intentKey) setIntentKey(activeIntentKey);
     try {
       const response = await api.put(
-        `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/relations/${encodeURIComponent(field.key)}`,
+        `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(record.id)}/relations/${encodeURIComponent(field.key)}`,
         buildModuleRelationReplacePayload({
           recordIds: selected,
-          expectedRevision: recordRevision,
+          expectedRevision: record.revision,
           expectedManifestDigest: manifestDigest,
           idempotencyKey: activeIntentKey,
         }),
       );
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${field.label.toLowerCase()}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to update ${field.label.toLowerCase()}.`);
       await onSaved();
       setIntentKey(null);
       setEditing(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to update this relationship.');
+      setError(moduleActionFailure(caught, 'Unable to update this relationship.'));
     } finally {
       setBusy(false);
     }
@@ -172,6 +180,7 @@ function RelationField({
             onClick={() => {
               setError(null);
               setIntentKey(createRelationIntentKey());
+              setChoice(new Map());
               setEditing(true);
             }}
             className="deft-btn deft-btn-secondary"
@@ -209,15 +218,15 @@ function RelationField({
             <p className="py-3 text-[0.75rem]" style={{ color: 'var(--error)' }}>Options could not be loaded.</p>
           ) : (
             <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
-              {candidates.records.filter((candidate) => candidate.id !== recordId).length === 0 ? (
+              {candidates.records.filter((candidate) => candidate.id !== record.id).length === 0 ? (
                 <p className="px-3 py-4 text-center text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>No records available.</p>
-              ) : candidates.records.filter((candidate) => candidate.id !== recordId).map((candidate) => {
+              ) : candidates.records.filter((candidate) => candidate.id !== record.id).map((candidate) => {
                 const checked = selected.includes(candidate.id);
                 return (
                   <button
                     key={candidate.id}
                     type="button"
-                    onClick={() => toggle(candidate.id)}
+                    onClick={() => toggle({ id: candidate.id, collectionKey: candidate.collectionKey, label: getModuleRecordTitle(candidate, displayCollection) })}
                     className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left"
                     style={{ background: checked ? 'var(--bg-active)' : 'transparent' }}
                   >
@@ -236,7 +245,9 @@ function RelationField({
               })}
             </div>
           )}
-          {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
+          {heldReason && <ModuleHeldNotice className="mt-2">{`${heldReason} Your choice is still here.`}</ModuleHeldNotice>}
+          {replaced && <ModuleHeldNotice className="mt-2">{`${saved.length > 0 ? `Someone else chose ${saved.map((link) => link.label).join(', ')} meanwhile.` : 'Someone else removed this link meanwhile.'} Saving puts your choice in its place.`}</ModuleHeldNotice>}
+          {error && <ModuleActionError failure={error} className="mt-2" onRefresh={() => { setError(null); setIntentKey(null); void onSaved(); }} />}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"

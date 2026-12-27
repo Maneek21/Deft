@@ -1,0 +1,58 @@
+import { initialModuleRelationValues } from './module-form-relations';
+import { initialModuleRecordValues, moduleRecordPayload, type ModuleCollection, type ModuleRecord } from './modules';
+
+/** A field two people changed. `choice` stays null until the person picks: nothing is overwritten for them. */
+export type ModuleRecordConflict = { key: string; mine: unknown; theirs: unknown; choice: 'mine' | 'theirs' | null };
+
+/** What the edit form holds for a saved record. */
+export function moduleRecordFormValues(collection: ModuleCollection, record: ModuleRecord): Record<string, unknown> {
+  return { ...initialModuleRecordValues(collection, record), ...initialModuleRelationValues(collection, record.relations) };
+}
+
+/**
+ * Somebody else saved the record while this person was editing it. Their
+ * changes to other fields are taken over; a field both changed is a conflict
+ * that keeps what was typed until the person picks. `base` is the version the
+ * form started from (or the last one it was brought up to), `latest` the one
+ * saved now.
+ */
+export function mergeModuleRecordEdit(
+  collection: ModuleCollection,
+  base: ModuleRecord,
+  latest: ModuleRecord,
+  values: Record<string, unknown>,
+  touched: ReadonlySet<string>,
+): { values: Record<string, unknown>; changed: Set<string>; conflicts: ModuleRecordConflict[]; updated: string[] } {
+  const relations = new Set(collection.fields.filter((field) => field.type === 'relation').map((field) => field.key));
+  // Chosen from a list: the order they were ticked in says nothing.
+  const unordered = new Set(collection.fields.filter((field) => field.type === 'multi_select' || (field.type === 'member' && field.multiple)).map((field) => field.key));
+  // As they would be sent, so that two ways to write one value are the same value.
+  const comparable = (data: Record<string, unknown>, links = data) => {
+    const sent = moduleRecordPayload(collection, data);
+    return (key: string) => {
+      const value = relations.has(key) ? links[key] ?? [] : sent[key];
+      return JSON.stringify(unordered.has(key) && Array.isArray(value) ? [...value].sort() : value);
+    };
+  };
+  const [opened, newest] = [moduleRecordFormValues(collection, base), moduleRecordFormValues(collection, latest)];
+  // The form holds less than what is saved (a time without its seconds), so what is saved is compared in full, and
+  // whether this person changed anything is asked of the form.
+  const [mine, shown, before, now] = [comparable(values), comparable(opened), comparable(base.data, opened), comparable(latest.data, newest)];
+  const next = { ...values };
+  const changed = new Set<string>();
+  const conflicts: ModuleRecordConflict[] = [];
+  const updated: string[] = [];
+  for (const { key, type } of collection.fields) {
+    if (type === 'resource_ref') continue;
+    const theirsChanged = before(key) !== now(key);
+    const mineChanged = touched.has(key) && mine(key) !== shown(key);
+    if (mineChanged && mine(key) !== now(key)) {
+      changed.add(key);
+      if (theirsChanged) conflicts.push({ key, mine: values[key], theirs: newest[key], choice: null });
+    } else {
+      next[key] = newest[key];
+      if (theirsChanged && !mineChanged) updated.push(key);
+    }
+  }
+  return { values: next, changed, conflicts, updated };
+}
