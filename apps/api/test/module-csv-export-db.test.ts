@@ -183,6 +183,7 @@ test('a list whose name has no letters or digits is called list, and asks nothin
 test('a name without a letter or a digit is not the name of a file, whatever sign it leaves', () => {
   for (const name of ['\u2764\uFE0F', '\u2764\uFE0F \u2B50\uFE0F', '\u2605 & \u2605', '']) assert.equal(fileNamePart(name, 'list'), 'list', JSON.stringify(name));
   assert.equal(fileNamePart('\u2764\uFE0F'), 'project');
+  for (const name of ['\u2764\uFE0F Loans', 'Loans \u2764\uFE0F', '\u2764\uFE0F\u200D\u{1F525} Loans']) assert.equal(fileNamePart(name, 'list'), 'loans', JSON.stringify(name));
   assert.equal(fileNamePart('Caf\u00e9 7', 'list'), 'caf\u00e9-7');
   assert.equal(fileNamePart('\u0928\u093f\u0927\u093f', 'list'), '\u0928\u093f\u0927\u093f', 'the marks of a script stay');
 });

@@ -87,6 +87,21 @@ test('a year below 1000 keeps its four digits', () => {
   assert.equal(userWallTimeOrLaterToIso('0026-07-18', '09:00'), '0026-07-18T09:00:00.000Z');
 });
 
+test('the last days of the year 9999 have a time too', () => {
+  for (const [zone, day, time, instant] of [
+    ['UTC', '9999-12-31', '23:59', '9999-12-31T23:59:00.000Z'],
+    ['Asia/Kolkata', '9999-12-31', '09:00', '9999-12-31T03:30:00.000Z'],
+    ['Asia/Tokyo', '9999-12-31', '00:00', '9999-12-30T15:00:00.000Z'],
+    ['America/New_York', '9999-12-30', '09:00', '9999-12-30T14:00:00.000Z'],
+    ['America/New_York', '9999-12-31', '09:00', '9999-12-31T14:00:00.000Z'],
+    // The evening there is a new year in UTC already.
+    ['America/New_York', '9999-12-31', '23:00', '+010000-01-01T04:00:00.000Z'],
+  ] as const) {
+    setUserTimezone(zone);
+    assert.equal(userWallTimeOrLaterToIso(day, time), instant, `${zone} ${day} ${time}`);
+  }
+});
+
 /** How many formatters `work` makes. */
 function formattersMade(work: () => void): number {
   const real = Intl.DateTimeFormat;

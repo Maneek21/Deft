@@ -46,6 +46,7 @@ import {
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
 import { draftSession } from '@/lib/composer-text';
+import { roomLost, roomsListed } from '@/lib/room-outbox';
 import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -324,6 +325,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
     forgetUnlistedRooms(loadedSpaceIds);
+    roomsListed(loadedSpaceIds);
     setSpaces(loadedSpaces);
     // The room that opens when nothing says which. The next visit reads its messages ahead (lib/first-reads.ts).
     const opens = loadedSpaces.find((space) => space.is_default)?.id || loadedSpaces[0]?.id || null;
@@ -642,6 +644,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       // Recorded first, so no list read already in flight can bring it back.
       lostSpaces.current.lose(spaceId);
       forgetRoomHistory(spaceId);
+      roomLost(spaceId);
       // A guest sees a project through its space.
       if (reason === 'removed') forgetBoards();
       if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;

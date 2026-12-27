@@ -105,8 +105,9 @@ export function userWallTimeOrLaterToIso(dateKey: string, time: string): string 
     return Date.parse(`${shown.date}T${shown.time}Z`);
   };
   // No zone is a day away from UTC, so these two offsets stand on either side of a change near this time.
+  // The day after the end of the year 9999 cannot be read back: there only the offset before counts.
   const [before, after] = [-86_400_000, 86_400_000].map((away) => wall - (wallAt(wall + away) - (wall + away)));
-  const instants = [before!, after!].filter((instant) => wallAt(instant) === wall);
+  const instants = [before!, after!].filter((instant) => Number.isFinite(instant) && wallAt(instant) === wall);
   return new Date(instants.length ? Math.min(...instants) : before!).toISOString();
 }
 
