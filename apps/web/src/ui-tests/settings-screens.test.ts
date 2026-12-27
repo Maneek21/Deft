@@ -331,7 +331,10 @@ test('the workspace agent page lists an agent to a guest without a word on its t
   });
   const guests = await open(agentToldToGuest('a', 'Forge'));
   await guests.until('the agent', () => guests.text().includes('Forge'));
-  assert.doesNotMatch(guests.text(), /triggers|undefined/i);
+  assert.doesNotMatch(guests.text(), /triggers|heartbeat|undefined/i);
+  await guests.click('Open drawer for Forge');
+  await guests.until('its panel', () => guests.text().includes('Recent turns'));
+  assert.doesNotMatch(guests.text(), /trust: |undefined/i);
   const theirOwn = await open({ ...agentToldToGuest('a', 'Forge'), trigger_subscriptions: [] });
   await theirOwn.until('the agent', () => theirOwn.text().includes('Forge'));
   assert.match(theirOwn.text(), /No triggers/);

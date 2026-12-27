@@ -537,7 +537,7 @@ export default function AgentSettingsPage() {
                     style={{ color: 'var(--muted)' }}
                   >
                     {emp.recent_turn_count_24h !== undefined && <span>{emp.recent_turn_count_24h} turns / 24h</span>}
-                    <span>heartbeat {formatRelative(emp.last_heartbeat_at)}</span>
+                    {emp.last_heartbeat_at !== undefined && <span>heartbeat {formatRelative(emp.last_heartbeat_at)}</span>}
                   </div>
                   {pendingCount > 0 && (
                     <Link
@@ -817,9 +817,9 @@ export default function AgentSettingsPage() {
                     {PROPOSER_STYLE.employee.label}
                   </span>
                   <AgentStateNote state={agentStateLabel(drawerEmp)} />
-                  <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  {drawerEmp.trust_level && <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                     trust: {drawerEmp.trust_level}
-                  </span>
+                  </span>}
                 </div>
               </div>
               <button
@@ -835,14 +835,14 @@ export default function AgentSettingsPage() {
             <div className="p-5">
               {/* Phase 10 — destructive action gates */}
               <div className="flex items-start gap-2 mb-4">
-                <EmployeeTrustActions
+                {drawerEmp.trust_level && <EmployeeTrustActions
                   trustLevel={drawerEmp.trust_level}
                   canEdit={canEditTrust && !!drawerEmp.management?.can_manage && !drawerPersonalNote}
                   readOnlyNote={drawerPersonalNote ?? undefined}
                   busy={employeeTrustBusy}
                   onUpgrade={drawerEmp.owner_left ? undefined : () => setConfirmAutonomous(true)}
                   onLower={lowerEmployeeTrust}
-                />
+                />}
                 {!drawerPersonalNote && (
                   <button
                     onClick={() => setConfirmDelete(true)}

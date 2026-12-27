@@ -33,8 +33,8 @@ const TOLD_TO_GUESTS = [
   'unhealthy', 'certification_status', 'channel_status', 'channel_has_error', 'last_mcp_call_at', 'pending_action_count',
 ];
 const CONTACTS = ['last_mcp_call_at', 'last_heartbeat_at', 'channel_last_seen_at'];
-/** Whom it works for: ids, and how many. */
-const PROFILE_ELSEWHERE = ['allowed_user_ids', 'allowed_team_ids', 'invoke_summary', 'resource_summary', 'legacy_broad_project_access'];
+/** Of who may use it: which kind of sharing, and its owner's name where the guest may see that person. */
+const PROFILE_TOLD_TO_GUESTS = ['preset', 'owner_name'];
 
 /**
  * An agent as a guest gets it: they share a room with it, and it may work with one customer of several. How it is set up, how
@@ -46,7 +46,7 @@ export function agentForGuest<T extends object>(row: T, viewer: PeopleViewer): T
   const profile = all.access_profile as { owner_user_id?: string | null } | undefined;
   if (!viewer.guest || profile?.owner_user_id === viewer.userId) return row;
   const told = Object.fromEntries(TOLD_TO_GUESTS.filter((field) => field in all).map((field) => [field, all[field]]));
-  if (profile) told.access_profile = Object.fromEntries(Object.entries(profile).filter(([field]) => !PROFILE_ELSEWHERE.includes(field)));
+  if (profile) told.access_profile = Object.fromEntries(Object.entries(profile).filter(([field]) => PROFILE_TOLD_TO_GUESTS.includes(field)));
   // One time for all contact: which one it was says what it did.
   if ('last_mcp_call_at' in told) {
     const times = CONTACTS.flatMap((field) => (all[field] ? [new Date(all[field] as string | Date).getTime()] : []));

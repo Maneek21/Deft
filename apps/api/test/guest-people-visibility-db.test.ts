@@ -574,7 +574,7 @@ test('a guest cannot assign a hidden person, or start a conversation with a hidd
 });
 
 test('a guest gets an agent without where else it works and for whom, and no template saved from one', async () => {
-  const elsewhere = [privateRoom, strangerRoom, project, stranger, team, 'gpv secret'];
+  const elsewhere = [privateRoom, strangerRoom, project, stranger, team, owner, 'gpv secret'];
   await c.query(`UPDATE agent_employees SET space_ids = $2, project_ids = $3, mcp_connection_ids = $4, trigger_subscriptions = $4, connection_notes = 'gpv secret',
     heartbeat_config = '{"note":"gpv secret"}', heartbeat_overrides = $5 WHERE id = $1`,
   [agentEmployee, [sharedRoom, privateRoom], [project], ['gpv secret'], JSON.stringify({
@@ -635,12 +635,18 @@ test('a guest is told who an agent is and whether it works, and nothing of how i
     ];
     for (const [i, row] of (await inList(guest)).entries()) {
       assert.deepEqual(others(row, [...names, ...health]), [], `place ${i}`);
+      assert.deepEqual(others(row.access_profile ?? {}, ['preset', 'owner_name']), [], `place ${i}`);
       assert.equal(JSON.stringify(row).includes(words), false, `place ${i}`);
       assert.deepEqual([row.name, row.unhealthy, row.certification_status], ['Agatha Agent', true, 'verified'], `place ${i}`);
     }
     // One time for all contact, the latest, where the row had more than one.
     for (const row of (await inList(guest)).slice(0, 4)) assert.equal(row.last_mcp_call_at, '2026-01-02T11:00:00.000Z');
     for (const row of await inList(sharer)) assert.equal(row.unhealthy_reason, words);
+    // Whom to name in a message: whether it is there now, not how it is woken.
+    const toName = async (viewer: string) => (await get(viewer, '/api/members')).body.find((row: any) => row.id === agentUser);
+    const [forGuest, forMember] = [await toName(guest), await toName(sharer)];
+    assert.deepEqual([forGuest.agent_is_active, forGuest.agent_channel_connected, 'agent_wake_mode' in forGuest], [true, false, false]);
+    assert.equal(typeof forMember.agent_wake_mode, 'string');
 
     // Beside people and in a team: who it is. How it is doing stands in the agent list.
     const besidePeople = async (viewer: string) => {

@@ -1089,6 +1089,8 @@ memberRoutes.get('/', async (c) => {
       });
       const m = {
         ...member,
+        // How an agent is woken is part of its setup (lib/agent-diagnostics.ts agentForGuest). Whether it is there now is not.
+        ...(viewer.guest && agent_creator !== user.id && { agent_wake_mode: undefined }),
         email: emailFor(viewer, member.id, member.email),
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
