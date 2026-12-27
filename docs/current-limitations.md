@@ -1,12 +1,12 @@
 # Current limitations
 
-This page covers `v0.3.0-preview.172`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.172 browser build includes Apps. An operator must enable them on the API.
+This page covers `v0.3.0-preview.173`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.172 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
-- Preview.172 has eighteen database upgrades. They only add tables, columns and indexes. Stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.172.23`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
+- Preview.173 has no database upgrade of its own. Preview.172 has eighteen. They only add tables, columns and indexes. Stop the old app, run `pnpm db:upgrade`, then start the new one. The schema head is `0.3.0-preview.172.23`. See [moving from 171 to 172](self-hosting.md#moving-from-171-to-172).
 - Preview.171.5 needs no database upgrade when you come from 171.4. Preview.171.4 adds two small ones: a column for sign-ins, and an index and starting entries for the history of Knowledge pages. Run `pnpm db:upgrade` before you start the new app.
 - Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
