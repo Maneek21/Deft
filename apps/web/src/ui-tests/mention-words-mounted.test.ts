@@ -41,12 +41,14 @@ before(async () => {
       const everything = [...people.map(([id, name]) => row('person', id, name, 'People')),
         row('task', 't1', 'LAU-1 · Launch checklist', 'Tasks'), row('task', 't2', 'LAU-2 · Recall customers', 'Tasks'),
         row('document', 'd1', 'Launch blog', 'Documents'), ...(window.agents ?? []).map(([label, agent_handle]) => ({ ...row('person', agent_handle, label, 'Agents'), agent_handle }))];
-      api.getAccessToken = () => localStorage.getItem('deft-access-token');
+      const mine = localStorage.getItem('deft-access-token');
+      api.getAccessToken = () => mine;
       window.asked = [];
       api.get = async (url) => {
         if (url.endsWith('/capabilities')) return Response.json({ enabled: window.native });
         if (url === '/api/groups') return window.groups ? Response.json(window.groups) : new Response('{}', { status: 500 });
         if (url.startsWith('/api/tasks/search')) return Response.json([{ id: 't1', number: 1, title: 'Launch checklist', status: 'todo', priority: 'p1', project_prefix: 'LAU' }]);
+        if (url === '/api/members') await new Promise(resolve => setTimeout(resolve, window.wait ?? 0));
         if (url === '/api/members') return Response.json(people.map(([id, name]) => ({ id, name, kind: 'human' }))
           .concat((window.agents ?? []).map(([name, agent_slug]) => ({ id: agent_slug, name, kind: 'agent', agent_slug }))));
         if (url.startsWith('/api/native-mentions/search?')) {
@@ -367,6 +369,24 @@ for (const native of [true, false]) {
     await at.shows('Jonah Berg', 'Jonah Lind');
   });
 }
+
+test('the older @ list is empty, and picks nobody, once another person signed in, in another tab', async t => {
+  const otherSignsIn = (page: import('playwright').Page) => page.evaluate(() => localStorage.setItem('deft-access-token', 'x.' + btoa(JSON.stringify({ id: 'mara', org_id: 'o', sid: 's2' })) + '.x'));
+  const first = await open(t, { native: false });
+  await first.type('@Jonah');
+  await first.shows('Jonah Berg', 'Jonah Lind');
+  await otherSignsIn(first.page);
+  await first.press('Enter');
+  await first.shows();
+  assert.equal(await first.text(), '@Jonah');
+
+  // The people come after the other person signed in.
+  const late = await open(t, { native: false, wait: 500 });
+  await late.type('@Jonah');
+  await otherSignsIn(late.page);
+  await late.page.waitForTimeout(800);
+  assert.equal(await late.page.getByText('Jonah Berg').count(), 0);
+});
 
 test('a lookup that failed says so, leaves Enter alone, and the next letter looks again', async t => {
   for (const fails of ['offline', 'refused']) {

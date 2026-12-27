@@ -95,6 +95,28 @@ function browserStorage(): Storage | null {
 
 const foldedColumns = createFoldedColumns(browserStorage);
 
+/** How many cards a column draws at first, and adds each time its end comes near: a year of done tasks is thousands. */
+const CARDS_AT_ONCE = 50;
+
+/** The end of a column that holds more cards than it draws. It draws the next ones itself before a person gets there. */
+function MoreCards({ label, drawn, onMore }: { label: string; drawn: number; onMore: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const more = useRef(onMore);
+  more.current = onMore;
+  useEffect(() => {
+    if (!button.current) return;
+    // The column scrolls, or the page around it: on My Tasks a column is as high as its cards.
+    let root = button.current.parentElement;
+    while (root && !(root.scrollHeight > root.clientHeight && /auto|scroll/.test(getComputedStyle(root).overflowY))) root = root.parentElement;
+    const near = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) more.current(); },
+      { root, rootMargin: '600px 0px' });
+    near.observe(button.current);
+    return () => near.disconnect();
+    // Asked again after each step: the end may still be near.
+  }, [drawn]);
+  return <button ref={button} type="button" onClick={onMore} aria-label={`Show more in ${label}`} className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0 self-center">Show more</button>;
+}
+
 /** The phone's row of statuses: which column is open on the board below, and a way to each of the others. */
 function StatusRow({ columns, open, onOpen }: { columns: { id: string; label: string; count: number }[]; open: string | null; onOpen: (id: string) => void }) {
   const row = useRef<HTMLDivElement>(null);
@@ -156,6 +178,12 @@ export function TaskBoard({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [pendingStatus, setPendingStatus] = useState<Record<string, string>>({});
   const [isMobile, setIsMobile] = useState(false);
+  const [drawn, setDrawn] = useState<Record<string, number>>({});
+  useEffect(() => setDrawn({}), [projectPrefix]);
+  // Each card a person opened or dragged stays drawn, wherever it stands: the focus goes back to it when its task closes,
+  // and one that was dropped is not gone from under the pointer.
+  const used = useRef(new Set<string>());
+  for (const id of [selectedTaskId, activeId]) if (id) used.current.add(id);
   const folded = useSyncExternalStore(foldedColumns.subscribe, foldedColumns.get, foldedColumns.get);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   /** On a phone: the column the status row shows as open, and the one that was asked for by its button. */
@@ -349,6 +377,8 @@ export function TaskBoard({
         <div ref={scrollRef} onScroll={isMobile ? readOpenColumn : undefined} className="flex min-h-0 flex-1 gap-2.5 overflow-x-auto px-4 pb-1 pt-3.5 md:px-6 md:pt-[18px]">
           {COLUMNS.map((col) => {
             const colItems = columnTasks[col.id];
+            const limit = drawn[col.id] ?? CARDS_AT_ONCE;
+            const shown = colItems.length <= limit ? colItems : colItems.filter((task, place) => place < limit || used.current.has(task.id));
             return (
               <BoardColumn
                 key={col.id}
@@ -360,10 +390,10 @@ export function TaskBoard({
                 onToggleFold={() => foldedColumns.set(col.id, !folded.has(col.id))}
               >
                 <SortableContext
-                  items={colItems.map((t) => t.id)}
+                  items={shown.map((t) => t.id)}
                   strategy={verticalListSortingStrategy}
                 >
-                  {colItems.map((task) => (
+                  {shown.map((task) => (
                     <TaskCard
                       key={task.id}
                       task={task}
@@ -379,6 +409,7 @@ export function TaskBoard({
                     />
                   ))}
                 </SortableContext>
+                {colItems.length > limit && <MoreCards label={col.label} drawn={limit} onMore={() => setDrawn((before) => ({ ...before, [col.id]: limit + CARDS_AT_ONCE }))} />}
               </BoardColumn>
             );
           })}

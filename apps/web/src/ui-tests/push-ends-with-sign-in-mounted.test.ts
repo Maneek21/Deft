@@ -222,7 +222,7 @@ test('a log out does not wait for a service worker that never answers', async (t
 });
 
 const ENDS: Record<string, (path: string) => Reply | undefined> = {
-  'ended from outside': (path) => (path === '/api/auth/me' || path === '/api/auth/refresh' ? { status: 401 } : undefined),
+  'ended from outside': (path) => (path === '/api/auth/me' || path === '/api/auth/refresh' ? { status: 401, body: { code: 'INVALID_TOKEN' } } : undefined),
   'of a person who was removed': (path) => (path === '/api/auth/me' ? { status: 403, body: { code: 'ORG_MEMBERSHIP_INACTIVE' } } : undefined),
 };
 for (const [how, answer] of Object.entries(ENDS)) {
@@ -251,7 +251,7 @@ test('a log out in one tab ends it, whichever tab is quicker', async (t) => {
   await f.ended(other);
 });
 
-for (const [fault, reply] of [['a lost connection', 'cut'], ['a 503', { status: 503, body: { code: 'DATABASE_UNAVAILABLE' } }]] as [string, Reply][]) {
+for (const [fault, reply] of [['a lost connection', 'cut'], ['a 401 of something in between', { status: 401 }], ['a 503', { status: 503, body: { code: 'DATABASE_UNAVAILABLE' } }]] as [string, Reply][]) {
   test(`${fault} is no end of the sign-in: everything stays`, async (t) => {
     const f = await open(t);
     await f.signedIn('ana');
@@ -262,6 +262,20 @@ for (const [fault, reply] of [['a lost connection', 'cut'], ['a 503', { status: 
     assert.deepEqual(await f.kept(), KEPT);
   });
 }
+
+test('the sign-in check refused by something in between: nobody is shown, and the notifications stay', async (t) => {
+  const f = await open(t);
+  await f.signedIn('ana');
+  f.state.answer = (path) => (path === '/api/auth/me' ? { status: 403 } : undefined);
+  await f.page.evaluate(() => { void (window as any).__auth.refreshUser(); });
+  await f.page.getByText(GONE).waitFor();
+  await settle(f.page);
+  assert.deepEqual(await f.kept(), KEPT);
+  assert.equal(f.state.rows.size, 1);
+  f.state.answer = undefined;
+  await f.page.reload();
+  await f.signedIn('ana');
+});
 
 test('the next person: the subscription of the one before ends, and Settings says that theirs are off', async (t) => {
   // Ana closed the browser; Ben's session is what is stored now.

@@ -101,8 +101,8 @@ const zipName = (id: string) => `${id}.zip`;
 export const PLAIN_WORDS: Readonly<Record<string, string>> = {
   'Mail and mail attachments: not included by this command; the mail/ folder is reserved for them.':
     'Mail and mail attachments.',
-  'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from).':
-    'Anything that was deleted.',
+  'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from). A deleted project is still named when a task in the export belongs to it.':
+    'Anything that was deleted. A deleted project is still named when a task in the download belongs to it.',
   'Scheduled messages that have not been sent, and reminders.':
     'Scheduled messages that have not been sent, and reminders.',
   'Hours written down on tasks, sign-offs of tasks (the requests, the answers and their comments), and updates on how a project is doing.':
@@ -111,22 +111,24 @@ export const PLAIN_WORDS: Readonly<Record<string, string>> = {
     'Answers to events (going, maybe, declined) and their meeting links.',
   'Links for people outside the workspace.':
     'Links for people outside the workspace.',
-  'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups.':
-    'Notifications, what agents did and their approvals, AI memory, and generated briefings and standups.',
+  'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups, and what Deft works out about people and messages.':
+    'Notifications, what agents did and their approvals, AI memory, generated briefings and standups, and what Deft works out about people and messages.',
   'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).':
     'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every password, key and sign-in.',
   'Personal preferences (bookmarks, saved views, favorites, sections of channels) and version history, except the saved versions of documents: a member\'s export has those only for the documents they can edit, and a guest\'s none.':
     'Bookmarks, saved views, favorites, your sections of channels and version history. The saved versions of documents you can edit are included.',
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.':
     'Changes to a document that are still being saved.',
-  'Records Deft keeps for its own work: imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.':
+  'Records Deft keeps for its own work: the audit log, what somebody has read, requests for access to documents, imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.':
     'Records Deft keeps for its own work, such as those of imports, email it sent and downloads like this one.',
+  'Teams and groups for mentions, tags, task templates, the activity list of a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what a connected App keeps for itself.':
+    'Teams and groups for mentions, tags, task templates, who changed what on a task, who pinned a message, open suggestions in documents, the documents and drives linked to tasks and projects, how messages, tasks and decisions refer to each other, the sources of Knowledge pages, skills written for agents, custom emoji, and what connected Apps keep for themselves.',
   'Links from module records (such as Contacts) to other Deft items, such as tasks. Links between records of the same module are included.':
     'Links from app records, such as Contacts, to other things in Deft.',
 };
 /** What the page says is left out, after the two things this download adds. */
 export const NOT_IN_DOWNLOAD: ReadonlyArray<{ of: string | null; text: string }> = [
-  { of: null, text: 'The files themselves, such as attachments and files in drives. Their names are listed.' },
+  { of: null, text: 'The files themselves, such as attachments, recordings of voice messages and files in drives. They are listed, and a voice message comes with its text when it has one.' },
   { of: null, text: 'The text of private assistant conversations, which is encrypted. They are listed without it.' },
   ...NOT_INCLUDED.map((of) => ({ of, text: PLAIN_WORDS[of] ?? of })),
 ];

@@ -38,7 +38,7 @@ function pushServer() {
   const requests: string[] = [];
   const preferences = new Map<string, Record<string, unknown>>();
   const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail' | 'lost' | 'cut', configured: true,
-    me: 200, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
+    me: 200, meCode: null as null | string, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
     holdSubscribe: null as null | Array<() => void> };
   let made = 0;
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -54,15 +54,15 @@ function pushServer() {
       return reply(200, { ok: true });
     }
     if (pathname === '/api/auth/refresh') {
-      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'INVALID_TOKEN' });
       const id = whoHas(sent.refreshToken);
       if (state.delete === 'expired') state.delete = 'ok';
       return reply(200, { accessToken: token(id), refreshToken: token(id) });
     }
     const user = userOf(init);
-    if (!user) return reply(401, { code: 'UNAUTHORIZED' });
+    if (!user) return reply(401, { code: 'INVALID_TOKEN' });
     if (pathname === '/api/auth/me') {
-      if (state.me !== 200) return reply(state.me, { code: 'REFUSED' });
+      if (state.me !== 200) return reply(state.me, { code: state.meCode ?? (state.me === 403 ? 'ORG_MEMBERSHIP_INACTIVE' : 'INVALID_TOKEN') });
       if (method === 'PATCH') preferences.set(user, sent.notification_preferences);
       const [id, org = 'org'] = user.split('/');
       return reply(200, { user: { id, notification_preferences: preferences.get(user) ?? null }, org: { id: org } });
@@ -98,7 +98,7 @@ function pushServer() {
     }
     if (pathname.startsWith('/api/push/') && method === 'DELETE') {
       if (state.delete === 'fail') return reply(500, { code: 'INTERNAL' });
-      if (state.delete === 'expired') return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.delete === 'expired') return reply(401, { code: 'INVALID_TOKEN' });
       if (state.delete === 'offline') throw new TypeError('offline');
       if (state.delete === 'hang') return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
       const name = pathname.split('/').pop();
@@ -463,6 +463,26 @@ for (const [how, end] of Object.entries(ENDINGS)) {
     await f.signIn('ana');
     assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()], 'one row, for the new keys');
     assert.notEqual(app.endpoint(), before);
+    assert.match(f.text(), /Enabled/);
+  });
+}
+
+for (const status of [401, 403]) {
+  test(`the sign-in check refused with ${status} by something in between: the app keeps its keys, and the notifications go on`, async (t) => {
+    const app = fakeApp();
+    const f = setup(t, app);
+    await f.start('ana');
+    await f.click('Enable');
+    const before = app.endpoint(), asked = app.calls.filter((call) => call === 'push.disable').length;
+    Object.assign(f.server.state, { me: status, meCode: 'BLOCKED' });
+    await f.run(() => f.seen.auth.refreshUser());
+    assert.equal(f.seen.auth.user?.id, undefined);
+    assert.equal(app.calls.filter((call) => call === 'push.disable').length, asked);
+    assert.equal(app.endpoint(), before);
+    f.server.state.me = 200;
+    await f.run(() => f.seen.auth.refreshUser());
+    assert.equal(f.seen.auth.user?.id, 'ana');
+    assert.deepEqual(f.server.rows.map((row) => row.endpoint), [before]);
     assert.match(f.text(), /Enabled/);
   });
 }

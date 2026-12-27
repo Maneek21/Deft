@@ -115,7 +115,7 @@ bookmarkRoutes.delete('/:messageId', async (c) => {
   return c.json({ success: true });
 });
 
-// GET /api/bookmarks/check/:messageId — check if a message is bookmarked
+// GET /api/bookmarks/check/:messageId — whether a message is in the caller's list of saved ones
 bookmarkRoutes.get('/check/:messageId', async (c) => {
   const user = c.get('user');
   const messageId = c.req.param('messageId');
@@ -128,5 +128,5 @@ bookmarkRoutes.get('/check/:messageId', async (c) => {
       eq(messageBookmarks.message_id, messageId),
     ));
 
-  return c.json({ bookmarked: existing.length > 0 });
+  return c.json({ bookmarked: existing.length > 0 && (await loadMessagesForReader([messageId], user.id, user.org_id)).has(messageId) });
 });

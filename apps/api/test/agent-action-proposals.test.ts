@@ -428,4 +428,7 @@ test('what nobody can approve here stays said where a proposal beside it was not
   const content = reconcilePersistedProposalContent(`I suggested the change.\n\n${REST_BY_NOBODY_COPY}`, [], ['edit_document'], {});
   assert.match(content, /Not prepared: edit document\./);
   assert.ok(content.endsWith(`\n\n${REST_BY_NOBODY_COPY}`));
+  const notMade = 'One step could not be carried out. Ask me to try it again.';
+  const both = reconcilePersistedProposalContent(`I suggested the change.\n\n${notMade}\n\n${REST_BY_NOBODY_COPY}`, [], ['edit_document'], {}, [], notMade);
+  for (const line of [notMade, REST_BY_NOBODY_COPY]) assert.equal(both.split(line).length, 2, 'each is said once');
 });

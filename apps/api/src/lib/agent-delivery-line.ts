@@ -136,7 +136,7 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
             AND said.parent_id IS NOT DISTINCT FROM event.thread_id AND NOT said.is_deleted AND ${isConversationMessageSql(sql`said.metadata`)}
             AND said.created_at > event.acked_at AND said.created_at < least(${acceptedUntil('event')},
               (SELECT min(later.created_at) FROM agent_channel_events later WHERE later.agent_employee_id = event.agent_employee_id AND later.org_id = event.org_id
-                AND later.space_id = event.space_id AND later.thread_id IS NOT DISTINCT FROM event.thread_id AND later.created_at > event.created_at)))) AS handled,
+                AND later.kind = 'message.created' AND later.space_id = event.space_id AND later.thread_id IS NOT DISTINCT FROM event.thread_id AND later.created_at > event.created_at)))) AS handled,
         (event.payload ? 'manual_answer_id' OR reply.status = 'completed' OR reply.written) AS answered,
         reply.status = 'failed' AS failed,
         ${ms(sql`coalesce(greatest(channel.last_seen_at, agent.last_mcp_call_at), event.created_at)`, sql`now()`)} AS silence_ms,

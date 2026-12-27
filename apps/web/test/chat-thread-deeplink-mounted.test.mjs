@@ -26,12 +26,13 @@ async function bundle() {
       import ChatPage from './src/app/(app)/chat/page';
       import {ChatContext} from '@/lib/chat-context';
       import {SPACES} from './test/mounted/deft-chat-fixtures';
+      window.__deftAccessToken = localStorage.getItem('deft-access-token') ?? undefined;
       window.threadReads = 0;
       // The parent read takes a moment, as it does over a network.
       window.__deftApiOverride = (method, bare) => {
         if (method !== 'GET' || bare !== '/api/messages/t1/thread') return undefined;
         window.threadReads += 1;
-        return new Promise((resolve) => setTimeout(() => resolve(undefined), 80));
+        return new Promise((resolve) => setTimeout(() => resolve(undefined), window.readTakes ?? 80));
       };
       const spaces = [...SPACES, {id: 's2', name: 'design', type: 'public', description: null, topic: null}];
       function Harness() {
@@ -87,5 +88,32 @@ test('an in-app link to a thread in another space opens the thread, and a closed
     assert.equal(await page.getByTestId('thread').count(), 0);
     assert.equal(await page.evaluate(() => window.threadReads), reads, 'no new read after closing');
     assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('a link that names only a message is not followed once another person signed in, in another tab', async () => {
+  const js = await bundle();
+  const browser = await chromium.launch({ headless: true,
+    ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const token = (id) => `x.${Buffer.from(JSON.stringify({ id, org_id: 'o', sid: `of-${id}` })).toString('base64')}.x`;
+  try {
+    for (const other of [null, 'mara']) {
+      const context = await browser.newContext(), page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' }));
+      await page.goto('http://127.0.0.1/chat?message=t1');
+      await page.evaluate((mine) => { localStorage.setItem('deft-access-token', mine); window.readTakes = 500; }, token('jo'));
+      await page.addScriptTag({ content: js });
+      await page.waitForFunction(() => window.threadReads > 0);
+      if (other) {
+        const tab = await context.newPage();
+        await tab.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+        await tab.goto('http://127.0.0.1/login');
+        await tab.evaluate((theirs) => localStorage.setItem('deft-access-token', theirs), token(other));
+        await page.waitForTimeout(900);
+        assert.equal(await page.evaluate(() => window.location.search), '?message=t1');
+      } else await page.waitForFunction(() => new URLSearchParams(window.location.search).get('space') === 's1');
+      await context.close();
+    }
   } finally { await browser.close(); }
 });

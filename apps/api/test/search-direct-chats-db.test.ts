@@ -123,7 +123,7 @@ test('a guest is told no name the chat did not show them', async () => {
   assert.deepEqual(await found('guest', 'kaitlyn'), [['kaitlyn', 'Kaitlyn Park']], 'Kai is no part of the name Kaitlyn');
   const list = await get('guest', '/spaces') as Array<Record<string, any>>;
   const past = (key: string) => list.find((one) => one.id === chat[key])!.past_members;
-  assert.deepEqual(past('guests'), [{ id: id.paused, name: 'Forge Bot' }]);
+  assert.deepEqual(past('guests'), [{ id: id.paused, name: 'Forge Bot', left: false }]);
   assert.equal(past('kaitlyn'), undefined);
   for (const hidden of ['added', 'kai', 'renamed']) assert.ok(!JSON.stringify(list).includes(id[hidden]!), `${hidden}: not even an id`);
 });
@@ -132,17 +132,29 @@ test('a chat of a guest in which they are told of nobody else keeps the names it
   const list = await get('guest', '/spaces') as Array<Record<string, any>>;
   for (const [key, name] of [['renamed', 'Old Bot'], ['titled', 'Garden plans']]) {
     const row = list.find((one) => one.id === chat[key!]);
-    assert.deepEqual([row!.member_ids, row!.past_members], [[id.guest], [{ id: `${chat[key!]}:0`, name }]]);
+    assert.deepEqual([row!.member_ids, row!.past_members], [[id.guest], [{ id: `${chat[key!]}:0`, name, left: false }]]);
   }
   assert.deepEqual(await found('guest', 'garden'), [['titled', 'Garden plans']]);
   assert.deepEqual(await found('guest', 'old bot'), [['renamed', 'Old Bot']]);
   assert.deepEqual(await found('guest', 'new bot'), []);
 });
 
+test('a guest is not told whether an agent they do not see is paused or gone', async () => {
+  const left = async (who: string) => (await get(who, '/spaces') as Array<Record<string, any>>).find((one) => one.id === chat.guests)!
+    .past_members.map((one: { name: string; left: boolean }) => [one.name, one.left]).sort();
+  await c.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [id.added]);
+  try {
+    assert.deepEqual(await left('nora'), [['Forge Bot', false], ['Hidden Bot', true]]);
+    assert.deepEqual(await left('guest'), [['Forge Bot', false]]);
+  } finally {
+    await c.query('UPDATE org_members SET is_active = true WHERE user_id = $1', [id.added]);
+  }
+});
+
 test('the list of chats names the people member_ids leaves out', async () => {
   const rows = new Map((await get('nora', '/spaces') as Array<Record<string, any>>).map((row) => [nameOf.get(row.id), row]));
-  assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone' }]]);
-  assert.deepEqual(rows.get('paused')!.past_members, [{ id: id.paused, name: 'Forge Bot' }]);
+  assert.deepEqual([rows.get('left')!.member_ids, rows.get('left')!.past_members], [[id.nora], [{ id: id.left, name: 'Lena Gone', left: true }]]);
+  assert.deepEqual(rows.get('paused')!.past_members, [{ id: id.paused, name: 'Forge Bot', left: false }]);
   assert.deepEqual([[...rows.get('riya')!.member_ids].sort(), rows.get('riya')!.past_members], [[id.nora, id.riya].sort(), undefined]);
   assert.equal(rows.get('channel')!.member_ids, undefined);
 });

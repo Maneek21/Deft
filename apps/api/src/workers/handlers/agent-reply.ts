@@ -2579,7 +2579,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       : primaryReply;
     const noProjectAnswer = pendingActions.length === 0 && isNoProjectAnswer(replyText);
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
-    const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
+    // And a step that was not carried out, when the text above took the place of the answer that said so.
+    const afterwards = [...triggerEdits?.lines ?? [], ...(result.stepNotMade && !replyText.includes(result.stepNotMade) ? [result.stepNotMade] : [])];
+    const replyWithEdits = afterwards.length > 0 ? [replyText, ...afterwards].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
@@ -2658,6 +2660,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         metadata: replyMetadata,
         pendingActions,
         inlineLimitExceeded,
+        stepNotMade: result.stepNotMade,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {

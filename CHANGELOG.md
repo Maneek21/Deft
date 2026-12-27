@@ -10,9 +10,31 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Changed
+
+- **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text, and the readable conversations show that text where Deft shows the player. The workspace export also holds the recordings, under the same conditions as other files. The list of what an export leaves out now names everything that is not in it.
+- An approval card says "guests too" when a guest will read what is about to be posted: in a channel or thread, on a task or document, or in a project, and when a new task is for a guest.
+- Shared saved views of a project follow who the project is shared with.
+- The list of agents tells a guest whether an agent is connected.
 - Notices that were read at least 12 months ago, and technical logs older than 12 months (the check-ins of agents and the runs of task rules), are deleted by themselves. Unread notices (unless their Inbox entry was closed more than a year ago), messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay, and so do a few old notices and check-ins that still have a use.
-- Fixed: an Inbox entry closed more than a year ago could come back as new.
-- Fixed: a direct chat with somebody who was removed from the workspace keeps their name in the sidebar, where it said "Unknown".
+
+### Fixed
+
+- **An answer from Defty that reaches its length limit says so**, and a step that was cut off there is not carried out half finished.
+- **A webhook's call is no longer lost when too many wait** for an agent that is paused or at its daily limit. Deft now answers `429` with `Retry-After`, and the sender can send it again. Until now such a call was accepted and then dropped. A call whose data names a character the database cannot store now arrives with a replacement sign in its place; it was refused.
+- A task rule that names a person who has left, or a label that was deleted, says so in **Settings → Task rules**. That step does nothing until you choose again.
+- **A stuck or overdue task that an agent has is no longer forgotten.** The reminder goes to the person who made the task, or to the project's lead. Until now it went to the agent, which reads no reminders. The same is true for a task of somebody who has left.
+- A direct chat with somebody who was removed from the workspace keeps their name in the sidebar, where it said "Unknown", and says over the message box that they won't see new messages.
+- An agent that sends the same request twice at the same moment, to make a document or to comment on one, gets one document or one comment.
+- **Two people who edit a project's name, description or color at the same time no longer lose the first text.** The second one sees what stands there now and decides. An open **Project settings** window also no longer puts an older text back.
+- A connected tool server that does not answer no longer holds up an answer from Defty for a minute or more. Deft gives it 15 seconds, and 30 when you test the connection.
+- **The task board of a big project no longer freezes.** A column draws its first 50 cards and the next ones as you scroll, so opening a task in a project with thousands of them takes a moment, not seconds.
+- The Knowledge picker of a team lists every page, not only the first hundred. Favourites and Shared with me say when they show only the last 200.
+- An Inbox entry closed more than a year ago could come back as new.
+
+### Known limits
+
+- While a large import runs, saving in the same drive waits until it is done. In our tests that was up to 2.3 seconds for 200 documents on a server, and up to 15 seconds on a slow computer. Nothing is lost.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
 
@@ -104,7 +126,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Fixed
 
-- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again.
+- **A person's access.** Drives and documents given to a person by name end when they leave, and their scheduled messages are cancelled. Someone who is invited back starts without them, and without being the lead of a project or team, until they are given again. Someone who had already come back before this update keeps what they had. To take it away, an owner or admin removes them from the workspace and invites them again.
 - A change of a Knowledge page names the room of the page on its card and says when guests read that page. If the change was asked for in another place, the card says that the page closes for the room's guests, and how to keep it open.
 - An edit of a message and its earlier version are saved together, also when two edits come at once.
 - An export is on disk before it is called finished.

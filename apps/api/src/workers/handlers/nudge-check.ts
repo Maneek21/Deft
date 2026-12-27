@@ -34,7 +34,17 @@ import { noticeNamesGuestHiddenTaskSql } from '../../lib/native-mention-visibili
 const NUDGE_STALLED_KIND = 'event:task-stalled';
 const NUDGE_OVERDUE_KIND = 'event:task-overdue';
 
-export async function findNudgeEmployee(orgId: string, triggerKind: string) {
+/**
+ * The employee that is asked about this kind of trigger: of those subscribed,
+ * the one that has been there longest. With a task, only one that may see it,
+ * in the projects it is kept to (none named: all of them). For an employee
+ * that is a guest of the workspace these are the tasks of its projects and the
+ * tasks that name it (task-visibility.ts). A restricted task's nudge never
+ * goes to an employee: the trigger's title and goal are stored on an agent
+ * action that the workspace's agent activity lists. For any other task the
+ * nudge goes to the person instead, as when no employee is subscribed.
+ */
+export async function findNudgeEmployee(orgId: string, triggerKind: string, taskId?: string) {
   const [row] = await db
     .select()
     .from(agentEmployees)
@@ -43,31 +53,19 @@ export async function findNudgeEmployee(orgId: string, triggerKind: string) {
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         employeeNotPostingOnlyCondition(),
-        acceptsTriggerSql({ kind: triggerKind }),
+        acceptsTriggerSql({
+          kind: triggerKind,
+          ...(taskId ? { context: sql`jsonb_build_object('task_id', ${taskId}::text)` } : {}),
+        }),
         sql`${triggerKind} = ANY(${agentEmployees.trigger_subscriptions})`,
+        taskId ? sql`exists (select from ${tasks} where ${tasks.id} = ${taskId} and ${tasks.org_id} = ${agentEmployees.org_id}
+          and ${unrestrictedTaskCondition()} and ${visibleTaskSql(agentEmployees.user_id)}
+          and (cardinality(coalesce(${agentEmployees.project_ids}, ARRAY[]::text[])) = 0 or ${tasks.project_id} = any(${agentEmployees.project_ids})))` : undefined,
       ),
     )
+    .orderBy(agentEmployees.created_at, agentEmployees.id)
     .limit(1);
   return row ?? null;
-}
-
-/**
- * A subscribed employee hears only about tasks it may see: for an employee
- * that is a guest of the workspace only the tasks of its projects and the
- * tasks that name it (task-visibility.ts). A restricted task's nudge never
- * goes to an employee: the trigger's title and goal are stored on an agent
- * action that the workspace's agent activity lists. For any other task the
- * nudge goes to the person instead, as when no employee is subscribed.
- */
-async function employeeMaySeeTask(taskId: string, employeeUserId: string, triggerKind: string): Promise<boolean> {
-  const [row] = await db.select({ id: tasks.id }).from(tasks)
-    .where(and(eq(tasks.id, taskId), visibleTaskSql(employeeUserId), unrestrictedTaskCondition(),
-      sql`exists (select from ${agentEmployees} where ${agentEmployees.org_id} = ${tasks.org_id}
-        and ${agentEmployees.user_id} = ${employeeUserId} and ${acceptsTriggerSql({
-          kind: triggerKind, context: sql`jsonb_build_object('task_id', ${taskId}::text)`,
-        })})`))
-    .limit(1);
-  return Boolean(row);
 }
 
 // Task 3.11 — proactive agent comment on a task, authored by the given
@@ -132,6 +130,16 @@ export async function postProactiveAgentComment(params: {
   }
 }
 
+/**
+ * Who hears that a task waits: the person who has it. An agent reads no
+ * reminders, and somebody who has left gets none: then the person who made the
+ * task, else the lead of its project.
+ */
+const personToldSql = sql<string | null>`(SELECT person.id FROM ${orgMembers} seat JOIN ${users} person ON person.id = seat.user_id
+  WHERE seat.org_id = ${tasks.org_id} AND seat.is_active = true AND person.kind = 'human'
+    AND person.id IN (${tasks.assignee_id}, ${tasks.created_by}, ${projects.lead_id})
+  ORDER BY coalesce(person.id = ${tasks.assignee_id}, false) DESC, person.id = ${tasks.created_by} DESC LIMIT 1)`;
+
 export async function handleNudgeCheck(_job: JobData): Promise<void> {
   console.log('[nudge-check] Checking for overdue and stalled tasks');
 
@@ -144,8 +152,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
   const twoDaysFromNow = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000);
   // Memoized, so a person's time zone is read once, not for every task.
   const tzByPerson = new Map<string, string>();
-  const getTz = async (task: { org_id: string; assignee_id: string | null; created_by: string }): Promise<string> => {
-    const userId = task.assignee_id || task.created_by;
+  const getTz = async (task: { org_id: string; told_id: string | null; created_by: string }): Promise<string> => {
+    const userId = task.told_id ?? task.created_by;
     const key = `${task.org_id}:${userId}`;
     let tz = tzByPerson.get(key);
     if (tz === undefined) {
@@ -165,6 +173,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         number: tasks.number,
         status: tasks.status,
         assignee_id: tasks.assignee_id,
+        told_id: personToldSql,
         created_by: tasks.created_by,
         updated_at: tasks.updated_at,
         project_prefix: projects.prefix,
@@ -190,6 +199,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         number: tasks.number,
         status: tasks.status,
         assignee_id: tasks.assignee_id,
+        told_id: personToldSql,
         created_by: tasks.created_by,
         due_date: tasks.due_date,
         project_prefix: projects.prefix,
@@ -219,8 +229,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       if (!stalledEmpByOrg.has(task.org_id)) {
         stalledEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND));
       }
-      const subscribed = stalledEmpByOrg.get(task.org_id);
-      if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id, NUDGE_STALLED_KIND)) {
+      const subscribed = stalledEmpByOrg.get(task.org_id) && await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND, task.id);
+      if (subscribed) {
         // Once in 24 hours, as for a person.
         if (await nudgedSince(task.id, 'stalled', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
         const invocation: TriggerInvocation = {
@@ -267,7 +277,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
-        targetUserId: task.assignee_id || task.created_by,
+        targetUserId: task.told_id,
         nudgeType: 'stalled',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
         message: buildStalledMessage(task.project_prefix, task.number, task.updated_at),
@@ -280,8 +290,8 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       if (!overdueEmpByOrg.has(task.org_id)) {
         overdueEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND));
       }
-      const subscribed = overdueEmpByOrg.get(task.org_id);
-      if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id, NUDGE_OVERDUE_KIND)) {
+      const subscribed = overdueEmpByOrg.get(task.org_id) && await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND, task.id);
+      if (subscribed) {
         // Once in 24 hours, as for a person.
         if (await nudgedSince(task.id, 'overdue', twentyFourHoursAgo, eq(agentNudges.user_id, subscribed.user_id))) continue;
         const invocation: TriggerInvocation = {
@@ -327,7 +337,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
-        targetUserId: task.assignee_id || task.created_by,
+        targetUserId: task.told_id,
         nudgeType: 'overdue',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
         message: buildOverdueMessage(task.project_prefix, task.number, -daysUntilDue(task.due_date!, await getTz(task), now)),
@@ -343,6 +353,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         number: tasks.number,
         due_date: tasks.due_date,
         assignee_id: tasks.assignee_id,
+        told_id: personToldSql,
         created_by: tasks.created_by,
         project_prefix: projects.prefix,
         org_id: tasks.org_id,
@@ -369,7 +380,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       await processNudge({
         taskId: task.id,
         orgId: task.org_id,
-        targetUserId: task.assignee_id || task.created_by,
+        targetUserId: task.told_id,
         nudgeType: 'upcoming_due',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
         message: `${task.project_prefix}-${task.number} is due tomorrow`,
@@ -391,7 +402,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
 interface NudgeParams {
   taskId: string;
   orgId: string;
-  targetUserId: string;
+  targetUserId: string | null;
   nudgeType: 'stalled' | 'overdue' | 'upcoming_due';
   taskIdentifier: string;
   message: string;
@@ -408,12 +419,20 @@ async function nudgedSince(taskId: string, nudgeType: NudgeParams['nudgeType'], 
 
 async function processNudge(params: NudgeParams): Promise<void> {
   const { taskId, orgId, targetUserId, nudgeType, taskIdentifier, message, since } = params;
+  if (!targetUserId) return;
 
   try {
     // Check if a nudge was already sent for this task in the last 24h. What a
     // subscribed agent was asked reminded nobody else.
     if (await nudgedSince(taskId, nudgeType, since, sql`(${agentNudges.user_id} = ${targetUserId}
       OR NOT EXISTS (SELECT 1 FROM users asked WHERE asked.id = ${agentNudges.user_id} AND asked.kind = 'agent'))`)) return;
+
+    // The tasks were read at the start of the pass. When it is somebody else's to hear by now, the next pass tells them.
+    const [now] = await db.select({ told_id: personToldSql, assignee_id: tasks.assignee_id }).from(tasks).innerJoin(projects, eq(tasks.project_id, projects.id))
+      .where(and(eq(tasks.id, taskId), writableTaskCondition())).limit(1);
+    if (now?.told_id !== targetUserId) return;
+    // That it is due tomorrow is for whoever does the work, so nobody else hears it.
+    if (nudgeType === 'upcoming_due' && now.assignee_id !== targetUserId) return;
 
     const [existingNotification] = await db
       .select({

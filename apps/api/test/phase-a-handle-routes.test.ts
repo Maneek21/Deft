@@ -272,6 +272,7 @@ mock.module(new URL('../src/socket.ts', import.meta.url).href, {
 
 mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, {
   namedExports: {
+    ANSWER_CUT_OFF: '',
     isOpenAIReasoningModel: () => false,
     createAgentMessage: async () => {
       state.agentLlmCalls += 1;

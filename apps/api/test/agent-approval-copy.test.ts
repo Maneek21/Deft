@@ -168,3 +168,22 @@ test('a long answer is read at once', () => {
     }
   }
 });
+
+test('a long run of blanks holds nothing up, and the sentence about the list is still found', () => {
+  for (const blank of [' ', '\n', '\t', '. ']) {
+    const text = `Done.${blank.repeat(Math.ceil(100_000 / blank.length))}x`;
+    const from = performance.now();
+    normalizeApprovalSurfaceCopy(text, true);
+    normalizeApprovalSurfaceCopy(text);
+    nobodyApprovesCopy(text);
+    const took = performance.now() - from;
+    assert.ok(took < 3000, `${JSON.stringify(blank)}: ${took} ms`);
+  }
+  for (const between of [' ', '  ', '\n', '\n\n', '\r\n', '\t']) {
+    for (const said of ['You can also find it in Inbox, under Approvals.', 'It is also listed in your Notifications, under Needs you.']) {
+      const copy = normalizeApprovalSurfaceCopy(`I drafted the task.${between}${said}`);
+      assert.ok(!copy.includes(said), JSON.stringify([between, said]));
+      assert.ok(copy.includes(APPROVAL_ALSO_LISTED_COPY), JSON.stringify([between, said]));
+    }
+  }
+});

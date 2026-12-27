@@ -15,7 +15,7 @@ import { db } from './db.js';
 import { orgs, agentMemory, wikiPages } from '@deft/db/schema';
 import { eq, and, or, desc, sql } from 'drizzle-orm';
 import { resolveReasonProvider, getOrgAIConfig, type KeyedAiProvider } from './org-ai-config.js';
-import { createAgentMessage } from './agent-llm.js';
+import { ANSWER_CUT_OFF, createAgentMessage } from './agent-llm.js';
 import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
@@ -440,6 +440,8 @@ export async function runAgentQuery(params: {
   executedActions: any[];
   /** True when a read was held to the conversation's readers and left something out. */
   withheld?: boolean;
+  /** Said when the last round held a call that could not be carried out. It is in `text`; a reply written in its place says it too. */
+  stepNotMade?: string;
   // Phase 2 — last assistant API response, exposed so agent-reply can
   // populate metadata.agent_blocks / model / tokens_* on the inserted
   // message (parity with agent-stream-loop).
@@ -819,6 +821,10 @@ export async function runAgentQuery(params: {
   // plain-text and Phase 4's <AgentMessageBlocks/> can't show tool chips
   // or the model+tokens footer.
   let lastResponseContent: Anthropic.ContentBlock[] | null = null;
+  /** What the reader is told below the answer, when it is not all there. */
+  let endNote: string | null = null;
+  /** The calls of the newest answer that were not carried out because part of them is missing. */
+  let callsNotMade: string[] = [];
   let totalTokensIn = 0;
   let totalTokensOut = 0;
 
@@ -913,10 +919,17 @@ export async function runAgentQuery(params: {
     );
 
     const newText = textBlocks.map((b) => b.text).join('\n\n').trim();
+    // At its length limit the model stops mid-word. A call written last is then missing its end, so it is not carried out.
+    const cutOff = response.stop_reason === 'max_tokens';
+    const lastBlock = response.content.at(-1);
+    const cutOffCall = cutOff && lastBlock?.type === 'tool_use' ? lastBlock.id : null;
+    callsNotMade = [...response.unreadable_calls ?? [], ...cutOffCall ? [cutOffCall] : []];
 
-    // Declining an implicit turn makes no workspace claim that needs grounding.
-    if (params.followed && newText === 'NO_REPLY' && toolUseBlocks.length === 0) {
-      finalText = newText;
+    // Declining an implicit turn makes no workspace claim that needs grounding. An answer cut off before it said
+    // anything else is no reply either, unless something was done or waits for a yes: nobody asked for one.
+    const nothingDone = pendingActions.length === 0 && executedActions.every((action) => action.readOnly && !incidentalWrites.has(String(action.action)));
+    if (params.followed && toolUseBlocks.length === 0 && (newText === 'NO_REPLY' || (cutOff && nothingDone && 'NO_REPLY'.startsWith(newText)))) {
+      finalText = 'NO_REPLY';
       emitTaskProgress(iterations - 1, 'No reply needed', 'completed');
       break;
     }
@@ -971,6 +984,7 @@ export async function runAgentQuery(params: {
       }
       // This is the final response — use this text
       finalText = newText;
+      if (cutOff && !noTools) endNote = ANSWER_CUT_OFF;
       emitTaskProgress(iterations - 1, 'Wrapping up and posting results', 'completed');
       break;
     }
@@ -998,6 +1012,16 @@ export async function runAgentQuery(params: {
     // Execute tool calls
     const toolResults: Anthropic.ToolResultBlockParam[] = [];
     for (const tool of toolUseBlocks) {
+      if (tool.id === cutOffCall) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_CUT_OFF',
+          error: 'This call reached the length limit of one answer and its end is missing, so nothing was done. Make it again with less in it, or split it into several smaller calls.' }) });
+        continue;
+      }
+      if (response.unreadable_calls?.includes(tool.id)) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_NOT_READABLE',
+          error: 'The input of this call was not a complete JSON object, so nothing was done. Make it again.' }) });
+        continue;
+      }
       if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {
         if (readSinceWebResult) {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(SEARCH_AFTER_READING_REFUSAL) });
@@ -1445,6 +1469,17 @@ export async function runAgentQuery(params: {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 
+  // The rounds ended on a call that was not carried out, so the model could not say so.
+  const stepNotMade = !finalText && callsNotMade.length > 0 && !sharedRefusalReply ? 'One step could not be carried out. Ask me to try it again.' : undefined;
+  if (stepNotMade) {
+    endNote = stepNotMade;
+    lastResponseContent = lastResponseContent?.filter((block) => block.type !== 'tool_use' || !callsNotMade.includes(block.id)) ?? null;
+  }
+  if (endNote && !sharedRefusalReply) {
+    verifiedText = [verifiedText, endNote].filter(Boolean).join('\n\n');
+    lastResponseContent = [...lastResponseContent ?? [], { type: 'text', text: endNote, citations: null }];
+  }
+
   return {
     text: verifiedText,
     citations: allCitations,
@@ -1456,6 +1491,7 @@ export async function runAgentQuery(params: {
     pendingActions,
     executedActions,
     ...(withheld ? { withheld: true } : {}),
+    ...(stepNotMade ? { stepNotMade } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,

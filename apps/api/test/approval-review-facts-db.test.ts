@@ -293,6 +293,69 @@ test('a room is named only to someone who can read it, and a conversation by its
     { kind: 'space', id: room.launch, name: 'beacon-2-launch' }, 'the room a name means to the person it posts for');
 });
 
+test('a waiting card says when a guest will read what it posts, in a room, a thread, a task, a project and a document', skip, async () => {
+  const guest = randomUUID();
+  await q(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Gia','human',false)`, [guest, `${guest}@example.test`]);
+  await q(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'guest',true)`, [randomUUID(), orgId, guest]);
+  const [client_, first, linked, theirs, ours, drive, shared, own] = Array.from({ length: 8 }, () => randomUUID());
+  await q(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'harbour','private',$3)`, [client_, orgId, asker]);
+  for (const user of [asker, guest]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), client_, user]);
+  await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'When do we open?')`, [first, orgId, client_, guest]);
+  await q('INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$3,$4)', [linked, orgId, 'Harbour', `H${s.slice(0, 5)}`.toUpperCase()]);
+  await q('INSERT INTO project_spaces(id,project_id,space_id) VALUES($1,$2,$3)', [randomUUID(), linked, client_]);
+  await q(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by,assignee_id) VALUES($1,$3,$4,901,'For the client',$5,$6),($2,$3,$4,902,'For us',$5,NULL)`,
+    [theirs, ours, orgId, project.second, asker, guest]);
+  await q(`INSERT INTO drives(id,org_id,name,kind,created_by) VALUES($1,$2,'Client drive','private',$3)`, [drive, orgId, asker]);
+  await q(`INSERT INTO drive_members(id,org_id,drive_id,principal_type,principal_id,role) VALUES($1,$2,$3,'user',$4,'full')`, [randomUUID(), orgId, drive, asker]);
+  for (const [document, title] of [[shared, 'Offer'], [own, 'Costs']]) await q(`INSERT INTO documents(id,org_id,drive_id,title,content_json,content_text,created_by)
+    VALUES($1,$2,$3,$4,'{"type":"doc","content":[]}'::jsonb,'',$5)`, [document, orgId, drive, title, asker]);
+  await q(`INSERT INTO document_shares(id,org_id,document_id,principal_type,principal_id,role) VALUES($1,$2,$3,'user',$4,'view')`, [randomUUID(), orgId, shared, guest]);
+  const onDocument = async (document: string) => {
+    const comment = randomUUID();
+    const id = await action('comment_on_document', { document_id: document, comment_id: comment }, { message: question, conversation: room.conversation });
+    await waitingComment(id, comment, document);
+    return id;
+  };
+  const plan = (...projects: object[]) => ({ projects: projects.map((one) => ({ id: randomUUID(), name: 'Fair', create_project: false, tasks: [{ title: 'Paint' }], ...one })) });
+  const cards: Array<[string, string, boolean]> = [
+    ['the room', await action('post_message', { space_id: client_, content: 'Hi' }), true],
+    ['its thread', await action('post_thread_reply', { parent_message_id: first, content: 'At ten.' }), true],
+    ['a room without guests', await action('post_message', { space_id: room.launch, content: 'Hi' }), false],
+    ['a task that names them', await action('comment_on_task', { task_identifier: theirs, comment: 'Done' }), true],
+    ['a task that does not', await action('comment_on_task', { task_identifier: ours, comment: 'Done' }), false],
+    ['a project of their room', await action('task_create', { project_id: linked, title: 'Paint' }), true],
+    ['a project they see only a task of', await action('task_create', { project_id: project.second, title: 'Paint' }), false],
+    ['a task for them, by their id', await action('task_create', { project_id: project.second, title: 'Paint', assignee_id: guest }), true],
+    ['a task for them, by their name', await action('create_task', { resolved_project_id: project.second, title: 'Paint', assignee_name: 'gia' }), true],
+    ['a task for somebody else', await action('create_task', { resolved_project_id: project.second, title: 'Paint', assignee_name: 'Asha' }), false],
+    ['a part of a task for them', await action('task_create', { project_id: project.second, title: 'Paint', subtasks: [{ title: 'Buy' }, { title: 'Dry', assignee_name: 'Gia' }] }), true],
+    ['a plan with a task for them', await action('workspace_plan_import', { projects: [{ id: project.second, name: 'x', create_project: false, tasks: [{ title: 'Paint', assignee_id: guest }] }] }), true],
+    ['a task they get with the comment', await action('task_update', { task_id: ours, patch: { comment: 'Yours', assignee_id: guest } }), true],
+    ['a task somebody else gets', await action('task_update', { task_id: ours, patch: { comment: 'Yours', assignee_id: asker } }), false],
+    ['a task that names them, with a comment', await action('task_update', { task_id: theirs, patch: { comment: 'Yours' } }), true],
+    ['a task that goes from them to somebody else', await action('task_update', { task_id: theirs, patch: { comment: 'Asha has it', assignee_id: asker } }), false],
+    ['a task that is taken from them', await action('task_update', { task_id: theirs, patch: { comment: 'Later', assignee_id: null } }), false],
+    ['a plan for a new project with a task for them', await action('workspace_plan_import', plan({ create_project: true, tasks: [{ title: 'Paint', assignee_id: guest }] })), true],
+    ['a plan for two projects, one of their room', await action('workspace_plan_import', plan({ id: project.second }, { id: linked })), true],
+    ['a plan for two others', await action('workspace_plan_import', plan({ id: project.second }, { create_project: true })), false],
+    ['a person, who is named already', await action('document_send', { document_id: own, target_user_id: guest }), false],
+    ['a document shared with them', await onDocument(shared!), true],
+    ['one that is not', await onDocument(own!), false],
+  ];
+  for (const [what, id, reads] of cards) {
+    const { target } = await facts(id);
+    assert.ok(target?.name, `${what} is named`);
+    assert.equal(target.guests ?? false, reads, what);
+  }
+  const [, posted] = cards[0]!;
+  assert.equal('guests' in ((await facts(posted, guest)).target ?? {}), false, 'not to a guest');
+  await q('UPDATE org_members SET is_active=false WHERE user_id=$1', [guest]);
+  assert.equal('guests' in (await facts(posted)).target!, false, 'nobody left to read it');
+  await q('UPDATE org_members SET is_active=true WHERE user_id=$1', [guest]);
+  await request(`/api/agent/actions/${posted}/approve`, { method: 'POST' });
+  assert.equal('guests' in (await facts(posted)).target!, false, 'only while it waits');
+});
+
 test("a connected agent's task names its default project, and lands there after the default changes", skip, async () => {
   const title = `Order the badges ${s}`;
   const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title },

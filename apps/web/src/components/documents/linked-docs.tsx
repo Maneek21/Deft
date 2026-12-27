@@ -94,7 +94,7 @@ export function useLinkedDocuments(scope: SessionScope, kind: LinkedDocumentTarg
 
 export const WHERE: Record<LinkedDocumentTarget, string> = { project: 'this project', task: 'this task' };
 
-/** The list itself, without any fetching: rows, each with "Remove", the empty state, "Load more" and "Link a document". */
+/** The list itself, without any fetching: rows, each with "Remove", the empty state, "Load more" and "Link a document". Without `onRemove` and `onLink` it is only read. */
 export function LinkedDocumentsView({
   kind, docs, names, loaded, loadError, hasMore, loadingMore, busyId, actionError, onRemove, onLoadMore, onLink, onRetry,
 }: {
@@ -109,9 +109,9 @@ export function LinkedDocumentsView({
   /** The document whose link is being removed. */
   busyId: string | null;
   actionError: string | null;
-  onRemove: (doc: LinkedDocumentRow) => void;
+  onRemove?: (doc: LinkedDocumentRow) => void;
   onLoadMore: () => void;
-  onLink: () => void;
+  onLink?: () => void;
   onRetry: () => void;
 }) {
   if (!loaded) {
@@ -131,19 +131,19 @@ export function LinkedDocumentsView({
             <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />
           </span>
           <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>No documents linked to {WHERE[kind]} yet</p>
-          <p className="max-w-[420px] text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+          {onLink && <p className="max-w-[420px] text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
             Link a document you can open. Linking doesn&apos;t share it: people see it here only if they can already open it.
-          </p>
+          </p>}
         </div>
       )}
       {docs.map((doc) => (
         <div key={doc.id} className="flex min-w-0 items-center gap-1" data-testid="linked-docs-item">
           <div className="min-w-0 flex-1"><DocRow doc={doc} names={names} testId="linked-docs-row" /></div>
-          <button type="button" disabled={busyId !== null} onClick={() => onRemove(doc)}
+          {onRemove && <button type="button" disabled={busyId !== null} onClick={() => onRemove(doc)}
             aria-label={`Remove the link to ${doc.title.trim() || 'Untitled'}`}
             className="deft-icon-button flex-shrink-0">
             <X size={14} strokeWidth={1.8} />
-          </button>
+          </button>}
         </div>
       ))}
       {hasMore && (
@@ -153,10 +153,10 @@ export function LinkedDocumentsView({
       )}
       {loadError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>Couldn&apos;t load more documents.</p>}
       {actionError && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--error)' }}>{actionError}</p>}
-      <button type="button" onClick={onLink}
+      {onLink && <button type="button" onClick={onLink}
         className="deft-control deft-control-sm mt-2 flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left hover:bg-[var(--bg-hover)]" style={{ color: 'var(--primary)' }}>
         <Plus size={14} strokeWidth={1.8} /> <span className="text-[13px] font-medium">Link a document</span>
-      </button>
+      </button>}
     </div>
   );
 }
@@ -174,9 +174,9 @@ const PICKER_COPY: Record<LinkedDocumentTarget, DocumentPickerCopy> = {
   },
 };
 
-/** The linked documents of a project or a task, with linking and removing. */
-export function LinkedDocuments({ sessionScope, kind, id, state, names }: {
-  sessionScope: SessionScope; kind: LinkedDocumentTarget; id: string; state: LinkedDocumentsState; names: ReadonlyMap<string, string>;
+/** The linked documents of a project or a task, with linking and removing where the viewer may (`canLink`). */
+export function LinkedDocuments({ sessionScope, kind, id, state, names, canLink = true }: {
+  canLink?: boolean; sessionScope: SessionScope; kind: LinkedDocumentTarget; id: string; state: LinkedDocumentsState; names: ReadonlyMap<string, string>;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -219,10 +219,10 @@ export function LinkedDocuments({ sessionScope, kind, id, state, names }: {
       <LinkedDocumentsView
         kind={kind} docs={state.docs} names={names} loaded={state.first !== undefined} loadError={Boolean(state.error)}
         hasMore={state.hasMore} loadingMore={state.loadingMore} busyId={busyId} actionError={actionError}
-        onRemove={(doc) => { void remove(doc); }} onLoadMore={state.loadMore} onLink={() => setPickerOpen(true)}
+        onRemove={canLink ? (doc) => { void remove(doc); } : undefined} onLoadMore={state.loadMore} onLink={canLink ? () => setPickerOpen(true) : undefined}
         onRetry={() => { void state.refresh(); }}
       />
-      {pickerOpen && (
+      {canLink && pickerOpen && (
         <DocumentPicker sessionScope={sessionScope} alreadyPicked={picked} max={picked.length + LINK_BATCH} copy={PICKER_COPY[kind]}
           onPick={(documents) => { void link(documents); }} onClose={() => setPickerOpen(false)} />
       )}

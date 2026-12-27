@@ -39,6 +39,7 @@ import {
   humanPlatformContext,
   humanResolveMember,
   humanResolveTargets,
+  humanSpaceGet,
   humanTaskGet,
   humanTeamGet,
   humanTeamList,
@@ -595,8 +596,14 @@ test('a guest gets an agent without where else it works and for whom, and no tem
       assert.equal(forGuest.name, 'Agatha Agent', path);
       for (const what of elsewhere) assert.ok(!JSON.stringify(forGuest).includes(what), `${path}: ${what}`);
       for (const count of ['invoke_summary', 'resource_summary']) assert.equal(count in (forGuest.access_profile ?? {}), false, `${path}: ${count}`);
+      // How much it does, and when: mostly for others. Whether it is connected is shown.
+      for (const field of ['daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'last_work_outcome_at', 'updated_at', 'last_turn_at', 'recent_turn_count_24h', 'avg_latency_ms_24h']) {
+        assert.equal(field in forGuest, false, `${path}: ${field}`);
+      }
+      assert.ok('last_mcp_call_at' in forGuest, path);
       const forMember = await seen(sharer);
       assert.deepEqual(forMember.space_ids, [sharedRoom, privateRoom], path);
+      assert.equal(forMember.daily_action_count, 0, path);
       assert.ok(forMember.access_profile, path);
     }
     const templates = async (viewer: string) => (await get(viewer, '/api/agent-employees/templates')).body as Array<{ name: string }>;
@@ -622,6 +629,15 @@ test('whether an agent has a key is not for a guest; a deleted agent is answered
   await c.query('UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = $1', [agentEmployee]);
   try {
     assert.deepEqual(await get(guest, `/api/agent-employees/${agentEmployee}`), unknown);
+    for (const page of ['turns', 'turns/none/receipt', 'activity']) {
+      assert.deepEqual(await get(guest, `/api/agent-employees/${agentEmployee}/${page}`), unknown, page);
+    }
+    for (const body of [{ name: 'Mine' }, { trust_level: 'autonomous' }]) {
+      assert.deepEqual(await call(guest, `/api/agent-employees/${agentEmployee}`, { method: 'PATCH', body }), unknown, Object.keys(body)[0]);
+    }
+    for (const viewer of [guest, sharer]) {
+      assert.deepEqual(ids(parse(await humanSpaceGet({ space_id: sharedRoom }, mcp(viewer))).members), sorted(guest, admin, sharer, removed), 'the people of a room, as the room shows them');
+    }
     for (const viewer of [sharer, owner]) assert.equal((await get(viewer, `/api/agent-employees/${agentEmployee}`)).body.is_deleted, true, 'its pages say that it was removed');
   } finally {
     await c.query('UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = $1', [agentEmployee]);
@@ -666,6 +682,17 @@ test('MCP task_update, agent_employee_list/get and idempotent replays follow the
   assert.equal(agents.includes(hiddenAgentEmployee), false);
   assert.equal((await humanAgentEmployeeGet({ employee_id: hiddenAgentEmployee }, mcp(guest))).isError, true);
   assert.ok(parse(await humanAgentEmployeeList({ include_paused: true }, mcp(sharer))).some((row: any) => row.id === hiddenAgentEmployee));
+
+  // How much an agent did today, and when, is for others than a guest of a room it is in; what it may do stays.
+  await c.query('UPDATE agent_employees SET daily_action_count = 7, max_daily_actions = 50, daily_action_reset_at = now(), last_work_outcome_at = now() WHERE id = $1', [agentEmployee]);
+  const agentTold = async (viewer: string) => {
+    const listed = parse(await humanAgentEmployeeList({ include_paused: true }, mcp(viewer))).find((row: any) => row.id === agentEmployee);
+    const one = parse(await humanAgentEmployeeGet({ employee_id: agentEmployee }, mcp(viewer)));
+    return { count: one.daily_action_count, limit: one.max_daily_actions, worked: [listed, one].map((row) => typeof row.last_work_outcome_at), names: [listed.name, one.name] };
+  };
+  const names = ['Agatha Agent', 'Agatha Agent'];
+  assert.deepEqual(await agentTold(guest), { count: undefined, limit: 50, worked: ['undefined', 'undefined'], names });
+  for (const viewer of [sharer, admin, owner]) assert.deepEqual(await agentTold(viewer), { count: 7, limit: 50, worked: ['string', 'string'], names });
 
   // A result stored while Stella Friend was a member is not repeated to her as a guest.
   const key = `gpv-replay-${run}`;

@@ -242,6 +242,63 @@ test('a folded column is a 44 px strip that takes a dropped card and opens with 
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('tasks:folded-columns')!)), [], 'the choice is remembered');
 });
 
+test('a long column draws its first cards, the open task, and the rest as its end comes near', async (t) => {
+  const tasks = Array.from({ length: 180 }, (_, n) => ({ ...task(n + 1, `Finished ${n + 1}`, 'done'), sort_order: n * 1000 }));
+  const { page, errors } = await open(t, { tasks, at: '/tasks?project=p1&view=board&task=FEST-150' });
+  const done = column(page, 'done');
+  const cards = done.locator('[data-task-card]');
+  await done.locator('[data-task-card="t150"]').waitFor();
+  assert.equal(await cards.count(), 51, 'the first fifty and the open one');
+  assert.equal(await done.getAttribute('aria-label'), 'Done, 180 tasks');
+  await done.getByRole('button', { name: 'Show more in Done' }).press('Enter');
+  await done.locator('[data-task-card="t60"]').waitFor();
+  while (await cards.count() < 180) {
+    const before = await cards.count();
+    await done.getByRole('button', { name: 'Show more in Done' }).scrollIntoViewIfNeeded().catch(() => {});
+    await page.waitForFunction((n: number) => document.querySelectorAll('[data-column="done"] [data-task-card]').length > n, before);
+  }
+  assert.equal(await done.getByRole('button', { name: 'Show more in Done' }).count(), 0);
+  assert.deepEqual(await cards.evaluateAll((all: Element[]) => all.map((card) => card.getAttribute('data-task-card')).slice(148, 151)), ['t149', 't150', 't151'], 'each stands in its place');
+  assert.deepEqual(errors, []);
+});
+
+test('in a long column the card of a closed task keeps the keyboard, and a card dropped there stays drawn', async (t) => {
+  const tasks = [{ ...TASKS[0], sort_order: 1_000_000 }, ...Array.from({ length: 180 }, (_, n) => ({ ...task(n + 11, `Finished ${n + 11}`, 'done'), sort_order: n * 1000 }))];
+  const { page, errors } = await open(t, { tasks, keeps: true, at: '/tasks?project=p1&view=board&task=FEST-150' });
+  const done = column(page, 'done');
+  await done.locator('[data-task-card="t150"]').waitFor();
+  await panelOf(page).getByRole('button', { name: 'Close task' }).press('Enter');
+  await page.waitForFunction(() => document.activeElement?.closest('[data-task-card]')?.getAttribute('data-task-card') === 't150');
+  // A folded column takes a card at the place it has, which is behind all others there.
+  await done.getByRole('button', { name: 'Fold Done' }).click();
+  await dragFirstCard(page);
+  const to = await box(done);
+  await page.mouse.move(to.x + to.width / 2, to.y + 200, { steps: 12 });
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-column="done"][data-folded]')?.style.boxShadow);
+  await page.mouse.up();
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'done');
+  // The drag library swallows every click for 50 ms after a drop, also the one the keyboard makes.
+  await page.waitForTimeout(150);
+  await done.press('Enter');
+  await done.getByRole('button', { name: 'Fold Done' }).waitFor();
+  const drawn = await done.locator('[data-task-card]').evaluateAll((all: Element[]) => all.map((card) => card.getAttribute('data-task-card')));
+  assert.deepEqual(drawn.slice(-2), ['t150', 't4']);
+  assert.ok(drawn.length < 181, `${drawn.length} are drawn`);
+  assert.deepEqual(errors, []);
+});
+
+test('My Tasks, where the page scrolls and not the column, draws the first cards of a long column too', async (t) => {
+  const tasks = Array.from({ length: 180 }, (_, n) => ({ ...task(n + 1, `Finished ${n + 1}`, 'done'), sort_order: n * 1000 }));
+  const { page, errors } = await open(t, { tasks, at: '/tasks?view=my&layout=board' });
+  const cards = column(page, 'done').locator('[data-task-card]');
+  await cards.first().waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await cards.count(), 50);
+  await column(page, 'done').getByRole('button', { name: 'Show more in Done' }).scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => document.querySelectorAll('[data-column="done"] [data-task-card]').length === 100);
+  assert.deepEqual(errors, []);
+});
+
 test('Import CSV is in a project, on My Tasks and where there is no project yet, and not in a project that takes no tasks from this person', async (t) => {
   const { page } = await open(t);
   await page.getByRole('button', { name: 'Import CSV' }).click();
@@ -4668,7 +4725,10 @@ test('a comment counts as not sent while it is on its way, and after it failed a
   await write();
   await press();
   await untilUnsaved(page, ['comment']);
-  await words.fill('');
+  // With the keys: fill('') selects and deletes in two steps, and a slow machine loses the selection between them.
+  await words.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Delete');
   await untilUnsaved(page, []);
   // On its way when the task closes, and then lost with the box.
   await write();
@@ -5413,6 +5473,9 @@ test('the width of a column is used when its number is finished, in the table an
     await field('Assignee').fill(typed);
     await leave();
     await field('Assignee').waitFor({ state: 'detached' });
+    // The menu is gone a moment before the width is used.
+    for (let i = 0; i < 40 && await wide('Assignee') !== used; i += 1) await page.waitForTimeout(50);
+    await page.waitForTimeout(100);
     assert.equal(await wide('Assignee'), used, 'a click outside uses it, Escape does not');
     await page.getByRole('button', { name: /^Views/ }).click();
   }

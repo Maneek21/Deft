@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import jwt from 'jsonwebtoken';
 import { and, eq } from 'drizzle-orm';
 import { orgMembers, users } from '@deft/db/schema';
+import { awaitsInvitation } from '../lib/account-sign-in.js';
 import { db } from '../lib/db.js';
 import { env } from '../lib/env.js';
 import { OPERATOR_RECOVERY_ISSUER } from '../lib/web-sessions.js';
@@ -24,12 +25,14 @@ const RECOVERY_TTL = '24h';
 
 export async function makeOperatorRecoveryUrl(email: string): Promise<{ url: string; expires_at: string }> {
   const [target] = await db
-    .select({ id: users.id, email: users.email, password_version: users.password_version, org_id: orgMembers.org_id })
+    .select({ id: users.id, email: users.email, password_version: users.password_version, password_hash: users.password_hash,
+      email_verified: users.email_verified, org_id: orgMembers.org_id })
     .from(users)
     .innerJoin(orgMembers, eq(orgMembers.user_id, users.id))
     .where(and(eq(users.email, email.trim()), eq(orgMembers.is_active, true), eq(users.kind, 'human')))
     .limit(1);
   if (!target) throw new Error(`No active member with the email ${email}`);
+  if (awaitsInvitation(target)) throw new Error(`${email} has not accepted their invitation yet. Make a fresh invite link for them in Settings, People.`);
   const token = jwt.sign(
     { id: target.id, email: target.email, org_id: target.org_id, purpose: 'password-reset', password_version: target.password_version, issued_by: OPERATOR_RECOVERY_ISSUER },
     env.JWT_SECRET,

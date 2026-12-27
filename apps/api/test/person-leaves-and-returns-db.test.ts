@@ -8,11 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, icsSubscriptions, messages, scheduledMessages, spaces } from '@deft/db/schema';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces, tasks, webPushSubscriptions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
 import { PERSONAL_AGENT_MARK } from '../src/lib/personal-agent-rule.js';
+import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { searchRoutes } from '../src/routes/search.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
@@ -65,27 +66,27 @@ test('a direct chat keeps the name of a removed person, also in search and once 
   const [one, three] = [await chat('dm', 'Olive, Mira Quill', [mira]), await chat('group_dm', 'Mira Quill, Olive, Theo Quill', [mira, theo])];
   const listed = async (id: string) => {
     const { member_ids, past_members } = (await request('GET', '/spaces')).body.find((space: { id: string }) => space.id === id);
-    return { member_ids: [...member_ids].sort(), past: past_members?.map((person: { name: string }) => person.name) };
+    return { member_ids: [...member_ids].sort(), past: past_members?.map((person: { name: string; left: boolean }) => [person.name, person.left]) };
   };
   const found = async (q = 'mira') => ((await request('GET', `/search?q=${q}`)).body.spaces as Array<{ id: string; label: string }>).map(({ id, label }) => [id, label.split(', ').sort().join(', ')]);
   assert.deepEqual([await listed(one), await found()], [{ member_ids: [owner, mira].sort(), past: undefined }, [[one, 'Mira Quill'], [three, 'Mira Quill, Theo Quill']]]);
 
   await remove(mira);
-  assert.deepEqual(await listed(one), { member_ids: [owner], past: ['Mira Quill'] });
+  assert.deepEqual(await listed(one), { member_ids: [owner], past: [['Mira Quill', true]] });
   assert.deepEqual(await listed(three), { member_ids: [owner, theo].sort(), past: undefined }, 'a group goes by those who are in it');
   assert.deepEqual(await found(), [[one, 'Mira Quill'], [three, 'Mira Quill, Theo Quill']], 'and is found by who was in it');
   assert.deepEqual(await found('theo'), [[three, 'Theo Quill']]);
   assert.deepEqual(await found('olive'), [], 'never by the name of the reader');
   await remove(theo);
-  assert.deepEqual(await listed(three), { member_ids: [owner], past: ['Mira Quill', 'Theo Quill'] });
+  assert.deepEqual(await listed(three), { member_ids: [owner], past: [['Mira Quill', true], ['Theo Quill', true]] });
   assert.deepEqual(await found(), [[one, 'Mira Quill'], [three, 'Mira Quill, Theo Quill']]);
 
   await inviteBack(mira);
-  assert.deepEqual((await listed(one)).past, ['Mira Quill'], 'back in the workspace, not in the chat');
+  assert.deepEqual((await listed(one)).past, [['Mira Quill', true]], 'back in the workspace, not in the chat');
   // Whoever goes by another name now finds the chat under the whole name it was made with.
   await ws.run(sql`UPDATE users SET name = 'Olivia' WHERE id = ${owner}`);
   try {
-    assert.deepEqual((await listed(one)).past, ['Olive, Mira Quill']);
+    assert.deepEqual((await listed(one)).past, [['Olive, Mira Quill', false]]);
   } finally {
     await ws.run(sql`UPDATE users SET name = 'Olive' WHERE id = ${owner}`);
   }
@@ -149,6 +150,24 @@ test('a message left from an earlier departure is cancelled by the invitation ba
   assert.deepEqual(now.map((row) => row.status), ['cancelled', 'cancelled']);
   for (const id of ids) assert.equal(await sendScheduledMessage(id), false);
   assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
+});
+
+test('notifications left on from an earlier departure do not start again with the invitation back', options, async () => {
+  const [person, stays, elsewhere] = [await ws.person('Imke'), await ws.person('Bram'), await createAgentAccessWorkspace('Another workspace')];
+  try {
+    await remove(person);
+    // As an earlier version left them: the browser's subscription still on, its person gone.
+    const left = (org_id: string, user_id: string) => ({ org_id, user_id, endpoint: 'x', endpoint_hash: randomUUID(), p256dh: 'x', auth: 'x' });
+    const rows = [left(ws.orgId, person), left(ws.orgId, person), left(ws.orgId, stays), left(elsewhere.orgId, person)];
+    await db.insert(webPushSubscriptions).values(rows);
+    await inviteBack(person);
+    const kept = await db.select({ hash: webPushSubscriptions.endpoint_hash }).from(webPushSubscriptions)
+      .where(inArray(webPushSubscriptions.endpoint_hash, rows.map((row) => row.endpoint_hash)));
+    assert.deepEqual(kept.map((row) => row.hash).sort(), [rows[2]!.endpoint_hash, rows[3]!.endpoint_hash].sort(), 'only theirs, only here');
+  } finally {
+    await db.delete(webPushSubscriptions).where(inArray(webPushSubscriptions.org_id, [ws.orgId, elsewhere.orgId]));
+    await elsewhere.drop();
+  }
 });
 
 test('someone invited back who still has a password is active at once, with no invite left to revoke', options, async () => {
@@ -221,4 +240,18 @@ test('the removal preview says which of their agents are personal ones', options
   await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify({ [PERSONAL_AGENT_MARK]: 'claude' })}::jsonb WHERE id = ${own.id}`);
   const preview = await request('GET', `/members/${person}/offboarding-preview`);
   assert.deepEqual(preview.body.revoke_now.agents.map((agent: { name: string; personal?: true }) => [agent.name, agent.personal === true]), [['Claude (Lena)', true], ['Robin', false]]);
+});
+
+test('the next copy of a repeating task goes to nobody when its assignee has left', options, async () => {
+  const [gone, stays] = [await ws.person('Gil'), await ws.person('Sia')];
+  const next = async (assigneeId: string) => {
+    const id = await ws.task(owner, { assigneeId });
+    const [task] = await db.update(tasks).set({ recurrence: 'weekly', status: 'done' }).where(eq(tasks.id, id)).returning();
+    const made = await spawnNextRecurringTaskIfNeeded({ task: task!, nextStatus: 'done', actorUserId: owner });
+    const [copy] = await db.select({ assignee_id: tasks.assignee_id }).from(tasks).where(eq(tasks.id, made.nextTaskId!));
+    return copy!.assignee_id;
+  };
+  await remove(gone);
+  assert.equal(await next(gone), null);
+  assert.equal(await next(stays), stays);
 });

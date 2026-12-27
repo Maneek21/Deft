@@ -62,7 +62,7 @@ import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
-import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents, rememberDepartedOwnerInTx } from '../lib/agent-ownership.js';
+import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents, rememberDepartedOwnerInTx, returnToAgentsInTx } from '../lib/agent-ownership.js';
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
@@ -79,7 +79,7 @@ import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { ensureDeftyDm } from '../lib/ensure-defty-membership.js';
-import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
+import { awaitsInvitation, canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { jsonBody } from '../lib/request-body.js';
@@ -223,8 +223,7 @@ async function endWorkspaceAccess(
   if (sessions.length) {
     await tx.update(webSessions).set({ revoked_at: revokedAt }).where(inArray(webSessions.id, sessions.map(session => session.id)));
   }
-  await tx.delete(webPushSubscriptions)
-    .where(and(eq(webPushSubscriptions.org_id, orgId), eq(webPushSubscriptions.user_id, memberId)));
+  await endNotificationsHereInTx(tx, orgId, memberId);
 
   await tx.execute(sql`
     DELETE FROM ${spaceMembers}
@@ -307,6 +306,11 @@ async function endWorkspaceAccess(
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, linksThatStay));
   return sessions.map(session => session.id);
+}
+
+/** No browser and no app shows them this workspace's notifications until they turn them on again. */
+async function endNotificationsHereInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.delete(webPushSubscriptions).where(and(eq(webPushSubscriptions.org_id, orgId), eq(webPushSubscriptions.user_id, userId)));
 }
 
 /**
@@ -1725,13 +1729,14 @@ memberRoutes.post('/invite', async (c) => {
       let generation = locked?.account?.password_version ?? 0;
       let notice = null;
       if (locked?.account) {
-        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
+        await returnToAgentsInTx(tx, currentUser.org_id, locked.account.id);
         // Nothing they scheduled before goes out, and whoever comes back is
         // named again. This also covers older departures.
         await cancelPendingScheduledMessages(tx, { orgId: currentUser.org_id, userId: locked.account.id, wait: true });
         await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
         await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
         await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
+        await endNotificationsHereInTx(tx, currentUser.org_id, locked.account.id);
       }
       if (locked?.account && locked.membership) {
         ({ generation, notice } = await recordMembershipChange(tx, {
@@ -2026,6 +2031,7 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
       if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership?.is_active) return { failure: 'NOT_FOUND' as const };
       const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: memberId });
       if (refusal) return { failure: 'GUARD' as const, error: refusal };
+      if (awaitsInvitation(locked.account)) return { failure: 'INVITE_NOT_ACCEPTED' as const };
       return {
         token: jwt.sign(
           // issued_by: redemption checks again that someone who is or was an
@@ -2038,6 +2044,9 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
     });
     if ('failure' in made) {
       if (made.failure === 'NOT_FOUND') return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
+      if (made.failure === 'INVITE_NOT_ACCEPTED') {
+        return c.json({ error: 'This person has not accepted their invitation yet. Make a fresh invite link for them instead.', code: 'INVITE_NOT_ACCEPTED' }, 409);
+      }
       return c.json({ error: made.error, code: 'FORBIDDEN' }, 403);
     }
     const resetToken = made.token;
