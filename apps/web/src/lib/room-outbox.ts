@@ -134,7 +134,8 @@ onSessionEnd(() => {
   for (const listener of [...listeners]) listener.changed();
 });
 
-onUnsavedAsked(() => ([...rooms.values()].some(({ sends, scheduling }) => sends.length + scheduling.length > 0) ? [{ kind: 'message' }] : []));
+// Also one that failed: its words are in the box again, and nowhere else.
+onUnsavedAsked(() => ([...rooms.values()].some(({ sends, scheduling, tried }) => sends.length + scheduling.length + tried.length > 0) ? [{ kind: 'message' }] : []));
 
 /** For the tab's storage: where it is posted, and what stood in the box of this draft. `kept` is told when it was taken. */
 export type Keep = { draftKey: string | null; path: string; post: unknown; doc: JSONContent; kept: () => void };

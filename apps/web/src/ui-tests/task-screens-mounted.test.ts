@@ -4741,6 +4741,19 @@ test('a comment counts as not sent while it is on its way, and after it failed a
   await untilUnsaved(page, []);
 });
 
+test('a choice that was not saved counts as long as its message is there', async (t) => {
+  for (const how of ['Try again', 'Dismiss message']) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await pick(page, 'Status', 'Done');
+    await messages(page).getByText('Status “Done” was not saved.').waitFor();
+    await untilUnsaved(page, ['task t4']);
+    await works(page);
+    await messages(page).getByRole('button', { name: how }).click();
+    await untilUnsaved(page, []);
+  }
+});
+
 test('a title that failed after its task closed counts as long as its message is there', async (t) => {
   for (const how of ['Try again', 'Dismiss message', 'a newer title']) {
     const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });

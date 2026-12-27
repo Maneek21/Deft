@@ -2150,7 +2150,7 @@ memberRoutes.patch('/:id', async (c) => {
       // A guest joins no default room, so the general one goes with the role.
       // What they had through it ends below with everything else.
       const leftRoomId = becomingGuest ? (await generalRoomOf(tx, currentUser.org_id, memberId))?.id : undefined;
-      if (leftRoomId) await takeSeatInTx(tx, { orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId });
+      const left = leftRoomId ? await takeSeatInTx(tx, { orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId }) : null;
       // As on removal, lock agents before requests, then proposals. A guest
       // loses unjoined public rooms and open drives. An admin made a member
       // loses full access on open drives.
@@ -2166,7 +2166,7 @@ memberRoutes.patch('/:id', async (c) => {
         await endMemberFileLinksInTx(tx, currentUser.org_id, memberId, 'maker_became_guest');
         await endMemberExportsInTx(tx, currentUser.org_id, memberId, 'became_guest');
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, stoppedSchedules, leftRoomId, notice };
+      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, stoppedSchedules, leftRoomId, showNotices: left?.showNotices, notice };
     })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
@@ -2185,6 +2185,7 @@ memberRoutes.patch('/:id', async (c) => {
       return seatRefused(c, changed.seatRefusal, callerRole);
     }
     await finishMembershipNotice(changed.notice);
+    changed.showNotices?.();
     // The downloads they made go from the disk now.
     if (changed.role === 'guest') await kickMemberExports();
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);

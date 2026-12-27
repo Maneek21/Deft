@@ -43,6 +43,25 @@ export async function tellUnsentScheduledMessage(tx: CoreDatabaseTransaction, sc
 }
 
 /**
+ * Tells a person who lost their place in a room, but is still in the workspace, which of their scheduled messages were
+ * called off with it. A notice that cannot be written never keeps them in the room. What is returned shows the notices
+ * at once in an open app, after the commit.
+ */
+export async function tellCalledOffWithSeat(tx: CoreDatabaseTransaction, calledOff: ReadonlyArray<typeof scheduledMessages.$inferSelect>): Promise<() => void> {
+  if (calledOff.length === 0) return () => {};
+  const shows = await tx.transaction(async (notice) => {
+    if (!(await holdSenderMembership(notice, calledOff[0]!))) return [];
+    const all: Array<() => void> = [];
+    for (const row of calledOff) all.push(await tellUnsentScheduledMessage(notice, row));
+    return all;
+  }).catch(() => {
+    console.warn('[scheduled-message] called off without a notice');
+    return [];
+  });
+  return () => { for (const show of shows) show(); };
+}
+
+/**
  * Its job failed for good: it is called off, so nothing sends it later, its files are let go, and its sender, if still
  * in the workspace, is told. The notice has a savepoint of its own: when it cannot be written, the message is called
  * off all the same. Only a deadlock runs the whole again first.

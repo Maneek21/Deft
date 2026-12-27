@@ -25,6 +25,8 @@ before(async () => {
 import { createRoot } from 'react-dom/client';
 import { Toasts } from './src/components/toast';
 import { SavedMessages } from './src/components/saved-messages';
+import { unsavedNow } from './src/lib/unsaved-changes';
+window.__unsaved = unsavedNow;
 const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);
 const beside = document.createElement('div'); document.body.appendChild(beside); window.__openSaved = () => createRoot(beside).render(<SavedMessages onClose={() => {}} />);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
@@ -106,6 +108,9 @@ test('the writer has the whole menu; another person has it without Edit and Dele
   } finally { await close(); }
 });
 
+/** What the question before logging out counts now. */
+const unsaved = (page: any): Promise<unknown[]> => page.evaluate(() => (window as any).__unsaved());
+
 for (const phone of [false, true]) {
   test(`${phone ? 'phone' : 'laptop'}: edit saves the reply; Escape leaves the box and not the thread; a refusal keeps the text`, async () => {
     const { page, errors, close } = await open({ phone });
@@ -130,9 +135,11 @@ for (const phone of [false, true]) {
       await page.keyboard.press('Enter');
       await reply(page, 'r1').getByRole('alert').getByText('Forbidden').waitFor();
       assert.match(await box.innerText(), /write to them/);
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'logging out asks first');
       await page.evaluate(() => { delete (window as any).__answers['PATCH /api/messages/r1']; });
       await reply(page, 'r1').getByRole('button', { name: 'Save message' }).click();
       await box.waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), []);
       assert.deepEqual(await page.evaluate(() => (window as any).__deftLastPatch), { content: '<p>I will <s>call</s> write to them</p>' });
       await deliver(page, 'message:edited', { id: 'r1', space_id: 's1', content: '<p>I will write to them</p>', edited_at: '2026-10-22T10:05:00.000Z' });
       await reply(page, 'r1').getByText('I will write to them').waitFor();

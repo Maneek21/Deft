@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { isBlankHtml } from '@deft/shared/rich-text';
 import { tryChatWrite } from '@/lib/chat-write';
+import { isSignedInStill } from '@/lib/session-writer';
+import { onUnsavedAsked } from '@/lib/unsaved-changes';
 
 /**
  * The one message being edited in a room or a thread, its text, and saving it. `offerDelete` is asked instead of saving a
@@ -30,6 +32,8 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     editAttempt.current += 1;
     setEditError(null);
   }, [editingId]);
+  const failed = editingId !== null && editError !== null;
+  useEffect(() => (failed ? onUnsavedAsked(() => [{ kind: 'edit' }]) : undefined), [failed]);
 
   /** True once it is saved and the box is closed. */
   const saveEdit = async (id: string, hasFiles: boolean): Promise<boolean> => {
@@ -38,7 +42,10 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     if (!content.trim()) return false;
     const attempt = ++editAttempt.current;
     setEditError(null);
-    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content }));
+    const session = api.getAccessToken();
+    // Also when the room is left before the answer.
+    const over = onUnsavedAsked(() => (isSignedInStill(session) ? [{ kind: 'edit' }] : []));
+    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content })).finally(over);
     if (attempt !== editAttempt.current) {
       if (!done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');
       return false;
