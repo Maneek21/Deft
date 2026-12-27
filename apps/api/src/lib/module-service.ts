@@ -103,7 +103,7 @@ import { db } from './db.js';
 import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
-import { ModuleError } from './module-errors.js';
+import { isModuleError, ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { isGuestRole } from './people-visibility-sql.js';
@@ -4357,6 +4357,128 @@ export async function summarizeModuleRecords(actorValue: ModuleActor, inputValue
   };
 }
 
+/** Which records a list shows, and in which order: for its pages and for its export. */
+function moduleListSql(
+  actor: ModuleActor,
+  installationId: string,
+  manifest: DeftModuleManifestV1,
+  input: ModuleListQuery,
+): { where: SQL | undefined; orderBy: SQL[] } {
+  const collection = collectionFor(manifest, input.collection_key);
+  const direction = input.sort?.direction === 'asc' ? asc : desc;
+  return {
+    where: and(
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.installation_id, installationId),
+      eq(moduleRecords.collection_key, input.collection_key),
+      eq(moduleRecords.is_deleted, false),
+      ...(input.search ? [moduleQuerySearchCondition(input.search, collection)] : []),
+      ...input.filters.map((filter) => moduleFilterCondition(manifest, input.collection_key, filter, input.today)),
+    ),
+    orderBy: [direction(moduleSortExpression(manifest, input.collection_key, input.sort)), direction(moduleRecords.id)],
+  };
+}
+
+export type ModuleListQuery = Omit<ModuleRecordQueryRequest, 'limit' | 'cursor'>;
+export type ModuleListExportRow = { record: ModuleRecord; resourceLabels: Map<string, string[]> };
+
+/**
+ * A whole list for its export (lib/module-csv-export.ts), with the checks and the order of queryModuleRecords, which
+ * asks for one page. `ids` holds one more than `maximum` when there are more. People who have left are named as well.
+ */
+export async function readModuleListForExport(executor: ModuleDbExecutor, actorValue: ModuleActor, input: ModuleListQuery, maximum: number) {
+  const actor = validatedActor(actorValue);
+  const { installation, version } = await findInstallation(executor, actor, { moduleId: input.module_id }, 'read');
+  const manifest = await verifyManifest(version);
+  const { where, orderBy } = moduleListSql(actor, installation.id, manifest, input);
+  const found = await executor.select({ id: moduleRecords.id }).from(moduleRecords).where(where).orderBy(...orderBy).limit(maximum + 1);
+  return {
+    installationId: installation.id,
+    collection: collectionFor(manifest, input.collection_key),
+    ids: found.map((row) => row.id),
+    async rows(ids: string[]): Promise<ModuleListExportRow[]> {
+      const rows = await executor
+        .select({ record: moduleRecords, version: moduleVersions })
+        .from(moduleRecords)
+        .innerJoin(moduleVersions, and(
+          eq(moduleVersions.org_id, moduleRecords.org_id),
+          eq(moduleVersions.installation_id, moduleRecords.installation_id),
+          eq(moduleVersions.id, moduleRecords.validated_version_id),
+        ))
+        .where(and(eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installation.id), inArray(moduleRecords.id, ids)));
+      await Promise.all([...new Map(rows.map((row) => [row.version.id, row.version])).values()].map(verifyManifest));
+      const byId = new Map(rows.map((row) => [row.record.id, row]));
+      const records = await resolveModuleRecordFields(executor, actor, ids.map((id) => {
+        const row = byId.get(id)!;
+        return toRecord(row.record, installation, row.version);
+      }), manifest, { nameFormerMembers: true });
+      const labels = await resourceLabelsByRecord(executor, actor, installation.id, input.collection_key, ids);
+      return records.map((record) => ({ record, resourceLabels: labels.get(record.id) ?? new Map() }));
+    },
+  };
+}
+
+/**
+ * The names behind the links to records of other apps, by record and field. Each other app is read as the caller may
+ * read it; a record there that is gone or out of reach is called what its record page calls it.
+ */
+async function resourceLabelsByRecord(
+  executor: ModuleDbExecutor,
+  actor: ModuleActor,
+  installationId: string,
+  collectionKey: string,
+  recordIds: string[],
+): Promise<Map<string, Map<string, string[]>>> {
+  const edges = await executor
+    .select({
+      source: resourceRelationSets.source_resource_id,
+      field: resourceRelationSets.relation_key,
+      provider: resourceRelationEdges.target_provider_kind,
+      installation: resourceRelationEdges.target_provider_instance_id,
+      type: resourceRelationEdges.target_resource_type,
+      target: resourceRelationEdges.target_resource_id,
+    })
+    .from(resourceRelationSets)
+    .innerJoin(resourceRelationEdges, and(
+      eq(resourceRelationEdges.org_id, resourceRelationSets.org_id),
+      eq(resourceRelationEdges.relation_set_id, resourceRelationSets.id),
+      eq(resourceRelationEdges.is_deleted, false),
+    ))
+    .where(and(
+      eq(resourceRelationSets.org_id, actor.org_id),
+      eq(resourceRelationSets.source_provider_kind, 'module'),
+      eq(resourceRelationSets.source_provider_instance_id, installationId),
+      eq(resourceRelationSets.source_resource_type, collectionKey),
+      inArray(resourceRelationSets.source_resource_id, recordIds),
+    ))
+    .orderBy(asc(resourceRelationEdges.position), asc(resourceRelationEdges.id));
+  const names = new Map<string, string>();
+  const linked = edges.filter((edge) => edge.provider === 'module');
+  for (const target of new Set(linked.map((edge) => edge.installation))) {
+    let manifest: DeftModuleManifestV1;
+    try {
+      manifest = await verifyManifest((await findInstallation(executor, actor, { installationId: target }, 'read')).version);
+    } catch (error) {
+      if (isModuleError(error)) continue;
+      throw error;
+    }
+    const rows = await executor.select().from(moduleRecords).where(and(
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.installation_id, target),
+      eq(moduleRecords.is_deleted, false),
+      inArray(moduleRecords.id, [...new Set(linked.filter((edge) => edge.installation === target).map((edge) => edge.target))]),
+    ));
+    for (const row of rows) names.set(`${target}\0${row.collection_key}\0${row.id}`, referenceFor(row, manifest).label);
+  }
+  const labels = new Map<string, Map<string, string[]>>();
+  for (const edge of edges) {
+    const fields = labels.get(edge.source) ?? new Map<string, string[]>();
+    labels.set(edge.source, fields);
+    fields.set(edge.field, [...(fields.get(edge.field) ?? []), names.get(`${edge.installation}\0${edge.type}\0${edge.target}`) ?? 'Unavailable resource']);
+  }
+  return labels;
+}
+
 export async function queryModuleRecords(
   actorValue: ModuleActor,
   input: ModuleRecordQueryRequest,
@@ -4364,19 +4486,9 @@ export async function queryModuleRecords(
   const actor = validatedActor(actorValue);
   const installation = await findInstallation(db, actor, { moduleId: input.module_id }, 'read');
   const manifest = await verifyManifest(installation.version);
-  collectionFor(manifest, input.collection_key);
+  const { where, orderBy } = moduleListSql(actor, installation.installation.id, manifest, input);
   const offset = decodeCursor(input.cursor);
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
-  const conditions: SQL[] = [
-    eq(moduleRecords.org_id, actor.org_id),
-    eq(moduleRecords.installation_id, installation.installation.id),
-    eq(moduleRecords.collection_key, input.collection_key),
-    eq(moduleRecords.is_deleted, false),
-    ...(input.search ? [moduleQuerySearchCondition(input.search, collectionFor(manifest, input.collection_key))] : []),
-    ...input.filters.map((filter) => moduleFilterCondition(manifest, input.collection_key, filter, input.today)),
-  ];
-  const sortExpression = moduleSortExpression(manifest, input.collection_key, input.sort);
-  const sortDirection = input.sort?.direction ?? 'desc';
 
   const rows = await db
     .select({ record: moduleRecords, version: moduleVersions })
@@ -4386,11 +4498,8 @@ export async function queryModuleRecords(
       eq(moduleVersions.installation_id, moduleRecords.installation_id),
       eq(moduleVersions.id, moduleRecords.validated_version_id),
     ))
-    .where(and(...conditions))
-    .orderBy(
-      sortDirection === 'asc' ? asc(sortExpression) : desc(sortExpression),
-      sortDirection === 'asc' ? asc(moduleRecords.id) : desc(moduleRecords.id),
-    )
+    .where(where)
+    .orderBy(...orderBy)
     .limit(limit + 1)
     .offset(offset);
 
@@ -4671,6 +4780,8 @@ async function resolveModuleRecordFields(
   actor: ModuleActor,
   records: ModuleRecord[],
   manifest: DeftModuleManifestV1,
+  /** Also names people who have left: they keep their inactive membership. Someone with none is a former member. */
+  { nameFormerMembers = false }: { nameFormerMembers?: boolean } = {},
 ): Promise<ModuleRecord[]> {
   if (records.length === 0) return [];
   const recordIds = records.map((record) => record.id);
@@ -4728,7 +4839,7 @@ async function resolveModuleRecordFields(
       .innerJoin(users, eq(users.id, orgMembers.user_id))
       .where(and(
         eq(orgMembers.org_id, actor.org_id),
-        eq(orgMembers.is_active, true),
+        ...(nameFormerMembers ? [] : [eq(orgMembers.is_active, true)]),
         inArray(orgMembers.user_id, [...memberIds]),
       ));
   const memberLabelById = new Map(memberRows.map((member) => [
@@ -4758,7 +4869,7 @@ async function resolveModuleRecordFields(
         return {
           field_key: field.key,
           members: ids.flatMap((id) => {
-            const label = memberLabelById.get(id);
+            const label = memberLabelById.get(id) ?? (nameFormerMembers ? 'Former member' : undefined);
             return label ? [{ id, label }] : [];
           }),
         };
