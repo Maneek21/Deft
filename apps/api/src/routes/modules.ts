@@ -60,12 +60,15 @@ import {
   summarizeModuleRecords,
   replaceModuleRecordRelations,
   updateBundledModule,
+  checkModuleInstallationUpgrade,
   upgradeModuleInstallationToManifest,
   updateModuleInstallation,
   updateModuleRecord,
   updateModuleSavedView,
 } from '../lib/module-service.js';
 import { isModuleError, ModuleError } from '../lib/module-errors.js';
+import { exportModuleListCsv } from '../lib/module-csv-export.js';
+import { csvFileResponse, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { parseModuleManifestUpload } from '../lib/module-manifest-upload.js';
 import {
   listResourceRelation,
@@ -256,6 +259,22 @@ moduleRoutes.post('/:slug/upgrade', async (c) => {
   }
 });
 
+/** The same update, tried and taken back: a refusal here is the refusal the update would give. */
+moduleRoutes.post('/:slug/upgrade/check', async (c) => {
+  try {
+    const actor = moduleManagerFromContext(c);
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
+    await checkModuleInstallationUpgrade(actor, slug, upload.manifest, {
+      source: 'sideloaded',
+      expected_active_manifest_digest: upload.expected_active_digest,
+    });
+    return c.json({ ok: true, version: upload.manifest.version });
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
 moduleRoutes.post('/bundled/:slug/install', async (c) => {
   try {
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
@@ -414,6 +433,26 @@ moduleRoutes.post('/:slug/records/query', async (c) => {
       ...body,
     }));
   } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+/** The list that the same body asks `/records/query` for, whole, as a CSV file. */
+moduleRoutes.post('/:slug/records/export', async (c) => {
+  try {
+    const actor = actorFromContext(c);
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    const body = recordQueryBodySchema.omit({ limit: true, cursor: true }).parse(await c.req.json().catch(() => null));
+    const installation = await getModuleInstallation(actor, { slug });
+    return csvFileResponse(await exportModuleListCsv(actor, { module_id: installation.module_id, ...body }, c.req.raw.signal));
+  } catch (error) {
+    if (error instanceof TaskExportError) {
+      if (error.status === 503) c.header('Retry-After', String(TASK_EXPORT_RETRY_SECONDS));
+      return c.json({ error: error.message, code: error.code }, error.status);
+    }
+    // The tab was closed or the request was stopped: no failure, and nobody reads this.
+    const { signal } = c.req.raw;
+    if (signal.aborted && error === signal.reason) return new Response(null, { status: 499 });
     return moduleFailure(c, error);
   }
 });

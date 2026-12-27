@@ -12,6 +12,16 @@ export type ModuleQueryFilter = {
   value: string | number | boolean | string[];
 };
 
+/** What a date can be narrowed to beside a fixed day, in the order offered (MODULE_RELATIVE_DATE_PERIODS on the server). */
+export const MODULE_RELATIVE_DATE_CHOICES = [
+  { value: 'past', label: 'Past' },
+  { value: 'today', label: 'Today' },
+  { value: 'next_7_days', label: 'Next 7 days' },
+  { value: 'next_30_days', label: 'Next 30 days' },
+];
+
+export const isModuleRelativeDate = (value: unknown): value is string => MODULE_RELATIVE_DATE_CHOICES.some((choice) => choice.value === value);
+
 export type ModuleQuerySort = {
   field: string;
   direction: 'asc' | 'desc';
@@ -163,6 +173,7 @@ export function moduleFieldFilterToQuery(
     if (!field.options.some((option) => option.value === filter.value)) return [];
     return [{ field: field.key, operator: 'eq', value: filter.value }];
   }
+  if (field.type === 'date' && isModuleRelativeDate(filter.value)) return [{ field: field.key, operator: 'date_relative', value: filter.value }];
   return [];
 }
 
@@ -170,11 +181,14 @@ export function moduleQueryFilterToFieldFilter(
   collection: ModuleCollection,
   filters: ModuleQueryFilter[],
 ): ModuleFieldFilter {
-  const filter = filters.length === 1 && ['eq', 'is_empty'].includes(filters[0]?.operator ?? '') ? filters[0] : null;
+  const filter = filters.length === 1 && ['eq', 'is_empty', 'date_relative'].includes(filters[0]?.operator ?? '') ? filters[0] : null;
   if (!filter) return null;
   const field = collection.fields.find((candidate) => candidate.key === filter.field);
   if (field && filter.operator === 'is_empty' && typeof filter.value === 'boolean' && !['relation', 'resource_ref'].includes(field.type)) {
     return { fieldKey: field.key, value: filter.value ? '__empty__' : '__present__' };
+  }
+  if (filter.operator === 'date_relative') {
+    return field?.type === 'date' && isModuleRelativeDate(filter.value) ? { fieldKey: field.key, value: filter.value } : null;
   }
   if (!field || !['single_select', 'boolean'].includes(field.type)) return null;
   if (field.type === 'boolean' && typeof filter.value === 'boolean') {

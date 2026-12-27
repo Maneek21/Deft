@@ -15,6 +15,7 @@ function plural(count: number, one: string, many = `${one}s`) {
 export function ModuleUploadReview({
   preview,
   decision,
+  refusal = null,
   busy,
   locked = false,
   onCancel,
@@ -23,6 +24,8 @@ export function ModuleUploadReview({
 }: {
   preview: ModuleManifestPreview;
   decision: ModuleManifestUploadDecision;
+  /** Why the server would refuse this update now, or null. */
+  refusal?: string | null;
   busy: boolean;
   /** True while any other action on the page runs: confirming waits. */
   locked?: boolean;
@@ -86,10 +89,12 @@ export function ModuleUploadReview({
             This file’s version is not higher than the installed one, so it can’t update {decision.target?.manifest.name || preview.name}.{' '}
             {describeVersionNotHigher(fromVersion, preview.version)}
           </p>
+        ) : refusal ? (
+          <p role="alert" className="whitespace-pre-line text-[0.8125rem] leading-relaxed" style={{ color: 'var(--error)' }}>{refusal}</p>
         ) : (
           <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
             {upgrade
-              ? 'Every record is kept. If a change would break a record that already exists, Deft refuses the update and tells you which field.'
+              ? 'Every record is kept. Deft tried this update, and everything in the app fits it.'
               : `${summary ? '' : `${MODULE_ACCESS_SENTENCE} `}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
           </p>
         )}
@@ -110,7 +115,7 @@ export function ModuleUploadReview({
           >
             Cancel
           </button>
-          {notHigher ? null : (
+          {notHigher || refusal ? null : (
             <button
               type="button"
               onClick={onConfirm}

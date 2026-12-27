@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { refreshModuleCaches } from '@/hooks/use-modules';
 import { useAuth } from '@/lib/auth-context';
 import { moduleSessionPostCacheKey, moduleSessionRequestPath } from '@/lib/module-session-cache';
-import { formatModuleFieldValue, moduleApiError, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
+import { formatModuleFieldValue, moduleApiError, moduleMemberNames, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
 
 type Candidate = { id: string; label: string };
 type Choice = 'source' | 'target';
@@ -16,7 +16,7 @@ type Preview = {
   conflicts: Array<{ kind: 'field' | 'relation'; key: string; source: unknown; target: unknown; choice: Choice | null }>;
   merged_data: Record<string, unknown>; related_records: Candidate[];
   relations: Array<{ field_key: string; records: Array<Candidate & { archived: boolean }> }>;
-  incoming_record_count: number; task_count: number;
+  incoming_record_count: number; task_count: number; members?: Candidate[];
 };
 
 export function ModuleMergeReview({ installedModule, collection, source, target, onBack, onBusy }: {
@@ -39,7 +39,7 @@ export function ModuleMergeReview({ installedModule, collection, source, target,
   const valueLabel = (key: string, value: unknown, relation = false) => {
     if (relation && Array.isArray(value)) return value.map((id) => preview.data?.related_records.find((record) => record.id === id)?.label ?? id).join(', ') || 'No link';
     const field = collection.fields.find((item) => item.key === key);
-    return field ? formatModuleFieldValue(value, field) : JSON.stringify(value);
+    return field ? formatModuleFieldValue(value, field, moduleMemberNames(preview.data?.members)) : JSON.stringify(value);
   };
   const commit = async () => {
     if (!confirmed || !preview.data?.ready || busy) return;

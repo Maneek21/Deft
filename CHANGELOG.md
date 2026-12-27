@@ -13,6 +13,17 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### Added
 
 - **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
+- **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
+- A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
+
+### Changed
+
+- **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. The app file reference names the rules it left out.
+
+### Fixed
+
+- **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep. It also stays open, with all that was typed, when the record is archived or the app is turned off meanwhile. An unsaved choice of links stays too.
+- A record of an app that is refused says which field is wrong, and why. The import preview does the same for each row, with the choices a column allows. Comparing duplicates, merging and the archive show people by name. A member who opens an app that is off reads that it is off, not an error.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 

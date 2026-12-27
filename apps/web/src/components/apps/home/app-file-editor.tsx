@@ -111,6 +111,8 @@ export function AppFileEditor({
       setResult(checked.ok
         ? { tone: 'success', text: `Looks good. Saving will update ${name} to v${checked.version}.` }
         : { tone: 'error', text: checked.lines.join('\n') });
+    } catch (error) {
+      setResult({ tone: 'error', text: error instanceof Error && error.message ? error.message : 'Unable to check this app.' });
     } finally { setBusy(null); }
   };
 

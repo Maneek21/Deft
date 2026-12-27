@@ -13,7 +13,7 @@ export function ModuleRelationInput({ slug, field, targetCollection, value, init
   initial: ModuleRelationGroup[];
   error?: string;
   disabled: boolean;
-  onChange: (ids: string[]) => void;
+  onChange: (ids: string[], labels?: Record<string, string>) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState('');
@@ -62,7 +62,7 @@ export function ModuleRelationInput({ slug, field, targetCollection, value, init
                 return <button type="button" key={record.id} aria-pressed={selected} className="flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left hover:bg-[var(--surface-container-high)]" onClick={() => {
                   setChosenLabels((current) => ({ ...current, [record.id]: label }));
                   setChosenSubtitles((current) => ({ ...current, [record.id]: targetCollection ? getModuleRecordSubtitle(record, targetCollection) : '' }));
-                  onChange(field.multiple ? selected ? ids.filter((id) => id !== record.id) : [...ids, record.id] : [record.id]);
+                  onChange(field.multiple ? selected ? ids.filter((id) => id !== record.id) : [...ids, record.id] : [record.id], { [record.id]: label });
                   if (!field.multiple) {
                     setExpanded(false);
                     chooseButton.current?.focus();

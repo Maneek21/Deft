@@ -1,30 +1,37 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { Check, ChevronRight, Link2, Loader2, Pencil, Search, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { chosenLinks, toggleLink, type LinkChoice } from '@/lib/module-link-choice';
 import {
   humanizeIdentifier,
-  moduleApiError,
+  moduleActionFailure,
+  moduleRequestError,
   resourceRefKey,
   resourceRefPayload,
+  type ModuleActionFailure,
   type ModuleCollection,
   type ModuleField,
   type ResourceRef,
 } from '@/lib/modules';
 import { useResourceRelation, useResourceRelationOptions } from '@/hooks/use-modules';
+import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
+import { ModuleActionError } from './module-primitives';
 
 export function ModuleResourceRelations({
   slug,
   collection,
   recordId,
   canWrite,
+  onRefresh,
 }: {
   slug: string;
   collection: ModuleCollection;
   recordId: string;
   canWrite: boolean;
+  onRefresh: () => Promise<unknown>;
 }) {
   const fields = collection.fields.filter((field) => field.type === 'resource_ref');
   if (fields.length === 0) return null;
@@ -47,6 +54,7 @@ export function ModuleResourceRelations({
             recordId={recordId}
             field={field}
             canWrite={canWrite}
+            onRefresh={onRefresh}
           />
         ))}
       </div>
@@ -59,32 +67,36 @@ function ResourceReferenceField({
   recordId,
   field,
   canWrite,
+  onRefresh,
 }: {
   slug: string;
   recordId: string;
   field: ModuleField;
   canWrite: boolean;
+  onRefresh: () => Promise<unknown>;
 }) {
   const relationState = useResourceRelation(slug, recordId, field.key);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
   const optionsState = useResourceRelationOptions(slug, recordId, field.key, query, editing);
-  const [selected, setSelected] = useState<ResourceRef[]>([]);
+  const [choice, setChoice] = useState<LinkChoice<ResourceRef>>(new Map());
+  // The links saved when this person last chose, to say when somebody else replaced the one link of a field since.
+  const [seen, setSeen] = useState('');
+  const heldReason = useModulePageHold(editing);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ModuleActionFailure | null>(null);
 
-  useEffect(() => {
-    if (editing) setSelected(relationState.relation.items.map((item) => item.ref));
-  }, [editing, relationState.relation.items]);
+  // The links and the revision that is sent come from one answer.
+  const { items, revision } = relationState.relation;
+  const saved = items.map((item) => item.ref);
+  const savedKey = saved.map(resourceRefKey).join();
+  const selected = chosenLinks(saved, choice, resourceRefKey, field.multiple);
+  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey;
 
   const toggle = (ref: ResourceRef) => {
-    const key = resourceRefKey(ref);
-    setSelected((current) => {
-      const present = current.some((candidate) => resourceRefKey(candidate) === key);
-      if (present) return current.filter((candidate) => resourceRefKey(candidate) !== key);
-      return field.multiple ? [...current, ref] : [ref];
-    });
+    setSeen(savedKey);
+    setChoice(toggleLink(saved, choice, ref, resourceRefKey, field.multiple));
   };
   const selectedUnavailable = relationState.relation.items.filter((item) => (
     item.state === 'unavailable'
@@ -101,17 +113,17 @@ function ResourceReferenceField({
         `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/resource-relations/${encodeURIComponent(field.key)}`,
         {
           refs: selected.map(resourceRefPayload),
-          expected_revision: relationState.relation.revision,
+          expected_revision: revision,
           idempotency_key: activeIntentKey,
         },
       );
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${field.label.toLowerCase()}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to update ${field.label.toLowerCase()}.`);
       await relationState.mutate();
       setIntentKey(null);
       setQuery('');
       setEditing(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to update connected resources.');
+      setError(moduleActionFailure(caught, 'Unable to update connected resources.'));
     } finally {
       setBusy(false);
     }
@@ -132,6 +144,7 @@ function ResourceReferenceField({
             onClick={() => {
               setError(null);
               setIntentKey(createResourceRelationIntentKey());
+              setChoice(new Map());
               setEditing(true);
             }}
             className="deft-btn deft-btn-secondary"
@@ -145,7 +158,7 @@ function ResourceReferenceField({
         <div className="mt-3 flex items-center gap-2 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
           <Loader2 size={14} className="animate-spin" /> Loading resources…
         </div>
-      ) : relationState.error ? (
+      ) : relationState.error && !(editing && relationState.data) ? (
         <p className="mt-3 text-[0.75rem]" style={{ color: 'var(--error)' }}>Connected resources could not be loaded.</p>
       ) : !editing ? (
         relationState.relation.items.length > 0 ? (
@@ -233,7 +246,9 @@ function ResourceReferenceField({
               );
             })}
           </div>
-          {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
+          {(heldReason || relationState.error) && <ModuleHeldNotice className="mt-2">{`${heldReason ?? 'The newest links could not be loaded.'} Your choice is still here.`}</ModuleHeldNotice>}
+          {replaced && <ModuleHeldNotice className="mt-2">{`${items.length > 0 ? `Someone else chose ${items.map((item) => item.resource?.label ?? 'an unavailable resource').join(', ')} meanwhile.` : 'Someone else removed this link meanwhile.'} Saving puts your choice in its place.`}</ModuleHeldNotice>}
+          {error && <ModuleActionError failure={error} className="mt-2" onRefresh={() => { setError(null); setIntentKey(null); void Promise.all([relationState.mutate(), onRefresh()]); }} />}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"

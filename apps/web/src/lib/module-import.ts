@@ -28,6 +28,13 @@ export function parseModuleCsv(text: string): { headers: string[]; rows: string[
   return { headers, rows };
 }
 
+/** A file from "Export this list" of the same list: without the apostrophe the export puts before what a spreadsheet would run. */
+export function readOwnModuleExport(collection: ModuleCollection, { headers, rows }: { headers: string[]; rows: string[][] }) {
+  const plain = (cell: string) => cell.replace(/^'(?=\s*[=+\-@\t\r])/, '');
+  const own = headers.length === collection.fields.length && collection.fields.every((field, at) => plain(headers[at]!) === field.label);
+  return own ? { headers: headers.map(plain), rows: rows.map((cells) => cells.map(plain)) } : { headers, rows };
+}
+
 export function mapModuleImportRows(collection: ModuleCollection, mapping: string[], rows: string[][]) {
   const used = mapping.filter(Boolean);
   if (!used.length) throw new Error('Map at least one column.');
@@ -37,9 +44,9 @@ export function mapModuleImportRows(collection: ModuleCollection, mapping: strin
     const field = collection.fields.find((item) => item.key === key);
     if (!field || ['relation', 'resource_ref', 'member'].includes(field.type)) throw new Error('Choose a supported destination field.');
     const raw = cells[index]!.trim(); let value: unknown = raw;
-    if (field.type === 'number') { value = Number(raw); if (!Number.isFinite(value)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs a number.`); }
+    if (field.type === 'number') { value = Number(raw); if (!Number.isFinite(value)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs a number. Found "${raw.slice(0, 40)}".`); }
     if (field.type === 'boolean') {
-      if (!/^(true|false|yes|no|1|0)$/i.test(raw)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs true/false or yes/no.`);
+      if (!/^(true|false|yes|no|1|0)$/i.test(raw)) throw new Error(`Row ${rowIndex + 1}: ${field.label} needs yes or no. Found "${raw.slice(0, 40)}".`);
       value = /^(true|yes|1)$/i.test(raw);
     }
     if (field.type === 'single_select') value = field.options.find((option) => option.value.toLowerCase() === raw.toLowerCase() || option.label.toLowerCase() === raw.toLowerCase())?.value ?? raw;
