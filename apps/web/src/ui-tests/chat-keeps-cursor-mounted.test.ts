@@ -61,7 +61,7 @@ async function open(t: any) {
     }; }`);
   await page.addScriptTag({ content: js });
   // A session that can be told apart: the key of a message is then stored for it, as in the app.
-  await page.evaluate(() => localStorage.setItem('deft-access-token', `x.${btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' }))}.x`));
+  await page.evaluate(() => localStorage.setItem('deft-access-token', (window as any).__deftAccessToken = `x.${btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' }))}.x`));
   const box = (label: RegExp) => page.locator('.deft-composer-editor').and(page.getByLabel(label));
   return {
     page, box,

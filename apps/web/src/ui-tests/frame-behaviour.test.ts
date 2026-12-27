@@ -675,6 +675,8 @@ const unreadTotal = (app: any) => Number(/^Chat, (\d+) unread$/.exec([...app.doc
 test('unread counts follow the page: in the open chat, out of it, and as the page changes', async (t) => {
   const app = await open(t);
   await settle();
+  // The page reads the rooms again a second after a message close to an answer. The stand-in has nothing unread, so it does not answer.
+  app.window.__deftTestData.hold = { '/api/spaces': new Promise(() => {}) };
   let id = 0;
   const arrives = (space_id = 'space-a') => app.window.__deftDeliver('message:new', { id: `m-${id += 1}`, space_id, user_id: 'u-1' });
   const says = async (count: number, why: string) => { await settle(); assert.equal(unreadTotal(app), count, why); };
