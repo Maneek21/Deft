@@ -4,7 +4,7 @@
   "slug": "customer-feedback",
   "version": "1.0.0",
   "name": "Customer feedback",
-  "description": "What customers say, and the themes many of them share. Each theme links to the Deft task that does the work.",
+  "description": "What customers say, sorted into themes that many share. Link a theme to the Deft task that does the work.",
   "icon": "users",
   "collections": [
     {

@@ -4,7 +4,7 @@
   "slug": "client-work",
   "version": "1.0.0",
   "name": "Client work",
-  "description": "What each client pays a month, what waits for their yes, and which invoices are open. A register, not accounting, and not a signature.",
+  "description": "What clients pay, what waits for their yes, which invoices are open. A register: no accounting, no signatures.",
   "icon": "folder",
   "collections": [
     {

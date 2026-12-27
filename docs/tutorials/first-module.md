@@ -14,11 +14,11 @@ Open **Settings → Apps**. Under **Start from a template**, choose **Vendor tra
 
 The starter installs as your own app, so you can change it later. If the name is already taken, Deft adds " 2" to it.
 
-**Check:** the app appears under **Installed** and in the sidebar. Open it: it opens on a board grouped by status, with two vendors. Open **Contracts** and check that **Acme Hosting annual plan** links to **Acme Hosting**.
+**Check:** the app appears under **Installed** and in the sidebar. Open it: it opens on a board grouped by status, with six vendors, and **Show totals** adds up the cost per year for each currency. Open **Contracts** and check that **Acme Hosting annual plan** links to **Acme Hosting**.
 
 ## 2. Add a record
 
-Choose **New vendor** and create **Example Studio** with the contact email `hello@example.com`. Then open **Contracts**, choose **New contract**, name it **Studio retainer** and pick **Example Studio** under **Vendor**.
+Choose **New vendor** and create **Example Studio**. The contact email, `hello@example.com`, goes under **More details**. Then open **Contracts**, choose **New contract**, name it **Studio retainer** and pick **Example Studio** under **Vendor**.
 
 **Check:** the contract shows its vendor, and the vendor's page lists the contract. To link a task, open **Draft the launch checklist** from the [workspace tutorial](first-workspace.md) and use its **References** tab to attach **Example Studio**. Return to the vendor and confirm the task appears under **Linked tasks**.
 
@@ -34,7 +34,7 @@ A view shows only the fields it lists, so also add `"account_number"` to the `fi
 
 Choose **Check**. Deft checks the file itself and explains any problem in plain words, naming where it is. Then choose **Save**: Deft also compares it with the records you already have. You don't need to change the version: Deft raises it for you.
 
-**Check:** the message says the app is now version 1.0.1 and every record was kept. Choose **New vendor** and open **More details** (the form shows its first eight fields, then the rest there): **Account number** is there, and a saved vendor shows it.
+**Check:** the message says the app is now version 1.1.1 and every record was kept. Choose **New vendor** and open **More details** (the form shows its first eight fields, then the rest there): **Account number** is there, and a saved vendor shows it.
 
 An update keeps every record. If a change would break a record that already exists, for example making a field required while some records leave it empty, Deft refuses the update and names those records, so you can fix them first. If someone else saved the app after you opened the editor, Save is refused; load the newest version and make your change again.
 

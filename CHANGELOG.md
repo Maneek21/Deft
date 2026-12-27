@@ -10,8 +10,14 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Added
+
+- **Three new starter apps** in **Settings → Apps**: Client work (retainers, sign-offs and invoices of each client; a register, not accounting), Customer feedback (what people say, gathered under themes) and Equipment (who has what, and when it comes back).
+
 ### Changed
 
+- **The starters answer what a team asks each week.** Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due in the next 7 days, without a date or without a person. Vendor tracker has currency, billing period, seats and a cancel-by date, and adds up the cost per year for each currency. Sample records get dates around the day you install. Apps you installed before stay as they are.
+- Light CRM is no longer among the starters in Deft, because Contacts is the customer list. An installed one keeps working.
 - **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text, and the readable conversations show that text where Deft shows the player. The workspace export also holds the recordings, under the same conditions as other files. The list of what an export leaves out now names everything that is not in it.
 - An approval card says "guests too" when a guest will read what is about to be posted: in a channel or thread, on a task or document, or in a project, and when a new task is for a guest.
 - Shared saved views of a project follow who the project is shared with.

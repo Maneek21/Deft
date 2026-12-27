@@ -89,7 +89,7 @@ export function TemplateGallery<T extends GalleryTemplate>({
           </div>
         </form>
       ) : (
-        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {templates.map((template) => (
             <li key={template.key}>
               <button
@@ -107,7 +107,7 @@ export function TemplateGallery<T extends GalleryTemplate>({
                   <span className="min-w-0 flex-1 text-[0.8125rem] font-semibold [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{template.name}</span>
                   <ArrowRight size={14} aria-hidden className="shrink-0 opacity-50 transition-transform group-hover:translate-x-0.5" />
                 </span>
-                <span className="mt-2 line-clamp-2 text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{template.description}</span>
+                <span className="mt-2 text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{template.description}</span>
               </button>
             </li>
           ))}
