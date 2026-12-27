@@ -283,12 +283,19 @@ test('a cleared field of a record stands with its old value, and a long text wit
 test('a new record in an app that is not named says so, shows no app id, and is not approved from the small view', () => {
   const created = recordChange({
     action: 'module_record_create', target: { kind: 'place', id: '', name: null }, record_facts: { names: {} },
-    params: { module_id: 'workspace.calendar', collection_key: 'pieces', data: { title: 'New piece' }, relations: { campaign: [] } },
+    params: { module_id: 'workspace.calendar', collection_key: 'pieces', data: { title: 'New piece' } },
   });
   assert.match(read(markup(created, 'review')), /App not named here, see Details/);
   assert.doesNotMatch(read(markup(created, 'compact')), /workspace\.calendar/);
   assert.ok(!buttons(markup(created, 'compact')).includes('Approve'));
-  assert.doesNotMatch(read(markup(created, 'review')), /cleared/, 'a new record has nothing to clear');
+});
+
+test('an empty list of links in a new record is not shown as cleared', () => {
+  const created = read(markup(recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' }, record_facts: { names: {} },
+    params: { module_id: 'app', collection_key: 'pieces', data: { title: 'New piece' }, relations: { campaign: [] } },
+  }), 'review'));
+  assert.doesNotMatch(created, /cleared|campaign/);
 });
 
 test('two records or people with one name stand as two; those not named are told together', () => {

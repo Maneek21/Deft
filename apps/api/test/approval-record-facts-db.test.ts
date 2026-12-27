@@ -135,17 +135,29 @@ test('what this reader may not read is not named: a guest, a closed app, an arch
   assert.deepEqual([off.target, off.record_facts?.names[linked], off.record_facts?.before], [null, null, undefined], 'an app that is off');
 });
 
-test('without the app file nobody is looked up, and a new record says that its app is not named', options, async () => {
+/** The card of a new record while its app is on, and after the app was turned off under it. */
+async function newRecordBeforeAndAfterOff() {
   await updateModuleInstallation(owner, 'content', { enabled: true });
   const id = await propose('module_record_create', { module_id: MANIFEST.id, collection_key: 'pieces', data: { title: 'New', author: priya } });
-  assert.equal((await factsOf(id)).record_facts?.names[priya], 'Priya Nair', 'an app that is on');
+  const on = await factsOf(id);
   const [action] = (await ws.run(sql`SELECT params FROM agent_actions WHERE id = ${id}`)).rows as Array<{ params: unknown }>;
   await updateModuleInstallation(owner, 'content', { enabled: false });
   await ws.run(sql`UPDATE agent_actions SET approval_status = 'pending', params = ${JSON.stringify(action!.params)}::jsonb WHERE id = ${id}`);
   const off = await factsOf(id);
   await updateModuleInstallation(owner, 'content', { enabled: true });
+  return { on, off };
+}
+
+test('without the app file what looks like an id is not looked up as a person', options, async () => {
+  const { on, off } = await newRecordBeforeAndAfterOff();
+  assert.deepEqual(on.record_facts, { names: { [priya]: 'Priya Nair' } });
   // Priya is somebody this reader may see: it is the field that is not known.
   assert.deepEqual(off.record_facts, { names: { [priya]: null } });
+});
+
+test('the app of a new record is named from the file this reader may read, and else said to have no name here', options, async () => {
+  const { on, off } = await newRecordBeforeAndAfterOff();
+  assert.deepEqual(on.target, { kind: 'place', id: MANIFEST.id, name: 'Content calendar' });
   assert.deepEqual(off.target, { kind: 'place', id: '', name: null });
 });
 
