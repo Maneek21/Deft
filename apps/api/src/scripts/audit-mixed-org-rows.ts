@@ -477,6 +477,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['task_sign_offs', 'person_id'],
   ['member_exports', 'user_id'],
   ['member_export_settings', 'updated_by'],
+  ['connected_writing_questions', 'user_id'],
   ['document_outside_links', 'created_by'],
   ['channel_hooks', 'created_by'],
   ['channel_hooks', 'revoked_by'],
@@ -489,6 +490,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['work_intents', 'dismissed_by'],
   ['workflow_rules', 'created_by'],
   ['workflow_rule_settings', 'saved_by'],
+  ['address_apps', 'created_by'],
   // rows with org_id NULL (bundled, marketplace, first-party) are excluded by the check itself
   ['skills', 'created_by'],
   ['task_templates', 'created_by'],

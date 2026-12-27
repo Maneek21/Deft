@@ -162,7 +162,7 @@ test('App operations use one fixed shallow adapter vocabulary on native and MCP 
 test('scope-less OAuth clients get a read-safe default with explicit access choices', () => {
   const omitted = authorizationScopeSelection(undefined, {});
   assert.deepEqual(omitted.scopes, [...REMOTE_MCP_DEFAULT_READ_SCOPES]);
-  assert.deepEqual(omitted.availableScopes, [...REMOTE_MCP_AUTHORIZATION_SCOPES]);
+  assert.deepEqual(omitted.availableScopes, REMOTE_MCP_AUTHORIZATION_SCOPES.filter((scope) => scope !== 'ask:defty'));
   assert.equal(omitted.mode, 'deft-choice');
 
   const legacyChatGpt = authorizationScopeSelection(
@@ -176,7 +176,7 @@ test('scope-less OAuth clients get a read-safe default with explicit access choi
     'read:messages',
     'read:calendar',
   ]);
-  assert.deepEqual(legacyChatGpt.availableScopes, [...REMOTE_MCP_AUTHORIZATION_SCOPES]);
+  assert.deepEqual(legacyChatGpt.availableScopes, REMOTE_MCP_AUTHORIZATION_SCOPES.filter((scope) => scope !== 'ask:defty'));
   assert.equal(legacyChatGpt.mode, 'deft-choice');
 
   const explicitReadOnly = authorizationScopeSelection(

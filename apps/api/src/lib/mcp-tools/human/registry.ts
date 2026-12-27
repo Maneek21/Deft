@@ -22,6 +22,7 @@ import { jobsTools } from './domains/jobs.js';
 import { resourcesTools } from './domains/resources.js';
 import { filesTools } from './domains/files.js';
 import { adminTools } from './domains/admin.js';
+import { writingTools } from './domains/writing.js';
 
 export const domains = {
   search: searchTools,
@@ -40,6 +41,7 @@ export const domains = {
   resources: resourcesTools,
   files: filesTools,
   admin: adminTools,
+  writing: writingTools,
 };
 
 const registered = Object.values(domains).flat().sort((a, b) => a.order - b.order);
