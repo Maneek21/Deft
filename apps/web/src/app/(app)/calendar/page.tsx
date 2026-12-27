@@ -281,8 +281,8 @@ export default function CalendarPage() {
     setShowCreateModal(true);
   }, []);
 
-  const handleEventCreated = useCallback(async () => {
-    setShowCreateModal(false);
+  const handleEventCreated = useCallback(async (left: boolean) => {
+    if (!left) setShowCreateModal(false);
     setToast('Event created');
     await refetchCalData();
   }, [refetchCalData]);
@@ -366,8 +366,8 @@ export default function CalendarPage() {
     await refetchCalData();
   }, [refetchCalData]);
 
-  const handleEventUpdated = useCallback(async () => {
-    setSelectedEvent(null);
+  const handleEventUpdated = useCallback(async (left: boolean) => {
+    if (!left) setSelectedEvent(null);
     setToast('Event updated');
     await refetchCalData();
   }, [refetchCalData]);

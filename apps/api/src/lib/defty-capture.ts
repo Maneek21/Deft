@@ -1,6 +1,6 @@
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from './log-metadata.js';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { agentActions, messages, projects, projectSpaces, spaces, tasks, wikiCitations, wikiPages, workIntents } from '@deft/db/schema';
 import { db } from './db.js';
@@ -243,7 +243,7 @@ function equivalentKnowledgeCapture(params: {
   return titleOverlap >= 0.95 && bodyOverlap >= 0.9;
 }
 
-function isKnowledgeUpdateRequest(content: string): boolean {
+export function isKnowledgeUpdateRequest(content: string): boolean {
   const plain = toPlainText(content).trim();
   return /^(?:(?:decision|fact|resource|note|knowledge|wiki|memory)\s*:\s*)?(?:update|correct|correction|amend|revise|change|replace)\b(?:\s+(?:the\s+)?(?:decision|fact|resource|note|knowledge|wiki|memory))?\b/i.test(plain)
     || /\b(?:update|correct|correction|amend|revise|change|replace)\b\s+(?:the\s+)?(?:decision|fact|resource|note|knowledge|wiki|memory)\b/i.test(plain);
@@ -585,23 +585,22 @@ async function findSimilarActiveTask(params: {
   return null;
 }
 
-/** Whether a page of this room, or a company page that takes its text, names this message as a source: somebody saved it. */
-async function messageHasItsPage(orgId: string, spaceId: string, messageId: string): Promise<boolean> {
-  const [page] = await db.select({ id: wikiPages.id })
+/** Those of these messages that a page of the room, or a company page that takes its text, names as a source: they are saved. */
+export async function messagesWithTheirPage(orgId: string, spaceId: string, messageIds: string[]): Promise<Set<string>> {
+  const rows = await db.selectDistinct({ id: wikiCitations.source_id })
     .from(wikiPages)
     .innerJoin(wikiCitations, and(eq(wikiCitations.page_id, wikiPages.id), eq(wikiCitations.org_id, orgId)))
     .where(and(
       eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
       eq(wikiCitations.source_type, 'message'),
-      eq(wikiCitations.source_id, messageId),
+      inArray(wikiCitations.source_id, messageIds),
       or(
         and(eq(wikiPages.scope, 'space'), eq(wikiPages.space_id, spaceId)),
         and(eq(wikiPages.scope, 'org'), orgWikiPageTakesRoomTextSql(spaceId)),
       ),
-    ))
-    .limit(1);
-  return Boolean(page);
+    ));
+  return new Set(rows.flatMap((row) => row.id ?? []));
 }
 
 async function findSimilarWikiPage(params: {
@@ -1011,11 +1010,6 @@ export async function queueDeftyKnowledgeCapture(params: {
     if (metadata.batch_capture !== true) {
       return { queued: false, skippedReason: 'knowledge_update_target_missing' };
     }
-  }
-
-  // A page a person saved is one of the room, which the search below does not see when this would be a company page.
-  if (metadata.batch_capture === true && await messageHasItsPage(orgId, spaceId, messageId)) {
-    return { queued: false, skippedReason: 'knowledge_already_captured' };
   }
 
   const similarPage = await findSimilarWikiPage({

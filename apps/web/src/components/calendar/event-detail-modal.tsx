@@ -87,7 +87,7 @@ export function EventDetailModal({
   briefGenerator?: 'agent' | 'fallback' | 'native' | null;
   onClose: () => void;
   onDeleted?: () => void;
-  onUpdated?: () => void;
+  onUpdated?: (left: boolean) => void;
   /** The viewer answered: the event stays open. */
   onAnswered?: () => void;
 }) {
@@ -180,7 +180,7 @@ export function EventDetailModal({
     return (
       <CreateEventModal
         onClose={() => setShowEdit(false)}
-        onCreated={() => { setShowEdit(false); onUpdated?.(); }}
+        onCreated={(left) => { if (!left) setShowEdit(false); onUpdated?.(left); }}
         editEvent={event}
       />
     );

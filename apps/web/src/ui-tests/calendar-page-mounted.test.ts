@@ -326,15 +326,15 @@ test('the window of an event asks before it drops what was typed, and never with
   assert.equal(await tabAsks(), false);
   assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method !== 'GET').length), 0);
 
-  // While it is being saved the window stays, and a refusal leaves the words in it.
+  // While it is being saved leaving asks too, and a refusal leaves the words in the window.
   await page.evaluate(() => {
     const w = window as any, before = w.__deftApiOverride;
-    let refused = false;
+    let asked = 0;
     w.__deftApiOverride = async (method: string, bare: string, ...rest: unknown[]) => {
-      if (method !== 'POST' || bare !== '/api/events' || refused) return before(method, bare, ...rest);
-      refused = true;
-      await new Promise((done) => { w.__answerNow = done; });
-      return { status: 503, body: { error: 'Try again in a moment', code: 'UNAVAILABLE' } };
+      if (method !== 'POST' || bare !== '/api/events') return before(method, bare, ...rest);
+      asked += 1;
+      if (asked < 3) await new Promise((done) => { w.__answerNow = () => { w.__answerNow = null; done(null); }; });
+      return asked === 1 ? { status: 503, body: { error: 'Try again in a moment', code: 'UNAVAILABLE' } } : before(method, bare, ...rest);
     };
   });
   await openForm();
@@ -343,10 +343,27 @@ test('the window of an event asks before it drops what was typed, and never with
   await form.getByRole('button', { name: 'Creating...' }).waitFor();
   await page.waitForFunction(() => (window as any).__answerNow);
   await page.keyboard.press('Escape');
-  assert.deepEqual([await form.getByRole('button', { name: 'Cancel' }).isDisabled(), await form.getByRole('button', { name: 'Close' }).isDisabled(), await question.count(), await tabAsks()], [true, true, 0, true]);
+  await question.getByText('This event is still being saved. If that fails after you leave, what you filled in is lost.').waitFor();
+  assert.equal(await tabAsks(), true);
+  await question.getByRole('button', { name: 'Keep editing' }).click();
   await page.evaluate(() => (window as any).__answerNow());
   await form.getByRole('alert').getByText('Try again in a moment').waitFor();
   assert.equal(await form.getByLabel('Title').inputValue(), 'Hall visit');
+
+  // The person may leave an event that is being saved. Its answer does not close the window they opened since.
+  await form.getByRole('button', { name: 'Create event' }).click();
+  await page.waitForFunction(() => (window as any).__answerNow);
+  await cancel();
+  await question.getByRole('button', { name: 'Leave' }).click();
+  await form.waitFor({ state: 'detached' });
+  await openForm();
+  await form.getByLabel('Title').fill('Second visit');
+  const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path.startsWith('/api/calendar?')).length);
+  const readBefore = await reads();
+  await page.evaluate(() => (window as any).__answerNow());
+  // The calendar reads its days again: the answer has arrived.
+  await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path.startsWith('/api/calendar?')).length > n, readBefore);
+  assert.equal(await form.getByLabel('Title').inputValue(), 'Second visit');
 
   // Saved, it closes without a question.
   await form.getByRole('button', { name: 'Create event' }).click();
