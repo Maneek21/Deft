@@ -363,24 +363,30 @@ for (const [who, scope, saved] of [['the room', 'space', 0], ['the person alone'
   });
 }
 
-test('a second decision of a discussion is kept when only the first one was saved by hand', async () => {
-  const spaceId = await createSpace('batch-second-decision');
-  const say = (decision: string, at: number, userId: string) => seedMessage(spaceId, `Decision: ${decision}`, at, userId, { confidence: 0.95, decision });
-  const first = await say('the seaside client orders are invoiced on the last Friday of the month.', 0, USER_ID);
-  const second = await say('the seaside client pays by bank transfer only, no cards.', 180, USER_TWO_ID);
-  const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
-  await db.insert(wikiPages).values({
-    id: pageId, org_id: ORG_ID, scope: 'space', space_id: spaceId, type: 'decision', title: 'When the seaside client gets the bill', slug: `seaside-${RUN_ID}`,
-    summary: '', content: 'Once a month.', confidence: 1, user_id: USER_ID,
+const BY_HAND = { decision: 'the seaside client orders are invoiced on the last Friday of the month.' };
+for (const [name, second, kept] of [
+  ['a second decision', ['Decision: the seaside client pays by bank transfer only, no cards.', { decision: 'the seaside client pays by bank transfer only, no cards.' }], /bank transfer only/],
+  ['a fact in everyday words', ['Always lock the side door after ten in the evening.', { facts: ['Always lock the side door after ten in the evening.'] }], /side door/],
+  ['a question about it', ['Do we tell the seaside client about the new invoice day of every month?', {}], null],
+] as const) {
+  test(`${name} beside a decision that was saved by hand is ${kept ? 'kept' : 'no reason for a second page'}`, async () => {
+    const spaceId = await createSpace(`batch-beside-${kept ? name.split(' ').at(-1) : 'question'}`);
+    const first = await seedMessage(spaceId, `Decision: ${BY_HAND.decision}`, 0, USER_ID, { confidence: 0.95, ...BY_HAND });
+    const other = await seedMessage(spaceId, second[0], 180, USER_TWO_ID, { confidence: 0.95, ...second[1], ...('facts' in second[1] ? { facts: [...second[1].facts] } : {}) } as any);
+    const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
+    await db.insert(wikiPages).values({
+      id: pageId, org_id: ORG_ID, scope: 'space', space_id: spaceId, type: 'decision', title: 'When the seaside client gets the bill', slug: `seaside-${crypto.randomUUID()}`,
+      summary: '', content: 'Once a month.', confidence: 1, user_id: USER_ID,
+    });
+    await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: first, source_space_id: spaceId, source_user_id: USER_ID });
+
+    await runBatch(spaceId);
+
+    const intents = await intentsForMessages([first, other]);
+    assert.deepEqual(intents.map((intent) => intent.source_message_id), kept ? [other] : []);
+    if (kept) assert.match(JSON.stringify(intents[0]!.proposed_params), kept);
   });
-  await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: first, source_space_id: spaceId, source_user_id: USER_ID });
-
-  await runBatch(spaceId);
-
-  const intents = await intentsForMessages([first, second]);
-  assert.deepEqual(intents.map((intent) => intent.source_message_id), [second]);
-  assert.match(JSON.stringify(intents[0]!.proposed_params), /bank transfer only/);
-});
+}
 
 test('a decision that comes after the first run goes into the page the first run made', async () => {
   const spaceId = await createSpace('batch-later-decision');
@@ -396,7 +402,9 @@ test('a decision that comes after the first run goes into the page the first run
   assert.deepEqual(later.map((intent) => intent.proposed_action), ['wiki_update']);
   assert.match(JSON.stringify(later[0]!.proposed_params), /bank transfer only/);
 
-  // Both have their page now: a third run adds nothing.
+  // Both have their page now: a third run adds nothing, also after a word of thanks.
+  await runBatch(spaceId);
+  await seedMessage(spaceId, 'Thanks, that works for me.', 240, USER_ID);
   await runBatch(spaceId);
   assert.equal((await intentsForMessages([first, second])).length, 2);
 });

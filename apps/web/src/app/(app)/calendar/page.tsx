@@ -110,10 +110,15 @@ export default function CalendarPage() {
       setCalData(data);
       tasksRead(data.tasks.map((task) => task.id), began);
       setLoadFailed(false);
+      return data;
     } catch {
       setLoadFailed(true);
+      return null;
     }
   }, [view, anchor]);
+  // For an answer that comes late: the days on the screen by then.
+  const refetchRef = useRef(refetchCalData);
+  refetchRef.current = refetchCalData;
 
   useEffect(() => {
     setLoading(true);
@@ -284,8 +289,8 @@ export default function CalendarPage() {
   const handleEventCreated = useCallback(async (left: boolean) => {
     if (!left) setShowCreateModal(false);
     setToast('Event created');
-    await refetchCalData();
-  }, [refetchCalData]);
+    await refetchRef.current();
+  }, []);
 
   // ── Feature 6: Drag to reschedule tasks ──
 
@@ -369,8 +374,10 @@ export default function CalendarPage() {
   const handleEventUpdated = useCallback(async (left: boolean) => {
     if (!left) setSelectedEvent(null);
     setToast('Event updated');
-    await refetchCalData();
-  }, [refetchCalData]);
+    const read = await refetchRef.current();
+    // Its details may be open still: they show what was saved.
+    if (left && read) setSelectedEvent((open) => read.events.find((one) => one.id === open?.id && one.event_date === open?.event_date) ?? open);
+  }, []);
 
   // ── Render ──
 

@@ -9,7 +9,7 @@ import {
 } from '@deft/db/schema';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
-import { isKnowledgeUpdateRequest, messagesWithTheirPage, queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
+import { isKnowledgeUpdateRequest, messagesKeptAlready, queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
 import { llm } from '../../lib/llm.js';
 import { parseModelJsonObject } from '../../lib/model-json.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
@@ -326,8 +326,8 @@ function chooseSourceRow(rows: ClassifiedMessageRow[], page: string): Classified
 
 /** Whether the message says something to keep, and is not only talk around it. */
 function saysSomethingToKeep(row: ClassifiedMessageRow): boolean {
-  return Boolean(row.decision) || factsFrom(row.memorableFacts).some(isDurableKnowledge)
-    || isDurableKnowledge(row.content) || isKnowledgeUpdateRequest(row.content);
+  return Boolean(row.decision) || factsFrom(row.memorableFacts).length > 0 || isKnowledgeUpdateRequest(row.content)
+    || (isDurableKnowledge(row.content) && !/\?\s*$/.test(toPlainText(row.content)));
 }
 
 function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
@@ -586,10 +586,10 @@ async function buildCandidatesForSpace(
     const evidence = episode.rows.filter(isKnowledgeEvidenceRow);
     if (evidence.length === 0) continue;
     // What somebody saved by hand, or an earlier run made a page from, is not kept twice. One message of the discussion
-    // that still has no page is reason enough to go on, and is the source then.
+    // that is not saved yet is reason enough to go on, and is the source then.
     const kept = evidence.filter(saysSomethingToKeep);
-    const withPage = await messagesWithTheirPage(evidence[0]!.orgId, evidence[0]!.spaceId, evidence.map((row) => row.messageId));
-    const open = (kept.length ? kept : evidence).filter((row) => !withPage.has(row.messageId));
+    const already = await messagesKeptAlready(evidence[0]!.orgId, evidence[0]!.spaceId, evidence.map((row) => row.messageId));
+    const open = (kept.length ? kept : evidence).filter((row) => !already.has(row.messageId));
     if (open.length === 0) continue;
     const source = chooseSourceRow(open, `${classification.title}\n${classification.summary}`);
     const wikiType = classification.wikiType === 'decision' ? 'decision' : 'fact';

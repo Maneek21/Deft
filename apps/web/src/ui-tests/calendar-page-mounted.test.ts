@@ -356,13 +356,16 @@ test('the window of an event asks before it drops what was typed, and never with
   await cancel();
   await question.getByRole('button', { name: 'Leave' }).click();
   await form.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Next calendar period' }).click();
   await openForm();
   await form.getByLabel('Title').fill('Second visit');
-  const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path.startsWith('/api/calendar?')).length);
+  const reads = (): Promise<string[]> => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path.startsWith('/api/calendar?')).map((call: any) => call.path));
   const readBefore = await reads();
   await page.evaluate(() => (window as any).__answerNow());
-  // The calendar reads its days again: the answer has arrived.
-  await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path.startsWith('/api/calendar?')).length > n, readBefore);
+  // The answer has arrived when the calendar reads again: the days that are on the screen by now.
+  await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path.startsWith('/api/calendar?')).length > n, readBefore.length);
+  assert.match(readBefore.at(-1)!, /from=2026-0[34]-\d\d.*to=2026-0[45]/);
+  assert.equal((await reads()).at(-1), readBefore.at(-1));
   assert.equal(await form.getByLabel('Title').inputValue(), 'Second visit');
 
   // Saved, it closes without a question.
@@ -370,11 +373,38 @@ test('the window of an event asks before it drops what was typed, and never with
   await form.waitFor({ state: 'detached' });
   assert.equal(await question.count(), 0);
 
+  await page.getByRole('button', { name: 'Previous calendar period' }).click();
   await page.getByRole('button', { name: /Budget talk/ }).click();
   await page.getByRole('dialog', { name: 'Budget talk' }).getByRole('button', { name: 'Edit' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit event' });
   await edit.getByLabel('Description').fill('Bring the figures');
   await edit.getByRole('button', { name: 'Cancel' }).click();
   await question.getByText('Your changes to this event will be lost.').waitFor();
+  await question.getByRole('button', { name: 'Keep editing' }).click();
+
+  // Left while it is being saved: the details, open again, show what was saved once it is.
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    let saved: any = null;
+    w.__deftApiOverride = async (method: string, bare: string, ...rest: any[]) => {
+      if (method === 'PATCH' && bare.startsWith('/api/events/')) {
+        await new Promise((done) => { w.__answerNow = () => { w.__answerNow = null; done(null); }; });
+        saved = { body: 'Bring the figures' };
+        return { status: 200, body: {} };
+      }
+      const answer = await before(method, bare, ...rest);
+      if (!saved || method !== 'GET' || bare !== '/api/calendar') return answer;
+      return { ...answer, body: { ...answer.body, events: answer.body.events.map((one: any) => (one.title === 'Budget talk' ? { ...one, ...saved } : one)) } };
+    };
+  });
+  await edit.getByRole('button', { name: 'Save changes' }).click();
+  await page.waitForFunction(() => (window as any).__answerNow);
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  await question.getByRole('button', { name: 'Leave' }).click();
+  const details = page.getByRole('dialog', { name: 'Budget talk' });
+  await details.waitFor();
+  assert.equal(await details.getByText('Bring the figures').count(), 0);
+  await page.evaluate(() => (window as any).__answerNow());
+  await details.getByText('Bring the figures').waitFor();
   await done();
 });

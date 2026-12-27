@@ -54,19 +54,17 @@ function batchEvidenceDedupeKey(messageIds: string[]): string {
   return `defty_capture:knowledge_batch:${fingerprint}`;
 }
 
-async function isSettledBatchEvidenceAlreadyCaptured(params: {
-  orgId: string;
-  messageIds: string[];
-}): Promise<boolean> {
-  if (params.messageIds.length === 0) return false;
-  const messageIdList = sql.join(params.messageIds.map((id) => sql`${id}`), sql`, `);
+/** Those of these messages that an earlier run took into a capture, whatever became of it. */
+async function messagesOfEarlierRuns(orgId: string, messageIds: string[]): Promise<Set<string>> {
+  if (messageIds.length === 0) return new Set();
+  const messageIdList = sql.join(messageIds.map((id) => sql`${id}`), sql`, `);
   const result = await db.execute(sql<{ message_id: string }>`
     SELECT candidate.message_id
     FROM unnest(ARRAY[${messageIdList}]::text[]) AS candidate(message_id)
     WHERE EXISTS (
       SELECT 1
       FROM work_intents wi
-      WHERE wi.org_id = ${params.orgId}
+      WHERE wi.org_id = ${orgId}
         AND wi.status IN ('proposed', 'converted', 'dismissed')
         AND wi.metadata->>'source' = 'chat_knowledge_batch'
         AND (
@@ -76,7 +74,7 @@ async function isSettledBatchEvidenceAlreadyCaptured(params: {
     )
   `);
   const rows = ((result as any).rows ?? result) as Array<{ message_id: string }>;
-  return new Set(rows.map((row) => row.message_id)).size === params.messageIds.length;
+  return new Set(rows.map((row) => row.message_id));
 }
 
 async function resolveProjectForCapture(
@@ -585,8 +583,11 @@ async function findSimilarActiveTask(params: {
   return null;
 }
 
-/** Those of these messages that a page of the room, or a company page that takes its text, names as a source: they are saved. */
-export async function messagesWithTheirPage(orgId: string, spaceId: string, messageIds: string[]): Promise<Set<string>> {
+/**
+ * Those of these messages that are saved already: a page of the room, or a company page that takes its text, names them
+ * as a source, or an earlier run took them.
+ */
+export async function messagesKeptAlready(orgId: string, spaceId: string, messageIds: string[]): Promise<Set<string>> {
   const rows = await db.selectDistinct({ id: wikiCitations.source_id })
     .from(wikiPages)
     .innerJoin(wikiCitations, and(eq(wikiCitations.page_id, wikiPages.id), eq(wikiCitations.org_id, orgId)))
@@ -600,7 +601,7 @@ export async function messagesWithTheirPage(orgId: string, spaceId: string, mess
         and(eq(wikiPages.scope, 'org'), orgWikiPageTakesRoomTextSql(spaceId)),
       ),
     ));
-  return new Set(rows.flatMap((row) => row.id ?? []));
+  return new Set([...rows.flatMap((row) => row.id ?? []), ...await messagesOfEarlierRuns(orgId, messageIds)]);
 }
 
 async function findSimilarWikiPage(params: {
@@ -948,7 +949,7 @@ export async function queueDeftyKnowledgeCapture(params: {
     : undefined;
 
   if (metadata.batch_capture === true) {
-    if (await isSettledBatchEvidenceAlreadyCaptured({ orgId, messageIds: evidenceMessageIds })) {
+    if (evidenceMessageIds.length > 0 && (await messagesOfEarlierRuns(orgId, evidenceMessageIds)).size === evidenceMessageIds.length) {
       return { queued: false, skippedReason: 'knowledge_batch_already_captured' };
     }
   }
