@@ -102,6 +102,7 @@ import { DOCUMENT_EDIT_ACTION, syncSuggestionsWithActions } from '../lib/documen
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
 import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
+  canonicalDeftyEmployeeCondition,
   isCanonicalDeftyEmployee,
   isReservedDeftyEmployeeSlug,
   isReservedDeftyRuntimeKind,
@@ -142,6 +143,15 @@ function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string |
   return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
 }
 
+/**
+ * On agent_employees: the viewer is told that there is this agent. A guest of one in a room of theirs that is not deleted;
+ * anybody else also that it was removed. Defty's own row always says deleted, which keeps it out of the lists.
+ */
+const agentToldSql = (viewer: PeopleViewer) => and(
+  personVisibleSql(viewer, agentEmployees.user_id),
+  viewer.guest ? or(eq(agentEmployees.is_deleted, false), canonicalDeftyEmployeeCondition()) : undefined,
+);
+
 // ═══ TEMPLATES ═══
 
 // GET /templates — pre-built role templates read from DB.
@@ -151,15 +161,14 @@ function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string |
 agentEmployeeRoutes.get('/templates', async (c) => {
   const user = c.get('user');
 
+  // A template saved from an agent has its name and description. The agent may
+  // work in rooms a guest is not in, so a guest gets the built-in ones only.
+  const { guest } = await peopleViewer(user.org_id, user.id);
+  const builtIn = isNull(agentEmployeeTemplates.org_id);
   const rows = await db
     .select()
     .from(agentEmployeeTemplates)
-    .where(
-      or(
-        eq(agentEmployeeTemplates.org_id, user.org_id),
-        isNull(agentEmployeeTemplates.org_id),
-      ),
-    )
+    .where(guest ? builtIn : or(eq(agentEmployeeTemplates.org_id, user.org_id), builtIn))
     .orderBy(asc(agentEmployeeTemplates.source), asc(agentEmployeeTemplates.name));
 
   // An organisation template saved from an employee carries that employee's
@@ -392,7 +401,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
     if (!existing) {
@@ -601,7 +610,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
     if (!employee) {
@@ -667,7 +676,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     const [found] = await db
       .select(employeeReadFields(user))
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), agentToldSql(viewer)))
       .limit(1);
 
     if (!found) {
@@ -2378,7 +2387,7 @@ async function agentSettingsRefusal(
   if (member?.role === 'owner' || member?.role === 'admin') return null;
   const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
   const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(person.org_id) }).from(agentEmployees).where(and(
-    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
+    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), agentToldSql(viewer),
   )).limit(1);
   if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
   if (!adminOnly && !viewer.guest && agent.ownerId === person.id) return null;
@@ -3161,7 +3170,7 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
-        personVisibleSql(viewer, agentEmployees.user_id),
+        agentToldSql(viewer),
       ))
       .limit(1);
 

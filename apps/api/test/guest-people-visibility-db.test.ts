@@ -564,6 +564,40 @@ test('a guest cannot assign a hidden person, or start a conversation with a hidd
   assert.ok(agentsForMember.includes(hiddenAgentEmployee));
 });
 
+test('a guest gets no template saved from an agent; a removed agent is answered to a guest like an unknown id', async () => {
+  const saved = `gpv saved template ${run}`, builtIn = `gpv built in ${run}`;
+  for (const [name, of] of [[saved, org], [builtIn, null]]) {
+    await c.query(`INSERT INTO agent_employee_templates (id, org_id, slug, name, version, role, description, soul_md, agents_md, user_md_template, tools_md, default_tools, model_recommendation)
+      VALUES ($1, $2, $3, $4, '1.0.0', 'custom', 'gpv', '', '', '', '', '{}', 'x')`, [randomUUID(), of, `gpv-${randomUUID()}`, name]);
+  }
+  try {
+    const templates = async (viewer: string) => (await get(viewer, '/api/agent-employees/templates')).body as Array<{ name: string }>;
+    const [forGuest, forMember] = [await templates(guest), await templates(sharer)].map((list) => [saved, builtIn].filter((name) => list.some((row) => row.name === name)));
+    assert.deepEqual([forGuest, forMember], [[builtIn], [saved, builtIn]]);
+  } finally {
+    await c.query('DELETE FROM agent_employee_templates WHERE name = ANY($1::text[])', [[saved, builtIn]]);
+  }
+
+  const asked: Array<[string, { method: string; body: unknown }?]> = [[''], ['/turns'], ['/turns/none/receipt'], ['/activity'],
+    ['', { method: 'PATCH', body: { name: 'Another name' } }], ['/save-as-template', { method: 'POST', body: { name: 'A template', slug: `gpv-${randomUUID()}`, description: 'gpv' } }]];
+  const answered = async (id: string, [page, write]: typeof asked[number]) => {
+    const { status, body } = await call(guest, `/api/agent-employees/${id}${page}`, write);
+    return { status, body };
+  };
+  const unknown = await Promise.all(asked.map((one) => answered(randomUUID(), one)));
+  assert.deepEqual(unknown.map(({ status }) => status), asked.map(() => 404));
+  assert.equal((await get(guest, `/api/agent-employees/${agentEmployee}`)).status, 200);
+  await c.query('UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = $1', [agentEmployee]);
+  try {
+    for (const [at, one] of asked.entries()) assert.deepEqual(await answered(agentEmployee, one), unknown[at], one[0]);
+    const forMember = await get(sharer, `/api/agent-employees/${agentEmployee}`);
+    assert.equal(forMember.body.name, 'Agatha Agent', 'a member is told that it was removed');
+    assert.equal(forMember.body.is_deleted, true);
+  } finally {
+    await c.query('UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = $1', [agentEmployee]);
+  }
+});
+
 test('an agent comes with the name of the person who owns it, for whoever may see that person', async () => {
   const ownerSeenBy = async (viewer: string, path: string) => {
     const { body } = await get(viewer, path);
