@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { api } from './api';
 import { NotificationLevels } from './notification-levels';
 
 const original = { notification_level: 'mentions', is_muted: false };
@@ -106,4 +107,48 @@ test('slash mute and unmute stay ordered without a picker timeout and preserve m
   requests[1].finish();
   await unmute;
   assert.equal(shown(), 'mentions');
+});
+
+test('a choice that still waits when somebody else signs in is not saved for them', async t => {
+  const stored = new Map<string, string>();
+  const had = ['window', 'localStorage'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/chat', href: '/chat' } } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
+  } });
+  t.after(() => {
+    api.useStoredTokens(null, null);
+    for (const [name, own] of had) if (own) Object.defineProperty(globalThis, name, own); else Reflect.deleteProperty(globalThis, name);
+  });
+  const signIn = (id: string, sid: string, turn = 0) => {
+    const token = `head.${btoa(JSON.stringify({ id, org_id: 'northwind', sid, turn }))}.sign`;
+    api.setTokens(token, token);
+  };
+  const { requests, shown, save } = setup(t);
+  signIn('priya', 's1');
+  const first = save({ level: 'nothing' });
+  const second = save({ level: 'all' });
+  await flush();
+  // Renewed: still the same person at the same screen.
+  signIn('priya', 's1', 1);
+  requests[0].finish();
+  await first;
+  await flush();
+  assert.equal(requests.length, 2);
+
+  const waiting = save({ muted: true });
+  const outcome = waiting.then(() => 'sent', () => 'not sent');
+  signIn('leo', 's2');
+  requests[1].finish();
+  await second;
+  await flush();
+  assert.equal(await Promise.race([outcome, flush().then(() => 'still waiting')]), 'not sent');
+  assert.equal(requests.length, 2, 'nothing goes out with the next person’s sign-in');
+  assert.equal(shown(), 'all', 'the last one that was saved');
+
+  // Whoever is here now can choose.
+  const own = save({ level: 'mentions' });
+  await flush();
+  requests[2].finish();
+  assert.equal((await own).ok, true);
 });

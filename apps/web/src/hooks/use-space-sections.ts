@@ -6,6 +6,7 @@ import useSWR, { mutate as swrMutate } from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
+import { forThisSession, SessionOverError } from '@/lib/session-writer';
 import { getSocket } from '@/lib/socket';
 import { isSpaceSectionsKey, SPACE_SECTIONS_PATH as PATH, type SpaceSection } from '@/lib/space-sections';
 
@@ -35,7 +36,7 @@ let queue: Promise<unknown> = Promise.resolve();
 let sending = 0;
 function inTurn<T>(send: () => Promise<T>): Promise<T> {
   sending += 1;
-  const turn = queue.then(send).finally(() => { sending -= 1; });
+  const turn = queue.then(forThisSession(send)).finally(() => { sending -= 1; });
   queue = turn.catch(() => undefined);
   return turn;
 }
@@ -83,6 +84,8 @@ export function useSpaceSections() {
         return after;
       } catch (cause) {
         refused = { cause };
+        // Whoever is signed in now has sections of their own.
+        if (cause instanceof SessionOverError) throw cause;
         // An earlier change that was saved is in this list. Going back to the one before would take it away for a moment.
         return readSections().catch(() => { throw cause; });
       }

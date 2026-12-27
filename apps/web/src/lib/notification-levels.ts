@@ -1,6 +1,7 @@
 import type { NotifyLevel } from '../components/space-chat-header';
 import { api } from './api';
 import { serialWrites } from './serial-writes';
+import { forThisSession } from './session-writer';
 
 type Space = { notification_level?: string; is_muted?: boolean };
 type Saved = { level: NotifyLevel; muted: boolean };
@@ -69,12 +70,11 @@ export class NotificationLevels {
     change.pending++;
     if ('level' in update) change.choice = update.level;
     this.listeners.forEach(listener => listener());
+    const send = forThisSession(() => ('level' in update ? saveChoice(id, update.level) : api.patch(`/api/spaces/${id}/mute`, update)));
 
     return this.enqueue(async () => {
       try {
-        const response = 'level' in update
-          ? await saveChoice(id, update.level)
-          : await api.patch(`/api/spaces/${id}/mute`, update);
+        const response = await send();
         if (response.ok) {
           if ('level' in update) {
             change.saved = { level: update.level, muted: update.level === 'nothing' };
