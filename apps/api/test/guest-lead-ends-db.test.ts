@@ -330,18 +330,29 @@ test('somebody who is removed at that moment is in no team and leads no project 
   assert.equal((await fx.client.query('SELECT 1 FROM team_members WHERE user_id = $1', [leaving])).rowCount, 0);
 });
 
-test('a lead who is taken out of the team at that moment does not put themselves back', { skip }, async () => {
-  for (const role of ['lead', 'member'] as const) {
-    const lead = await fx.addPerson(), id = await team(lead, [[lead, 'lead']]);
+test('a lead who is taken out of the team at that moment does not put themselves back, and changes nothing in it', { skip }, async () => {
+  const other = await fx.addPerson();
+  const changes: Array<(id: string, lead: string) => Parameters<typeof fx.request>> = [
+    (id, lead) => [lead, 'POST', `/api/teams/${id}/members`, { user_id: lead, role: 'lead' }],
+    (id, lead) => [lead, 'POST', `/api/teams/${id}/members`, { user_id: lead, role: 'member' }],
+    (id, lead) => [lead, 'PATCH', `/api/teams/${id}/members/${other}`, { role: 'member' }],
+    (id, lead) => [lead, 'DELETE', `/api/teams/${id}/members/${other}`],
+    (id, lead) => [lead, 'PATCH', `/api/teams/${id}`, { description: 'Mine' }],
+    (id, lead) => [lead, 'POST', `/api/teams/${id}/archive`],
+  ];
+  for (const [index, change] of changes.entries()) {
+    const lead = await fx.addPerson(), id = await team(lead, [[lead, 'lead'], [other, 'lead']]);
     await fx.client.query('BEGIN');
     await fx.client.query('SELECT 1 FROM teams WHERE id = $1 FOR UPDATE', [id]);
     const out = fx.request(fx.people.owner, 'DELETE', `/api/teams/${id}/members/${lead}`);
     await waitForBlocked();
-    const back = fx.request(lead, 'POST', `/api/teams/${id}/members`, { user_id: lead, role });
-    await waitForBlocked(2, back);
+    const late = fx.request(...change(id, lead));
+    await waitForBlocked(2, late);
     await fx.client.query('COMMIT');
-    assert.deepEqual([(await out).status, (await back).status], [200, 403], role);
-    assert.deepEqual([await teamLeadOf(id), await teamRoles(id)], [null, {}], role);
+    assert.deepEqual([(await out).status, (await late).status], [200, 403], `change ${index}`);
+    assert.deepEqual([await teamLeadOf(id), await teamRoles(id)], [null, { [other]: 'lead' }], `change ${index}`);
+    const { rows: [kept] } = await fx.client.query('SELECT description, is_archived FROM teams WHERE id = $1', [id]);
+    assert.deepEqual({ ...kept }, { description: null, is_archived: false }, `change ${index}`);
   }
 });
 
