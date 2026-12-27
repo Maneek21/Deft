@@ -25,7 +25,7 @@ const THEIRS: Record<string, { name: string; rooms: ReturnType<typeof room>[]; p
   ben: { name: 'Ben Okoye', rooms: [room('room-lamp', 'lamp-client')], people: [person('ben', 'Ben Okoye'), person('lena', 'Lena Voss')], unread: [] },
 };
 const token = (id: string, sid: string, kind: string) => `h.${Buffer.from(JSON.stringify({ id, org_id: 'org-1', sid, jti: `${kind}-${sid}` })).toString('base64url')}.s`;
-const whoSent = (authorization?: string) => { try { return JSON.parse(Buffer.from(authorization!.split('.')[1]!, 'base64url').toString()).id as string; } catch { return null; } };
+const said = (sent?: string): { id: string; sid: string } | null => { try { return JSON.parse(Buffer.from(sent!.split('.')[1]!, 'base64url').toString()); } catch { return null; } };
 
 const others = new Function('window', `return ${SERVER}`) as (window: object) => (method: string, bare: string) => { status?: number; body: unknown };
 function answerFor(id: string, method: string, bare: string) {
@@ -47,13 +47,21 @@ async function twoTabs(t: any) {
   const asked: string[] = [];
   const held = new Map<string, Promise<void>>();
   const down = new Set<string>();
+  // Access tokens whose time is over.
+  const over = new Set<string>();
   await context.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== ORIGIN) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
-    const id = whoSent(request.headers().authorization);
-    if (!id) return route.fulfill({ status: 401, json: { error: 'No', code: 'NO_TOKEN' } });
+    if (url.pathname === '/api/auth/refresh') {
+      const { id, sid } = said(request.postDataJSON().refreshToken)!;
+      asked.push(`${id} ${url.pathname}`);
+      return route.fulfill({ json: { accessToken: token(id, sid, 'access-later'), refreshToken: token(id, sid, 'refresh-later') } });
+    }
+    const sent = request.headers().authorization;
+    const id = said(sent)?.id;
+    if (!id || over.has(sent.replace('Bearer ', ''))) return route.fulfill({ status: 401, json: { error: 'No', code: 'INVALID_TOKEN' } });
     const what = `${id} ${url.pathname}`;
     asked.push(request.method() === 'GET' ? what : `${request.method()} ${what}`);
     await held.get(what);
@@ -86,7 +94,7 @@ async function twoTabs(t: any) {
   await sidebar('harbor-client').waitFor();
   const deliver = (event: string, payload: object) => tab.evaluate(([e, p]: any) => (window as any).__lines.at(-1).deliver(e, p), [event, payload]);
   return {
-    tab, store, deliver, sidebar, down,
+    tab, store, deliver, sidebar, down, over,
     /** How often this person asked for it. */
     count: (id: string, address: string) => asked.filter((one) => one === `${id} ${address}`).length,
     /** The person's next answers from there wait until the returned function is called. */
@@ -195,6 +203,18 @@ test('a list of rooms that answers after somebody else signed in is not shown to
   assert.doesNotMatch(await f.tab.locator('body').innerText(), /harbor|Mira/);
 });
 
+test('whoever waits for the rooms gets none when the session ends before the unread counts come', async (t) => {
+  const f = await twoTabs(t);
+  const answer = f.hold('ana', '/api/spaces/unread');
+  const before = f.count('ana', '/api/spaces/unread');
+  await f.tab.evaluate(() => { (window as any).__rooms = (window as any).__chat().refreshSpaces(); });
+  while (f.count('ana', '/api/spaces/unread') === before) await f.tab.waitForTimeout(20);
+  await f.store('ben', 'ben-1');
+  await f.sidebar('lamp-client').waitFor();
+  answer();
+  assert.equal(await f.tab.evaluate(() => (window as any).__rooms), null); // A direct chat of the person before would open.
+});
+
 test('somebody else signs in in another tab while a call runs here: the call ends, and the microphone with it', async (t) => {
   const f = await twoTabs(t);
   await joinCall(f);
@@ -205,15 +225,42 @@ test('somebody else signs in in another tab while a call runs here: the call end
   assert.doesNotMatch(await f.tab.locator('body').innerText(), /huddle/i, 'nor a word about the call of the person before');
 });
 
-test('a renewal of the same sign-in in another tab leaves the call and the rings as they are', async (t) => {
+test('a renewal of the same sign-in, in another tab or here after hours, leaves the call, an open thread and half a sentence as they are', async (t) => {
   const f = await twoTabs(t);
   await joinCall(f);
+  await f.tab.locator('#half').fill('Half a sent');
+  await f.tab.evaluate(() => {
+    (document.querySelector('#half') as any).__same = true;
+    (window as any).__chat().setThreadMessage({ id: 'm-1', content: 'The price', space_id: 'room-harbor', user_id: 'mira', user_name: 'Mira Holt', user_avatar: null, is_deleted: false, edited_at: null, created_at: '2026-12-01T09:00:00.000Z' });
+  });
+  const stored = (kind: string) => f.tab.waitForFunction((next: string) => localStorage.getItem('deft-access-token') === next, token('ana', 'ana-1', kind));
+  const asItWas = async (when: string) => {
+    await f.tab.waitForTimeout(500);
+    assert.deepEqual(await f.tab.evaluate(() => {
+      const half = document.querySelector('#half') as any;
+      return { half: half.value, sameBox: half.__same === true, thread: (window as any).__chat().threadMessage?.content, room: (window as any).__chat().spaces[0]?.name };
+    }), { half: 'Half a sent', sameBox: true, thread: 'The price', room: 'harbor-client' }, when);
+    assert.deepEqual(await f.sound(), ['live'], when);
+    assert.notEqual(await f.inCall().count(), 0, when);
+    assert.deepEqual(await f.lines(), [true], when);
+  };
   await f.store('ana', 'ana-1', 'renewed');
-  await f.tab.waitForFunction((next: string) => localStorage.getItem('deft-access-token') === next, token('ana', 'ana-1', 'access-renewed'));
-  await f.tab.waitForTimeout(500);
-  assert.deepEqual(await f.sound(), ['live']);
-  assert.notEqual(await f.inCall().count(), 0);
-  assert.deepEqual(await f.lines(), [true]);
+  await stored('access-renewed');
+  await asItWas('renewed in another tab');
+
+  // The laptop wakes up: the token's time is over, the page is looked at again and asks who is signed in.
+  f.over.add(token('ana', 'ana-1', 'access-renewed'));
+  const before = f.count('ana', '/api/auth/me');
+  await f.tab.evaluate(() => {
+    for (const event of ['focus', 'online']) window.dispatchEvent(new Event(event));
+    document.dispatchEvent(new Event('visibilitychange'));
+    void (window as any).__checkSignIn();
+    void (window as any).__chat().refreshSpaces();
+  });
+  await stored('access-later');
+  while (f.count('ana', '/api/auth/me') === before) await f.tab.waitForTimeout(20);
+  assert.equal(f.count('ana', '/api/auth/refresh'), 1);
+  await asItWas('renewed here');
 });
 
 test('the same person signs in again in another tab: their rooms are back, and calls ring', async (t) => {

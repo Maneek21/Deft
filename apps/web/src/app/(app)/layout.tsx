@@ -307,8 +307,9 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
     const session = draftSession();
-    /** No newer load, and still the same session: another tab can end it while the answer is on its way. */
-    const current = () => loadGeneration === spacesLoadGeneration.current && session === draftSession();
+    // Another tab can end the session while an answer is on its way. The list is nobody's then.
+    const over = () => session !== draftSession();
+    const current = () => loadGeneration === spacesLoadGeneration.current && !over();
     const acceptLevels = notificationLevels.beginRead();
     const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
@@ -316,8 +317,9 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     const ownRoom = ownRoomKey();
     const res = await api.get('/api/spaces');
     if (!res.ok || !current()) return null;
-    const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
+    const rows = await res.json();
     if (!current()) return null;
+    const loadedSpaces = lostSpaces.current.filterRead<Space>(rows, lossMark);
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
@@ -338,7 +340,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     const unreadRes = await api.get('/api/spaces/unread');
     if (unreadRes.ok && current()) {
       const counts: { space_id: string; unread: number }[] = await unreadRes.json();
-      if (!current()) return loadedSpaces;
+      if (!current()) return over() ? null : loadedSpaces;
       const serverCounts = new Map(counts.map((count) => [count.space_id, count.unread]));
       setUnreadCounts((previous) => {
         const next = new Map<string, number>();
@@ -359,7 +361,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
       });
       setUnreadCountsLoaded(true);
     }
-    return loadedSpaces;
+    return over() ? null : loadedSpaces;
   }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {

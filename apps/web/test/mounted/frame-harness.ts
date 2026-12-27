@@ -115,11 +115,13 @@ import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'
 window.__pictures = [];
 function Page() {
   const chat = useChatContext();
-  const person = useAuth().user.id;
+  const auth = useAuth();
+  const person = auth.user.id;
   window.__chat = () => chat;
+  window.__checkSignIn = () => auth.refreshUser();
   const { spaces, presence, threadMessage, unreadCounts, mentionCounts, orgMembers } = chat;
   window.__pictures.push({ person, kept: JSON.stringify([spaces, [...presence], threadMessage, [...unreadCounts], [...mentionCounts], orgMembers]) });
-  return createElement('div', { id: 'page' }, 'The page');
+  return createElement('div', { id: 'page' }, 'The page', createElement('textarea', { id: 'half' }));
 }
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(AppLayout, null, createElement(Page))));`;
 const LINE = `window.__lines = [];
