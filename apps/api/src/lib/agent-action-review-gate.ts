@@ -158,7 +158,7 @@ function reviewGateSql(
   const bound = knownRequester ?? boundRequester('gate_requester');
   const reviews = and(
     actionReviewerSql(reader, undefined, bound.id, bound.personalOwner),
-    scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
+    scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }, { planOnce: true }) : undefined,
     scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, bound, noChannelEvents: scope.noChannelEvents, purpose }) : undefined,
     sourceMessageRoomSql(reader, 'reviewer'),
   )!;

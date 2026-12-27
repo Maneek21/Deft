@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { messages } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
+import { planOnceEnd, type PlanOnce } from './plan-once.js';
 import { readableSpaceSql } from './space-membership.js';
 
 /** Include preview-only legacy evidence too; malformed declarations fail closed. */
@@ -33,7 +34,7 @@ export async function lockCaptureEvidence(tx: CoreDatabaseTransaction, params: {
 
 /** Additional evidence follows its own current source, not just the anchor. */
 export function captureEvidenceAvailableSql(
-  metadata: SQL, orgId: string | SQLWrapper, spaceId: SQLWrapper, readerId?: string | SQL,
+  metadata: SQL, orgId: string | SQLWrapper, spaceId: SQLWrapper, readerId?: string | SQL, options?: PlanOnce,
 ): SQL {
   const ids = sql`coalesce(${metadata}->'batch_message_ids', '[]'::jsonb)`;
   const previews = sql`coalesce(${metadata}->'batch_message_previews', '[]'::jsonb)`;
@@ -49,7 +50,7 @@ export function captureEvidenceAvailableSql(
       WHERE evidence_message.id = evidence.id AND evidence_message.org_id = ${orgId}
         AND (${spaceId} IS NULL OR evidence_message.space_id = ${spaceId})
         AND evidence_message.is_deleted = false AND evidence_space.is_archived = false
-        AND ${readerId === undefined ? sql`true` : readableSpaceSql(readerId, sql`evidence_message.space_id`, sql`evidence_message.org_id`)}
-    )
+        AND ${readerId === undefined ? sql`true` : readableSpaceSql(readerId, sql`evidence_message.space_id`, sql`evidence_message.org_id`, options)}${planOnceEnd(options)}
+    )${planOnceEnd(options)}
   ) ELSE false END)`;
 }

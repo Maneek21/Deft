@@ -1,4 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm';
+import { planOnceEnd, type PlanOnce } from './plan-once.js';
 import { readableSpaceSql } from './space-visibility.js';
 
 /**
@@ -17,7 +18,7 @@ import { readableSpaceSql } from './space-visibility.js';
  * a plan (no `createPlanRow` caller set it), so no plan is bound by its
  * source message alone.
  */
-function planRoomsReadableSql(alias: string, reader: SQL): SQL {
+function planRoomsReadableSql(alias: string, reader: SQL, options?: PlanOnce): SQL {
   const col = (name: string) => sql.raw(`${alias}.${name}`);
   const sourceMessageId = sql`(${col('context')}->>'source_message_id')`;
   // Never NULL: a NULL here would read as "readable" where callers default a
@@ -29,11 +30,11 @@ function planRoomsReadableSql(alias: string, reader: SQL): SQL {
     AND EXISTS (SELECT 1 FROM org_members plan_reader_membership
       WHERE plan_reader_membership.org_id = ${col('org_id')}
         AND plan_reader_membership.user_id = ${reader}
-        AND plan_reader_membership.is_active = true)
+        AND plan_reader_membership.is_active = true${planOnceEnd(options)})
     -- Check each named room through one copy of the read rule. A message
     -- with a missing or foreign room still produces a row and fails it.
     AND (SELECT COALESCE(
-        bool_and(${readableSpaceSql(reader, sql`bound.room_id`, col('org_id'))} IS TRUE),
+        bool_and(${readableSpaceSql(reader, sql`bound.room_id`, col('org_id'), options)} IS TRUE),
         -- Older plans without a room may have come from a private room.
         -- Only API-created plans and managers pass when no reference resolves.
         (${col('context')}->>'created_via') IS NOT DISTINCT FROM 'api'
@@ -41,7 +42,7 @@ function planRoomsReadableSql(alias: string, reader: SQL): SQL {
             WHERE plan_manager_membership.org_id = ${col('org_id')}
               AND plan_manager_membership.user_id = ${reader}
               AND plan_manager_membership.is_active = true
-              AND plan_manager_membership.role IN ('owner', 'admin'))
+              AND plan_manager_membership.role IN ('owner', 'admin')${planOnceEnd(options)})
       )
       FROM (
         SELECT id AS room_id FROM spaces
@@ -72,11 +73,11 @@ export function planCreatorKeepsRoomsSql(): SQL {
  * (default: the plan's creator) can read every room of its plan. A plan step's
  * own row may name fewer rooms than its plan.
  */
-export function actionPlanRoomsReadableSql(reader?: SQL): SQL {
+export function actionPlanRoomsReadableSql(reader?: SQL, options?: PlanOnce): SQL {
   // A scalar subquery per row with a plan (primary-key lookup), never a
   // hashed subplan over every plan: most actions are not plan steps.
   return sql`(CASE WHEN agent_actions.plan_id IS NULL THEN true ELSE COALESCE((
-    SELECT ${planRoomsReadableSql('step_plan', reader ?? sql.raw('step_plan.user_id'))}
+    SELECT ${planRoomsReadableSql('step_plan', reader ?? sql.raw('step_plan.user_id'), options)}
     FROM agent_plans step_plan
     WHERE step_plan.id = agent_actions.plan_id
       AND step_plan.org_id = agent_actions.org_id

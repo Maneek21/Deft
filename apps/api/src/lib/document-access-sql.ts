@@ -79,6 +79,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { DOC_ROLES, documents, drives, type DocRole } from '@deft/db/documents';
 import { driveFiles } from '@deft/db/drive-files';
+import { planOnceEnd, type PlanOnce } from './plan-once.js';
 import { andSpreadsheetsHiddenSql } from './sheets-enabled.js';
 
 export type { DocRole };
@@ -292,13 +293,13 @@ function rolesAtLeastList(min: DocRole): SQL {
  * least `min`, or by `filter` instead (the view-or-edit check, which passes
  * view so that every branch is kept).
  */
-function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQL): SQL {
+function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQL, once = sql``): SQL {
   // Every role is at least view, so view needs no filter.
   const roleFilter = filter ?? ((role: SQL) => (min === 'view' ? sql`` : sql` AND ${role} IN (${rolesAtLeastList(min)})`));
   const parts: SQL[] = [];
   for (const group of groups) {
     const branches = group.grants.filter((grant) => roleAtLeast(grant.highest, min))
-      .map((grant) => sql`EXISTS (SELECT 1 FROM ${grant.from} WHERE ${grant.where}${roleFilter(grant.role)})`);
+      .map((grant) => sql`EXISTS (SELECT 1 FROM ${grant.from} WHERE ${grant.where}${roleFilter(grant.role)}${once})`);
     if (branches.length === 0) continue;
     const any = sql.join(branches, sql` OR `);
     parts.push(group.guard ? sql`(${group.guard} AND (${any}))` : sql`(${any})`);
@@ -318,7 +319,7 @@ function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQ
  * `userId` and `orgId` are parameters, `access_target` columns or another
  * alias that isn't `access_*`: never caller SQL (see accessDrive).
  */
-function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL): SQL {
+function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL, once = sql``): SQL {
   return sql`EXISTS (SELECT 1 FROM org_members access_actor
     JOIN users access_actor_user ON access_actor_user.id = access_actor.user_id
     WHERE access_actor.org_id = ${orgId} AND access_actor.user_id = ${userId} AND access_actor.is_active = true
@@ -329,7 +330,7 @@ function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL
             AND ${reviewedEmployeeId
               ? sql`(access_actor_employee.id = ${reviewedEmployeeId} OR
                      (access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false))`
-              : sql`access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false`}))))`;
+              : sql`access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false`}${once})))${once})`;
 }
 
 /** The access rule for the document row `documentId` in the drive row `access_drive`, given the actor check is made. */
@@ -352,7 +353,9 @@ function documentGrants(userId: UserRef, documentId: SQL): GrantGroup[] {
  */
 function documentIdVisibleSql(
   userId: UserRef, orgId: OrgRef, documentId: SQL, min: DocRole, viewSuffices?: SQL, reviewedEmployeeId?: SQL,
+  options?: PlanOnce,
 ): SQL {
+  const once = planOnceEnd(options);
   const user = sql.raw('access_target.user_id');
   const floor = viewSuffices === undefined ? undefined
     : (role: SQL) => sql` AND (access_target.view_suffices OR ${role} IN (${rolesAtLeastList('edit')}))`;
@@ -362,8 +365,8 @@ function documentIdVisibleSql(
     JOIN documents access_doc ON access_doc.id = access_target.id AND access_doc.org_id = access_target.org_id
     JOIN drives access_drive ON access_drive.id = access_doc.drive_id AND access_drive.org_id = access_doc.org_id
     WHERE access_doc.is_deleted = false AND access_drive.is_deleted = false${andSpreadsheetsHiddenSql(sql.raw('access_doc.kind'))}
-      AND ${activeActorSql(user, sql.raw('access_target.org_id'), reviewedEmployeeId)}
-      AND ${anyGrant(documentGrants(user, sql.raw('access_doc.id')), checkedRole(min), floor)})`;
+      AND ${activeActorSql(user, sql.raw('access_target.org_id'), reviewedEmployeeId, once)}
+      AND ${anyGrant(documentGrants(user, sql.raw('access_doc.id')), checkedRole(min), floor, once)}${once})`;
 }
 
 /**
@@ -387,9 +390,13 @@ export function visibleDocumentCondition(userId: string, orgId: string, min: Doc
  * and `metadata->>'document_id'`), under any alias, the check's own
  * `access_*` names included: they are bound before those exist
  * (documentIdVisibleSql).
+ *
+ * `planOnce`, for a statement that asks about one document (what an approval
+ * came from): each check is planned as a lookup alone (lib/plan-once.ts).
+ * Leave it off where the statement asks about many documents.
  */
-export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, documentId: SQL, min: DocRole = 'view'): SQL {
-  return documentIdVisibleSql(userId, orgId, documentId, min);
+export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, documentId: SQL, min: DocRole = 'view', options?: PlanOnce): SQL {
+  return documentIdVisibleSql(userId, orgId, documentId, min, undefined, undefined, options);
 }
 
 /**
@@ -398,7 +405,7 @@ export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, docume
  * This never authorizes opening a document as that employee.
  */
 export function visibleDocumentProposalSourceSql(viewer: SQL, orgId: SQL, documentId: SQL, employeeId: SQL): SQL {
-  return documentIdVisibleSql(viewer, orgId, documentId, 'view', undefined, employeeId);
+  return documentIdVisibleSql(viewer, orgId, documentId, 'view', undefined, employeeId, { planOnce: true });
 }
 
 /**

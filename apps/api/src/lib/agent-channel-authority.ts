@@ -4,6 +4,7 @@ import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { actionRequesterIdSql, earlierRequesterSql, type BoundRequester } from './agent-action-requester.js';
 import { answersOnlyItsOwnerSql } from './agent-personal-program.js';
+import { PLAN_ONCE } from './plan-once.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
 import { visibleDocumentIdSql, visibleDocumentProposalSourceSql } from './document-access-sql.js';
@@ -86,15 +87,15 @@ function sourceRoomOpenSql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: S
         and ${personalAgentSeatedSql(sql`source_room.id`, sql`source_room.org_id`, sql`source_employee.user_id`)}` : sql``}
       and not exists (
         select 1 from (values (source_employee.user_id, true), (${readerUserId}::text, false)) viewer(user_id, is_employee)
-        where not exists (select 1 from space_members seat where seat.space_id = source_room.id and seat.user_id = viewer.user_id)
+        where not exists (select 1 from space_members seat where seat.space_id = source_room.id and seat.user_id = viewer.user_id${PLAN_ONCE})
           -- An agent reads every public room, whatever its account says. A guest does not.
           and (case when viewer.is_employee then source_room.type = 'public'
-            else ${publicSpaceVisibleSql(sql`source_room.type`, sql`source_room.org_id`, sql`viewer.user_id`)}
+            else ${publicSpaceVisibleSql(sql`source_room.type`, sql`source_room.org_id`, sql`viewer.user_id`, { planOnce: true })}
               and (exists (select 1 from org_members reader_membership where reader_membership.org_id = source_room.org_id
-                  and reader_membership.user_id = viewer.user_id and reader_membership.is_active = true)
+                  and reader_membership.user_id = viewer.user_id and reader_membership.is_active = true${PLAN_ONCE})
                 or exists (select 1 from users reader_agent where reader_agent.id = viewer.user_id
-                  and (reader_agent.kind <> 'human' or reader_agent.is_agent = true))) end) is not true
-      )
+                  and (reader_agent.kind <> 'human' or reader_agent.is_agent = true)${PLAN_ONCE})) end) is not true${PLAN_ONCE}
+      )${PLAN_ONCE}
   )`;
 }
 
@@ -113,7 +114,7 @@ export function currentAgentChannelEventAuthoritySql(
     : sql`false`;
   const documentVisible = purpose === 'review' && readerUserId
     ? visibleDocumentProposalSourceSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`, sql`doc_employee.id`)
-    : visibleDocumentIdSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`);
+    : visibleDocumentIdSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`, 'view', { planOnce: true });
   return sql`exists (
     with recursive authority_chain as (
       select root.org_id, root.agent_employee_id, root.kind, root.source_kind, root.source_id,
@@ -143,16 +144,16 @@ export function currentAgentChannelEventAuthoritySql(
               and comment_source.is_deleted = false
               and not exists (
                 select 1 from (values (doc_employee.user_id, true)${readerUserId ? sql`, (${readerUserId}::text, false)` : sql``}) viewer(user_id, is_employee)
-                where (${skipFormerEmployee}) is not true and ${documentVisible} is not true
-              )
-          )) is not true
+                where (${skipFormerEmployee}) is not true and ${documentVisible} is not true${PLAN_ONCE}
+              )${PLAN_ONCE}
+          )) is not true${PLAN_ONCE}
       )
       and not exists (
         select 1 from authority_chain chain where (
           exists (select 1 from agent_employees employee
             where employee.id = chain.agent_employee_id and employee.org_id = chain.org_id
               ${purpose === 'work' ? sql`and employee.is_active = true and employee.is_deleted = false
-                and not ${postingOnlyColumnSql(sql`employee.disabled_tools`)}` : sql``})
+                and not ${postingOnlyColumnSql(sql`employee.disabled_tools`)}` : sql``}${PLAN_ONCE})
           -- The delivery's room, and the room of the message its decided action cites.
           and not exists (
             select 1 from (
@@ -164,14 +165,14 @@ export function currentAgentChannelEventAuthoritySql(
                 and citing.org_id = chain.org_id and citing.message_id is not null
             ) named
             where named.space_id is not null
-              and ${sourceRoomOpenSql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`named.space_id`, readerUserId, purpose)} is not true
+              and ${sourceRoomOpenSql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`named.space_id`, readerUserId, purpose)} is not true${PLAN_ONCE}
           )
           and (case when chain.kind = 'message.created' or chain.source_kind = 'message' then
             chain.source_kind = 'message' and chain.source_id is not null and chain.space_id is not null
             and exists (select 1 from messages source_message
               where source_message.id = chain.source_id and source_message.org_id = chain.org_id
                 -- The exact same room was authorized above.
-                and source_message.space_id = chain.space_id and source_message.is_deleted = false)
+                and source_message.space_id = chain.space_id and source_message.is_deleted = false${PLAN_ONCE})
             else true end)
           and (chain.kind not in ('task.assigned', 'task.commented', 'task.status_changed')
             or (chain.source_kind = 'task' and chain.source_id is not null))
@@ -182,8 +183,8 @@ export function currentAgentChannelEventAuthoritySql(
               and (cardinality(coalesce(employee.project_ids, ARRAY[]::text[])) = 0 or task.project_id = any(employee.project_ids))
               and not exists (
                 select 1 from (values (employee.user_id)${readerUserId ? sql`, (${readerUserId}::text)` : sql``}) viewer(user_id)
-                where ${taskVisibleToSql(sql`viewer.user_id`)} is not true
-              )
+                where ${taskVisibleToSql(sql`viewer.user_id`)} is not true${PLAN_ONCE}
+              )${PLAN_ONCE}
           ) else true end)
           and (case when chain.kind = 'approval.resolved' then exists (
             select 1 from agent_actions action
@@ -199,7 +200,7 @@ export function currentAgentChannelEventAuthoritySql(
                   sql`chain.authority_depth < 16`))})
               and (action.channel_event_id is null or (chain.authority_depth < 16 and not action.channel_event_id = any(chain.authority_path)
                 and exists (select 1 from agent_channel_events origin where origin.id = action.channel_event_id
-                  and origin.org_id = chain.org_id and origin.agent_employee_id = chain.agent_employee_id)))
+                  and origin.org_id = chain.org_id and origin.agent_employee_id = chain.agent_employee_id${PLAN_ONCE})))
             offset 0
           ) else true end)
         ) is not true
@@ -257,7 +258,7 @@ export function knownAgentAccessAllowsSql(agent: {
       join teams allowed_team on allowed_team.id = asker_team.team_id
         and allowed_team.org_id = ${agent.orgId} and allowed_team.is_archived = false
       where asker_team.org_id = ${agent.orgId} and asker_team.user_id = ${actorId}
-        and asker_team.team_id = any(${trimmedListArray('allowed_team_ids')}))
+        and asker_team.team_id = any(${trimmedListArray('allowed_team_ids')})${PLAN_ONCE})
     else false end)`;
 }
 
@@ -614,9 +615,9 @@ function sourcelessActionAudienceSql(actionAlias: string, readerUserId?: SQLWrap
               where action_reader_membership.org_id = ${field('org_id')}
                 and action_reader_membership.user_id = action_reader.id
                 and action_reader_membership.is_active = true
-                and action_reader_membership.role in ('owner', 'admin'))
+                and action_reader_membership.role in ('owner', 'admin')${PLAN_ONCE})
           ))
-        )
+        )${PLAN_ONCE}
     )`;
 }
 
@@ -640,7 +641,7 @@ export function currentAgentActionSourceAuthoritySql(
       or (${field('action')} = 'trigger_dispatch' and ${field('params')}->>'trigger_kind' = 'event:task-extract') then
       exists (select 1 from messages source_message
         where source_message.id = ${sourceMessage} and source_message.org_id = ${field('org_id')} and source_message.is_deleted = false
-          and ${sourceRoomOpenSql(field('org_id'), field('agent_employee_id'), sql`source_message.space_id`, readerUserId, purpose)})
+          and ${sourceRoomOpenSql(field('org_id'), field('agent_employee_id'), sql`source_message.space_id`, readerUserId, purpose)}${PLAN_ONCE})
       else true end)
     and (${field('action')} not in ('document_send', 'workspace_plan_import') or ${field('message_id')} is not null)
     and (${field('action')} <> 'task_assigned' or ${field('channel_event_id')} is not null)

@@ -14,6 +14,7 @@ import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { actionRequesterIdSql, actionReviewerSql, CAPTURE_ACTION_SOURCE, withActionRequesterSql } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { PLAN_ONCE } from './plan-once.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import type { BoundRequester, RequesterRows } from './agent-action-requester.js';
@@ -67,7 +68,7 @@ export function sourceMessageRoomSql(
     WHEN COALESCE(${agentActions.source} = 'defty_capture', false) THEN true
     WHEN ${agentActions.agent_employee_id} IS NOT NULL AND NOT ${canonicalDeftyActionSql()} THEN true
     ELSE ${scope && !scope.deftyRooms ? sql`false` : referencedRoomsReadableSql(userId, rule)}
-    END) AND ${scope && !scope.plans ? sql`${agentActions.plan_id} IS NULL` : actionPlanRoomsReadableSql(sql`${userId}`)})`;
+    END) AND ${scope && !scope.plans ? sql`${agentActions.plan_id} IS NULL` : actionPlanRoomsReadableSql(sql`${userId}`, rule === 'reviewer' ? { planOnce: true } : undefined)})`;
 }
 
 /** The action's own row names the conversation or a message it came from. Never NULL. */
@@ -97,7 +98,7 @@ function referencedRoomsReadableSql(userId: string | SQL, rule: 'review' | 'hist
     ) referenced
     WHERE referenced.is_archived IS NOT FALSE OR (referenced.type IS DISTINCT FROM 'public'
       AND NOT EXISTS (SELECT 1 FROM space_members seat
-        WHERE seat.space_id = referenced.id AND seat.user_id = ${userId}))
+        WHERE seat.space_id = referenced.id AND seat.user_id = ${userId}${PLAN_ONCE}))${PLAN_ONCE}
   )`;
   const readable = (room: string) => rule === 'history'
     ? readableSpaceSql(userId, sql.raw(`${room}.id`), sql.raw(`${room}.org_id`))

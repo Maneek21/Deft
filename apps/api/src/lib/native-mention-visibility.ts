@@ -2,6 +2,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition, wikiPageNotRoutedSql, wikiPageTextFromOwnRoomsSql } from './wiki-visibility.js';
+import { planOnceEnd, type PlanOnce } from './plan-once.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, restrictedTaskRuleSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
@@ -13,11 +14,11 @@ import type { NativeMentionSource } from '@deft/shared';
 
 // Watchers are subscriptions, not sufficient authority for new mention
 // surfaces on a restricted task.
-function nativeRestrictedTaskAccessSql(userId: string | SQL): SQL {
+function nativeRestrictedTaskAccessSql(userId: string | SQL, options?: PlanOnce): SQL {
   return sql`(coalesce(t.metadata->>'visibility', 'org') <> 'restricted'
     OR t.created_by = ${userId} OR t.assignee_id = ${userId} OR p.lead_id = ${userId}
     OR coalesce(t.metadata->'visible_user_ids', '[]'::jsonb) ? ${userId}
-    OR EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = t.id AND ta.user_id = ${userId}))`;
+    OR EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = t.id AND ta.user_id = ${userId}${planOnceEnd(options)}))`;
 }
 
 // The restricted rule above, and a guest sees only the tasks of their
@@ -60,22 +61,22 @@ const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
 export function nativeSourceAccessSql(
   userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
 ): SQL {
-  const once = options.planOnce ? sql` OFFSET 0` : sql``;
+  const once = planOnceEnd(options);
   const branches: Record<NativeMentionSource['kind'], SQL | null> = {
     message: sql`EXISTS (
         SELECT 1 FROM messages m JOIN spaces s ON s.id = m.space_id AND s.org_id = m.org_id
         WHERE m.id = ${sourceId} AND m.org_id = ${orgId} AND m.is_deleted = false
-        AND ((s.is_archived = false AND ${publicSpaceVisibleSql(sql`s.type`, sql`s.org_id`, userId)})
-          OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userId}))${once})`,
+        AND ((s.is_archived = false AND ${publicSpaceVisibleSql(sql`s.type`, sql`s.org_id`, userId, options)})
+          OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userId}${once}))${once})`,
     task: sql`EXISTS (
         SELECT 1 FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
         WHERE t.id = ${sourceId} AND t.org_id = ${orgId} AND t.is_deleted = false AND p.is_deleted = false
-        AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
+        AND ${nativeRestrictedTaskAccessSql(userId, options)}${once})`,
     task_comment: sql`EXISTS (
         SELECT 1 FROM task_comments tc JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
         JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
         WHERE tc.id = ${sourceId} AND tc.org_id = ${orgId} AND tc.is_deleted = false
-        AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
+        AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId, options)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
         AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR (EXISTS (
