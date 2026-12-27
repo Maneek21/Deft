@@ -4,7 +4,7 @@
   "slug": "shoot-planner",
   "version": "1.0.0",
   "name": "Shoot planner",
-  "description": "Plan photo and video shoots shot by shot, and see what is still missing before the next shoot day.",
+  "description": "Plan shots day by day and see what is still missing for each shoot.",
   "icon": "calendar",
   "collections": [
     {
@@ -226,8 +226,8 @@
             { "value": "other", "label": "Other" }
           ]
         },
-        { "key": "needed_on", "label": "Needed on", "type": "date", "description": "The shoot day. Move it when the shot moves." },
-        { "key": "shots", "label": "For these shots", "type": "relation", "target_collection": "shots", "multiple": true },
+        { "key": "needed_on", "label": "Shoot day", "type": "date", "description": "Move this when the shot moves." },
+        { "key": "shots", "label": "Shots", "type": "relation", "target_collection": "shots", "multiple": true },
         {
           "key": "status",
           "label": "Status",
@@ -241,7 +241,7 @@
             { "value": "ready", "label": "Ready" }
           ]
         },
-        { "key": "owner", "label": "Who sorts it", "type": "member" },
+        { "key": "owner", "label": "Owner", "type": "member" },
         { "key": "notes", "label": "Notes", "type": "long_text" }
       ],
       "search": {
@@ -352,7 +352,7 @@
           "key": "all",
           "name": "Full list",
           "type": "table",
-          "fields": ["name", "kind", "status", "needed_on", "shots", "owner", "notes"],
+          "fields": ["name", "kind", "status", "needed_on", "shots", "notes"],
           "quick_filters": [
             {
               "key": "week",
@@ -418,16 +418,16 @@
         { "key": "name", "label": "Place", "type": "text", "required": true },
         {
           "key": "permission",
-          "label": "May we film there?",
+          "label": "Permission",
           "type": "single_select",
           "required": true,
           "default": "not_asked",
           "options": [
             { "value": "not_asked", "label": "Not asked" },
             { "value": "asked", "label": "Asked" },
-            { "value": "agreed", "label": "Yes" },
+            { "value": "agreed", "label": "Agreed" },
             { "value": "disputed", "label": "In dispute" },
-            { "value": "refused", "label": "No" }
+            { "value": "refused", "label": "Refused" }
           ]
         },
         { "key": "address", "label": "Address", "type": "text" },
@@ -487,7 +487,7 @@
           ]
         },
         { "key": "starts_on", "label": "First shoot day", "type": "date" },
-        { "key": "due_on", "label": "Due on", "type": "date" },
+        { "key": "due_on", "label": "Due date", "type": "date" },
         { "key": "lead", "label": "Lead", "type": "member" }
       ],
       "search": { "title_field": "name", "subtitle_fields": ["stage", "due_on"], "fields": ["name", "stage", "due_on"] },

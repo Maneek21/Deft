@@ -4,7 +4,7 @@
   "slug": "event-planner",
   "version": "1.0.0",
   "name": "Event planner",
-  "description": "Run an event from first idea to the day itself: suppliers and what they still owe you, who is coming, and the plan for the day.",
+  "description": "See what suppliers owe you, who is coming, and how the day runs.",
   "icon": "users",
   "collections": [
     {
@@ -122,7 +122,7 @@
         { "key": "starts_at", "label": "Starts at", "type": "datetime", "required": true },
         { "key": "minutes", "label": "Minutes", "type": "number" },
         { "key": "room", "label": "Room", "type": "text" },
-        { "key": "people", "label": "Who is on", "type": "relation", "target_collection": "guests", "multiple": true },
+        { "key": "people", "label": "Speaker", "type": "relation", "target_collection": "guests", "multiple": true },
         { "key": "lead", "label": "Who runs it", "type": "member" }
       ],
       "search": { "title_field": "name", "subtitle_fields": ["starts_at", "room"], "fields": ["name", "starts_at", "room"] },
@@ -396,7 +396,7 @@
       "fields": [
         { "key": "name", "label": "What they owe us", "type": "text", "required": true },
         { "key": "supplier_id", "label": "Supplier", "type": "relation", "target_collection": "suppliers" },
-        { "key": "due_on", "label": "Promised for", "type": "date" },
+        { "key": "due_on", "label": "Due date", "type": "date" },
         {
           "key": "status",
           "label": "Status",

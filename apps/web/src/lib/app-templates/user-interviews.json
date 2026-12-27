@@ -4,7 +4,7 @@
   "slug": "user-interviews",
   "version": "1.0.0",
   "name": "User interviews",
-  "description": "Talk to users, write up what they said, and keep every claim tied to the interviews that show it.",
+  "description": "Write up what users say and tie every claim to its interviews.",
   "icon": "book",
   "collections": [
     {
@@ -173,21 +173,21 @@
         },
         {
           "key": "shown_by",
-          "label": "Interviews that show it",
+          "label": "Supporting interviews",
           "type": "relation",
           "target_collection": "interviews",
           "multiple": true
         },
         {
           "key": "against",
-          "label": "Interviews that speak against it",
+          "label": "Opposing interviews",
           "type": "relation",
           "target_collection": "interviews",
           "multiple": true
         },
         {
           "key": "state",
-          "label": "How sure are we?",
+          "label": "Certainty",
           "type": "single_select",
           "required": true,
           "default": "once",
@@ -220,7 +220,7 @@
           "key": "all",
           "name": "All claims",
           "type": "table",
-          "fields": ["name", "state", "shown_by", "against", "quote"],
+          "fields": ["name", "state", "shown_by", "against"],
           "quick_filters": [
             {
               "key": "unsure",
