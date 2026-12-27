@@ -339,7 +339,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
             {canManage && selectedParts.some((part) => datedCollections(part.manifest).length > 0) && <section aria-labelledby="package-reminders-title" className="deft-soft-card p-4">
               <h2 id="package-reminders-title" className="text-sm font-semibold">Reminders</h2>
               <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Tell people when a date in a record is near.</p>
-              <div className="mt-1 flex flex-col">{selectedParts.map((part) => <RemindersLink key={part.id} module={part} label={part.manifest.name || part.slug} />)}</div>
+              <div className="mt-1 flex flex-col">{selectedParts.map((part) => <RemindersLink key={part.id} module={part} label={`Reminders for ${part.manifest.name || part.slug}`} />)}</div>
             </section>}
             {selectedApp.manifest.schema_version === '6' && <PublicCancellationOwnerPanel installationId={selectedApp.id} />}
           </>

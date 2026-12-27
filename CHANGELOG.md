@@ -10,6 +10,14 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Added
+
+- **An app can remind people of a date in its records.** In **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner, and if there is nobody, remind Priya; not when Status is Ended. At 9:00 where they are, that person gets one notice that names the records and links to the list. Up to 10 reminders for each app. An agent can propose one, which always waits for an owner or admin.
+
+### Before you upgrade
+
+- **Run `pnpm db:upgrade`.** One database upgrade, `0.3.0-preview.174.2`, adds the two tables for these reminders. It only adds.
+
 ### Changed
 
 - **Voice messages are in the workspace export and in Download your data.** Both list them in `data/voice_messages.jsonl` with their text, and the readable conversations show that text where Deft shows the player. The workspace export also holds the recordings, under the same conditions as other files. The list of what an export leaves out now names everything that is not in it.
