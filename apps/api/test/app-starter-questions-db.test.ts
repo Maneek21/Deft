@@ -36,8 +36,11 @@ type Questions = {
 const canRun = Boolean(safeTestDatabaseUrl());
 after(closeDb);
 
-function questionsOf(key: string): Questions {
-  return JSON.parse(readFileSync(new URL(`./fixtures/app-starter-questions/${key}.json`, import.meta.url), 'utf8')) as Questions;
+/** A plain list of questions that take several reads: app-starters-more-db.test.ts asks those. */
+type SteppedQuestions = Array<{ question: string }>;
+
+function questionsOf(key: string): Questions | SteppedQuestions {
+  return JSON.parse(readFileSync(new URL(`./fixtures/app-starter-questions/${key}.json`, import.meta.url), 'utf8')) as Questions | SteppedQuestions;
 }
 
 async function workspace() {
@@ -75,9 +78,10 @@ for (const template of APP_TEMPLATES) {
   const written = questionsOf(template.key);
 
   test(`${template.key}: every field earns its place in a layout, a filter, the search or a question`, () => {
-    assert.equal(written.starter, template.key);
-    assert.equal(written.questions.length, 5);
-    const asked = JSON.stringify(written.questions);
+    if (!Array.isArray(written)) assert.equal(written.starter, template.key);
+    const questions = Array.isArray(written) ? written : written.questions;
+    assert.equal(questions.length, 5);
+    const asked = JSON.stringify(questions);
     for (const collection of template.manifest.collections) {
       const used = new Set<string>(collection.search?.fields ?? []);
       for (const view of collection.views ?? []) {
@@ -94,7 +98,7 @@ for (const template of APP_TEMPLATES) {
     }
   });
 
-  test(`${template.key}: an agent answers the five weekly questions`, { skip: !canRun }, async () => {
+  if (!Array.isArray(written)) test(`${template.key}: an agent answers the five weekly questions`, { skip: !canRun }, async () => {
     const { orgId, userId, fetch, send, owner } = await workspace();
     const result = await installAppTemplate({ template, name: template.name, withSamples: true, fetch });
     assert.equal(result.seedError, undefined);
