@@ -103,6 +103,8 @@ export async function saveApprovedAppReminder(params: Record<string, unknown>, o
 
 /** The employees' tool. The same proposal, still waiting, is not made twice. */
 export async function appReminderPropose(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  // As a change of the app's records (mcp-tools/modules.ts).
+  if (ctx.scopes !== undefined && !ctx.scopes.includes('write:modules')) return errorResult('Missing MCP scope: write:modules');
   try {
     const [employee] = await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees).where(and(eq(agentEmployees.id, ctx.employee_id),
       eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false))).limit(1);

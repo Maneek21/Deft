@@ -410,6 +410,7 @@ test('an agent’s proposal waits for an owner or admin at the highest trust, al
   const refused = await appReminderPropose({ ...params, days_before: 99 }, ctx);
   assert.equal(refused.isError, true);
   assert.match(JSON.stringify(await appReminderPropose({ ...params, stand_in: 'Nobody Here' }, ctx)), /not somebody in this workspace/);
+  assert.equal((await appReminderPropose(params, { ...ctx, token_id: 't', scopes: ['read:modules'] })).isError, true, 'a key without the right to change apps');
   await appReminderPropose(params, ctx);
   await appReminderPropose(params, ctx);
   const [first, ...rest] = await waiting();
