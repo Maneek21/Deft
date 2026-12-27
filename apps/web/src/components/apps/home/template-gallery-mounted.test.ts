@@ -64,7 +64,7 @@ test('look, copy, close, open the second shelf and install, with the keyboard al
     await page.keyboard.press('ArrowRight');
     await page.getByRole('tabpanel').getByText('Sam Sample', { exact: true }).first().waitFor();
     assert.equal(await page.getByRole('region', { name: 'Stage: Interview' }).count(), 0);
-    await page.getByRole('tab', { name: 'Candidates' }).focus();
+    await page.getByRole('tab', { name: 'Candidates', exact: true }).focus();
     await page.keyboard.press('ArrowRight');
     await page.getByRole('region', { name: 'Status: Open' }).getByText('Backend engineer', { exact: true }).waitFor();
 
