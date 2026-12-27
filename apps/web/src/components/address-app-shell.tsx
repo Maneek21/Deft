@@ -15,8 +15,9 @@ import { LoadFailed } from '@/components/load-failed';
 import { ModuleLoadingState } from '@/components/modules/module-primitives';
 import { useTheme } from '@/components/theme-provider';
 import { addedApps, useAddressAppRealtime, useAddressApps } from '@/hooks/use-address-apps';
-import { onSignOut } from '@/lib/address-app-leave';
+import { onSignOut, signOutWaits } from '@/lib/address-app-leave';
 import { ownWindow } from '@/lib/address-app-words';
+import { readStoredRefreshToken } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { usePageTitle } from '@/lib/use-page-title';
 
@@ -179,8 +180,12 @@ export function AddressAppShell() {
   const { data, mutate } = useAddressApps();
   const again = useCallback(() => mutate(), [mutate]);
   useAddressAppRealtime(again);
+  // While a sign-out waits, a list that comes in changes no frame: none is added, and those there may still answer.
+  // Once another window has signed somebody in, the list counts again.
+  const shown = useRef(data);
+  if (!signOutWaits() || readStoredRefreshToken()) shown.current = data;
   if (!user || !org) return null;
-  return addedApps(data).map(({ app, origin }) => (
+  return addedApps(shown.current).map(({ app, origin }) => (
     <AddedApp key={[app.id, origin, org.id, user.id].join(' ')} app={app} origin={origin} person={user.id} workspace={org.id} here={pathname === addressAppPath(app.id)} again={again} />
   ));
 }

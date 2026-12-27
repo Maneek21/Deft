@@ -10,7 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
-import { leaveAddressApps } from './address-app-leave';
+import { leaveAddressApps, signOutWaits } from './address-app-leave';
 import { beginSignIn, endBrowserPush, revokeWebSessionBestEffort } from './browser-push';
 import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
@@ -422,6 +422,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!refreshToken) {
       // Memory only: the other window has emptied storage, and the next sign-in may be on its way there.
       api.useStoredTokens(null, null);
+      // This window's own sign-out is under way: logout ends it, and knows where to go then.
+      if (signOutWaits()) return;
       if (!shownSession.current) return;
       setConnectionInterrupted(false);
       authGeneration.current.advance();
@@ -622,6 +624,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Named before the tokens go: another tab that sees them go ends the subscription too, and so does this one.
     const ended = app ? undefined : endBrowserPush(refreshToken, { session: options.revokeServer !== false });
     api.clearTokens();
+    // Nothing new shows or rings from here on, also while an app is waited for.
+    disconnectSocket();
     // In the phone app the session's last request removes this device, for a few seconds at most, before the server
     // ends the session.
     const forgotten = app ? forgetAppDevice(app, { account, accessToken, refreshToken }) : null;

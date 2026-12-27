@@ -21,6 +21,7 @@ function SignIn() {
   return h('main', null, h('h1', null, 'Sign in'), ...['ada', 'ben'].map((id) => h('button', { key: id, onClick: () => login(id, 'x') }, 'As ' + id)));
 }
 function Pages() {
+  window.__deftLogout = useAuth().logout;
   const path = usePathname();
   if (path === '/login') return h(SignIn);
   const app = /^\\/apps\\/at\\/([^/]+)$/.exec(path);
@@ -43,9 +44,11 @@ export async function deftScript({ apps }: { apps: boolean }): Promise<string> {
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(API), 'process.env.NEXT_PUBLIC_FEATURE_APPS': JSON.stringify(String(apps)) },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(API), 'process.env.NEXT_PUBLIC_FEATURE_HUDDLES': '"true"', 'process.env.NEXT_PUBLIC_FEATURE_APPS': JSON.stringify(String(apps)) },
     alias: { 'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'), '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'), '@': path.join(web, 'src') },
     plugins: [{ name: 'stubs', setup(b: any) {
+      // The sign-in names it by its place.
+      b.onResolve({ filter: /^\.\/socket$/ }, () => ({ path: path.join(web, 'test/mounted/deft-socket.ts') }));
       b.onResolve({ filter: /^(next\/(link|image)|simple-peer)$/ }, (args: any) => ({ path: args.path, namespace: 'stub' }));
       b.onLoad({ filter: /.*/, namespace: 'stub' }, (args: any) => ({ contents: NEXT[args.path], loader: 'js', resolveDir: web }));
     } }],

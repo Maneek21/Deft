@@ -2,10 +2,13 @@
  * Socket boundary for the mounted chat tests. `getSocket` returns an in-memory
  * emitter so tests can deliver server events without a live Deft API.
  */
+import { disconnectSocket as endConnection } from '../../src/lib/socket';
 export * from '../../src/lib/socket';
 
 type Listener = (...args: unknown[]) => void;
 
+/** Closed by disconnectSocket until the next getSocket: then nothing the server says is heard. */
+let closed = false;
 const listeners = new Map<string, Set<Listener>>();
 const emitted: Array<{ event: string; args: unknown[] }> = [];
 
@@ -37,11 +40,24 @@ const socket = {
 };
 
 export function getSocket(token?: string) {
+  closed = false;
   if (typeof window !== 'undefined') window.__deftSocketToken = token;
   return socket;
 }
 
+/** As Socket.IO: the listeners hear at once that it is closed. The next one opens as this one was. */
+export function disconnectSocket() {
+  endConnection();
+  if (closed || typeof window === 'undefined' || window.__deftSocketToken === undefined) return;
+  const { connected } = socket;
+  if (connected) deliver('disconnect', 'io client disconnect');
+  socket.connected = connected;
+  window.__deftSocketToken = undefined;
+  closed = true;
+}
+
 export function deliver(event: string, payload?: unknown) {
+  if (closed) return;
   // Mirror Socket.IO: `connected` flips before the event's listeners run.
   if (event === 'disconnect') socket.connected = false;
   if (event === 'connect') socket.connected = true;

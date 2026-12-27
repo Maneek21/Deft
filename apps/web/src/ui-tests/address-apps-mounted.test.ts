@@ -499,6 +499,83 @@ test('neither the app nor the end of this browser’s notifications answers: the
   assert.deepEqual([await page.locator('iframe').count(), await page.evaluate(() => document.body.inert)], [0, false]);
 });
 
+/** Signed out with the clock standing still, in front of an app that does not answer: the second lasts until the test ends it. */
+async function inTheSecond(page: any, options = {}) {
+  await inside(page).getByText('ada in org').waitFor();
+  await page.clock.pauseAt(new Date(Date.now() + 2_000));
+  await page.evaluate((given: object) => { void (window as any).__deftLogout(given); }, options);
+  await until(async () => (await heard(page)).at(-1), { is: 'deft', v: 1, say: 'out' }, 'the app is told');
+}
+
+test('from the press of a sign-out no call rings and no message shows, and a call that was on ends without a complaint', async (t) => {
+  const { page, errors } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
+  const ring = (id: string, by: string) => deliver(page, 'huddle:ring', { huddle_id: id, space_id: `room-${id}`, space_name: 'Studio', created_by_name: by, participants: [{ user_id: 'ben', name: by, muted: false }] });
+  await inside(page).getByText('ada in org').waitFor();
+  await page.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream; });
+  await ring('one', 'Ben');
+  await page.getByRole('button', { name: 'Join', exact: true }).click();
+  await until(() => page.evaluate(() => (window as any).__deftEmitted().includes('huddle:join')), true, 'the call is asked for');
+  await inTheSecond(page);
+  assert.equal(await page.evaluate(() => (window as any).__deftSocketToken), undefined, 'the connection is closed, and nothing opened it again');
+  await ring('two', 'Cleo');
+  await page.clock.runFor(500);
+  assert.deepEqual([await page.getByText('Cleo').count(), await page.getByText('disconnected').count()], [0, 0]);
+  assert.equal(await page.getByRole('heading', { name: 'Sign in' }).count(), 0, 'the app still has its second');
+  await page.clock.runFor(600);
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a list of apps that comes in while a sign-out waits brings no new frame, and takes none away', async (t) => {
+  const { page, state } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
+  await inside(page).getByText('ada in org').waitFor();
+  let answer = () => {};
+  state.hold = new Promise((resolve) => { answer = resolve; });
+  state.calls.length = 0;
+  await deliver(page, 'address-app:changed');
+  await until(() => state.calls, ['GET /api/address-apps'], 'the list is asked for before the press');
+  await inTheSecond(page);
+  app.state.asked.length = 0;
+  state.rows = [{ app: 'email', origin: `https://post.team.example:${app.port}` }];
+  const came = page.waitForResponse(`${API}/api/address-apps`);
+  answer();
+  await (await came).finished();
+  await page.clock.runFor(500);
+  // The page has it by now, and a frame of the new address would have been asked for.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual([app.state.asked, await page.locator('iframe[title="Email"]').count(), Boolean(appFrame(page))], [[], 1, true]);
+  await page.clock.runFor(600);
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+});
+
+test('a window shown again while its sign-out waits leaves the app its second, and goes where the sign-out leads', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
+  await inside(page).getByText('ada in org').waitFor();
+  // Where it leads, as asked for: the layout, with nobody signed in, goes to the sign-in page after it.
+  await page.evaluate(() => { const went: string[] = (window as any).__went = []; const { replaceState } = history; history.replaceState = (data, title, url) => { went.push(new URL(String(url), location.href).search); replaceState.call(history, data, title, url); }; });
+  await inTheSecond(page, { destination: '/login?next=here' });
+  await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  await page.clock.runFor(900);
+  assert.deepEqual([await page.locator('iframe[title="Email"]').count(), await page.getByRole('heading', { name: 'Sign in' }).count()], [1, 0]);
+  await page.clock.runFor(200);
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => (window as any).__went), ['?next=here']);
+});
+
+test('somebody who signs in in another window while a sign-out waits is shown here, with a frame of their own', async (t) => {
+  const { page } = await open(t, { at: '/apps/at/email', manner: 'deaf', clock: true });
+  await inTheSecond(page);
+  await page.evaluate((value: string) => {
+    localStorage.setItem('deft-access-token', value);
+    localStorage.setItem('deft-refresh-token', value);
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, token('ben'));
+  await inside(page).getByText('ben in org').waitFor();
+  await page.clock.runFor(1000);
+  assert.deepEqual([await place(page).count(), await page.getByRole('heading', { name: 'Sign in' }).count(), await page.evaluate(() => Boolean((window as any).__deftSocketToken))], [1, 0, true]);
+});
+
 test('without such a frame a sign-out waits for nothing', async (t) => {
   const { page } = await open(t, { clock: true });
   await page.getByRole('button', { name: 'More options' }).click();
