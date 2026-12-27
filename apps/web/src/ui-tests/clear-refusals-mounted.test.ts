@@ -601,6 +601,7 @@ test('Teams: a refused change is brought into view with the server’s sentence'
   const { tab } = await mount('settings/teams', 'admin', ({ method, path: at }) => {
     if (method === 'PATCH') return refuse('Only the owner of this agent can change its role here.');
     if (method === 'DELETE') return refuse('The last lead cannot leave.', 409);
+    if (at === '/api/members') return [];
     if (at === '/api/teams') return [team];
     if (at === '/api/teams/t1') return { team, lead: null, members: roster, resources: [], summary: { member_count: 30, agent_count: 0 } };
     return undefined;
