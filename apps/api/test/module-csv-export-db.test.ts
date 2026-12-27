@@ -57,7 +57,7 @@ function as(userId: string, role = 'member', orgId = ws.orgId) {
   const app = new Hono();
   app.use('*', async (c, next) => { c.set('user', { id: userId, org_id: orgId, role, email: 'x@test.invalid', name: 'x' }); await next(); });
   app.route('/api/modules', moduleRoutes);
-  return (what: 'export' | 'query', body: unknown) => app.request(`/api/modules/loans/records/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return (what: 'export' | 'query', body: unknown, slug = 'loans') => app.request(`/api/modules/${slug}/records/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 }
 async function file(response: Response) {
   assert.equal(response.status, 200, response.status === 200 ? '' : await response.clone().text());
@@ -125,9 +125,26 @@ test('every field is a column by its label, and values are the names and labels 
   assert.deepEqual(headers, ['Title', 'Notes, "all"', 'Amount', 'Paid', 'Status', 'Parts', 'Words', 'Due on', 'Seen at', 'Who', 'Helpers', 'Items', 'Place']);
   assert.deepEqual(rows, [[
     `'=HYPERLINK("http://x.test","Preise, Größe")`, 'Line one, "quoted"\nline two\r\nline three', '-12.5', 'Yes', 'Handed out', 'Long lens; Bag',
-    'spring; summer', '2026-01-31', '2026-01-31T23:30:00-08:00', 'Zoë Müller', 'Mina Member; Zoë Müller', 'Tripod; Camera, big', 'Studio Łódź',
+    'spring; summer', '2026-01-31', '2026-01-31T23:30:00-08:00', 'Former member', 'Mina Member; Former member', 'Tripod; Camera, big', 'Studio Łódź',
   ]]);
   assert.deepEqual(parseCsv(text).rows, rows, 'the import that agents use reads the same cells');
+});
+
+test('the file names only the people the list names: who left or was never here is a former member', options, async () => {
+  const person = as(people.member!);
+  const title = 'Never here';
+  const id = await make(loans, 'loans', { title, helpers: [people.owner, people.member] });
+  await ws.run(sql`UPDATE module_records SET data = data || ${JSON.stringify({ who: people.outsider, helpers: [people.left, people.owner, people.outsider] })}::jsonb WHERE id = ${id}`);
+  try {
+    const listed = await (await person('query', { ...LIST, search: title })).json() as { records: Array<{ members: Array<{ field_key: string; members: Array<{ label: string }> }> }> };
+    assert.deepEqual(listed.records[0]!.members.map((group) => group.members.map((one) => one.label)), [[], ['Olive Owner']]);
+    const { rows, text } = await file(await person('export', { ...LIST, search: title }));
+    assert.deepEqual(rows[0]!.slice(9, 11), ['Former member', 'Former member; Olive Owner; Former member']);
+    assert.doesNotMatch(text, /Zoë|Otto/);
+  } finally {
+    await ws.run(sql`DELETE FROM module_mutation_receipts WHERE record_id = ${id}`);
+    await ws.run(sql`DELETE FROM module_records WHERE id = ${id}`);
+  }
 });
 
 test('all pages are in the file, in the order of the list', options, async () => {
@@ -215,4 +232,48 @@ test('10,000 records are exported; one more is refused in words, never cut off',
   const refused = await person('export', LIST);
   assert.equal(refused.status, 422);
   assert.deepEqual(await refused.json(), { error: 'This list has more than 10,000 records. Add a search or a filter, then export again.', code: 'EXPORT_TOO_LARGE' });
+});
+
+test('one page may link to more records and people than one question to the database can name', options, async () => {
+  const three = ['one', 'two', 'three'];
+  const wide = await installModuleFromManifest(actor(), {
+    schema_version: '2', id: 'workspace.wide', slug: 'wide', version: '1.0.0', name: 'Wide',
+    collections: [{ key: 'wide', name: 'Wide', search: search('title'), fields: [
+      { key: 'title', label: 'Title', type: 'text', required: true },
+      ...three.map((key) => ({ key: `part_${key}`, label: `Part ${key}`, type: 'relation', target_collection: 'parts', multiple: true })),
+      ...three.map((key) => ({ key: `place_${key}`, label: `Place ${key}`, type: 'resource_ref', target: { module_id: 'workspace.places', resource_type: 'places' }, multiple: true })),
+      ...three.map((key) => ({ key: `who_${key}`, label: `Who ${key}`, type: 'member', multiple: true })),
+    ] }, { key: 'parts', name: 'Parts', fields: [{ key: 'name', label: 'Name', type: 'text', required: true }], search: search('name') }],
+  } as unknown as DeftModuleManifest, { source: 'sideloaded' });
+  const versions = async (id: string) => (await ws.run(sql`SELECT id FROM module_versions WHERE installation_id = ${id} AND is_active`)).rows[0]!.id as string;
+  /** Writes `count` rows, numbered from 0, in parts: a busy machine cannot write them within the time one statement has. */
+  const inParts = async (count: number, write: (rows: ReturnType<typeof sql>) => Promise<unknown>) => {
+    for (let from = 0; from < count; from += 15_000) await write(sql`generate_series(${from}::integer, ${Math.min(count, from + 15_000) - 1}::integer) n`);
+  };
+  const records = async (app: ModuleInstallationView, collection: string, prefix: string, count: number, data: ReturnType<typeof sql>) => inParts(count, async (rows) => ws.run(sql`
+    INSERT INTO module_records (id, org_id, installation_id, collection_key, validated_version_id, data, search_title, created_by_actor_type, created_by_actor_id, updated_by_actor_type, updated_by_actor_id)
+    SELECT ${`${prefix}-${ws.orgId}-`} || n, ${ws.orgId}, ${app.id}, ${collection}, ${await versions(app.id)}, ${data}, ${`${prefix} `} || n, 'human', ${people.owner}, 'human', ${people.owner}
+    FROM ${rows}`));
+  // 250 records, 3 fields of each kind, 100 links in each: 75,000 of a kind, no two the same.
+  const LINKS = 250 * 3 * 100;
+  await records(wide, 'parts', 'Part', LINKS, sql`jsonb_build_object('name', 'Part ' || n)`);
+  await records(places, 'places', 'Place', LINKS, sql`jsonb_build_object('name', 'Place ' || n)`);
+  await records(wide, 'wide', 'Wide', 250, sql`jsonb_build_object('title', 'Wide ' || lpad(n::text, 3, '0'))
+    || (SELECT jsonb_object_agg('who_' || (ARRAY['one', 'two', 'three'])[f + 1], (SELECT jsonb_agg(CASE WHEN i = 99 THEN ${people.member} ELSE 'gone-' || (n * 300 + f * 100 + i) END ORDER BY i) FROM generate_series(0, 99) i)) FROM generate_series(0, 2) f)`);
+  await inParts(LINKS, (rows) => ws.run(sql`INSERT INTO module_record_relations (id, org_id, installation_id, field_key, source_record_id, target_record_id, position, created_by_actor_type, created_by_actor_id, updated_by_actor_type, updated_by_actor_id)
+    SELECT gen_random_uuid()::text, ${ws.orgId}, ${wide.id}, 'part_' || (ARRAY['one', 'two', 'three'])[n / 100 % 3 + 1], ${`Wide-${ws.orgId}-`} || n / 300, ${`Part-${ws.orgId}-`} || n, n % 100, 'human', ${people.owner}, 'human', ${people.owner}
+    FROM ${rows}`));
+  await ws.run(sql`INSERT INTO resource_relation_sets (id, org_id, source_provider_kind, source_provider_instance_id, source_resource_type, source_resource_id, relation_key, revision, updated_by_actor_type, updated_by_actor_id)
+    SELECT ${`set-${ws.orgId}-`} || n, ${ws.orgId}, 'module', ${wide.id}, 'wide', ${`Wide-${ws.orgId}-`} || n / 3, 'place_' || (ARRAY['one', 'two', 'three'])[n % 3 + 1], 1, 'human', ${people.owner} FROM generate_series(0, 749) n`);
+  await inParts(LINKS, (rows) => ws.run(sql`INSERT INTO resource_relation_edges (id, org_id, relation_set_id, target_provider_kind, target_provider_instance_id, target_resource_type, target_resource_id, position, created_by_actor_type, created_by_actor_id)
+    SELECT gen_random_uuid()::text, ${ws.orgId}, ${`set-${ws.orgId}-`} || n / 100, 'module', ${places.id}, 'places', ${`Place-${ws.orgId}-`} || n, n % 100, 'human', ${people.owner} FROM ${rows}`));
+  // Postgres does this by itself within minutes; without it, it guesses that there are few rows and reads them slowly.
+  await ws.run(sql`ANALYZE module_records, module_record_relations, resource_relation_sets, resource_relation_edges`);
+
+  const { rows } = await file(await as(people.member!)('export', { collection_key: 'wide', sort: byTitle }, 'wide'));
+  assert.equal(rows.length, 250);
+  const run = (prefix: string, from: number) => Array.from({ length: 100 }, (_, at) => `${prefix} ${from + at}`).join('; ');
+  const who = [...Array(99).fill('Former member'), 'Mina Member'].join('; ');
+  rows.forEach((row, n) => assert.deepEqual(row, [`Wide ${String(n).padStart(3, '0')}`,
+    ...[0, 1, 2].map((f) => run('Part', n * 300 + f * 100)), ...[0, 1, 2].map((f) => run('Place', n * 300 + f * 100)), who, who, who]));
 });

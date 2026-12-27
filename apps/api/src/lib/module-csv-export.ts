@@ -45,10 +45,14 @@ export async function exportModuleListCsv(actor: ModuleActor, query: ModuleListQ
 function cell({ record, resourceLabels }: ModuleListExportRow, field: ModuleField | ModuleFieldV2): string | number {
   const several = (values: string[] | undefined) => (values ?? []).join('; ');
   if (field.type === 'relation') return several(record.relations.find((group) => group.field_key === field.key)?.records.map((one) => one.label));
-  if (field.type === 'member') return several(record.members.find((group) => group.field_key === field.key)?.members.map((one) => one.label));
   if (field.type === 'resource_ref') return several(resourceLabels.get(field.key));
   const value = record.data[field.key];
   if (value === undefined || value === null) return '';
+  if (field.type === 'member') {
+    // The list resolves only people who are active here; the file does not name anyone else either.
+    const active = new Map(record.members.find((group) => group.field_key === field.key)?.members.map((one) => [one.id, one.label]));
+    return several([value].flat().map((id) => active.get(String(id)) ?? 'Former member'));
+  }
   if (typeof value === 'number') return value;
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   const label = (one: string) => ('options' in field ? field.options.find((option) => option.value === one)?.label : undefined) ?? one;

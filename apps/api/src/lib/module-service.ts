@@ -4380,11 +4380,20 @@ function moduleListSql(
 }
 
 export type ModuleListQuery = Omit<ModuleRecordQueryRequest, 'limit' | 'cursor'>;
+/** One question to Postgres holds at most 65,535 values, and the records of one page can link to more than that. */
+const EXPORT_IDS_AT_ONCE = 30_000;
+
+async function askInParts<T>(ids: string[], atOnce: number, ask: (part: string[]) => Promise<T[]>): Promise<T[]> {
+  const answers: T[][] = [];
+  for (let start = 0; start < ids.length; start += atOnce) answers.push(await ask(ids.slice(start, start + atOnce)));
+  return answers.flat();
+}
+
 export type ModuleListExportRow = { record: ModuleRecord; resourceLabels: Map<string, string[]> };
 
 /**
  * A whole list for its export (lib/module-csv-export.ts), with the checks and the order of queryModuleRecords, which
- * asks for one page. `ids` holds one more than `maximum` when there are more. People who have left are named as well.
+ * asks for one page. `ids` holds one more than `maximum` when there are more.
  */
 export async function readModuleListForExport(executor: ModuleDbExecutor, actorValue: ModuleActor, input: ModuleListQuery, maximum: number) {
   const actor = validatedActor(actorValue);
@@ -4411,7 +4420,7 @@ export async function readModuleListForExport(executor: ModuleDbExecutor, actorV
       const records = await resolveModuleRecordFields(executor, actor, ids.map((id) => {
         const row = byId.get(id)!;
         return toRecord(row.record, installation, row.version);
-      }), manifest, { nameFormerMembers: true });
+      }), manifest, EXPORT_IDS_AT_ONCE);
       const labels = await resourceLabelsByRecord(executor, actor, installation.id, input.collection_key, ids);
       return records.map((record) => ({ record, resourceLabels: labels.get(record.id) ?? new Map() }));
     },
@@ -4462,12 +4471,13 @@ async function resourceLabelsByRecord(
       if (isModuleError(error)) continue;
       throw error;
     }
-    const rows = await executor.select().from(moduleRecords).where(and(
+    const targetIds = [...new Set(linked.filter((edge) => edge.installation === target).map((edge) => edge.target))];
+    const rows = await askInParts(targetIds, EXPORT_IDS_AT_ONCE, (part) => executor.select().from(moduleRecords).where(and(
       eq(moduleRecords.org_id, actor.org_id),
       eq(moduleRecords.installation_id, target),
       eq(moduleRecords.is_deleted, false),
-      inArray(moduleRecords.id, [...new Set(linked.filter((edge) => edge.installation === target).map((edge) => edge.target))]),
-    ));
+      inArray(moduleRecords.id, part),
+    )));
     for (const row of rows) names.set(`${target}\0${row.collection_key}\0${row.id}`, referenceFor(row, manifest).label);
   }
   const labels = new Map<string, Map<string, string[]>>();
@@ -4780,8 +4790,8 @@ async function resolveModuleRecordFields(
   actor: ModuleActor,
   records: ModuleRecord[],
   manifest: DeftModuleManifestV1,
-  /** Also names people who have left: they keep their inactive membership. Someone with none is a former member. */
-  { nameFormerMembers = false }: { nameFormerMembers?: boolean } = {},
+  /** How many linked records or people one question asks for. */
+  idsAtOnce = Infinity,
 ): Promise<ModuleRecord[]> {
   if (records.length === 0) return [];
   const recordIds = records.map((record) => record.id);
@@ -4801,17 +4811,15 @@ async function resolveModuleRecordFields(
     ))
     .orderBy(asc(moduleRecordRelations.field_key), asc(moduleRecordRelations.position));
   const targetIds = [...new Set(edges.map((edge) => edge.target_record_id))];
-  const targets = targetIds.length === 0
-    ? []
-    : await executor
-      .select()
-      .from(moduleRecords)
-      .where(and(
-        eq(moduleRecords.org_id, actor.org_id),
-        eq(moduleRecords.installation_id, installationId),
-        eq(moduleRecords.is_deleted, false),
-        inArray(moduleRecords.id, targetIds),
-      ));
+  const targets = await askInParts(targetIds, idsAtOnce, (part) => executor
+    .select()
+    .from(moduleRecords)
+    .where(and(
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.installation_id, installationId),
+      eq(moduleRecords.is_deleted, false),
+      inArray(moduleRecords.id, part),
+    )));
   const targetById = new Map(targets.map((target) => [target.id, target]));
   const edgesBySourceField = new Map<string, RelationRow[]>();
   for (const edge of edges) {
@@ -4831,17 +4839,15 @@ async function resolveModuleRecordFields(
       if (Array.isArray(value)) value.forEach((id) => memberIds.add(id));
     }
   }
-  const memberRows = memberIds.size === 0
-    ? []
-    : await executor
-      .select({ id: users.id, name: users.name })
-      .from(orgMembers)
-      .innerJoin(users, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, actor.org_id),
-        ...(nameFormerMembers ? [] : [eq(orgMembers.is_active, true)]),
-        inArray(orgMembers.user_id, [...memberIds]),
-      ));
+  const memberRows = await askInParts([...memberIds], idsAtOnce, (part) => executor
+    .select({ id: users.id, name: users.name })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, actor.org_id),
+      eq(orgMembers.is_active, true),
+      inArray(orgMembers.user_id, part),
+    )));
   const memberLabelById = new Map(memberRows.map((member) => [
     member.id,
     member.name.trim().slice(0, 500) || member.id,
@@ -4869,7 +4875,7 @@ async function resolveModuleRecordFields(
         return {
           field_key: field.key,
           members: ids.flatMap((id) => {
-            const label = memberLabelById.get(id) ?? (nameFormerMembers ? 'Former member' : undefined);
+            const label = memberLabelById.get(id);
             return label ? [{ id, label }] : [];
           }),
         };
