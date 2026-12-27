@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { LINK_BATCH, LinkedDocumentsView, linkedDocumentsPageKey, linkedDocumentsPages, shownTaskTab, type LinkedDocumentRow } from './linked-docs';
+import { LINK_BATCH, LinkedDocumentsView, linkInTurn, linkedDocumentsPageKey, linkedDocumentsPages, shownTaskTab, type LinkedDocumentRow } from './linked-docs';
 import { linkableDrives } from './project-docs-tab';
 
 // A project's Docs tab and a task's linked docs: the list shows only what
@@ -116,4 +116,28 @@ test('"Link a drive" offers the drives this viewer can open, bar frozen ones and
   assert.deepEqual(linkableDrives(drives, []).map((drive) => drive.id), ['d1', 'd2']);
   assert.deepEqual(linkableDrives(drives, [{ id: 'd1', name: 'Workspace', role: 'edit' }]).map((drive) => drive.id), ['d2']);
   assert.deepEqual(linkableDrives([], []), []);
+});
+
+test('documents picked together are linked one after the other, and only while the session goes on', async (t) => {
+  const stored = new Map([['deft-access-token', 'priya'], ['deft-refresh-token', 'priya']]);
+  const had = ['window', 'localStorage'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/tasks', href: '/tasks' } } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
+  } });
+  t.after(() => { for (const [name, own] of had) if (own) Object.defineProperty(globalThis, name, own); else Reflect.deleteProperty(globalThis, name); });
+  const linked: string[] = [];
+  let next = () => {};
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const id = JSON.parse(String(init.body)).document_id as string;
+    linked.push(id);
+    next();
+    return id === 'refused' ? new Response(JSON.stringify({ error: 'You cannot open it.' }), { status: 403 }) : new Response('{}');
+  });
+  const pick = (...ids: string[]) => linkInTurn('/api/tasks/t1/documents', ids.map((id) => ({ id })));
+  assert.equal(await pick('a', 'b'), null);
+  assert.equal(await pick('refused', 'c'), 'You cannot open it.');
+  next = () => { for (const key of stored.keys()) stored.set(key, 'leo'); };
+  assert.equal(await pick('d', 'e'), undefined);
+  assert.deepEqual(linked, ['a', 'b', 'refused', 'c', 'd']);
 });

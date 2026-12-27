@@ -6,7 +6,7 @@ import useSWR, { mutate as swrMutate } from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
-import { forThisSession, SessionOverError } from '@/lib/session-writer';
+import { forThisSession, sessionHeld } from '@/lib/session-writer';
 import { getSocket } from '@/lib/socket';
 import { isSpaceSectionsKey, SPACE_SECTIONS_PATH as PATH, type SpaceSection } from '@/lib/space-sections';
 
@@ -78,27 +78,29 @@ export function useSpaceSections() {
   const change = useCallback(async (next: (sections: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
     let after: SpaceSection[] = [];
     let refused: { cause: unknown } | undefined;
+    // Whoever is signed in after this session has sections of their own: they are not read into this list.
+    const held = sessionHeld();
     await mutate(async () => {
       try {
         await inTurn(() => accepted(send()));
         return after;
       } catch (cause) {
         refused = { cause };
-        // Whoever is signed in now has sections of their own.
-        if (cause instanceof SessionOverError) throw cause;
+        if (!held()) throw cause;
         // An earlier change that was saved is in this list. Going back to the one before would take it away for a moment.
         return readSections().catch(() => { throw cause; });
       }
-    }, { optimisticData: (saved, shown) => (after = next(shown ?? saved ?? [])), rollbackOnError: true, revalidate: true });
+    }, { optimisticData: (saved, shown) => (after = next(shown ?? saved ?? [])), rollbackOnError: true, revalidate: held });
     if (refused) throw refused.cause;
   }, [mutate]);
 
   /** Makes a section, with a channel in it when one is given, and shows it once the server has it. */
   const create = useCallback(async (name: string, spaceId?: string): Promise<string> => {
+    const held = sessionHeld();
     const res = await inTurn(() => accepted(api.post(PATH, { name, ...(spaceId ? { space_id: spaceId } : {}) })))
-      .catch(async (cause: unknown) => { await mutate().catch(() => undefined); throw cause; });
+      .catch(async (cause: unknown) => { if (held()) await mutate().catch(() => undefined); throw cause; });
     const { section } = await res.json() as { section: SpaceSection };
-    await mutate().catch(() => undefined);
+    if (held()) await mutate().catch(() => undefined);
     return section.id;
   }, [mutate]);
 

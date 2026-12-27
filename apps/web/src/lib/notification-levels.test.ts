@@ -124,7 +124,7 @@ test('a choice that still waits when somebody else signs in is not saved for the
     const token = `head.${btoa(JSON.stringify({ id, org_id: 'northwind', sid, turn }))}.sign`;
     api.setTokens(token, token);
   };
-  const { requests, shown, save } = setup(t);
+  const { requests, shown, save, refreshes } = setup(t);
   signIn('priya', 's1');
   const first = save({ level: 'nothing' });
   const second = save({ level: 'all' });
@@ -143,7 +143,7 @@ test('a choice that still waits when somebody else signs in is not saved for the
   await second;
   await flush();
   assert.equal(await Promise.race([outcome, flush().then(() => 'still waiting')]), 'not sent');
-  assert.equal(requests.length, 2, 'nothing goes out with the next person’s sign-in');
+  assert.deepEqual([requests.length, refreshes()], [2, 0], 'nothing goes out with the next person’s sign-in, nor is the list read');
   assert.equal(shown(), 'all', 'the last one that was saved');
 
   // Whoever is here now can choose.

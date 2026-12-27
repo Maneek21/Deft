@@ -286,10 +286,12 @@ test('a change that still waits when somebody else signs in is not sent for them
     await app.page.getByRole('menuitemradio', { name: to }).click();
   }
   assert.deepEqual((await app.asked()).map(([, where]: string[]) => where), ['/channels/launch'], 'one at a time');
+  const before = await reads(app.page);
   // Another tab: this one has not heard of it yet.
   await app.page.evaluate(() => { for (const key of ['deft-access-token', 'deft-refresh-token']) localStorage.setItem(key, 'somebody-else'); });
   await app.page.getByText('Your sections could not be saved. Try again.').first().waitFor();
-  assert.equal((await app.asked()).length, 1);
+  await app.page.waitForTimeout(200);
+  assert.deepEqual([(await app.asked()).length, await reads(app.page)], [1, before], 'nor are their sections read into this list');
 });
 
 for (const phone of [false, true]) test(`with a running call the options stand beside what the row shows (${phone ? 'phone' : 'desktop'})`, async (t) => {

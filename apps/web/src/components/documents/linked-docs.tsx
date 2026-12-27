@@ -16,6 +16,7 @@ import useSWRInfinite from 'swr/infinite';
 import { FileText, Plus, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { sessionSWRKey } from '@/lib/session-cache';
+import { sessionHeld } from '@/lib/session-writer';
 import { DocumentPicker, type DocumentPickerCopy, type PickedDocument } from './document-picker';
 import { fetchScoped, type SessionScope } from './keys';
 import { SkeletonRows } from './skeleton-rows';
@@ -174,6 +175,22 @@ const PICKER_COPY: Record<LinkedDocumentTarget, DocumentPickerCopy> = {
   },
 };
 
+/** Links them one after the other. Answers what went wrong last; undefined when the session ended first, and the rest is not linked. */
+export async function linkInTurn(path: string, picked: Array<{ id: string }>): Promise<string | null | undefined> {
+  let failure: string | null = null;
+  const held = sessionHeld();
+  for (const doc of picked) {
+    if (!held()) return undefined;
+    try {
+      const res = await api.post(path, { document_id: doc.id });
+      if (!res.ok) failure = await errorText(res, 'Could not link the document');
+    } catch {
+      failure = 'Could not link the document';
+    }
+  }
+  return failure;
+}
+
 /** The linked documents of a project or a task, with linking and removing where the viewer may (`canLink`). */
 export function LinkedDocuments({ sessionScope, kind, id, state, names, canLink = true }: {
   canLink?: boolean; sessionScope: SessionScope; kind: LinkedDocumentTarget; id: string; state: LinkedDocumentsState; names: ReadonlyMap<string, string>;
@@ -185,15 +202,8 @@ export function LinkedDocuments({ sessionScope, kind, id, state, names, canLink 
 
   const link = async (picked: PickedDocument[]) => {
     setActionError(null);
-    let failure: string | null = null;
-    for (const doc of picked) {
-      try {
-        const res = await api.post(path, { document_id: doc.id });
-        if (!res.ok) failure = await errorText(res, 'Could not link the document');
-      } catch {
-        failure = 'Could not link the document';
-      }
-    }
+    const failure = await linkInTurn(path, picked);
+    if (failure === undefined) return;
     setActionError(failure);
     await state.refresh();
   };
