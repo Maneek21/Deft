@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { webPushSubscriptions } from '@deft/db/schema';
+import { orgMembers, webPushSubscriptions } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import { env } from '../lib/env.js';
 import { protectPushSubscription } from '../lib/push-subscription.js';
@@ -36,12 +36,17 @@ pushRoutes.get('/status', async (c) => {
       eq(webPushSubscriptions.user_id, user.id),
       eq(webPushSubscriptions.is_active, true),
     ));
+  // Of every workspace the person is active in: a browser with a subscription that is not here holds somebody else's.
+  const own = await db.select({ endpoint_hash: webPushSubscriptions.endpoint_hash }).from(webPushSubscriptions)
+    .innerJoin(orgMembers, and(eq(orgMembers.org_id, webPushSubscriptions.org_id), eq(orgMembers.user_id, webPushSubscriptions.user_id), eq(orgMembers.is_active, true)))
+    .where(and(eq(webPushSubscriptions.user_id, user.id), eq(webPushSubscriptions.is_active, true)));
   return c.json({
     configured: webPushConfigured(),
     public_key: webPushConfigured() ? env.VAPID_PUBLIC_KEY : null,
     // Whether alerts here may show message text at all; each person can then turn it off.
     message_previews: env.PUSH_MESSAGE_PREVIEWS_ENABLED,
     devices,
+    own_endpoint_hashes: own.map((row) => row.endpoint_hash),
   });
 });
 

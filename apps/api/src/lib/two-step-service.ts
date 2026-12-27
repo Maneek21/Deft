@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { and, count, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { notifications, orgMembers, users, webSessions } from '@deft/db/schema';
+import { notifications, orgMembers, users, webPushSubscriptions, webSessions } from '@deft/db/schema';
 import { twoStepChallenges, userTwoStep, userTwoStepRecoveryCodes } from '@deft/db/two-step';
 import { db } from './db.js';
 import { decrypt, encrypt } from './encryption.js';
@@ -504,6 +504,8 @@ export async function exchangeVerifyChallenge(token: string, proof: SecondStepPr
       const identity = { id: challenge.user_id, email: challenge.email, org_id: challenge.org_id };
       if (check.method === 'recovery_code') {
         const revoked = await revokeAllSessions(tx, challenge.user_id);
+        // No browser stays signed in, so none keeps its notifications.
+        await tx.delete(webPushSubscriptions).where(eq(webPushSubscriptions.user_id, challenge.user_id));
         const resetChallenge = await insertTwoStepChallenge(tx, {
           userId: challenge.user_id, orgId: challenge.org_id, kind: 'enrol', passwordVersion: challenge.password_version,
         }, now, 'recovery_reset');

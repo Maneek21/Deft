@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
+import { webSessions, users, revokedTokens, orgMembers, webPushSubscriptions } from '@deft/db/schema';
 import { webSessionRenewals } from '@deft/db/web-session-renewals';
 import { db } from './db.js';
 import { env } from './env.js';
@@ -176,9 +176,17 @@ export async function rotateWebSession(token: string) {
   return result;
 }
 
-export async function revokeWebSession(token: string) {
+/**
+ * `endpointHash`: the notification subscription of the browser that logs out. It ends too, if it is this person's.
+ * Whatever ends sessions and subscriptions together locks the account first, then the sessions, then the subscriptions.
+ */
+export async function revokeWebSession(token: string, endpointHash?: string) {
   const payload = claims(token, 'web-refresh');
-  await db.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
+  await db.transaction(async (tx) => {
+    if (endpointHash) await tx.select({ id: users.id }).from(users).where(eq(users.id, payload.id)).for('no key update');
+    await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id), isNull(webSessions.revoked_at)));
+    if (endpointHash) await tx.delete(webPushSubscriptions).where(and(eq(webPushSubscriptions.endpoint_hash, endpointHash), eq(webPushSubscriptions.user_id, payload.id)));
+  });
   webSessionEvents.emit('revoked', payload.sid);
 }
 
@@ -212,7 +220,10 @@ export async function changeWebPassword(userId: string, passwordHash: string, au
       throw new WebCredentialsChangedError('Credentials changed');
     }
     await tx.update(users).set({ password_hash: passwordHash, password_version: user.password_version + 1 }).where(eq(users.id, userId));
-    return tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
+    const ended = await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.user_id, userId), isNull(webSessions.revoked_at))).returning({ id: webSessions.id });
+    // Every browser of the person is signed out by this, in every workspace: their notifications end too.
+    await tx.delete(webPushSubscriptions).where(eq(webPushSubscriptions.user_id, userId));
+    return ended;
   });
   emitWebSessionRevocations(sessions.map(session => session.id));
 }

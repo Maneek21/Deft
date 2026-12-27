@@ -155,6 +155,21 @@ export function readStoredAccessToken(): string | null {
   return typeof window === 'undefined' ? null : localStorage.getItem('deft-access-token');
 }
 
+export function readStoredRefreshToken(): string | null {
+  return typeof window === 'undefined' ? null : localStorage.getItem('deft-refresh-token');
+}
+
+/** The server's own words for a sign-in that is over. Any other 401 or 403 may be of something in between. */
+const SESSION_OVER_CODES = new Set(['INVALID_TOKEN', 'NO_TOKEN', 'ORG_MEMBERSHIP_INACTIVE', 'TWO_STEP_REQUIRED', 'TWO_STEP_ENROLMENT_REQUIRED']);
+export async function saysSessionIsOver(response: Response): Promise<boolean> {
+  return (response.status === 401 || response.status === 403) && SESSION_OVER_CODES.has((await response.json().catch(() => null))?.code);
+}
+
+export function isSamePerson(first: string, second: string): boolean {
+  const person = webSessionIdentity(first)?.split(':')[0];
+  return person !== undefined && person === webSessionIdentity(second)?.split(':')[0];
+}
+
 export function isSameWebSession(first: string | null, second: string | null): boolean {
   const firstIdentity = webSessionIdentity(first);
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
@@ -258,7 +273,7 @@ export async function refreshAccessToken(): Promise<string | null> {
       }
       refreshRateLimitStreak = 0;
       setSharedRefreshNotBefore(0);
-      if (r.status === 401 || r.status === 403) return null;
+      if (!r.ok && await saysSessionIsOver(r)) return null;
       if (!r.ok) throw new SessionRefreshUnavailableError();
       const j = await r.json();
       if (typeof j.accessToken !== 'string' || typeof j.refreshToken !== 'string') throw new SessionRefreshUnavailableError();
@@ -368,11 +383,13 @@ class ApiClient {
     }
     const headers = new Headers(options.headers);
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
+    // A sign-in has nothing to do with whoever is signed in still.
+    const signingIn = SESSION_REFRESH_EXEMPT_PATHS.has(path);
 
     // Proactive refresh: if we have a refresh token but no access token
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
-    if (!this.accessToken && this.refreshToken) {
+    if (!signingIn && !this.accessToken && this.refreshToken) {
       await refreshAccessToken();
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
@@ -384,7 +401,7 @@ class ApiClient {
     }
 
     const requestAccessToken = this.accessToken;
-    if (this.accessToken) {
+    if (this.accessToken && !signingIn) {
       headers.set('Authorization', `Bearer ${this.accessToken}`);
     }
     const method = (options.method ?? 'GET').toUpperCase();
@@ -397,7 +414,7 @@ class ApiClient {
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
     // request exactly once. Only an explicitly denied refresh clears tokens.
-    if (response.status === 401 && !SESSION_REFRESH_EXEMPT_PATHS.has(path)) {
+    if (response.status === 401 && !signingIn) {
       if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       const fresh = await refreshAccessToken();
       if (fresh) {
