@@ -12,7 +12,8 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const HARNESS = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { cellKey, createEmptySnapshot, SHEET_YDOC_KEYS, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { SheetEditor } from './src/components/sheets/sheet-editor';
@@ -52,6 +53,20 @@ window.__setColumn = (c, meta) => ydoc.transact(() => {
 const comments = [[1, 1], [4, 1]].map(([r, c], i) => ({
   id: 'c' + i, resolved_at: null, anchor: { kind: 'sheet_range', startRowId: snap.rows[r], endRowId: snap.rows[r], startColId: snap.cols[c], endColId: snap.cols[c], rowIds: [snap.rows[r]], colIds: [snap.cols[c]] },
 }));
+// Something else on the page that keeps updating.
+let restless;
+function Restless() {
+  const [count, setCount] = useState(0);
+  const [on, setOn] = useState(false);
+  restless = setOn;
+  useEffect(() => { if (on) setCount(count + 1); }, [on, count]);
+  return null;
+}
+window.__restless = (on) => restless(on);
+/** The next event of this kind finds so many updates in a row that React refuses the first one made for it. */
+window.__crowd = (kind) => window.addEventListener(kind, () => {
+  for (let update = 0; update < 52; update += 1) flushSync(() => restless(update + 1));
+}, { capture: true, once: true });
 function App() {
   const [canEdit, setCanEdit] = useState(!window.__viewer);
   window.__setCanEdit = setCanEdit;
@@ -59,6 +74,7 @@ function App() {
     <main data-ready style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
       <SheetEditor documentId="d1" ydoc={ydoc} provider={{}} canEdit={canEdit} names={new Map()} comments={window.__comments ? comments : []} />
       <input aria-label="After" />
+      <Restless />
     </main>
   );
 }
@@ -66,22 +82,23 @@ createRoot(document.getElementById('root')).render(<App />);`;
 
 let css = '';
 let js = '';
+let productionJs = '';
 let browser: any;
 before(async () => {
   css = await appStyles(['src/components/sheets']);
-  const result = await build({
+  const bundle = async (mode: string) => (await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' }, logLevel: 'silent',
-    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://deft.test"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "' + mode + '" } };' },
+    define: { 'process.env.NODE_ENV': JSON.stringify(mode), 'process.env.NEXT_PUBLIC_API_URL': '"http://deft.test"' },
     alias: { '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'), '@': path.join(web, 'src') },
-  });
-  js = result.outputFiles[0].text;
+  })).outputFiles[0].text;
+  [js, productionJs] = await Promise.all([bundle('test'), bundle('production')]);
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: TestContext, { touch = false, viewer = false, comments = false, plaintextOnly = true } = {}) {
+async function open(t: TestContext, { touch = false, viewer = false, comments = false, plaintextOnly = true, production = false } = {}) {
   const context = await browser.newContext({ viewport: { width: touch ? 390 : 1000, height: 700 }, hasTouch: touch, isMobile: touch, permissions: ['clipboard-read', 'clipboard-write'] });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -100,7 +117,7 @@ async function open(t: TestContext, { touch = false, viewer = false, comments = 
       set(this: HTMLElement, value: string) { if (!['true', 'false'].includes(value)) throw new SyntaxError(value); own.set!.call(this, value); },
     });
   });
-  await page.addScriptTag({ content: js });
+  await page.addScriptTag({ content: production ? productionJs : js });
   await page.locator('[data-ready]').waitFor({ state: 'attached' });
   const cdp = await context.newCDPSession(page);
   const cell = (name: string) => page.locator(`[data-cell="${Number(name.slice(1)) - 1}:${name.charCodeAt(0) - 65}"]`);
@@ -1154,4 +1171,150 @@ test('the focus ring of a cell lies inside it, where the cells around it do not 
   await keyboard.press('F2');
   assert.equal(await editor.evaluate((el: HTMLElement) => getComputedStyle(el).outlineStyle), 'none', 'the open cell has its own ring');
   assert.deepEqual(errors, []);
+});
+
+/** Real edits by the browser. Between them React draws the last one, and nothing it left for later gets its turn. */
+const typeAtOnce = (page: any, text: string) => page.evaluate(async (letters: string) => {
+  for (const letter of letters) {
+    document.execCommand('insertText', false, letter);
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  }
+}, text);
+
+test('a long text typed without a pause arrives whole, in the cell, its input and the formula bar', async (t) => {
+  const { page, cell, editor, bar, at, errors, keyboard } = await open(t);
+  const text = 'abcdefghij'.repeat(15);
+  await cell('A1').click();
+  await keyboard.type('=');
+  await typeAtOnce(page, text);
+  assert.equal(await editor.inputValue(), `=${text}`);
+  await keyboard.press('Escape');
+  await typeAtOnce(page, text);
+  assert.equal(await cell('A1').innerText(), text);
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), text);
+  await page.getByLabel('Formula bar').click();
+  await typeAtOnce(page, text);
+  assert.equal(await bar(), text);
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 0), text);
+  assert.deepEqual(errors, []);
+});
+
+/** What only the thrown refusal says, in development and in production; the warning of the development build says neither. */
+const refusals = (errors: string[]) => errors.filter((error) => /React limits the number of nested updates|Minified React error #185;/.test(error)).length;
+const crowd = (page: any, kind: string) => page.evaluate((name: string) => (window as any).__crowd(name), kind);
+const restless = (page: any, on: boolean) => page.evaluate((value: boolean) => (window as any).__restless(value), on);
+
+test('typed text arrives whole while something else on the page keeps updating', async (t) => {
+  const { page, cell, editor, bar, errors, keyboard } = await open(t);
+  const text = 'abcdefghij'.repeat(15);
+  await cell('A1').click();
+  await keyboard.type('=');
+  await restless(page, true);
+  await typeAtOnce(page, text);
+  await restless(page, false);
+  assert.equal(await editor.inputValue(), `=${text}`);
+  const inInput = refusals(errors);
+  assert.ok(inInput > 0, 'the refusal is reported');
+  await keyboard.press('Escape');
+  await restless(page, true);
+  await typeAtOnce(page, text);
+  await restless(page, false);
+  assert.equal(await cell('A1').innerText(), text);
+  assert.equal(await bar(), text);
+  const inCell = refusals(errors);
+  assert.ok(inCell > inInput);
+  await keyboard.press('Escape');
+  await page.getByLabel('Formula bar').click();
+  await restless(page, true);
+  await typeAtOnce(page, text);
+  await restless(page, false);
+  assert.equal(await bar(), text);
+  assert.ok(refusals(errors) > inCell);
+});
+
+for (const production of [false, true]) {
+  test(`the key and the browser's own text that start a cell arrive once, in that cell${production ? ', in production' : ''}`, async (t) => {
+    const { page, cell, editor, insert, at, selected, bar, errors, keyboard } = await open(t, { production });
+    await cell('A1').click();
+    await crowd(page, 'keydown');
+    await keyboard.press('x');
+    assert.equal(refusals(errors), 1, 'the key was refused once');
+    assert.equal(await editor.inputValue(), 'x');
+    await crowd(page, 'input');
+    await keyboard.press('y');
+    assert.equal(refusals(errors), 2);
+    assert.equal(await editor.inputValue(), 'xy');
+    // Straight on to the next cell: nothing of the first one follows.
+    await keyboard.press('Enter');
+    assert.equal(await selected(), 'A2');
+    await crowd(page, 'input');
+    await insert('é');
+    assert.equal(refusals(errors), 3);
+    assert.equal(await cell('A2').innerText(), 'é');
+    assert.equal(await bar(), 'é');
+    await crowd(page, 'input');
+    await insert('ü');
+    assert.equal(refusals(errors), 4);
+    assert.equal(await cell('A2').innerText(), 'éü');
+    assert.equal(await bar(), 'éü');
+    await keyboard.press('Enter');
+    await restless(page, false);
+    assert.equal(await selected(), 'A3');
+    assert.deepEqual([await at(0, 0), await at(1, 0), await at(2, 0)], ['xy', 'éü', null]);
+  });
+}
+
+test('texts typed one after the other land each in its own cell while something else keeps updating', async (t) => {
+  const { page, cell, at, errors } = await open(t);
+  const words = ['abcdefghij', 'klmnopqrst', 'uvwxyzabcd'].map((word) => word.repeat(6));
+  await cell('A1').click();
+  await restless(page, true);
+  for (const word of words) {
+    await typeAtOnce(page, word);
+    await page.keyboard.press('Enter');
+  }
+  await restless(page, false);
+  assert.ok(refusals(errors) > 0);
+  assert.deepEqual([await at(0, 0), await at(1, 0), await at(2, 0), await at(3, 0)], [...words, null]);
+});
+
+test('Enter, F2, the formula bar and a date typed as text open while something else keeps updating', async (t) => {
+  const { page, cell, editor, bar, errors, keyboard } = await open(t);
+  for (const [n, key] of ['Enter', 'F2'].entries()) {
+    await cell('B2').click();
+    await crowd(page, 'keydown');
+    await keyboard.press(key);
+    assert.equal(refusals(errors), n + 1, key);
+    assert.equal(await editor.inputValue(), 'Tea');
+    await keyboard.press('Escape');
+  }
+  await crowd(page, 'focusin');
+  await page.getByLabel('Formula bar').focus();
+  assert.equal(refusals(errors), 3);
+  await keyboard.press('End');
+  await keyboard.type('s');
+  assert.equal(await bar(), 'Teas');
+  await keyboard.press('Escape');
+  await cell('C2').click();
+  await keyboard.type('2026');
+  await crowd(page, 'keydown');
+  await keyboard.press('-');
+  assert.equal(refusals(errors), 4);
+  assert.equal(await editor.inputValue(), '2026-');
+  await restless(page, false);
+});
+
+test('an error of another kind is not tried again', async (t) => {
+  const { page, cell, errors, keyboard } = await open(t);
+  await cell('A1').click();
+  await page.evaluate(() => {
+    const view = document.querySelector('[role="grid"]')!.parentElement!;
+    (window as any).__tries = 0;
+    view.scrollTo = () => { (window as any).__tries += 1; throw new Error('Something else'); };
+  });
+  await keyboard.press('x');
+  assert.equal(await page.evaluate(() => (window as any).__tries), 1);
+  assert.deepEqual(errors.filter((error) => error.includes('Something else')).length, 1);
 });
