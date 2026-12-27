@@ -223,8 +223,7 @@ async function endWorkspaceAccess(
   if (sessions.length) {
     await tx.update(webSessions).set({ revoked_at: revokedAt }).where(inArray(webSessions.id, sessions.map(session => session.id)));
   }
-  await tx.delete(webPushSubscriptions)
-    .where(and(eq(webPushSubscriptions.org_id, orgId), eq(webPushSubscriptions.user_id, memberId)));
+  await endNotificationsHereInTx(tx, orgId, memberId);
 
   await tx.execute(sql`
     DELETE FROM ${spaceMembers}
@@ -307,6 +306,11 @@ async function endWorkspaceAccess(
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, linksThatStay));
   return sessions.map(session => session.id);
+}
+
+/** No browser and no app shows them this workspace's notifications until they turn them on again. */
+async function endNotificationsHereInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
+  await tx.delete(webPushSubscriptions).where(and(eq(webPushSubscriptions.org_id, orgId), eq(webPushSubscriptions.user_id, userId)));
 }
 
 /**
@@ -1732,6 +1736,7 @@ memberRoutes.post('/invite', async (c) => {
         await lockNamedDrivesInTx(tx, currentUser.org_id, locked.account.id);
         await endNamedDocumentAccessInTx(tx, currentUser.org_id, locked.account.id);
         await endLeadsInTx(tx, currentUser.org_id, locked.account.id);
+        await endNotificationsHereInTx(tx, currentUser.org_id, locked.account.id);
       }
       if (locked?.account && locked.membership) {
         ({ generation, notice } = await recordMembershipChange(tx, {

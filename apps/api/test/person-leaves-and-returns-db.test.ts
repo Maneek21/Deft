@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { files, icsSubscriptions, messages, scheduledMessages, spaces, tasks } from '@deft/db/schema';
+import { files, icsSubscriptions, messages, scheduledMessages, spaces, tasks, webPushSubscriptions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { ensureDeftyDm } from '../src/lib/ensure-defty-membership.js';
@@ -150,6 +150,24 @@ test('a message left from an earlier departure is cancelled by the invitation ba
   assert.deepEqual(now.map((row) => row.status), ['cancelled', 'cancelled']);
   for (const id of ids) assert.equal(await sendScheduledMessage(id), false);
   assert.deepEqual(await db.select().from(messages).where(eq(messages.user_id, person)), []);
+});
+
+test('notifications left on from an earlier departure do not start again with the invitation back', options, async () => {
+  const [person, stays, elsewhere] = [await ws.person('Imke'), await ws.person('Bram'), await createAgentAccessWorkspace('Another workspace')];
+  try {
+    await remove(person);
+    // As an earlier version left them: the browser's subscription still on, its person gone.
+    const left = (org_id: string, user_id: string) => ({ org_id, user_id, endpoint: 'x', endpoint_hash: randomUUID(), p256dh: 'x', auth: 'x' });
+    const rows = [left(ws.orgId, person), left(ws.orgId, person), left(ws.orgId, stays), left(elsewhere.orgId, person)];
+    await db.insert(webPushSubscriptions).values(rows);
+    await inviteBack(person);
+    const kept = await db.select({ hash: webPushSubscriptions.endpoint_hash }).from(webPushSubscriptions)
+      .where(inArray(webPushSubscriptions.endpoint_hash, rows.map((row) => row.endpoint_hash)));
+    assert.deepEqual(kept.map((row) => row.hash).sort(), [rows[2]!.endpoint_hash, rows[3]!.endpoint_hash].sort(), 'only theirs, only here');
+  } finally {
+    await db.delete(webPushSubscriptions).where(inArray(webPushSubscriptions.org_id, [ws.orgId, elsewhere.orgId]));
+    await elsewhere.drop();
+  }
 });
 
 test('someone invited back who still has a password is active at once, with no invite left to revoke', options, async () => {
