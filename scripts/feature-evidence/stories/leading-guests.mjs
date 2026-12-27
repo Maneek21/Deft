@@ -5,12 +5,14 @@ const PHOTOS = 'Take photos of the hall';
 const HOLD = 2200;
 const LONG = 5000;
 const teams = {};
+let ticketPage = '';
 
 export async function setup({ api, company }) {
   const { member, member2, guest } = company.people;
   await api('owner', 'POST', '/api/tasks', { project_id: company.project, title: PHOTOS, status: 'todo', priority: 'p2', assignee_id: guest.id });
   await api('owner', 'PATCH', `/api/projects/${company.project}`, { lead_id: guest.id });
-  await api('owner', 'POST', '/api/projects', { name: 'Ticket page', prefix: 'TICK', color: '#7c3aed', lead_id: member2.id });
+  const made = await api('owner', 'POST', '/api/projects', { name: 'Ticket page', prefix: 'TICK', color: '#7c3aed', lead_id: member2.id });
+  ticketPage = (made.project ?? made).id;
   for (const [name, handle, lead, people, color] of [['Photo', 'photo', guest, [member], '#0f766e'], ['Stage', 'stage', member2, [member, guest], '#b45309']]) {
     const made = await api('owner', 'POST', '/api/teams', { name, handle, color, lead_user_id: lead.id, member_ids: people.map((one) => one.id) });
     teams[name] = (made.team ?? made).id;
@@ -28,8 +30,9 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
     await page.getByRole('button').filter({ hasText: `#${name.toLowerCase()}` }).first().click();
     await page.getByTestId(`team-member-role-${guest.id}`).waitFor();
   };
+  // The project Tomas leads: Hana leads the other one already, so nothing would be new there.
   const projectSettings = async (page) => {
-    await page.goto(board);
+    await page.goto(`/tasks?project=${ticketPage}&view=board`);
     await page.locator('h1 button[aria-haspopup="dialog"]').click();
     await question(page, 'Choose a project').getByRole('button', { name: 'Project settings' }).click();
     await question(page, 'Project settings').getByRole('combobox', { name: 'Project lead' }).waitFor();
@@ -69,8 +72,7 @@ export async function run({ open, photo, video, step, check, seen, until, sleep,
   // 2. Whoever names a guest reads what they get.
   await video('Nadia reads what a guest gets as lead', ['owner'], async (nadia) => {
     await projectSettings(nadia);
-    await step(nadia, 'Nadia is in the settings of a project. She picks Tomas, a member, as lead');
-    await lead(nadia).selectOption({ label: member2.name });
+    await step(nadia, 'Nadia is in the settings of a project. Tomas, a member, leads it');
     await check('The usual text', () => seen(nadia, /unless they are a guest, can archive or delete it/));
     await sleep(LONG * 0.8);
     await step(nadia, 'She picks Hana, a guest');
