@@ -14,6 +14,7 @@ import { canRepeat, dayInZone, isLateMonthDay, MAX_REPEAT_COUNT, REPEAT_LABEL, r
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
+import ConfirmDialog from '../confirm-dialog';
 import { AppDialog } from '../overlay-primitives';
 import { Callout } from '../controls/callout';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
@@ -79,10 +80,15 @@ export function CreateEventModal({
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const createIntentRef = useRef(createNativeCreateIntent('event:create-modal'));
-  const handleClose = useCallback(() => {
+  const leave = useCallback(() => {
     createIntentRef.current.cancel();
     onClose();
   }, [onClose]);
+  // What the person has put in, as text: closing the window asks before it is lost.
+  const filledIn = JSON.stringify([title.trim(), date, endDate, startTime, endTime, repeat, location.trim(), link, description.trim(), attendees.map((a) => a.id)]);
+  const [filledAtFirst] = useState(filledIn);
+  const [leaving, setLeaving] = useState(false);
+  const handleClose = () => { if (filledIn === filledAtFirst) leave(); else setLeaving(true); };
 
   useEffect(() => {
     api.get('/api/members').then(async res => {
@@ -184,7 +190,7 @@ export function CreateEventModal({
     }
   };
 
-  return (
+  return (<>
     <AppDialog
       onClose={handleClose}
       title={editEvent ? 'Edit event' : 'New event'}
@@ -406,5 +412,16 @@ export function CreateEventModal({
         </div>
       </form>
     </AppDialog>
-  );
+    {leaving && (
+      <ConfirmDialog
+        title="Leave without saving?"
+        message={editEvent ? 'Your changes to this event will be lost.' : 'What you filled in for this event will be lost.'}
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        danger
+        onConfirm={leave}
+        onCancel={() => setLeaving(false)}
+      />
+    )}
+  </>);
 }

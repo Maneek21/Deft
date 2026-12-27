@@ -271,3 +271,59 @@ test('an event moved on another device shows when the page is looked at again, a
   await page.getByRole('button', { name: /Ink call/ }).waitFor({ timeout: 3_000 });
   await done();
 });
+
+test('the window of an event asks before it drops what was typed, and never without a reason', async () => {
+  const own = { ...event('talk', 'Budget talk', '2026-03-24T10:00:00.000Z', '2026-03-24T11:00:00.000Z'), viewer_is_owner: true };
+  const { page, done } = await calendar('view=month&date=2026-03-01', { events: [own] });
+  const form = page.getByRole('dialog', { name: 'New event' });
+  const question = page.getByRole('dialog', { name: 'Leave without saving?' });
+  const cancel = () => form.getByRole('button', { name: 'Cancel' }).click();
+  const openForm = () => page.getByRole('button', { name: 'New event' }).click();
+
+  await openForm();
+  await form.waitFor();
+  await cancel();
+  await form.waitFor({ state: 'detached' });
+  assert.equal(await question.count(), 0, 'nothing was typed');
+
+  await openForm();
+  await form.getByLabel('Title').fill('Hall visit');
+  for (const close of [cancel, () => page.keyboard.press('Escape'), () => form.getByRole('button', { name: 'Close' }).click()]) {
+    await close();
+    await question.getByText('What you filled in for this event will be lost.').waitFor();
+    await question.getByRole('button', { name: 'Keep editing' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.equal(await form.getByLabel('Title').inputValue(), 'Hall visit');
+  }
+  // Escape in the question goes back to the form, not out of both.
+  await cancel();
+  await question.waitFor();
+  await page.keyboard.press('Escape');
+  await question.waitFor({ state: 'detached' });
+  assert.equal(await form.count(), 1);
+  await form.getByLabel('Title').fill('');
+  await cancel();
+  await form.waitFor({ state: 'detached' });
+
+  await openForm();
+  await form.getByLabel('Location').fill('Hall 2');
+  await cancel();
+  await question.getByRole('button', { name: 'Leave' }).click();
+  await form.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method !== 'GET').length), 0);
+
+  // Saving closes the window without a question.
+  await openForm();
+  await form.getByLabel('Title').fill('Hall visit');
+  await form.getByRole('button', { name: 'Create event' }).click();
+  await form.waitFor({ state: 'detached' });
+  assert.equal(await question.count(), 0);
+
+  await page.getByRole('button', { name: /Budget talk/ }).click();
+  await page.getByRole('dialog', { name: 'Budget talk' }).getByRole('button', { name: 'Edit' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit event' });
+  await edit.getByLabel('Description').fill('Bring the figures');
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  await question.getByText('Your changes to this event will be lost.').waitFor();
+  await done();
+});

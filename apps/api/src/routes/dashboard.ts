@@ -26,6 +26,7 @@ import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { decisionState } from '../lib/wiki-low-confidence.js';
 
 /** Full workspace members; guests and unresolved roles are excluded from org-wide standups. */
 function isWorkspaceMember(role: string | undefined): boolean {
@@ -398,22 +399,28 @@ dashboardRoutes.get('/', async (c) => {
         const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
         return shown;
       },
-      recentDecisions: () => db.select({
-        id: wikiPages.id,
-        title: wikiPages.title,
-        slug: wikiPages.slug,
-        summary: wikiPages.summary,
-        updated_at: wikiPages.updated_at,
-      })
-        .from(wikiPages)
-        .where(and(
-          eq(wikiPages.org_id, user.org_id),
-          eq(wikiPages.is_deleted, false),
-          eq(wikiPages.type, 'decision'),
-          visibleWikiPageCondition(user.id, user.org_id),
-        ))
-        .orderBy(desc(wikiPages.updated_at))
-        .limit(5),
+      recentDecisions: async () => {
+        const rows = await db.select({
+          id: wikiPages.id,
+          title: wikiPages.title,
+          slug: wikiPages.slug,
+          summary: wikiPages.summary,
+          updated_at: wikiPages.updated_at,
+          type: wikiPages.type,
+          tags: wikiPages.tags,
+        })
+          .from(wikiPages)
+          .where(and(
+            eq(wikiPages.org_id, user.org_id),
+            eq(wikiPages.is_deleted, false),
+            eq(wikiPages.type, 'decision'),
+            visibleWikiPageCondition(user.id, user.org_id),
+          ))
+          .orderBy(desc(wikiPages.updated_at))
+          .limit(5);
+        // Said only of one that no longer holds.
+        return rows.map(({ type, tags, ...decision }) => ({ ...decision, ...(decisionState({ type, tags }).is_reversed && { is_reversed: true }) }));
+      },
       // 9. Today's standup
       // The org standup is withheld from guests, matching POST /standup (S4-e).
       standup: async (): Promise<{ summary: string; date: string; generator?: string; model?: string | null } | null> => {
@@ -510,6 +517,7 @@ dashboardRoutes.get('/', async (c) => {
         kind: 'recent_decision',
         severity: 'info',
         title: decision.title,
+        ...(decision.is_reversed && { is_reversed: true }),
         href: decision.slug ? `/knowledge?slug=${decision.slug}` : '/knowledge',
         wiki_page_id: decision.id,
         slug: decision.slug,
