@@ -39,6 +39,7 @@ import { bringIntoView, read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { selectionInList } from '@/lib/people-selection';
 import { memberIdentityLine } from '@/lib/member-identity';
+import { zoneText } from '@/lib/time-zones';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -1297,7 +1298,7 @@ export default function MembersPage() {
 
                 <div className="flex flex-wrap gap-1.5">
                   {detail.member.expertise_tags.map((tag) => <Pill key={tag}>{tag}</Pill>)}
-                  {detail.member.timezone && <Pill>{detail.member.timezone}</Pill>}
+                  {detail.member.timezone && <Pill>{zoneText(detail.member.timezone)}</Pill>}
                   {detail.member.status_text && <Pill>{detail.member.status_emoji} {detail.member.status_text}</Pill>}
                 </div>
 
