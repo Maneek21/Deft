@@ -130,7 +130,11 @@ function Narrow() {
  <section aria-label="Wide word"><PageHeader title={LONG} actions={<button className="deft-btn deft-btn-secondary">Open it</button>}/></section>
  <AppMenu open={menu} onClose={() => setMenu(false)} anchorRef={row} ariaLabel={'Actions for ' + 'x'.repeat(200)} items={['Open', 'Rename', 'Move', 'Copy link', 'Share', 'Export', 'History', 'Delete'].map(label => ({ label, onSelect() {} }))}/></main>;
 }
-const Part = { states: States, focus: Focus, narrow: Narrow }[window.__part] || Harness;
+function Typed() {
+ const [text, setText] = useState('');
+ return <main data-ready><TabStrip><button className="deft-pill">Alone</button></TabStrip><input aria-label="Text" value={text} onChange={e => setText(e.target.value)}/></main>;
+}
+const Part = { states: States, focus: Focus, narrow: Narrow, typed: Typed }[window.__part] || Harness;
 createRoot(document.getElementById('root')).render(<Part/>);`;
 
 let css = '';
@@ -187,6 +191,21 @@ for (const width of [320, 360]) test(`${width} px: long tabs scroll inside their
   await page.keyboard.press('Home');
   await page.waitForFunction(() => (window as any).__views.at(-1) === 'all');
   assert.equal(await page.getByRole('tabpanel').getAttribute('aria-labelledby'), 'panel-tab-all');
+  assert.deepEqual(errors, []);
+});
+
+test('a field beside a tab strip keeps every letter typed without a pause', async (t) => {
+  const { page, errors } = await open(t, { part: 'typed' });
+  await page.getByLabel('Text').click();
+  const text = 'abcdefghij'.repeat(15);
+  // Between the letters React draws the last one, and nothing it left for later gets its turn.
+  await page.evaluate(async (letters: string) => {
+    for (const letter of letters) {
+      document.execCommand('insertText', false, letter);
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    }
+  }, text);
+  assert.equal(await page.getByLabel('Text').inputValue(), text);
   assert.deepEqual(errors, []);
 });
 

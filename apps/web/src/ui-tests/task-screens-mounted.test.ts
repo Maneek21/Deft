@@ -4157,6 +4157,25 @@ test('a saved view is deleted only after the question', async (t) => {
   await page.waitForFunction(() => (window as any).__deftApiCalls.some((call: any) => call.method === 'DELETE' && call.path === '/api/tasks/saved-views/v1'));
 });
 
+test('the title of a new subtask keeps every letter typed without a pause', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4 });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Subtasks/ }).click();
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  const title = panel.getByRole('textbox', { name: 'Subtask title' });
+  await title.click();
+  const text = 'abcdefghij'.repeat(15);
+  // Between the letters React draws the last one, and nothing it left for later gets its turn.
+  await page.evaluate(async (letters: string) => {
+    for (const letter of letters) {
+      document.execCommand('insertText', false, letter);
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    }
+  }, text);
+  assert.equal(await title.inputValue(), text);
+  assert.deepEqual(errors, []);
+});
+
 test('a refused subtask status, dependency or label says why', async (t) => {
   const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
   const { page } = await open(t, { at: AT_T4, tasks: [{ ...TASKS[0]!, subtasks: [child] }, ...TASKS.slice(1)], refused: {
