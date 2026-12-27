@@ -15,6 +15,7 @@ import {
   spaceMembers,
   spaces,
   users,
+  wikiCitations,
   wikiOpsLog,
   wikiPages,
   workIntents,
@@ -117,6 +118,7 @@ async function intentsForMessages(messageIds: string[]) {
   return db
     .select({
       id: workIntents.id,
+      source_message_id: workIntents.source_message_id,
       kind: workIntents.kind,
       proposed_action: workIntents.proposed_action,
       proposed_params: workIntents.proposed_params,
@@ -184,6 +186,7 @@ after(async () => {
   await db.delete(workIntents).where(eq(workIntents.org_id, ORG_ID));
   await db.delete(agentEmployees).where(eq(agentEmployees.org_id, ORG_ID));
   await db.delete(wikiOpsLog).where(eq(wikiOpsLog.org_id, ORG_ID));
+  await db.delete(wikiCitations).where(eq(wikiCitations.org_id, ORG_ID));
   await db.delete(wikiPages).where(eq(wikiPages.org_id, ORG_ID));
   await db.delete(messageClassifications).where(eq(messageClassifications.org_id, ORG_ID));
   await db.delete(messages).where(eq(messages.org_id, ORG_ID));
@@ -327,6 +330,38 @@ test('chat-knowledge-batch prefers updating related wiki over creating duplicate
   assert.equal(((intents[0]?.proposed_params as Record<string, any>).slug), slug);
   assert.equal((intents[0]?.metadata as Record<string, unknown>).related_wiki_update, true);
 });
+
+test('the page names the message that says it as its source, not the last one of the discussion', async () => {
+  const spaceId = await createSpace('batch-source');
+  const messageIds = [
+    await seedMessage(spaceId, 'Which paper do we take for the client menus?', 0),
+    await seedMessage(spaceId, 'From now on every client menu is printed on recycled paper, that is our standard process.', 40, USER_TWO_ID),
+    await seedMessage(spaceId, "Good. I'll tell the others.", 80),
+  ];
+
+  await runBatch(spaceId);
+
+  const intents = await intentsForMessages(messageIds);
+  assert.deepEqual(intents.map((intent) => intent.source_message_id), [messageIds[1]]);
+});
+
+for (const [who, scope, saved] of [['the room', 'space', 0], ['the person alone', 'user', 1]] as const) {
+  test(`a decision somebody saved by hand for ${who} gets ${saved === 0 ? 'no' : 'a'} page of its own from the batch`, async () => {
+    const spaceId = await createSpace(`batch-by-hand-${scope}`);
+    const decision = `Decision: the ${scope === 'space' ? 'harbour' : 'mountain'} client orders are invoiced on the last Friday of the month.`;
+    const messageId = await seedMessage(spaceId, decision, 0, USER_ID, { confidence: 0.95, decision: decision.slice(10) });
+    const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
+    await db.insert(wikiPages).values({
+      id: pageId, org_id: ORG_ID, scope, type: 'decision', title: 'When we send the bill', slug: `by-hand-${scope}-${RUN_ID}`,
+      summary: '', content: 'Once a month.', confidence: 1, user_id: USER_ID, ...(scope === 'space' ? { space_id: spaceId } : {}),
+    });
+    await db.insert(wikiCitations).values({ org_id: ORG_ID, page_id: pageId, source_type: 'message', source_id: messageId, source_space_id: spaceId, source_user_id: USER_ID });
+
+    await runBatch(spaceId);
+
+    assert.equal((await intentsForMessages([messageId])).length, saved);
+  });
+}
 
 test('chat-knowledge-batch never captures an incoming webhook post; the same words from a person are captured', async () => {
   // Its own wording: the launch-decision test above already captured the Sun Gold one in this workspace.

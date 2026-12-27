@@ -309,10 +309,19 @@ function excludeOptedOutDiscussions(
   return eligible;
 }
 
-function chooseSourceRow(episode: KnowledgeEpisode): ClassifiedMessageRow {
-  return episode.rows.find((row) => row.decision && isDurableKnowledge(row.decision)) ??
-    episode.rows.find((row) => factsFrom(row.memorableFacts).some(isDurableKnowledge)) ??
-    episode.rows[Math.max(0, episode.rows.length - 1)]!;
+/** The message a page is from: a decision, else a fact, else any; of several the one closest to what the page says. */
+function chooseSourceRow(rows: ClassifiedMessageRow[], page: string): ClassifiedMessageRow {
+  const decisions = rows.filter((row) => row.decision && isDurableKnowledge(row.decision));
+  const facts = rows.filter((row) => factsFrom(row.memorableFacts).some(isDurableKnowledge));
+  const [from, otherwise] = decisions.length ? [decisions, decisions[0]!]
+    : facts.length ? [facts, facts[0]!]
+    : [rows, rows[rows.length - 1]!];
+  let closest = { row: otherwise, overlap: 0 };
+  for (const row of from) {
+    const overlap = tokenOverlap(row.content, page);
+    if (overlap > closest.overlap) closest = { row, overlap };
+  }
+  return closest.row;
 }
 
 function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
@@ -570,7 +579,7 @@ async function buildCandidatesForSpace(
     if (classification.kind !== 'durable_knowledge' || classification.confidence < 0.62) continue;
     const evidence = episode.rows.filter(isKnowledgeEvidenceRow);
     if (evidence.length === 0) continue;
-    const source = chooseSourceRow({ ...episode, rows: evidence });
+    const source = chooseSourceRow(evidence, `${classification.title}\n${classification.summary}`);
     const wikiType = classification.wikiType === 'decision' ? 'decision' : 'fact';
     candidates.push({
       kind: wikiType === 'decision' ? 'decision_candidate' : 'note_candidate',

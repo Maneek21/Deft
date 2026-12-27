@@ -143,6 +143,11 @@ const NEEDS_APPROVAL: Array<[first: RegExp, then: RegExp]> = [
   [CARD, DECIDE],
 ];
 
+/** A change of status refused for the task, or for one of several, as it is: running it again gives the same answer. */
+export const sameAnswerAgain = (actionName: string, error: string) =>
+  ['update_task_status', 'close_task', 'reopen_task', 'bulk_update_tasks'].includes(actionName)
+  && /^(?:Task not found|Invalid status\b|INVALID_STATUS_TRANSITION\b|TASK_NOT_FOUND\b)/.test(error);
+
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(reply: string, outcome: string): string {
   // The steps that have no card stay as they are: this decision was not about them.

@@ -232,7 +232,7 @@ const pasteInto = (page: any) => async (html: string): Promise<string> => page.e
   data.setData('text/plain', 'plain');
   editor.view.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   return editor.getHTML().replace(/ class="[^"]*"/g, '').replace(/<p><\/p>$/, '');
-}, `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><style>p.MsoListParagraph{mso-list:none}</style></head><body><!--StartFragment-->${html}<!--EndFragment--></body></html>`);
+}, `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><style>p.MsoListParagraph{mso-list:none} .xl65{font-weight:700}</style></head><body><!--StartFragment-->${html}<!--EndFragment--></body></html>`);
 
 test('lists from Word stay lists, with their levels, numbers and bold', async () => {
   const { page } = await open('<p></p>');
@@ -242,6 +242,7 @@ test('lists from Word stay lists, with their levels, numbers and bold', async ()
     + '<ol start="3"><li><p>Open</p><ol><li><p>Doors</p></li></ol></li><li><p>Close</p></li></ol>');
   assert.equal(await paste(`${word(1, '·', 'Dots')}${word(1, '1.', 'Numbers', 'l1')}`), '<ul><li><p>Dots</p></li></ul><ol><li><p>Numbers</p></li></ol>');
   assert.equal(await paste('<ul><li>From a web page</li></ul>'), '<ul><li><p>From a web page</p></li></ul>');
+  assert.equal(await paste(`${word(1, '·', 'Dots')}<p class=xl65>Loud</p>`), '<ul><li><p>Dots</p></li></ul><p><strong>Loud</strong></p>', 'the styles of the page count');
   // Copied cells come without their table, and here only their words name Word's mark.
   const cells = '<tr><td>mso-list:l0 level1</td><td>Two</td></tr>';
   assert.equal(await page.evaluate((html: string) => (window as any).listsFromWord(html), cells), cells, 'no list of Word: untouched');
@@ -257,6 +258,11 @@ test('a table pasted into a task: one line for each row, and a page that is only
   // From Excel or a web page, with a heading row, two lines in a cell and an empty row.
   assert.equal(await paste('<table><caption>The <b>halls</b></caption><thead><tr><th>Day</th><th>Hall</th></tr></thead><tbody><tr><td>Mon<br>Tue</td><td>A &amp; B</td></tr><tr><td></td><td></td></tr></tbody></table>'),
     '<p>The <strong>halls</strong></p><p><strong>Day</strong> | <strong>Hall</strong></p><p>Mon Tue | A &amp; B</p>');
+  // Google Sheets sets the format on the cell, Excel in the styles of the page.
+  assert.equal(await paste('<table><tr><td style="font-weight:bold;white-space:normal">Task</td><td class=xl65>Who</td></tr><tr><td style="text-decoration:line-through">Lamps</td><td style="font-style:italic">Ana</td></tr></table>'),
+    '<p><strong>Task</strong> | <strong>Who</strong></p><p><s>Lamps</s> | <em>Ana</em></p>');
+  // A list of Word in a cell stays a list.
+  assert.match(await paste(`<table><tr><td>${word(1, '·', 'Menus')}${word(1, '·', 'Lamps')}</td>${cell('Ana')}</tr></table>`), /^<ul><li><p>Menus<\/p><\/li><li><p>Lamps<\/p><\/li><\/ul><p>Ana<\/p>$/);
   for (const laidOut of [
     '<table><tr><td><p>One</p><p>Two</p></td></tr></table>',
     '<table><tr><td><h2>News</h2><p>One</p></td><td><ul><li>Two</li></ul></td></tr></table>',

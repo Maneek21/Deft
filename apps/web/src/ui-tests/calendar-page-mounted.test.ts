@@ -326,9 +326,29 @@ test('the window of an event asks before it drops what was typed, and never with
   assert.equal(await tabAsks(), false);
   assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method !== 'GET').length), 0);
 
-  // Saving closes the window without a question.
+  // While it is being saved the window stays, and a refusal leaves the words in it.
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    let refused = false;
+    w.__deftApiOverride = async (method: string, bare: string, ...rest: unknown[]) => {
+      if (method !== 'POST' || bare !== '/api/events' || refused) return before(method, bare, ...rest);
+      refused = true;
+      await new Promise((done) => { w.__answerNow = done; });
+      return { status: 503, body: { error: 'Try again in a moment', code: 'UNAVAILABLE' } };
+    };
+  });
   await openForm();
   await form.getByLabel('Title').fill('Hall visit');
+  await form.getByRole('button', { name: 'Create event' }).click();
+  await form.getByRole('button', { name: 'Creating...' }).waitFor();
+  await page.waitForFunction(() => (window as any).__answerNow);
+  await page.keyboard.press('Escape');
+  assert.deepEqual([await form.getByRole('button', { name: 'Cancel' }).isDisabled(), await form.getByRole('button', { name: 'Close' }).isDisabled(), await question.count(), await tabAsks()], [true, true, 0, true]);
+  await page.evaluate(() => (window as any).__answerNow());
+  await form.getByRole('alert').getByText('Try again in a moment').waitFor();
+  assert.equal(await form.getByLabel('Title').inputValue(), 'Hall visit');
+
+  // Saved, it closes without a question.
   await form.getByRole('button', { name: 'Create event' }).click();
   await form.waitFor({ state: 'detached' });
   assert.equal(await question.count(), 0);

@@ -1036,7 +1036,7 @@ test('several tasks given to an agent that hears of none of them: the notice say
 });
 
 test('a change of several tasks says how many the server changed', async (t) => {
-  for (const [updated, says] of [[1, '1 task moved to Done'], [2, '2 tasks moved to Done'], [0, '0 tasks moved to Done']] as const) {
+  for (const [updated, says] of [[1, '1 task moved to Done. 1 stayed as it was.'], [2, '2 tasks moved to Done'], [0, 'Nothing changed. The selected tasks stayed as they were.']] as const) {
     const { page } = await open(t, { at: '/tasks?project=p1&view=table', answers: { 'PATCH /api/tasks/bulk': { success: true, requested: 2, updated, updated_ids: ['t4', 't3'].slice(0, updated) } } });
     await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
     await page.getByRole('button', { name: 'Select', exact: true }).click();

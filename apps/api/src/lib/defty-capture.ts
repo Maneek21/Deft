@@ -1,8 +1,8 @@
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from './log-metadata.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
-import { agentActions, messages, projects, projectSpaces, spaces, tasks, wikiPages, workIntents } from '@deft/db/schema';
+import { agentActions, messages, projects, projectSpaces, spaces, tasks, wikiCitations, wikiPages, workIntents } from '@deft/db/schema';
 import { db } from './db.js';
 import { taskBasisValues } from './task-proposal-basis.js';
 import { approveAction } from './agent-approval-resolver.js';
@@ -585,6 +585,25 @@ async function findSimilarActiveTask(params: {
   return null;
 }
 
+/** Whether a page of this room, or a company page that takes its text, names this message as a source: somebody saved it. */
+async function messageHasItsPage(orgId: string, spaceId: string, messageId: string): Promise<boolean> {
+  const [page] = await db.select({ id: wikiPages.id })
+    .from(wikiPages)
+    .innerJoin(wikiCitations, and(eq(wikiCitations.page_id, wikiPages.id), eq(wikiCitations.org_id, orgId)))
+    .where(and(
+      eq(wikiPages.org_id, orgId),
+      eq(wikiPages.is_deleted, false),
+      eq(wikiCitations.source_type, 'message'),
+      eq(wikiCitations.source_id, messageId),
+      or(
+        and(eq(wikiPages.scope, 'space'), eq(wikiPages.space_id, spaceId)),
+        and(eq(wikiPages.scope, 'org'), orgWikiPageTakesRoomTextSql(spaceId)),
+      ),
+    ))
+    .limit(1);
+  return Boolean(page);
+}
+
 async function findSimilarWikiPage(params: {
   orgId: string;
   sourceUserId: string;
@@ -992,6 +1011,11 @@ export async function queueDeftyKnowledgeCapture(params: {
     if (metadata.batch_capture !== true) {
       return { queued: false, skippedReason: 'knowledge_update_target_missing' };
     }
+  }
+
+  // A page a person saved is one of the room, which the search below does not see when this would be a company page.
+  if (metadata.batch_capture === true && await messageHasItsPage(orgId, spaceId, messageId)) {
+    return { queued: false, skippedReason: 'knowledge_already_captured' };
   }
 
   const similarPage = await findSimilarWikiPage({

@@ -85,14 +85,15 @@ export function CreateEventModal({
     createIntentRef.current.cancel();
     onClose();
   }, [onClose]);
-  // What the person has put in, as text: nothing drops it without a question. While it is being saved nothing is lost.
+  // What the person has put in, as text: nothing drops it without a question.
   const filledIn = JSON.stringify([title.trim(), date, endDate, startTime, endTime, repeats ? repeat : null, location.trim(), link, description.trim(), attendees.map((a) => a.id)]);
   const [filledAtFirst] = useState(filledIn);
-  const asks = filledIn !== filledAtFirst && !submitting;
+  const asks = filledIn !== filledAtFirst;
   // What happens after the window is closed: nothing more, or the way out that was taken (a link, Back).
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const letLeave = useLeaveQuestion(asks, useCallback((next: () => void) => setLeaving(() => next), []), 'event');
-  const handleClose = () => { if (asks) setLeaving(() => () => undefined); else leave(); };
+  // While it is being saved the window stays: a refusal is said in it, with the words still there.
+  const handleClose = () => { if (submitting) return; if (asks) setLeaving(() => () => undefined); else leave(); };
 
   useEffect(() => {
     api.get('/api/members').then(async res => {
@@ -201,7 +202,7 @@ export function CreateEventModal({
       width={420}
       initialFocusRef={inputRef}
       headerActions={
-        <button type="button" onClick={handleClose} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0">
+        <button type="button" onClick={handleClose} disabled={submitting} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0">
           <X size={16} aria-hidden="true" />
         </button>
       }
@@ -212,7 +213,7 @@ export function CreateEventModal({
             <p role="alert" className="mb-2 text-[12px]" style={{ color: 'var(--status-blocked-fg)' }}>{error}</p>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" onClick={handleClose} className="deft-btn deft-btn-ghost">
+            <button type="button" onClick={handleClose} disabled={submitting} className="deft-btn deft-btn-ghost">
               Cancel
             </button>
             <button type="submit" form={`${fieldId}-form`} disabled={!title.trim() || submitting} aria-busy={submitting || undefined}

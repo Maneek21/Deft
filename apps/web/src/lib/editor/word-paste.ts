@@ -14,6 +14,9 @@ const NUMBERED = /^\(?(?:\d+(?:\.\d+)*|[a-z]{1,7})[.)]$/i;
 const style = (element: Element) => element.getAttribute('style') ?? '';
 const markerOf = (element: Element) => Array.from(element.querySelectorAll('span')).find((span) => MARKER.test(style(span))) ?? null;
 
+/** The page as text again, with the styles of its head: the editor reads bold and the like from them too. */
+const asHtml = (page: Document) => Array.from(page.head.querySelectorAll('style'), (one) => one.outerHTML).join('') + page.body.innerHTML;
+
 type Point = { list: string; level: number; ordered: boolean; start: number };
 
 function pointOf(element: Element): Point | null {
@@ -55,7 +58,7 @@ export function listsFromWord(html: string): string {
     item.append(paragraph);
     after = open[0]!.element;
   }
-  return after ? page.body.innerHTML : html;
+  return after ? asHtml(page) : html;
 }
 
 export const WordPaste = Extension.create({
@@ -69,9 +72,10 @@ const BLOCKS = 'p, div, br';
 /** More than this in one cell, or a list, a picture or a table in it: the table only arranges a page, as in many emails. */
 const LONGEST_CELL = 200;
 
-/** The words of a cell in one line, with their formatting. */
+/** The words of a cell in one line, with their formatting, also what is set on the cell itself (Excel, Google Sheets). */
 function lineOf(cell: Element, page: Document): Element {
   const line = page.createElement(cell.localName === 'th' ? 'strong' : 'span');
+  for (const name of ['style', 'class']) if (cell.hasAttribute(name)) line.setAttribute(name, cell.getAttribute(name)!);
   for (const block of Array.from(cell.querySelectorAll(BLOCKS))) block.replaceWith(' ', ...Array.from(block.childNodes), ' ');
   line.append(...Array.from(cell.childNodes));
   return line;
@@ -98,11 +102,13 @@ export function linesFromTables(html: string): string {
     table.replaceWith(...lines);
     changed = true;
   }
-  return changed ? page.body.innerHTML : html;
+  return changed ? asHtml(page) : html;
 }
 
 export const TablePaste = Extension.create({
   name: 'tablePaste',
+  // After the lists from Word (100): a cell with a list in it has to be known as one.
+  priority: 99,
   addProseMirrorPlugins() {
     return [new Plugin({ key: new PluginKey('tablePaste'), props: { transformPastedHTML: linesFromTables } })];
   },
