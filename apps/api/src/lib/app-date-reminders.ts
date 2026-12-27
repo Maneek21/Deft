@@ -441,8 +441,7 @@ export async function listAppDateReminders(actor: ModuleActor, slug: string, now
     return views;
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   // Whom a reminder can name.
-  const people = await db.select({ id: users.id, name: users.name }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
-    .where(and(eq(orgMembers.org_id, actor.org_id), canBeTold)).orderBy(sql`lower(${users.name})`, asc(users.id));
+  const people = [...await reminderNames(db, actor.org_id)].map(([id, name]) => ({ id, name }));
   return { reminders, people, max: MAX_REMINDERS_PER_APP };
 }
 
@@ -537,10 +536,11 @@ export async function deleteAppDateReminder(actor: ModuleActor, slug: string, id
 
 // ─── For agents and their proposals ──────────────────────────────────────────
 
-/** What people in the workspace are called; one whose name others have too, with their email address. */
+/** What people in the workspace are called, by name; one whose name others have too, with their email address. */
 export async function reminderNames(reader: Reader, orgId: string): Promise<Map<string, string>> {
   const rows = await reader.select({ id: users.id, name: users.name, email: users.email, alike: sql<number>`count(*) OVER (PARTITION BY lower(${users.name}))::int` })
-    .from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id)).where(and(eq(orgMembers.org_id, orgId), canBeTold));
+    .from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id)).where(and(eq(orgMembers.org_id, orgId), canBeTold))
+    .orderBy(sql`lower(${users.name})`, asc(users.id));
   return new Map(rows.map(({ id, name, email, alike }) => [id, alike > 1 && email ? `${name} (${email})` : name]));
 }
 
@@ -586,11 +586,14 @@ export async function remindersForAgent(orgId: string, installationId: string, m
   });
 }
 
-/** What an update of the app stopped: the reminders that are on and that miss something, "Vendors: 7 days before Renews on". */
-export async function stoppedReminders(orgId: string, app: Pick<ModuleInstallationView, 'id' | 'manifest'>): Promise<string[]> {
+/**
+ * What an update of the app stopped: the reminders that are on, miss something now and missed nothing in the file
+ * before it, "Vendors: 7 days before Renews on". When that file cannot be read (null), all that miss something.
+ */
+export async function stoppedReminders(orgId: string, app: Pick<ModuleInstallationView, 'id' | 'manifest'>, before: DeftModuleManifestV1 | null): Promise<string[]> {
   const rows = await db.select().from(appDateReminders).where(and(eq(appDateReminders.org_id, orgId), eq(appDateReminders.installation_id, app.id), eq(appDateReminders.is_on, true)))
     .orderBy(asc(appDateReminders.created_at), asc(appDateReminders.id));
-  return rows.filter((row) => look(row, app.manifest).missing.length > 0).map((row) => {
+  return rows.filter((row) => look(row, app.manifest).missing.length > 0 && (before === null || look(row, before).missing.length === 0)).map((row) => {
     const { collection, date } = look(row, app.manifest);
     return `${collection?.name ?? row.collection_key}: ${daysText(row.days_before, date?.label ?? row.date_field)}`;
   });

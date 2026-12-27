@@ -67,6 +67,8 @@ export function AppDateReminders({ slug }: { slug: string }) {
 
   const { reminders, people, max } = list.data;
   const { manifest } = module;
+  // Without a date field the form of a reminder cannot be saved.
+  const dated = datedCollections(manifest).length > 0;
 
   const change = async (request: Promise<Response>, done: string) => {
     setBusy(true);
@@ -93,7 +95,7 @@ export function AppDateReminders({ slug }: { slug: string }) {
   };
   const form = (reminder: Reminder | null) => <ReminderForm key={reminder?.id ?? 'new'} manifest={manifest} people={people} path={path} reminder={reminder} onSave={(input) => save(input, reminder?.id ?? null)} onCancel={close} />;
 
-  if (datedCollections(manifest).length === 0 && reminders.length === 0) {
+  if (!dated && reminders.length === 0) {
     return shell(<EmptyState icon={<Bell size={20} />} title="No dates in this app" description="Its records have no date field, so there is nothing to remind of." />);
   }
   const locked = busy || !module.enabled;
@@ -105,7 +107,7 @@ export function AppDateReminders({ slug }: { slug: string }) {
         <ul className="space-y-3" aria-label="Reminders">
           {reminders.map((reminder) => {
             const { title, lines } = reminderSentences(reminder, manifest, people);
-            const problems = reminderProblems(reminder);
+            const problems = reminderProblems(reminder, dated);
             return (
               <li key={reminder.id} className="deft-soft-card p-4">
                 {editing === reminder.id ? form(reminder) : <>
@@ -129,7 +131,7 @@ export function AppDateReminders({ slug }: { slug: string }) {
                   ))}
                   {reminder.missing.length === 0 && <p className="mt-2 text-[0.75rem] [overflow-wrap:anywhere]" style={muted}>{reminder.is_on ? namesNowText(reminder.names_now) : 'Off. Nobody is reminded.'}</p>}
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button type="button" id={`reminder-edit-${reminder.id}`} aria-describedby={`reminder-${reminder.id}`} disabled={locked || editing !== null} onClick={() => { setSaid(null); setEditing(reminder.id); }} className="deft-btn deft-btn-secondary"><Pencil size={14} aria-hidden /> Edit</button>
+                    {dated && <button type="button" id={`reminder-edit-${reminder.id}`} aria-describedby={`reminder-${reminder.id}`} disabled={locked || editing !== null} onClick={() => { setSaid(null); setEditing(reminder.id); }} className="deft-btn deft-btn-secondary"><Pencil size={14} aria-hidden /> Edit</button>}
                     <button type="button" aria-describedby={`reminder-${reminder.id}`} disabled={locked || editing !== null} onClick={() => setDeleting(reminder)} className="deft-btn deft-btn-secondary"><Trash2 size={14} aria-hidden /> Delete</button>
                   </div>
                 </>}
@@ -140,7 +142,7 @@ export function AppDateReminders({ slug }: { slug: string }) {
       )}
       {editing === 'new' ? <section aria-label="New reminder" className="deft-soft-card p-4">{form(null)}</section>
         : reminders.length >= max ? <p className="text-[0.8125rem]" style={muted}>An app can have {max} reminders. Delete one to add another.</p>
-          : datedCollections(manifest).length > 0 && <button id="reminder-add" type="button" disabled={locked || editing !== null} onClick={() => { setSaid(null); setEditing('new'); }} className="deft-btn deft-btn-primary"><Plus size={14} aria-hidden /> Add a reminder</button>}
+          : dated && <button id="reminder-add" type="button" disabled={locked || editing !== null} onClick={() => { setSaid(null); setEditing('new'); }} className="deft-btn deft-btn-primary"><Plus size={14} aria-hidden /> Add a reminder</button>}
       {deleting && (
         <ConfirmDialog danger title="Delete this reminder?" message="Nobody is reminded by it any more. The records stay." confirmLabel="Delete"
           onCancel={() => setDeleting(null)}

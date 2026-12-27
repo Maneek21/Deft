@@ -423,6 +423,9 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
         const words = proposalWords(action.params);
         if (seenReminders.has(words)) continue;
         seenReminders.add(words);
+        // Only the content decides: another reminder may carry the same key.
+        novelActions.push(action);
+        continue;
       }
       const key = typeof action.params.idempotency_key === 'string' ? action.params.idempotency_key : '';
       if (!key) {
