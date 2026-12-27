@@ -93,14 +93,21 @@ export function userWallTimeToIso(dateKey: string, time: string): string {
   return instant.toISOString();
 }
 
-/** As userWallTimeToIso, but a time that is skipped on that day, because the clocks change, is the one an hour later. */
+/**
+ * As userWallTimeToIso, but for every time. One that is skipped, because the clocks jump, moves on by the size of the jump.
+ * One that comes twice, because they go back, is the earlier.
+ */
 export function userWallTimeOrLaterToIso(dateKey: string, time: string): string {
-  try {
-    return userWallTimeToIso(dateKey, time);
-  } catch {
-    const [hour, minute] = time.split(':');
-    return userWallTimeToIso(dateKey, `${String((Number(hour) + 1) % 24).padStart(2, '0')}:${minute}`);
-  }
+  const wall = Date.parse(`${dateKey}T${time}Z`);
+  if (!Number.isFinite(wall)) throw new Error('Invalid calendar date or time');
+  const wallAt = (instant: number) => {
+    const shown = wallTimePartsInUserTimezone(new Date(instant));
+    return Date.parse(`${shown.date}T${shown.time}Z`);
+  };
+  // No zone is a day away from UTC, so these two offsets stand on either side of a change near this time.
+  const [before, after] = [-86_400_000, 86_400_000].map((away) => wall - (wallAt(wall + away) - (wall + away)));
+  const instants = [before!, after!].filter((instant) => wallAt(instant) === wall);
+  return new Date(instants.length ? Math.min(...instants) : before!).toISOString();
 }
 
 /** Date and time input values for an instant in the signed-in user's timezone. */
@@ -108,7 +115,7 @@ export function wallTimePartsInUserTimezone(value: string | Date): { date: strin
   const instant = typeof value === 'string' ? parseDate(value) : value;
   const { year, month, day, hour, minute } = partsFor(instant);
   return {
-    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    date: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
     time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
   };
 }

@@ -123,7 +123,7 @@ A view can declare up to 8 `quick_filters`, each with a unique `key`, a `name` a
 | `is_empty` | Any eligible field. Supply `true` for empty or `false` for nonempty. |
 | `date_relative` | `date` only. Use `"past"`, `"today"`, `"next_7_days"` or `"next_30_days"`. The last two count today: today and the 6 days after, or today and the 29 days after. The day is that of the person who looks. |
 
-`next_30_days` is newer than the other three. A Deft server from before it refuses the whole file, so leave it out of an app that older servers should install. The starters and Contacts do not use it for that reason. Anyone can still pick **Next 30 days** in the filter of a list and keep it in a saved view.
+`next_30_days` is newer than the other three. A Deft server from before it refuses the whole file, so leave it out of an app that older servers should install. Contacts does not use it for that reason. Three of the starters do: Client work, Event planner and Vendor tracker. Anyone can still pick **Next 30 days** in the filter of a list and keep it in a saved view.
 
 ## Latest related records
 
