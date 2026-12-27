@@ -866,8 +866,9 @@ teamRoutes.get('/:id', async (c) => {
 });
 
 /**
- * Changes a team. Its lead is in it as one, saved in the same step: somebody who is made a guest at that moment leads
- * it no more, before or after. Archiving it ends the agent access it gave, and stops what its people asked through it.
+ * Changes a team. A lead who is named is in it as one, in the same step: somebody who is made a guest at that moment
+ * leads it no more, before or after. Any other change leaves its people alone: the lead of before may have left.
+ * Archiving it ends the agent access it gave, and stops what its people asked through it.
  */
 async function updateTeam(orgId: string, teamId: string, updates: Record<string, unknown>) {
   const { updated, stopped } = await db.transaction(async (tx) => {
@@ -876,7 +877,7 @@ async function updateTeam(orgId: string, teamId: string, updates: Record<string,
       .set(updates)
       .where(and(eq(teams.org_id, orgId), eq(teams.id, teamId)))
       .returning();
-    if (updated?.lead_user_id) {
+    if (updated?.lead_user_id && updates.lead_user_id) {
       await tx
         .insert(teamMembers)
         .values({ org_id: orgId, team_id: updated.id, user_id: updated.lead_user_id, role: 'lead' })
@@ -979,23 +980,26 @@ teamRoutes.post('/:id/members', async (c) => {
   const refused = await refusePersonalAgents(c, user, [parsed.data.user_id]);
   if (refused) return refused;
 
-  const [member] = await db
-    .insert(teamMembers)
-    .values({
-      org_id: user.org_id,
-      team_id: manager.team.id,
-      user_id: parsed.data.user_id,
-      role: parsed.data.role,
-    })
-    .onConflictDoUpdate({
-      target: [teamMembers.team_id, teamMembers.user_id],
-      set: { role: parsed.data.role, updated_at: new Date() },
-    })
-    .returning();
-
-  if (parsed.data.role === 'lead') {
-    await db.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  }
+  // The team first, as when its lead is made a guest (routes/members.ts endLeadsInTx).
+  const member = await db.transaction(async (tx) => {
+    if (parsed.data.role === 'lead') {
+      await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
+    }
+    const [member] = await tx
+      .insert(teamMembers)
+      .values({
+        org_id: user.org_id,
+        team_id: manager.team.id,
+        user_id: parsed.data.user_id,
+        role: parsed.data.role,
+      })
+      .onConflictDoUpdate({
+        target: [teamMembers.team_id, teamMembers.user_id],
+        set: { role: parsed.data.role, updated_at: new Date() },
+      })
+      .returning();
+    return member;
+  });
 
   return c.json(member, 201);
 });
@@ -1013,18 +1017,20 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
   if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   const refused = await refusePersonalAgents(c, user, [userId]);
   if (refused) return refused;
-  const [updated] = await db
-    .update(teamMembers)
-    .set({ role: parsed.data.role, updated_at: new Date() })
-    .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
-    .returning();
+  const updated = await db.transaction(async (tx) => {
+    const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id)).for('update');
+    const [updated] = await tx
+      .update(teamMembers)
+      .set({ role: parsed.data.role, updated_at: new Date() })
+      .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
+      .returning();
+    const lead = parsed.data.role === 'lead';
+    if (updated && (lead || team?.lead === userId)) {
+      await tx.update(teams).set({ lead_user_id: lead ? userId : null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
+    }
+    return updated;
+  });
   if (!updated) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
-
-  if (parsed.data.role === 'lead') {
-    await db.update(teams).set({ lead_user_id: userId, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  } else if (manager.team.lead_user_id === userId) {
-    await db.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  }
 
   return c.json(updated);
 });

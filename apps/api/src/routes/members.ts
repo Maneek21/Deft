@@ -3,7 +3,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -623,6 +623,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     linksThatStay,
     linksOn,
     generalRoom,
+    stopsLeading,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -752,6 +753,13 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     stayingLinks(db, orgId, memberId),
     fileLinksEnabled(db, orgId),
     generalRoomOf(db, orgId, memberId),
+    // Led by name or by their role in it, as endLeadsInTx ends them.
+    db.select({ name: teams.name, count: sql<number>`count(*) OVER ()::int` })
+      .from(teams)
+      .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, memberId), eq(teamMembers.role, 'lead')))
+      .where(and(eq(teams.org_id, orgId), eq(teams.is_archived, false), or(eq(teams.lead_user_id, memberId), isNotNull(teamMembers.id))))
+      .orderBy(nameOrderSql(teams.name), teams.id)
+      .limit(3),
   ]);
   const hiddenSpaces: Record<string, number> = {};
   for (const row of hiddenSpaceRows) hiddenSpaces[row.type] = Number(row.count ?? 0);
@@ -764,8 +772,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     // or doc is out of the trash, or no longer blocked, and whether links are on for the workspace now.
     links_outside: { kept: linksThatStay.filter((link) => link.ready).length, waiting: linksThatStay.filter((link) => link.ready === false).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
-    // For a change to guest, not for a removal: the room they leave with their role.
+    // For a change to guest, not for a removal: the room they leave with their role, and the teams they stop leading.
     leaves_as_guest: generalRoom?.name ?? null,
+    stops_leading_teams: { names: stopsLeading.map((team) => team.name), count: Number(stopsLeading[0]?.count ?? 0) },
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
       spaces: spaceRows,

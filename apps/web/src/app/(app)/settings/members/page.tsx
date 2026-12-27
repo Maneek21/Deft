@@ -147,6 +147,7 @@ type OffboardingPreview = {
   links_outside?: { kept: number; waiting: number; on: boolean };
   /** The general room they are in: they leave it when they become a guest. */
   leaves_as_guest?: string | null;
+  stops_leading_teams?: { names: string[]; count: number };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -212,20 +213,18 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean; 
 }
 
 /** "project Apollo", or "projects" with up to three names and how many more. */
-function someNamed(kind: 'project' | 'team', all: Array<{ name: string }>, total: number): string {
-  const names = all.slice(0, 3).map(({ name }) => name), more = Math.max(total, all.length) - names.length;
+function someNamed(kind: 'project' | 'team', all: string[], total: number): string {
+  const names = all.slice(0, 3), more = Math.max(total, all.length) - names.length;
   const list = new Intl.ListFormat('en', { type: 'conjunction' }).format(more > 0 ? [...names, `${more} more`] : names);
   return `${kind}${names.length + more === 1 ? '' : 's'} ${list}`;
 }
 
-function becomingGuestText({ leaves_as_guest: room, revoke_now, needs_reassignment: { led_projects, led_teams }, counts }: OffboardingPreview): string {
-  // A team can have more than one lead; its named one stands in `led_teams`.
-  const alsoLed = revoke_now.teams.filter((team) => team.role === 'lead' && !led_teams.some(({ id }) => id === team.id));
-  const teams = [...led_teams, ...alsoLed];
+function becomingGuestText({ leaves_as_guest: room, stops_leading_teams: teams, needs_reassignment: { led_projects }, counts }: OffboardingPreview): string {
   return [
     room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.',
-    led_projects.length ? `The ${someNamed('project', led_projects, counts.led_projects)} will have no lead.` : '',
-    teams.length ? `They stop leading the ${someNamed('team', teams, counts.led_teams + alsoLed.length)}.` : '',
+    led_projects.length ? `The ${someNamed('project', led_projects.map(({ name }) => name), counts.led_projects)} will have no lead.` : '',
+    // A team can have more than one lead.
+    teams?.names.length ? `They stop leading the ${someNamed('team', teams.names, teams.count)}.` : '',
   ].filter(Boolean).join(' ');
 }
 

@@ -532,19 +532,18 @@ test('People: before somebody becomes a guest, it says which room they leave', a
 });
 
 test('People: before somebody becomes a guest, it says which projects and teams they stop leading', async () => {
-  const named = (names: string[], role?: string) => names.map((name) => ({ id: name, name, prefix: 'X', handle: 'x', role }));
-  // `leads`: the teams they are in as a lead, whether or not they are the named one.
-  for (const [projects, projectCount, teams, leads, said] of [
-    [['Apollo'], 1, [], [], 'The project Apollo will have no lead.'],
-    [['Apollo', 'Hermes'], 2, ['Press'], ['Press'], 'The projects Apollo and Hermes will have no lead. They stop leading the team Press.'],
-    [['Apollo', 'Hermes', 'Juno', 'Mars'], 15, [], [], 'The projects Apollo, Hermes, Juno, and 12 more will have no lead.'],
-    [[], 0, ['Press'], ['Press', 'Sales'], 'They stop leading the teams Press and Sales.'],
-  ].map((row) => [...row.slice(0, 4), `They see only the rooms they are in. ${row[4]}`]) as Array<[string[], number, string[], string[], string]>) {
+  for (const [projects, projectCount, teams, teamCount, said] of [
+    [['Apollo'], 1, [], 0, 'The project Apollo will have no lead.'],
+    [['Apollo', 'Hermes'], 2, ['Press'], 1, 'The projects Apollo and Hermes will have no lead. They stop leading the team Press.'],
+    [['Apollo', 'Hermes', 'Juno', 'Mars'], 15, [], 0, 'The projects Apollo, Hermes, Juno, and 12 more will have no lead.'],
+    [[], 0, ['Press', 'Sales', 'Stage'], 4, 'They stop leading the teams Press, Sales, Stage, and 1 more.'],
+  ].map((row) => [...row.slice(0, 4), `They see only the rooms they are in. ${row[4]}`]) as Array<[string[], number, string[], number, string]>) {
     const { tab } = await people(({ path: at }) => (at.endsWith('/offboarding-preview') ? {
       leaves_as_guest: null, personal_drive_with_documents: false, cannot_hold_drive_ids: [],
-      revoke_now: { agents: [], teams: [...named(leads, 'lead'), ...named(['Other'], 'member')] },
-      needs_reassignment: { primary_open_tasks: [], led_projects: named(projects), led_teams: named(teams) },
-      counts: { led_projects: projectCount, led_teams: teams.length },
+      stops_leading_teams: { names: teams, count: teamCount },
+      revoke_now: { agents: [], teams: [] },
+      needs_reassignment: { primary_open_tasks: [], led_projects: projects.map((name) => ({ id: name, name, prefix: 'X' })), led_teams: [] },
+      counts: { led_projects: projectCount, led_teams: 0 },
     } : undefined));
     await select(tab, 'Ines');
     await adminActions(tab).locator('xpath=..').getByRole('button', { name: 'Member', exact: true }).click();

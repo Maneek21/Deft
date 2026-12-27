@@ -56,9 +56,9 @@ async function task(projectId: string, assigneeId: string | null) {
     [id, fx.orgId, projectId, numbers += 1, fx.people.owner, assigneeId]);
   return id;
 }
-async function team(leadId: string | null, members: Array<[string, 'lead' | 'member']> = [], org = fx.orgId) {
+async function team(leadId: string | null, members: Array<[string, 'lead' | 'member']> = [], org = fx.orgId, name = 'Team') {
   const id = randomUUID();
-  await fx.client.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id) VALUES ($1, $2, 'Team', $3, 'private', $4)`, [id, org, `t-${id.slice(0, 8)}`, leadId]);
+  await fx.client.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id) VALUES ($1, $2, $5, $3, 'private', $4)`, [id, org, `t-${id.slice(0, 8)}`, leadId, name]);
   for (const [userId, role] of members) {
     await fx.client.query('INSERT INTO team_members (id, org_id, team_id, user_id, role) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), org, id, userId, role]);
   }
@@ -196,8 +196,8 @@ test('a team that is edited at the same moment does not make the guest its lead 
     await fx.client.query(`CREATE TRIGGER ${hold} BEFORE INSERT ON team_members FOR EACH ROW WHEN (NEW.team_id = '${edited}') EXECUTE FUNCTION ${hold}()`);
     await fx.client.query('BEGIN');
     await fx.client.query(`SELECT pg_advisory_xact_lock(hashtext('${hold}'))`);
-    // The edit stands between the team and its lead's place in it.
-    const edit = fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { description: 'New words' });
+    // The edit names the lead once more, and stands between the team and that lead's place in it.
+    const edit = fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { description: 'New words', lead_user_id: lead });
     await waitForBlocked();
     const answer = makeRole(lead, 'guest');
     await waitForBlocked(2, answer);
@@ -210,6 +210,52 @@ test('a team that is edited at the same moment does not make the guest its lead 
   assert.equal(await teamLeadOf(edited), null);
   assert.deepEqual(await teamRoles(edited), { [lead]: 'member' });
   assert.equal((await fx.request(lead, 'PATCH', `/api/teams/${edited}`, { description: 'Mine' })).status, 403);
+});
+
+test('somebody named in the list of a team while they are made a guest leads it in both places or in neither', { skip }, async () => {
+  for (const place of ['added', 'changed'] as const) {
+    const named = await fx.addPerson(), before = await fx.addPerson();
+    const id = await team(before, [[before, 'lead'], [named, 'member']]);
+    await fx.client.query('BEGIN');
+    await fx.client.query('SELECT 1 FROM teams WHERE id = $1 FOR UPDATE', [id]);
+    const naming = place === 'added' ? fx.request(fx.people.owner, 'POST', `/api/teams/${id}/members`, { user_id: named, role: 'lead' })
+      : fx.request(fx.people.owner, 'PATCH', `/api/teams/${id}/members/${named}`, { role: 'lead' });
+    await waitForBlocked();
+    const answer = makeRole(named, 'guest');
+    await waitForBlocked(2, answer);
+    await fx.client.query('COMMIT');
+    assert.deepEqual([(await answer).status, (await naming).status], [200, place === 'added' ? 201 : 200]);
+    const leads = (await teamLeadOf(id)) === named;
+    assert.equal((await teamRoles(id))[named], leads ? 'lead' : 'member', place);
+  }
+});
+
+test('the admin is told of every team that ends, however many others there are', { skip }, async () => {
+  const lead = await fx.addPerson(), other = await fx.addPerson();
+  const told = async () => (await fx.request(fx.people.owner, 'GET', `/api/members/${lead}/offboarding-preview`)).json().then((preview) => preview.stops_leading_teams);
+  assert.deepEqual(await told(), { names: [], count: 0 });
+  for (let i = 0; i < 13; i += 1) await team(other, [[lead, 'member']], fx.orgId, `Any ${i}`);
+  await team(other, [[lead, 'lead'], [other, 'lead']], fx.orgId, 'By role');
+  assert.deepEqual(await told(), { names: ['By role'], count: 1 });
+  await team(lead, [], fx.orgId, 'By name');
+  await team(lead, [[lead, 'lead']], fx.orgId, 'Both');
+  await team(lead, [[lead, 'lead']], fx.orgId, 'Workshop');
+  await team(lead, [[lead, 'lead']], fx.otherOrgId, 'Elsewhere');
+  assert.deepEqual(await told(), { names: ['Both', 'By name', 'By role'], count: 4 });
+});
+
+test('a team that is edited or archived after its lead has left does not take them back in', { skip }, async () => {
+  const lead = await fx.addPerson(), next = await fx.addPerson();
+  const edited = await team(lead, [[lead, 'lead'], [next, 'member']]), archived = await team(lead, [[lead, 'lead']]);
+  assert.equal((await fx.request(fx.people.owner, 'DELETE', `/api/members/${lead}`, {})).status, 200);
+  assert.deepEqual([await teamLeadOf(edited), await teamLeadOf(archived)], [lead, lead], 'the name stays while they are away');
+
+  assert.equal((await fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { description: 'New words' })).status, 200);
+  assert.equal((await fx.request(fx.people.owner, 'POST', `/api/teams/${archived}/archive`)).status, 200);
+  assert.deepEqual([await teamRoles(edited), await teamRoles(archived)], [{ [next]: 'member' }, {}]);
+
+  assert.equal((await fx.request(fx.people.owner, 'PATCH', `/api/teams/${edited}`, { lead_user_id: next })).status, 200);
+  assert.deepEqual([await teamLeadOf(edited), await teamRoles(edited)], [next, { [next]: 'lead' }], 'a new lead is in it as one');
 });
 
 /** Until this many connections wait, the first for this one, or `done` has its answer; for ten seconds at most. */
