@@ -212,15 +212,55 @@ test('only a current owner or admin may Check, as with Save', { skip: !canRun },
   assert.doesNotMatch(JSON.stringify(outsider.body), /Secret job/);
 });
 
-test('two Checks at once both answer; a Check beside a Save never undoes or blocks it', { skip: !canRun }, async () => {
+test('one Check at a time: a second one is told so at once, without a connection or a lock, and Save is not limited', { skip: !canRun }, async () => {
+  const [shopOf, other] = [await seed(), await seed()];
+  await shopOf.create({ name: 'Lamp', status: 'waiting' });
+  const before = await snapshot();
+  // Somebody holds the app, so the first Check waits in its transaction.
+  let letGo!: () => void;
+  const gate = new Promise<void>((done) => { letGo = done; });
+  let locked!: () => void;
+  const isLocked = new Promise<void>((done) => { locked = done; });
+  const holder = db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM module_installations WHERE org_id = ${shopOf.orgId} FOR UPDATE`);
+    locked();
+    await gate;
+  });
+  await isLocked;
+  const first = shopOf.send('upgrade/check', harmless());
+  try {
+    const waits = async () => (await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)).rows[0]!.n;
+    for (let tries = 0; await waits() === 0; tries += 1) {
+      assert.ok(tries < 200, 'the first Check runs');
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    const busy = { status: 429, body: { error: 'Another check is running. Try again in a few seconds.', code: 'MODULE_CHECK_BUSY' } };
+    const original = db.transaction;
+    let opened = 0;
+    db.transaction = ((...args: Parameters<typeof original>) => { opened += 1; return original.apply(db, args); }) as typeof original;
+    try {
+      assert.deepEqual(await shopOf.send('upgrade/check', withoutWaiting()), busy);
+      assert.deepEqual(await other.send('upgrade/check', harmless()), busy);
+    } finally {
+      db.transaction = original;
+    }
+    assert.equal(opened, 0, 'no transaction was opened for them');
+    assert.equal((await other.send('upgrade', harmless())).status, 200, 'Save goes on');
+  } finally {
+    letGo();
+    await holder;
+  }
+  assert.equal((await first).status, 200);
+  // Free again after a Check that passed, and after one that was refused.
+  assert.equal((await shopOf.send('upgrade/check', withoutWaiting())).status, 400);
+  assert.equal((await shopOf.send('upgrade/check', harmless())).status, 200);
+  const rows = async () => (await snapshot()).module_records;
+  assert.equal(await rows(), before.module_records);
+});
+
+test('a Check beside a Save never undoes or blocks it', { skip: !canRun }, async () => {
   const { orgId, create, send } = await seed();
   await create({ name: 'Lamp', status: 'waiting' });
-  const before = await snapshot();
-  const [good, bad] = await Promise.all([send('upgrade/check', harmless()), send('upgrade/check', withoutWaiting())]);
-  assert.equal(good.status, 200);
-  assert.equal(bad.status, 400);
-  assert.deepEqual(await snapshot(), before);
-
   const [checked, saved] = await Promise.all([send('upgrade/check', harmless()), send('upgrade', harmless())]);
   assert.equal(saved.status, 200);
   // Before the Save it passes; after it, the version it started from is gone.

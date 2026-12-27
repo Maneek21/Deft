@@ -2522,6 +2522,12 @@ type ModuleUpgradeOptions = {
 class ModuleUpgradeCheckPassed extends Error {}
 
 /**
+ * One Check at a time in this server process: a Check of a big app holds one of
+ * the few connections for ordinary requests, and locks the app's records.
+ */
+let upgradeCheckRunning = false;
+
+/**
  * Check in the app editor: the very update that Save makes, always taken back.
  * It throws what the update would throw, and returns when the update would be
  * saved. It keeps nothing and sends no live signal.
@@ -2532,10 +2538,17 @@ export async function checkModuleInstallationUpgrade(
   manifest: unknown,
   options: ModuleUpgradeOptions,
 ): Promise<void> {
+  // Before the transaction, so that whoever has to wait takes no connection and no lock.
+  if (upgradeCheckRunning) {
+    throw new ModuleError('Another check is running. Try again in a few seconds.', 'MODULE_CHECK_BUSY', 429);
+  }
+  upgradeCheckRunning = true;
   try {
     await upgradeModuleInstallationToManifest(actor, routeSlug, manifest, { ...options, check_only: true });
   } catch (error) {
     if (!(error instanceof ModuleUpgradeCheckPassed)) throw error;
+  } finally {
+    upgradeCheckRunning = false;
   }
 }
 

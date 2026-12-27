@@ -174,6 +174,32 @@ async function defaultFetch(path: string, init: RequestInit): Promise<Response> 
   return api.fetch(path, init);
 }
 
+const CHECK_TIMEOUT_MS = 60_000;
+
+/**
+ * Asks the server for a Check, and stops waiting after a minute. A Check saves
+ * nothing, so nothing is lost with it.
+ */
+export async function fetchModuleCheck(path: string, init: RequestInit, fetcher: Fetcher = defaultFetch): Promise<Response> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('The check took too long and could not be finished. Nothing was saved. Try again.'));
+      stop.abort();
+    }, CHECK_TIMEOUT_MS);
+  });
+  const answer = async () => {
+    const response = await fetcher(path, { ...init, signal: stop.signal });
+    return new Response(await response.text(), { status: response.status, headers: response.headers });
+  };
+  try {
+    return await Promise.race([answer(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export type ModuleManifestSaveResult = {
   version: string;
   /** The text that was saved (bumped when needed), to keep in the editor. */
@@ -198,13 +224,16 @@ async function sendModuleManifestEdit(options: ModuleManifestEdit, path: 'upgrad
     slug: options.slug,
   });
   if (!check.ok) return check;
-  const response = await (options.fetch ?? defaultFetch)(`/api/modules/${encodeURIComponent(options.slug)}/${path}`, {
+  const address = `/api/modules/${encodeURIComponent(options.slug)}/${path}`;
+  const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'If-Match': options.activeDigest },
     body: check.source,
-  });
+  };
+  const trying = path === 'upgrade/check';
+  const response = await (trying ? fetchModuleCheck(address, init, options.fetch) : (options.fetch ?? defaultFetch)(address, init));
   if (response.ok) return { ...check, response };
-  return { ok: false as const, lines: (await moduleUpdateError(response, `Unable to save ${check.preview.name}.`)).split('\n') };
+  return { ok: false as const, lines: (await moduleUpdateError(response, `Unable to ${trying ? 'check' : 'save'} ${check.preview.name}.`)).split('\n') };
 }
 
 /** Whether Save would work now: the server tries the same update and takes it back. Nothing is saved. */
