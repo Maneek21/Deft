@@ -2539,8 +2539,13 @@ type ModuleUpgradeOptions = {
   expected_active_manifest_digest?: string;
 };
 
+/** The installation that an update is for, and its file before, as the update's own transaction read them. The file is null when it cannot be read. */
+type ReplacedModule = { id: string; manifest: DeftModuleManifestV1 | null };
+
 /** Thrown at the end of a checked update, so that its transaction is taken back. */
-class ModuleUpgradeCheckPassed extends Error {}
+class ModuleUpgradeCheckPassed extends Error {
+  constructor(readonly replaced: ReplacedModule) { super(); }
+}
 
 /**
  * One Check at a time in this server process: a Check of a big app holds one of
@@ -2551,34 +2556,46 @@ let upgradeCheckRunning = false;
 /**
  * Check in the app editor: the very update that Save makes, always taken back.
  * It throws what the update would throw, and returns when the update would be
- * saved. It keeps nothing and sends no live signal.
+ * saved, with what it would replace. It keeps nothing and sends no live signal.
  */
 export async function checkModuleInstallationUpgrade(
   actor: ModuleActor,
   routeSlug: string,
   manifest: unknown,
   options: ModuleUpgradeOptions,
-): Promise<void> {
+): Promise<ReplacedModule> {
   // Before the transaction, so that whoever has to wait takes no connection and no lock.
   if (upgradeCheckRunning) {
     throw new ModuleError('Another check is running. Try again in a few seconds.', 'MODULE_CHECK_BUSY', 429);
   }
   upgradeCheckRunning = true;
   try {
-    await upgradeModuleInstallationToManifest(actor, routeSlug, manifest, { ...options, check_only: true });
+    await replaceModuleManifest(actor, routeSlug, manifest, { ...options, check_only: true });
+    throw new Error('A checked update was not taken back');
   } catch (error) {
     if (!(error instanceof ModuleUpgradeCheckPassed)) throw error;
+    return error.replaced;
   } finally {
     upgradeCheckRunning = false;
   }
 }
 
 export async function upgradeModuleInstallationToManifest(
+  actor: ModuleActor,
+  routeSlug: string,
+  manifest: unknown,
+  options: ModuleUpgradeOptions,
+): Promise<ModuleInstallationView> {
+  return (await replaceModuleManifest(actor, routeSlug, manifest, options)).module;
+}
+
+/** The update, with what it replaced. */
+export async function replaceModuleManifest(
   actorValue: ModuleActor,
   routeSlug: string,
   manifestValue: unknown,
   options: ModuleUpgradeOptions & { check_only?: boolean },
-): Promise<ModuleInstallationView> {
+): Promise<{ module: ModuleInstallationView; replaced: ReplacedModule }> {
   const actor = validatedActor(actorValue);
   assertLifecycleAccess(actor);
   if (options.source === 'sideloaded' && !options.expected_active_manifest_digest) {
@@ -2939,8 +2956,9 @@ export async function upgradeModuleInstallationToManifest(
         saved_views_revalidated: savedViews.length,
       },
     });
-    if (options.check_only) throw new ModuleUpgradeCheckPassed();
-    return { installation, version: activated };
+    const replaced: ReplacedModule = { id: installation.id, manifest: previousManifest };
+    if (options.check_only) throw new ModuleUpgradeCheckPassed(replaced);
+    return { installation, version: activated, replaced };
   });
 
   emitModuleChange(actor.org_id, {
@@ -2953,17 +2971,17 @@ export async function upgradeModuleInstallationToManifest(
     version: updated.version.version,
   });
   await invalidateModuleCatalogCaches(actor.org_id);
-  return toInstallationView(updated, manifest, null);
+  return { module: toInstallationView(updated, manifest, null), replaced: updated.replaced };
 }
 
 export async function updateBundledModule(
   actorValue: ModuleActor,
   slug: string,
-): Promise<ModuleInstallationView> {
+): ReturnType<typeof replaceModuleManifest> {
   assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
-  return upgradeModuleInstallationToManifest(actorValue, slug, manifest, { source: 'bundled' });
+  return replaceModuleManifest(actorValue, slug, manifest, { source: 'bundled' });
 }
 
 /** After the commit: the closed proposals leave the Inbox, each with its receipt. */
