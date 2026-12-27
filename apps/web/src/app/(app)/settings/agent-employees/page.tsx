@@ -409,8 +409,8 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    {/* Left out by the server for somebody who may not see how much it does. */}
-                    {typeof emp.daily_action_count === 'number' && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {/* The server leaves it out for a guest. */}
+                    {typeof emp.daily_action_count === 'number' && (membersOwn ? typeof emp.max_daily_actions === 'number' : emp.viewer_can_use !== false) && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>}
                     {membersOwn && canOpenDeveloper && (
