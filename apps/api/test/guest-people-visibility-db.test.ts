@@ -663,12 +663,15 @@ test('a guest is told who an agent is and whether it works, and nothing of how i
 
     // The answer to handing it a task.
     await c.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [agentEmployee]);
+    await c.query('UPDATE users SET agent_employee_id = $2 WHERE id = $1', [agentUser, agentEmployee]);
     await c.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [task, agentUser]);
     const handed = await call(guest, `/api/tasks/${task}/agent-handoff`, { method: 'POST' });
     assert.equal(handed.status, 200, JSON.stringify(handed.body));
     assert.deepEqual(others(handed.body.employee, [...names, ...health]), []);
   } finally {
     await c.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [task, sharer]);
+    await c.query('UPDATE users SET agent_employee_id = NULL WHERE id = $1', [agentUser]);
+    await c.query("DELETE FROM job_queue WHERE org_id = $1 AND name = 'agent-employee-task'", [org]);
     await c.query('DELETE FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2', [org, agentEmployee]);
     await c.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2', [team, agentUser]);
     await c.query('DELETE FROM team_resources WHERE team_id = $1 AND resource_id = $2', [team, agentEmployee]);
