@@ -105,6 +105,7 @@ import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
+import { carryReminderMarks } from './app-date-reminder-marks.js';
 import { isGuestRole } from './people-visibility-sql.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
@@ -317,7 +318,7 @@ function installationJoinCondition() {
   );
 }
 
-async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1> {
+export async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1> {
   const manifest = parseDeftModuleManifest(version.manifest);
   const computed = await digestModuleManifest(manifest);
   if (computed !== version.manifest_digest) {
@@ -664,7 +665,7 @@ export function toModuleMutationResult(
   };
 }
 
-async function insertAudit(
+export async function insertAudit(
   executor: DbExecutor,
   actor: ModuleActor,
   values: {
@@ -5412,6 +5413,8 @@ export async function commitModuleMerge(actorValue: ModuleActor, installationId:
     const [absorbed] = await tx.update(moduleRecords).set({ is_deleted: true, deleted_at: now, deleted_by_actor_type: identity.type,
       deleted_by_actor_id: identity.id, revision: sql`${moduleRecords.revision} + 1`, updated_by_actor_type: identity.type, updated_by_actor_id: identity.id })
       .where(and(eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installationId), eq(moduleRecords.id, source.id))).returning();
+    // Whoever was told about the absorbed record's date is not told again about the kept one.
+    await carryReminderMarks(tx, { orgId: actor.org_id, installationId, from: source.id, to: target.id });
     const incomingIds = plan.affected_record_ids.filter((id) => id !== target.id && id !== source.id);
     const incoming = incomingIds.length ? await tx.update(moduleRecords).set({ revision: sql`${moduleRecords.revision} + 1`, updated_by_actor_type: identity.type, updated_by_actor_id: identity.id })
       .where(and(eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installationId), inArray(moduleRecords.id, incomingIds))).returning() : [];

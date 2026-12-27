@@ -65,6 +65,7 @@ import {
   updateModuleRecord,
   updateModuleSavedView,
 } from '../lib/module-service.js';
+import { createAppDateReminder, deleteAppDateReminder, listAppDateReminders, previewAppDateReminder, updateAppDateReminder } from '../lib/app-date-reminders.js';
 import { isModuleError, ModuleError } from '../lib/module-errors.js';
 import { parseModuleManifestUpload } from '../lib/module-manifest-upload.js';
 import {
@@ -321,6 +322,37 @@ moduleRoutes.delete('/:slug/saved-views/:viewId', async (c) => {
   } catch (error) {
     return moduleFailure(c, error);
   }
+});
+
+// Reminders for a date field (lib/app-date-reminders.ts). Owners and admins only.
+moduleRoutes.get('/:slug/date-reminders', async (c) => {
+  try {
+    return c.json(await listAppDateReminders(moduleManagerFromContext(c), ModuleSlugSchema.parse(c.req.param('slug'))));
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.post('/:slug/date-reminders', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({ reminder: await createAppDateReminder(moduleManagerFromContext(c), { slug }, await c.req.json().catch(() => null)) }, 201);
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.post('/:slug/date-reminders/preview', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({ names_now: await previewAppDateReminder(moduleManagerFromContext(c), slug, await c.req.json().catch(() => null)) });
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.patch('/:slug/date-reminders/:reminderId', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({ reminder: await updateAppDateReminder(moduleManagerFromContext(c), slug, c.req.param('reminderId'), await c.req.json().catch(() => null)) });
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.delete('/:slug/date-reminders/:reminderId', async (c) => {
+  try {
+    await deleteAppDateReminder(moduleManagerFromContext(c), ModuleSlugSchema.parse(c.req.param('slug')), c.req.param('reminderId'));
+    return c.body(null, 204);
+  } catch (error) { return moduleFailure(c, error); }
 });
 
 moduleRoutes.get('/:slug/references', async (c) => {

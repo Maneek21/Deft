@@ -8,6 +8,7 @@
 // document-history-retention.ts does: a job key for each UTC day, the next
 // day scheduled first. Times are UTC wall time, as stored.
 import { sql, type SQL } from 'drizzle-orm';
+import { deletePastReminderMarks } from '../../lib/app-date-reminder-marks.js';
 import { db } from '../../lib/db.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { JobData } from '../types.js';
@@ -103,6 +104,6 @@ export async function deleteOldRecords(now: Date, { batchSize = BATCH_SIZE, maxB
 export async function handleOldRecordsRetention(_job: JobData): Promise<void> {
   const now = new Date();
   await ensureOldRecordsRetention(now);
-  const removed = await deleteOldRecords(now);
+  const removed = { ...await deleteOldRecords(now), app_date_reminder_marks: await deletePastReminderMarks(now) };
   if (Object.values(removed).some((count) => count > 0)) console.log('[old-records-retention] Deleted <redacted> old record(s)');
 }

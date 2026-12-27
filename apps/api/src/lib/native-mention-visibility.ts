@@ -190,6 +190,8 @@ export function planOnceSql(condition: SQL): SQL {
  * while the reader may see that task (signOffNoticeVisibleSql), in every role.
  * A notice of a plain "@Name" in a task or a comment on one is shown only
  * while the reader may see that task (taskMentionVisibleSql), in every role.
+ * A notice that names records of an app (`metadata.named_app_id`) is shown only
+ * while the reader may open that app (readsAppSql).
  * These checks stand outside the mention/source CASE, so they hold whichever
  * branch the notification takes, a mention delivery included. A notification
  * that names none of these (reminders without a source, system notices) is
@@ -208,11 +210,11 @@ export function nativeNotificationAccessSql(
  * names nothing outside the shape, and false on any other (fail closed). Read the shape first, on the snapshot the
  * rule runs on or on rows locked until it has run: `noticeShapeColumns`, `noticeShapeOf`.
  */
-export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'taskMention' | 'signOff' | 'leaders', boolean>>;
+export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'taskMention' | 'signOff' | 'leaders' | 'app', boolean>>;
 
 /** Any notice: the whole rule. */
 export const EVERY_NOTICE: NoticeShape = Object.freeze({
-  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, taskMention: true, signOff: true, leaders: true,
+  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, taskMention: true, signOff: true, leaders: true, app: true,
 });
 
 /**
@@ -238,6 +240,7 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
     taskMention: taskMentionSql(metadata, type),
     signOff: sql<boolean>`(${named.signOffId} IS NOT NULL)`,
     leaders: noticeForLeadersSql(metadata),
+    app: sql<boolean>`(${named.appId} IS NOT NULL)`,
   };
 }
 
@@ -270,12 +273,22 @@ export function leadsWorkspaceSql(userId: string | SQL, orgId: SQL): SQL {
     AND notice_leader.user_id = ${userId} AND notice_leader.is_active = true AND notice_leader.role IN ('owner', 'admin'))`;
 }
 
+/**
+ * A notice that names records of an app (lib/app-date-reminders.ts) is shown
+ * while that app is on and the reader is in the workspace and not a guest, as
+ * its records are (module-access-policy.ts). Never null.
+ */
+function readsAppSql(userId: string | SQL, appId: SQL, orgId: SQL): SQL {
+  return sql`(${fullWorkspaceViewSql(userId, orgId)} AND COALESCE((SELECT named_app.is_enabled AND NOT named_app.is_deleted
+    FROM module_installations named_app WHERE named_app.id = ${appId} AND named_app.org_id = ${orgId}), false))`;
+}
+
 /** The shape covering every one of `rows`, read with `noticeShapeColumns`. */
 export function noticeShapeOf(rows: ReadonlyArray<Record<keyof NoticeShape, unknown>>): NoticeShape {
   const names = (part: keyof NoticeShape) => rows.some((row) => row[part] !== false);
   return Object.freeze({
     wiki: names('wiki'), delivery: names('delivery'), space: names('space'), message: names('message'),
-    document: names('document'), drive: names('drive'), work: names('work'), taskMention: names('taskMention'), signOff: names('signOff'), leaders: names('leaders'),
+    document: names('document'), drive: names('drive'), work: names('work'), taskMention: names('taskMention'), signOff: names('signOff'), leaders: names('leaders'), app: names('app'),
   });
 }
 
@@ -296,6 +309,7 @@ function noticeReferences(metadata: SQL, link: SQL) {
     documentId: sql`(${metadata}->>'document_id')`,
     deliveryId: sql`${metadata}->>'native_mention_delivery_id'`,
     signOffId: sql`(${metadata}->>'sign_off_id')`,
+    appId: sql`(${metadata}->>'named_app_id')`,
   };
 }
 
@@ -334,7 +348,7 @@ function noticeAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL, type: SQL, leave: Readonly<{ delivery: boolean; document: boolean }>,
   shape: NoticeShape,
 ): { condition: SQL; left: NoticeLeftChecks } {
-  const { spaceId, messageId, driveId, documentId, deliveryId, signOffId } = noticeReferences(metadata, link);
+  const { spaceId, messageId, driveId, documentId, deliveryId, signOffId, appId } = noticeReferences(metadata, link);
   // A reviewer's notice of a request for access (owner review (c)); never null.
   const accessRequest = sql`COALESCE(${type}::text = 'document_access_request' AND ${metadata}->>'subtype' = 'access_request', false)`;
   const requestPending = sql`COALESCE((SELECT notice_request.status = 'pending' FROM document_access_requests notice_request
@@ -386,8 +400,10 @@ function noticeAccessSql(
     : sql`(${named} AND (${signOffId} IS NULL OR ${signOffNoticeVisibleSql(userId, signOffId, orgId)}))`;
   const withTaskMention = !shape.taskMention ? withSignOff
     : sql`(${withSignOff} AND (NOT ${names.taskMention} OR ${taskMentionVisibleSql(userId, metadata, orgId)}))`;
-  const condition = !shape.leaders ? withTaskMention
+  const withLeaders = !shape.leaders ? withTaskMention
     : sql`(${withTaskMention} AND (NOT ${names.leaders} OR ${leadsWorkspaceSql(userId, orgId)}))`;
+  const condition = !shape.app ? withLeaders
+    : sql`(${withLeaders} AND (${appId} IS NULL OR ${readsAppSql(userId, appId, orgId)}))`;
   return {
     condition,
     left: {
