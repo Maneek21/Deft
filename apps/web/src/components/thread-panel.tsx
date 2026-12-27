@@ -42,7 +42,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { messagesDrawn, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
@@ -343,6 +343,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  useEffect(() => messagesDrawn(replies), [replies]);
   // A line about a request that Deft took away again leaves nothing behind.
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
   // A deleted reply keeps its place and is not counted, as under the message in the room.
@@ -392,7 +393,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id));
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id), spaceId, messageId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);

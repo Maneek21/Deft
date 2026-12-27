@@ -66,7 +66,7 @@ const SERVER = `(() => {
   };
 })();`;
 
-async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0, onDocument = false } = {}) {
+async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0, onDocument = false, second = false } = {}) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: phone ? 390 : 1440, height: height || (phone ? 844 : 900) }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
@@ -76,6 +76,7 @@ async function open({ phone = false, thread = true, theme = 'light' as 'light' |
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
   await page.evaluate(SERVER);
+  if (second) await page.evaluate(() => { (window as any).__secondSpace = true; });
   if (onDocument) await page.evaluate(() => { (window as any).__deftOnDocument = true; });
   await page.addScriptTag({ content: js });
   await (thread ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
@@ -195,6 +196,52 @@ for (const place of ['room', 'thread'] as const) {
       assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
       await deliver(page, 'message:deleted', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null });
       await message.getByRole('textbox', { name: 'Edit message' }).waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit that failed is still asked about in another ${place}, where it waits with its words`, async () => {
+    const id = place === 'thread' ? 'r1' : 'm2';
+    const { page, errors, close } = await open({ thread: place === 'thread', second: true });
+    /** Opens a thread with the button of its message, or a room as a link does. */
+    const goTo = async (to: string) => {
+      if (place === 'room') return page.evaluate((space: string) => { history.pushState(null, '', `/chat?space=${space}`); dispatchEvent(new PopStateEvent('popstate')); }, to);
+      const root = page.locator(`[data-message-id="${to}"]`);
+      await root.hover();
+      await root.getByRole('button', { name: 'Reply', exact: true }).click();
+    };
+    const [here, there] = place === 'thread' ? ['m1', 'm2'] : ['s1', 's2'];
+    try {
+      await page.evaluate(() => {
+        const [lee, priya] = [{ user_id: 'u-lee', user_name: 'Lee Moreau' }, { user_id: 'u-priya', user_name: 'Priya Shah' }];
+        const row = (id: string, more: object) => ({ id, space_id: 's1', user_kind: 'human', user_avatar: null, is_deleted: false, is_pinned: false, edited_at: null,
+          created_at: '2026-10-22T10:00:03.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], ...more });
+        Object.assign((window as any).__answers, {
+          'GET /api/messages/m2/thread': { body: { parent: row('m2', { ...priya, content: '<p>I will write</p>' }), replies: [row('r9', { ...lee, parent_id: 'm2', content: '<p>Fine</p>' })] } },
+          'GET /api/messages/s2': { body: { messages: [row('n1', { ...lee, space_id: 's2', content: '<p>Welcome</p>' })] } },
+        });
+      });
+      const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+      const other = place === 'thread' ? reply(page, 'r9') : page.locator('[data-message-id="n1"]');
+      await message.hover();
+      await message.getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await message.getByRole('alert').waitFor();
+      await goTo(there!);
+      await other.waitFor();
+      await message.waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'it waits in the first one');
+      await goTo(here!);
+      const box = message.getByRole('textbox', { name: 'Edit message' });
+      await box.getByText('write to them').waitFor();
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      await message.getByRole('button', { name: 'Cancel editing' }).click();
+      await box.waitFor({ state: 'detached' });
       assert.deepEqual(await unsaved(page), []);
       assert.deepEqual(errors, []);
     } finally { await close(); }

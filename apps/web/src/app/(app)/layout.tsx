@@ -46,7 +46,7 @@ import {
 } from '@/lib/space-access';
 import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
 import { draftSession } from '@/lib/composer-text';
-import { roomLost, roomsListed } from '@/lib/room-outbox';
+import { messageDeleted, roomLost, roomsListed } from '@/lib/room-outbox';
 import useSWR, { mutate as swrMutate, SWRConfig } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -631,8 +631,10 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     const socket = getSocket(token);
     const onCut = (why: unknown) => { if (why === 'io server disconnect') forgetBoards(); };
+    const onDeleted = ({ id }: { id: string }) => messageDeleted(id);
     socket.on('disconnect', onCut);
-    return () => { socket.off('disconnect', onCut); };
+    socket.on('message:deleted', onDeleted);
+    return () => { socket.off('disconnect', onCut); socket.off('message:deleted', onDeleted); };
   }, [user?.id]);
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');

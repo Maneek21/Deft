@@ -1249,6 +1249,7 @@ test('a task open on a project that somebody has just deleted says so, whatever 
   await panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
   await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
   await said.first().waitFor();
+  await untilUnsaved(page, []);
 
   // A description, with its words kept.
   await typeAtEnd(page, ' Twice.');

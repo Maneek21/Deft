@@ -150,6 +150,8 @@ const UNSAVED_NOTICE = 'task-unsaved:';
 // What was chosen or written and not saved is in its message, which can send it again.
 onUnsavedAsked(() => shownToasts().filter((name) => name.startsWith(UNSAVED_NOTICE))
   .map((name) => ({ kind: 'task', id: name.slice(UNSAVED_NOTICE.length).split(':')[0]! })));
+/** The name of the one that says it cannot be saved: its project was deleted, so nothing waits. */
+export const refusedNotice = (id: string, thing: string) => `task-refused:${id}:${thing}`;
 /** The name of the one that says it is saved after all. */
 export const savedNotice = (id: string, thing: string) => `task-saved:${id}:${thing}`;
 
@@ -289,7 +291,7 @@ export function startTaskChange(id: string, things: string[], { change, shown, r
       const { updated_at } = answer?.row ?? {};
       if (answer || readAgain) tell({ id, sent, ...rest, ...(whole && row && { row }), ...(typeof updated_at === 'string' && { version: updated_at }), ...(readAgain && { again: readAgain }) });
       for (const send of takenBack) send();
-      return !tryAgain && own.filter(({ thing, one }) => one.made === made && withdrawToast(unsavedNotice(id, thing))).length > 0;
+      return !tryAgain && own.filter(({ thing, one }) => one.made === made && [unsavedNotice, refusedNotice].map((name) => withdrawToast(name(id, thing))).some(Boolean)).length > 0;
     },
     /**
      * The values each field may hold when this change arrives, as the server takes them (`expected`): what was read or

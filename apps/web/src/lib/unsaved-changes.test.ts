@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatDraftKey } from './chat-drafts';
 import { draftSession, keepDraft } from './composer-text';
-import { roomLost, roomOutbox, roomsListed } from './room-outbox';
+import { messageDeleted, messagesDrawn, roomLost, roomOutbox, roomsListed } from './room-outbox';
 import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
 import { startTaskChange } from './task-saves';
@@ -101,6 +101,42 @@ test('a message that failed counts until it is sent, or its text is taken out of
   roomsListed(new Set(['space-2']));
   counted(true, 'back in the room, with the words');
   clearSessionLocalData();
+});
+
+test('an answer that failed counts while its thread can be opened, and a message whose key is used up counts too', () => {
+  const nothing = { quote: null, files: [], documents: [] };
+  const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello' }] }] };
+  const message = (id: string) => ({ id, user_id: 'u1', created_at: new Date().toISOString(), content: 'Hello' }) as never;
+  const [inRoom, inThread] = [undefined, 'm1'].map((root) => chatDraftKey({ orgId: 'o1', userId: 'u1' }, 'space-1', root)!);
+  const failed = (outbox: ReturnType<typeof roomOutbox>, draftKey: string, id: string, key: string | null) => {
+    const before = outbox.begin(message(id), 'Hello', nothing, [], Number(id.at(-1)), { draftKey, path: '/', post: {}, doc, kept: () => {} });
+    outbox.leave(id, []);
+    outbox.fail(id, key);
+    keepDraft(draftKey, doc, draftSession());
+    return before;
+  };
+  const counted = (is: boolean, why: string) => assert.deepEqual(unsavedNow(), is ? [{ kind: 'message' }] : [], why);
+
+  const thread = roomOutbox('test', 'thread:m1');
+  failed(thread, inThread!, 'sending:1', 'key-1');
+  counted(true, 'its words are in the box of the thread');
+  messageDeleted('m2');
+  counted(true, 'another message was deleted');
+  messagesDrawn([{ id: 'm1', is_deleted: true }]);
+  counted(false, 'the message above it is deleted');
+  messagesDrawn([{ id: 'm1', is_deleted: false }]);
+  counted(true, 'the deletion was refused');
+  messageDeleted('m1');
+  counted(false, 'the server says that it is deleted');
+  failed(thread, inThread!, 'sending:2', 'key-2');
+  counted(false, 'it failed after that');
+
+  const room = roomOutbox('test', 'space-1');
+  failed(room, inRoom!, 'sending:3', null);
+  counted(true, 'its words are in the box, and its key is used up');
+  assert.equal(failed(room, inRoom!, 'sending:4', 'key-4'), undefined, 'sent again, it is a new message');
+  clearSessionLocalData();
+  counted(false, 'the session ended');
 });
 
 test('a place that is gone says nothing any more', () => {

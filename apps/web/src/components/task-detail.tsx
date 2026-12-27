@@ -52,7 +52,7 @@ import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
 import { DESCRIPTION_DRAFT, onUnsavedAsked } from '@/lib/unsaved-changes';
-import { chosenNow, hasSaved, onItsWay, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, valueOf, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
+import { chosenNow, hasSaved, onItsWay, onTaskSaved, refusedNotice, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, valueOf, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { useToast, withdrawToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
@@ -1881,7 +1881,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (took) say(`${name} saved.`, { once: savedNotice(id, thing) });
     if (!refusal) return;
     withdrawToast(savedNotice(id, thing));
-    if (refusal.code === 'PROJECT_DELETED') return say(refusal.reason, { tone: 'error' });
+    if (refusal.code === 'PROJECT_DELETED') {
+      withdrawToast(unsavedNotice(id, thing));
+      return say(refusal.reason, { tone: 'error', once: refusedNotice(id, thing) });
+    }
     const unsaved = value === null ? 'was not cleared' : `“${words(value)}” was not saved`;
     sayUnsaved(id, change, `${name} ${unsaved}. ${refusal.reason}`,
       (now) => changedMeanwhileText(name, now === null ? null : words(now), value === null ? null : words(value)), refusal, names);

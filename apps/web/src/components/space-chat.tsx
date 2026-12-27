@@ -119,7 +119,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
+import { messagesDrawn, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -575,6 +575,7 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  useEffect(() => messagesDrawn(messages), [messages]);
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   // The room `messages` belong to: right after a switch they are still those of the room before.
   const [messagesSpaceId, setMessagesSpaceId] = useState<string | null>(null);
@@ -689,7 +690,7 @@ export function SpaceChat({
   const say = useCallback((message: string) => toast({ message }), [toast]);
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId, spaceId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);

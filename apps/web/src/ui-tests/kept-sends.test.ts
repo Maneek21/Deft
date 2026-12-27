@@ -6,6 +6,7 @@ import { keptDraft, takeCameBack } from '../lib/composer-text';
 import { resumeKeptSends, SEND_AGAIN_MS } from '../lib/resume-sends';
 import { postMessage, roomOutbox, type OutboxRow } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
+import { unsavedNow } from '../lib/unsaved-changes';
 
 // What this tab keeps of a message on its way, and what the page after it does with that.
 class FakeStorage {
@@ -156,6 +157,30 @@ test('refused when it is sent again, only that message is in the box after a rel
     assert.deepEqual([texts('a'), outbox('a').read().tried.map((one) => one.body), keptCount()], [['Plan'], [JSON.stringify({ content: 'Plan' })], 1]);
   }
   assert.deepEqual(posts.map((one) => one.key), [key]);
+});
+
+test('an answer whose message is deleted is not sent, and is not asked about, before and after a reload', async (t) => {
+  const gone = () => Response.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, { status: 404 });
+  const { posts } = server(t, { Yes: gone, No: () => Response.json({ error: 'Unavailable' }, { status: 503 }) });
+  const answer = async (text: string, at: number) => {
+    const post = { content: text, parent_id: 'm1' };
+    const draftKey = chatDraftKey(ME, 'a', 'm1')!;
+    const thread = outbox('thread:m1');
+    thread.begin({ id: `r${at}`, user_id: 'me', created_at: '2026-10-22T11:00:00.000Z', content: text }, JSON.stringify(post), nothing, [], at,
+      { draftKey, path: '/api/messages/a', post, doc: doc(text), kept: () => {} });
+    const { key } = thread.leave(`r${at}`, []);
+    assert.equal((await postMessage('/api/messages/a', post, key)).ok, false);
+    thread.fail(`r${at}`, key);
+    writeChatDraft(draftKey, doc(text));
+  };
+  await answer('No', ++sent);
+  assert.deepEqual([unsavedNow(), keptCount()], [[{ kind: 'message' }], 1], 'it can be sent again');
+  await answer('Yes', ++sent);
+  for (let page = 0; page < 2; page += 1) {
+    assert.deepEqual([unsavedNow(), keptCount()], [[], 0]);
+    await nextPage();
+  }
+  assert.equal(posts.length, 2);
 });
 
 test('a scheduled message goes on after a reload under its key, and exists once', async (t) => {

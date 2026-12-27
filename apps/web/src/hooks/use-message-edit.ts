@@ -3,13 +3,15 @@ import { api } from '@/lib/api';
 import { isBlankHtml } from '@deft/shared/rich-text';
 import { tryChatWrite } from '@/lib/chat-write';
 import { draftSession } from '@/lib/composer-text';
+import { canOpen } from '@/lib/room-outbox';
 import { onUnsavedAsked } from '@/lib/unsaved-changes';
 
 /**
  * The one message being edited in a room or a thread, its text, and saving it. `offerDelete` is asked instead of saving a
- * message with nothing left in it.
+ * message with nothing left in it. `spaceId` and `threadId`: where the person is now. An edit waits in the place it was
+ * opened in while they are in another one.
  */
-export function useMessageEdit(sayFailed: (message: string) => void, offerDelete: (id: string) => void) {
+export function useMessageEdit(sayFailed: (message: string) => void, offerDelete: (id: string) => void, spaceId: string, threadId?: string) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setContent] = useState('');
   // The words as they are now, also before the page has drawn them: a save sends these.
@@ -32,6 +34,14 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     editAttempt.current += 1;
     setEditError(null);
   }, [editingId]);
+
+  const here = useRef({ spaceId, threadId });
+  here.current = { spaceId, threadId };
+  const openedIn = useRef(here.current);
+  useEffect(() => { openedIn.current = here.current; }, [editingId]);
+  // Not saved, for as long as the words are kept and the person can get back to them.
+  useEffect(() => (editingId && editError
+    ? onUnsavedAsked(() => (canOpen(openedIn.current.spaceId, openedIn.current.threadId, editingId) ? [{ kind: 'edit' }] : [])) : undefined), [editingId, editError]);
 
   /** True once it is saved and the box is closed. */
   const saveEdit = async (id: string, hasFiles: boolean): Promise<boolean> => {

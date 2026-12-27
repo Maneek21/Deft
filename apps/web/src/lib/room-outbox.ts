@@ -7,7 +7,7 @@
  */
 import type { JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
-import { draftSpace } from './chat-drafts';
+import { draftSpace, draftThread } from './chat-drafts';
 import { isBlank, keptDraft } from './composer-text';
 import { dropSend, failSend, keepSend, type KeptSend } from './kept-sends';
 import { beginSend, endSend, ownIds, type BeforeSend, type PendingSend } from './pending-sends';
@@ -86,6 +86,7 @@ async function pageGoes(): Promise<boolean> {
 /** The message was saved under this key before, and deleted since: the key is used up. */
 export class SavedThenDeletedError extends Error {}
 const DELETED = 'The previously created resource is no longer available'; // apps/api/src/lib/native-create.ts
+const NO_PARENT = 'Parent message not found'; // apps/api/src/routes/messages.ts
 
 /**
  * Posts one message, or one to be sent later. One that is `kept` never fails because the page goes: the next page asks
@@ -106,6 +107,8 @@ export async function postMessage(path: string, body: unknown, intentKey: string
     throw error;
   }
   if (response.status === 404 && text.includes(DELETED)) throw new SavedThenDeletedError('Failed to send message');
+  const parent = (body as { parent_id?: string } | null)?.parent_id;
+  if (response.status === 404 && parent && text.includes(NO_PARENT)) messageDeleted(parent);
   // Read to its end: what is left to do with it does not depend on the page.
   return new Response(text || null, { status: response.status, headers: response.headers });
 }
@@ -140,10 +143,29 @@ onSessionEnd(() => {
 let listed: ReadonlySet<string> | null = null;
 export const roomsListed = (ids: ReadonlySet<string>): void => { listed = ids; };
 export const roomLost = (id: string): void => { listed = listed && new Set([...listed].filter((other) => other !== id)); };
-onSessionEnd(() => { listed = null; });
+/** The messages that this page knows are deleted: nothing is written in their threads any more, nor in them. */
+const deleted = new Set<string>();
+onSessionEnd(() => { listed = null; deleted.clear(); });
+const inDeletedThread = (draftKey: string | null) => Boolean(draftKey && deleted.has(draftThread(draftKey) ?? ''));
+/** As the messages are drawn: one whose deletion was refused is there again. */
+export function messagesDrawn(rows: readonly { id: string; is_deleted?: boolean }[]): void {
+  for (const { id, is_deleted } of rows) if (is_deleted) deleted.add(id); else deleted.delete(id);
+}
+/** The server says so. The replies that could not be sent there do not come back after a reload. */
+export function messageDeleted(id: string): void {
+  deleted.add(id);
+  for (const [room, state] of rooms) {
+    const over = state.tried.filter((send) => send.kept && inDeletedThread(send.draftKey));
+    for (const send of over) dropSend(send.kept!);
+    if (over.length > 0) rooms.set(room, { ...state, tried: state.tried.map((send) => (over.includes(send) ? { ...send, kept: null } : send)) });
+  }
+}
+/** Whether the person can still get to what is written in this room, and in these messages of it. */
+export const canOpen = (spaceId: string, ...messageIds: Array<string | null | undefined>): boolean => (!listed || listed.has(spaceId))
+  && !messageIds.some((id) => id && deleted.has(id));
 
-/** Whether a message that failed still stands in its box, its text or what went with it, in a room the person can open. */
-const standsInBox = ({ attached: { quote, files, documents }, hasText, draftKey }: Tried, state: RoomOutboxState<Row>) => (!draftKey || !listed || listed.has(draftSpace(draftKey)))
+/** Whether a message that failed still stands in its box, its text or what went with it, in a room and thread the person can open. */
+const standsInBox = ({ attached: { quote, files, documents }, hasText, draftKey }: Tried, state: RoomOutboxState<Row>) => (!draftKey || canOpen(draftSpace(draftKey), draftThread(draftKey)))
   && (Boolean(quote && state.quotes.includes(quote)) || files.some(({ id }) => state.files.some((file) => file.id === id))
     || documents.some(({ id }) => state.documents.some((doc) => doc.id === id)) || Boolean(hasText && draftKey && keptDraft(draftKey)));
 onUnsavedAsked(() => ([...rooms.values()].some((state) => state.sends.length + state.scheduling.length > 0 || state.tried.some((send) => standsInBox(send, state)))
@@ -201,7 +223,8 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
   const forget = (tried: readonly Tried[]) => { for (const { kept } of tried) if (kept) dropSend(kept); };
   const take = (id: string, body: string, attached: Attached, at: number, message: { row: T; shown: readonly T[] } | null, keep?: Keep) => {
     const { tried } = read();
-    const again = tried.find((send) => send.body === body);
+    // One that is neither posted nor kept is a new message, under a new key.
+    const again = tried.find((send) => (send.posted || send.kept) && send.body === body);
     const before = again?.posted ? again : undefined;
     const key = again?.key ?? crypto.randomUUID();
     const sent: Sent = { attached, body, at, key, draftKey: keep?.draftKey ?? null, hasText: Boolean(keep && !isBlank(keep.doc)) };
@@ -269,19 +292,19 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
     fail(id, key, savedId) {
       const held = underway.get(slot(id));
       underway.delete(slot(id));
-      if (held?.kept && key === null) dropSend(held.kept);
-      const kept = held?.kept && key !== null && failSend(held.kept) ? held.kept : null;
       const drawn = read().sends.find((one) => one.message.id === id);
       const send = drawn ?? read().scheduling.find((one) => one.id === id);
+      const over = key === null || inDeletedThread(send?.draftKey ?? null);
+      if (held?.kept && over) dropSend(held.kept);
+      const kept = held?.kept && !over && failSend(held.kept) ? held.kept : null;
       if (!send) return;
       update((state) => ({
         sends: endSend<T, RoomSend<T>>(state.sends, id, savedId),
         scheduling: state.scheduling.filter((one) => one.id !== id),
         ...back(send.attached, send.at, state),
-        // Neither posted nor kept, it is a new message the next time.
-        tried: key || kept ? [...state.tried, {
+        tried: [...state.tried, {
           body: send.body, known: drawn?.known ?? new Set<string>(), since: drawn?.since ?? 0, key: key || send.key, posted: Boolean(key), attached: send.attached, kept, draftKey: send.draftKey, hasText: send.hasText,
-        }] : state.tried,
+        }],
       }));
     },
     emptied() {
