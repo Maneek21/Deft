@@ -42,7 +42,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { messageDeleted, outboxSession, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
@@ -540,6 +540,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         const events = reads.settle(ticket);
         if (cancelled || activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return;
         const loaded: Message[] = data.replies || data.messages || [];
+        messagesRead(loaded);
         // Fetched rows are authoritative; live events received during the
         // read are replayed on top.
         setReplies((previous) => replayMessageEvents(mergeMessagesById(previous, loaded), events));
@@ -577,6 +578,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       const events = reads.settle(ticket);
       if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.replies || data.messages || [];
+      messagesRead(loaded);
       setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
       setCatchUps((count) => count + 1);
       const readSpaceId = spaceIdRef.current;
@@ -672,6 +674,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         const events = reads.settle(ticket);
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
+        messagesRead(fetched);
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
         setCatchUps((count) => count + 1);
         // The opening read already marks the thread. Later reads tell the
@@ -827,10 +830,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const handleDelete = async (id: string) => {
     const mark = (is_deleted: boolean) => setReplies((prev) => prev.map((reply) => (reply.id === id ? { ...reply, is_deleted } : reply)));
     mark(true);
-    const asked = outboxSession();
     // 404: the reply is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done) messageDeleted(id, asked);
     if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); return; }
     mark(false);
     sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);

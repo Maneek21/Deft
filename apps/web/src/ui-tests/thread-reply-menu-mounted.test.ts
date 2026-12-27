@@ -180,7 +180,7 @@ for (const phone of [false, true]) {
 }
 
 for (const place of ['room', 'thread'] as const) {
-  test(`${place}: an edit that failed is asked about no more once its message is deleted`, async () => {
+  for (const heard of ['at once', 'when the connection is back'] as const) test(`${place}: an edit that failed is asked about no more once its message is deleted, heard ${heard}`, async () => {
     const id = place === 'thread' ? 'r1' : 'm2';
     const { page, errors, close } = await open({ thread: place === 'thread' });
     try {
@@ -199,7 +199,17 @@ for (const place of ['room', 'thread'] as const) {
         await page.getByText('This message was deleted').first().waitFor();
         assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'the thread is open, and its edit can still be saved');
       }
-      await deliver(page, 'message:deleted', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null });
+      if (heard === 'at once') await deliver(page, 'message:deleted', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null });
+      else {
+        await page.evaluate(([path, gone]: string[]) => {
+          const w = window as any, { body } = w.__deftApiOverride('GET', path);
+          const list = body.replies ? 'replies' : 'messages';
+          w.__answers[`GET ${path}`] = { body: { ...body, [list]: body[list].map((row: any) => (row.id === gone ? { ...row, content: '', is_deleted: true } : row)) } };
+          w.__deftDeliver('disconnect', 'transport close');
+          w.__deftDeliver('connect');
+          w.__deftDeliver('presence:init', []);
+        }, [place === 'thread' ? '/api/messages/m1/thread' : '/api/messages/s1', id]);
+      }
       await message.getByRole('textbox', { name: 'Edit message' }).waitFor({ state: 'detached' });
       assert.deepEqual(await unsaved(page), []);
       assert.deepEqual(errors, []);

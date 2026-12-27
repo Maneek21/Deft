@@ -119,7 +119,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { messageDeleted, messagesRead, outboxSession, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
+import { messageDeleted, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -1671,10 +1671,8 @@ export function SpaceChat({
       message.id === id ? { ...message, is_deleted: true } : message
     )));
     setMoreMenuId(null);
-    const asked = outboxSession();
     // 404: the message is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done) messageDeleted(id, asked);
     if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
