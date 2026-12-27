@@ -280,6 +280,17 @@ test('a cleared field of a record stands with its old value, and a long text wit
   assert.ok(!read(markup(recordChange({ ...change, content_withheld: true }), 'review')).includes('Old words'), 'withheld with the rest');
 });
 
+test('a field of an app that is called add or remove something is told when it is emptied', () => {
+  const change = recordChange({
+    params: { record_id: PIECE, patch: { add_ons: [] }, unset_fields: ['remove_after'], expected_revision: 1 },
+    record_facts: { names: {}, before: { remove_after: 'the summer', add_ons: ['Poster'] } },
+  });
+  for (const size of ['review', 'compact'] as const) {
+    assert.match(read(markup(change, size)), /remove after was the summer , now cleared/, size);
+    assert.match(read(markup(change, size)), /add ons was Poster , now cleared/, size);
+  }
+});
+
 test('a new record in an app that is not named says so, shows no app id, and is not approved from the small view', () => {
   const created = recordChange({
     action: 'module_record_create', target: { kind: 'place', id: '', name: null }, record_facts: { names: {} },

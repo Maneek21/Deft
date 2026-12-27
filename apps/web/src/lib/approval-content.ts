@@ -269,8 +269,8 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     const old = !omitted(value) && key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
     if (isEmpty(value) || (typeof value === 'string' && rich(key) && readableText(value) === '')) {
       // Nothing given for a new thing is nothing to read; nothing given for a change is a change.
-      // An empty list of things to add or take away changes nothing.
-      if (cleared && !/^(?:add|remove)_/.test(key)) facts.push({ kind: 'field', name: key, label, value: 'cleared', ...old });
+      // An empty list of things to add or take away changes nothing. A field of an app may have any name.
+      if (cleared && (ofRecord || !/^(?:add|remove)_/.test(key))) facts.push({ kind: 'field', name: key, label, value: 'cleared', ...old });
       return;
     }
     if (Array.isArray(value) && value.some((item) => item !== null && typeof item === 'object')) {
