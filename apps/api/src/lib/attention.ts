@@ -35,6 +35,7 @@ import { onEventSql } from './event-people.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers, withActionRequesterSql } from './agent-action-requester.js';
@@ -789,7 +790,8 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     ?? action.conversation_id;
   const sourceMessageId = metadataString(params, 'source_message_id') ?? action.message_id;
   const destructive = isDestructiveAction(action.action, action.params);
-  const link = sourceSpaceId
+  // Its reviewer need not be in the room it was asked in.
+  const link = sourceSpaceId && action.action !== APP_REMINDER_ACTION
     ? `/chat?space=${encodeURIComponent(sourceSpaceId)}${sourceMessageId ? `&message=${encodeURIComponent(sourceMessageId)}` : ''}`
     : `/inbox?lane=needs_you&action=${encodeURIComponent(action.id)}`;
   return {

@@ -1,3 +1,4 @@
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { createHash } from 'node:crypto';
 import { splitStepsNote, withStepsNote } from './agent-refused-writes.js';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
@@ -273,6 +274,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       );
       preparedPendingActions.push({ ...proposal, params: bulkCanonicalParams });
     } catch (error) {
+      if (proposal.action === APP_REMINDER_ACTION && !isDatabaseError(error)) { rejectedOtherActions.push(proposal.action); continue; }
       if (!isModuleWriteAction(proposal.action) && !isModuleRecordBulkCreateAction(proposal.action)) throw error;
       rejectedModuleActions.push(proposal.action);
       console.warn('[agent-action-proposals] Rejected module proposal before persistence');
@@ -796,7 +798,7 @@ export function getActionCompilerToolsForPrompt(promptContent: string, allowedAc
     ? getActionCompilerTools().filter((tool) => allowlist.has(tool.name) || tool.name === CLARIFICATION_TOOL.name)
     : getActionCompilerTools();
   if (/\b(?:remind\s+me|create\s+(?:a\s+)?reminder|set\s+(?:a\s+)?reminder)\b/i.test(promptContent)) {
-    return tools.filter((tool) => tool.name === 'create_reminder');
+    return tools.filter((tool) => tool.name === 'create_reminder' || tool.name === APP_REMINDER_ACTION);
   }
   return tools;
 }
@@ -836,7 +838,7 @@ export function validateCompiledIntentAlignment(
   }
 
   const requestsReminder = /\b(?:remind\s+me|create\s+(?:a\s+)?reminder|set\s+(?:a\s+)?reminder)\b/i.test(plain);
-  if (requestsReminder && actions.length > 0 && !actions.some((action) => action.action === 'create_reminder')) {
+  if (requestsReminder && actions.length > 0 && !actions.some((action) => action.action === 'create_reminder' || action.action === APP_REMINDER_ACTION)) {
     return {
       blocked: true,
       clarification: 'I could not safely draft that as a reminder. Please include when you want to be reminded.',

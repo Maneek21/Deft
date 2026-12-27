@@ -127,7 +127,7 @@ async function reachable(reader: Reader, orgId: string, ids: Iterable<string>): 
     .where(and(eq(orgMembers.org_id, orgId), sql`${orgMembers.user_id} = ANY(${sql.param(asked)}::text[])`, canBeTold));
   return new Set(rows.map(({ id }) => id));
 }
-const canBeTold: SQL = and(eq(orgMembers.is_active, true), inArray(orgMembers.role, ['owner', 'admin', 'member']),
+export const canBeTold: SQL = and(eq(orgMembers.is_active, true), inArray(orgMembers.role, ['owner', 'admin', 'member']),
   eq(users.kind, 'human'), eq(users.is_agent, false))!;
 
 /** The owner who is in the workspace the longest. */
@@ -378,7 +378,7 @@ export async function previewAppDateReminder(actor: ModuleActor, slug: string, v
 }
 
 /** Runs `change` for an owner or admin of now, with the app held. */
-async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { installationId: string }, change: (tx: Tx, app: ModuleInstallationView) => Promise<T>): Promise<T> {
+async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, change: (tx: Tx, app: ModuleInstallationView) => Promise<T>): Promise<T> {
   assertManager(actor);
   return db.transaction(async (tx) => {
     await assertCurrentModuleManagerWithExecutor(tx, actor);
@@ -389,7 +389,7 @@ async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { 
 const audit = (tx: Tx, actor: ModuleActor, app: ModuleInstallationView, change: 'create' | 'update' | 'delete', id: string) =>
   insertAudit(tx, actor, { action: `module.reminder_${change}`, entityType: 'module_installation', entityId: app.id, metadata: { reminder_id: id } });
 
-export async function createAppDateReminder(actor: ModuleActor, identifier: { slug: string } | { installationId: string }, value: unknown): Promise<AppDateReminderView> {
+export async function createAppDateReminder(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, value: unknown): Promise<AppDateReminderView> {
   const input = AppDateReminderInputSchema.parse(value);
   return changing(actor, identifier, async (tx, app) => {
     await checkAppDateReminder(tx, actor.org_id, input, app.manifest);

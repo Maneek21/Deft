@@ -314,6 +314,7 @@ export function approvalTargetRef(row: TargetRow): ApprovalTargetRef | null {
       const document = text(params.document_id);
       return document ? { kind: 'document', id: document } : unknown('place');
     }
+    case 'app_reminder_propose':
     case 'module_record_create':
     case 'module_record_bulk_create': {
       const app = text(params.module_id);

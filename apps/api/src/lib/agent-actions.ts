@@ -1,3 +1,5 @@
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
+import { prepareAppReminderProposal, saveApprovedAppReminder } from './app-reminder-proposals.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
@@ -625,6 +627,7 @@ export async function preflightAgentModuleAction(
   if (isModuleRecordBulkCreateAction(action)) {
     return preflightAgentModuleBulkCreateAction(action, params, orgId, userId, agentEmployeeId, options);
   }
+  if (action === APP_REMINDER_ACTION) return prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId });
   if (!isModuleWriteAction(action)) {
     return params;
   }
@@ -3253,6 +3256,13 @@ export async function executeAction(
             fire_at: remindAt.toISOString(),
           },
         };
+      }
+
+      case APP_REMINDER_ACTION: {
+        const result = await saveApprovedAppReminder(params, orgId, options?.approvedByUserId);
+        await db.update(agentActions).set({ result, after_state: result, error: null, executed_at: new Date() })
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
+        return { success: true, result };
       }
 
       case 'link_decision_to_tasks': {

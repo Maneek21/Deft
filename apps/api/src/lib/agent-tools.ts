@@ -1,3 +1,4 @@
+import { APP_REMINDER_ACTION, APP_REMINDER_DESCRIPTION, APP_REMINDER_PROPERTIES, APP_REMINDER_REQUIRED } from './app-reminder-action.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS, NATIVE_MENTION_CONTENT_GUIDANCE } from './native-mention-agent-contract.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from './module-tool-descriptions.js';
 import { RUNTIME_WORKFLOW_TOOL_SCHEMAS } from './app-runtime-workflow-tools.js';
@@ -376,6 +377,11 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       },
       required: ['content', 'remind_at'],
     },
+  },
+  {
+    name: APP_REMINDER_ACTION,
+    description: APP_REMINDER_DESCRIPTION,
+    input_schema: { type: 'object' as const, properties: APP_REMINDER_PROPERTIES, required: APP_REMINDER_REQUIRED },
   },
   {
     name: 'add_dependency',
@@ -1060,6 +1066,7 @@ export const ACTION_TOOLS = new Set([
   'assign_task',
   'post_message',
   'create_reminder',
+  APP_REMINDER_ACTION,
   'add_knowledge',
   'wiki_write',
   // Task 3.4 — new task-mutation tools

@@ -58,6 +58,7 @@ export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[
   module_record_update: ['write:modules'],
   module_record_archive: ['write:modules'],
   module_record_bulk_create: ['write:modules'],
+  app_reminder_propose: ['write:modules'],
   module_record_task_link: ['write:modules', 'write:tasks'],
   module_record_task_unlink: ['write:modules', 'write:tasks'],
 
