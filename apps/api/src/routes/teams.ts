@@ -221,11 +221,12 @@ async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
 
 /**
  * Why the caller may not put these people in this team, or in a new one (null). Asked again in the step that writes it,
- * once their accounts are held (lib/project-lead.ts): somebody who is made a guest does not name themselves again, and
- * somebody who is removed does not come back.
+ * once their accounts are held (lib/project-lead.ts), and then the team: somebody who is made a guest or taken out of the
+ * team does not name themselves again, and somebody who is removed does not come back.
  */
 async function teamPeopleRefusalInTx(tx: Tx, user: AuthUser, teamId: string | null, people: string[]): Promise<TeamRefusal | null> {
   if (!(await holdNamedPeopleInTx(tx, user.org_id, people))) return TEAM_PEOPLE_REFUSAL;
+  if (teamId) await tx.select({ id: teams.id }).from(teams).where(eq(teams.id, teamId)).for('update');
   const [caller] = await tx
     .select({ role: orgMembers.role, leads: sql<boolean>`COALESCE(${teams.lead_user_id} = ${user.id} OR ${teamMembers.role} = 'lead', false)` })
     .from(orgMembers)
@@ -896,11 +897,12 @@ teamRoutes.get('/:id', async (c) => {
 /**
  * Changes a team. A lead who is named is in it as one, in the same step: somebody who is made a guest at that moment
  * leads it no more, before or after. Any other change leaves its people alone: the lead of before may have left.
- * Archiving it ends the agent access it gave, and stops what its people asked through it.
+ * Archiving it ends the agent access it gave, and stops what its people asked through it; like taking somebody out of it,
+ * that can meet a change of an agent's role the other way round.
  */
 async function updateTeam(user: AuthUser, teamId: string, updates: Record<string, unknown>) {
   const orgId = user.org_id;
-  const { refusal, updated, stopped } = await db.transaction(async (tx) => {
+  const { refusal, updated, stopped } = await againAfterDeadlock(() => db.transaction(async (tx) => {
     const refusal = typeof updates.lead_user_id === 'string' ? await teamPeopleRefusalInTx(tx, user, teamId, [updates.lead_user_id]) : null;
     if (refusal) return { refusal };
     const [updated] = await tx
@@ -918,7 +920,7 @@ async function updateTeam(user: AuthUser, teamId: string, updates: Record<string
         });
     }
     return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
-  });
+  }));
   if (stopped) await finishStoppedAgentWork(stopped);
   return { refusal, team: updated };
 }

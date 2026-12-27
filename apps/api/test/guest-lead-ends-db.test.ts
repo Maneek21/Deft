@@ -312,18 +312,37 @@ test('an admin who is made a guest takes over nothing from somebody they remove 
 
 test('somebody who is removed at that moment is in no team and leads no project afterwards', { skip }, async () => {
   const leaving = await fx.addPerson();
-  const [edited, joined, led] = [await team(null), await team(null), await project(null)];
+  const [edited, joined, led, told] = [await team(null), await team(null), await project(null), await project(null)];
   const handle = `t-${randomUUID().slice(0, 8)}`, prefix = `N${randomUUID().slice(0, 5).toUpperCase()}`;
   const { owner } = fx.people;
+  const ctx = { org_id: fx.orgId, user_id: owner, role: 'owner', client_id: randomUUID(), scopes: ['read:workspace', 'write:workspace'] };
+  let said = '';
   assert.deepEqual(await namesDuring(leaving, [
     () => fx.request(owner, 'PATCH', `/api/teams/${edited}`, { lead_user_id: leaving }),
     () => fx.request(owner, 'POST', `/api/teams/${joined}/members`, { user_id: leaving }),
     () => fx.request(owner, 'POST', '/api/teams', { name: 'New', handle, member_ids: [leaving] }),
-    () => fx.request(owner, 'PATCH', `/api/projects/${led}`, { lead_id: leaving }),
+    () => fx.request(owner, 'PATCH', `/api/projects/${led}`, { lead_id: leaving }).then(async (res) => { said = (await res.json()).code; return res; }),
     () => fx.request(owner, 'POST', '/api/projects', { name: 'New', prefix, lead_id: leaving }),
-  ], () => fx.request(owner, 'DELETE', `/api/members/${leaving}`)), [400, 400, 400, 409, 400]);
+    () => humanProjectUpdate({ project_id: told, lead_id: leaving }, ctx).then((result) => ({ status: result.isError && /must be an active member/.test(result.content[0]!.text!) ? 400 : 200 })),
+  ], () => fx.request(owner, 'DELETE', `/api/members/${leaving}`)), [400, 400, 400, 400, 400, 400]);
+  assert.equal(said, 'VALIDATION_ERROR');
   assert.equal(await ledBy(leaving), '0');
   assert.equal((await fx.client.query('SELECT 1 FROM team_members WHERE user_id = $1', [leaving])).rowCount, 0);
+});
+
+test('a lead who is taken out of the team at that moment does not put themselves back', { skip }, async () => {
+  for (const role of ['lead', 'member'] as const) {
+    const lead = await fx.addPerson(), id = await team(lead, [[lead, 'lead']]);
+    await fx.client.query('BEGIN');
+    await fx.client.query('SELECT 1 FROM teams WHERE id = $1 FOR UPDATE', [id]);
+    const out = fx.request(fx.people.owner, 'DELETE', `/api/teams/${id}/members/${lead}`);
+    await waitForBlocked();
+    const back = fx.request(lead, 'POST', `/api/teams/${id}/members`, { user_id: lead, role });
+    await waitForBlocked(2, back);
+    await fx.client.query('COMMIT');
+    assert.deepEqual([(await out).status, (await back).status], [200, 403], role);
+    assert.deepEqual([await teamLeadOf(id), await teamRoles(id)], [null, {}], role);
+  }
 });
 
 test('whoever takes over from somebody who is removed gets no team that has another lead by then', { skip }, async () => {

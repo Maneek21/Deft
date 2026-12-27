@@ -1072,11 +1072,13 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
       }
       return errorResult('At least one editable project field is required');
     }
-    const [updated] = await db.transaction(async (tx) => {
-      if (typeof updates.lead_id === 'string' && !(await holdNamedPeopleInTx(tx, ctx.org_id, [updates.lead_id]))) return [];
-      return tx.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
+    const updated = await db.transaction(async (tx) => {
+      if (typeof updates.lead_id === 'string' && !(await holdNamedPeopleInTx(tx, ctx.org_id, [updates.lead_id]))) return 'gone' as const;
+      const [row] = await tx.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
         expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
+      return row;
     });
+    if (updated === 'gone') return errorResult('project_update: the lead must be an active member of this workspace');
     if (!updated) {
       const refusal = expectedLead !== undefined ? await projectLeadChangeRefusal(ctx.org_id, ctx.user_id, expectedLead) : null;
       if (refusal) return textResult({ error: `project_update: ${refusal.error}`, code: refusal.code }, true);

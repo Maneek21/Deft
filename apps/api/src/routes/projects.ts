@@ -449,8 +449,8 @@ projectRoutes.patch('/:id', async (c) => {
     const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
     let held: ProjectTexts = existing;
     const write = () => db.transaction(async (tx) => {
-      if (updates.lead_id && !(await holdNamedPeopleInTx(tx, user.org_id, [updates.lead_id]))) return [];
-      return tx.update(projects)
+      if (updates.lead_id && !(await holdNamedPeopleInTx(tx, user.org_id, [updates.lead_id]))) return 'gone' as const;
+      const [row] = await tx.update(projects)
         .set(updates)
         .where(and(
           eq(projects.id, projectId),
@@ -460,13 +460,16 @@ projectRoutes.patch('/:id', async (c) => {
           archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
         ))
         .returning();
+      return row;
     });
     let updated: typeof projects.$inferSelect | undefined;
     for (let attempt = 0; !updated; attempt += 1) {
       const changed = changedMeanwhile(held, expected, updates);
       if (changed) return fieldChanged(changed);
       if (attempt === 3) break;
-      [updated] = await write();
+      const written = await write();
+      if (written === 'gone') return c.json(PROJECT_LEAD_REFUSAL, 400);
+      updated = written;
       if (updated || compared.length === 0) break;
       const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
         .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));
