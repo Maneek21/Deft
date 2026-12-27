@@ -34,7 +34,7 @@ test('attention API selects canonical action attribution',()=>{
 test('pending module record update exposes exact proposed fields without orchestration secrets',()=>{
  const patch={role:'Reviewed <lead> & operator'};
  const actual=details('module_record_update',{record_id:'record-1',expected_revision:4,patch,relations:{owner:['member-2']},unset_fields:['old_note'],idempotency_key:'hidden-idempotency',expected_manifest_digest:'hidden-manifest'});
- for(const text of ['Record: record-1','Expected revision: 4','role','Reviewed <lead> & operator','owner','member-2','old_note'])assert.ok(actual.includes(text));
+ for(const text of ['Record: record-1','Expected revision: 4','role','Reviewed <lead> & operator','owner','member-2','old note: cleared'])assert.ok(actual.includes(text));
  assert.ok(!actual.includes('hidden-idempotency'));assert.ok(!actual.includes('hidden-manifest'));
 });
 
