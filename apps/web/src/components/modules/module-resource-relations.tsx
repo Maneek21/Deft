@@ -92,7 +92,7 @@ function ResourceReferenceField({
   const saved = items.map((item) => item.ref);
   const savedKey = saved.map(resourceRefKey).join();
   const selected = chosenLinks(saved, choice, resourceRefKey, field.multiple);
-  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey;
+  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey && selected.map(resourceRefKey).join() !== savedKey;
 
   const toggle = (ref: ResourceRef) => {
     setSeen(savedKey);
@@ -147,6 +147,7 @@ function ResourceReferenceField({
               setChoice(new Map());
               setEditing(true);
             }}
+            disabled={!relationState.data}
             className="deft-btn deft-btn-secondary"
           >
             <Pencil size={12} /> Edit
