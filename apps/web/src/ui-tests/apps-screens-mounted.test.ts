@@ -47,7 +47,7 @@ const scenes = {
     h('div', { ref: (el) => { if (el) renderExperienceView(el, data.view, nothing); } })),
   form: () => h(ModuleRecordFormDialog, { open: true, slug: data.installation.slug, collections: installed().manifest.collections,
     collection: installed().manifest.collections[0], record: normalizeModuleRecord(data.record), onClose: nothing, onSubmit: async () => {} }),
-  followup: () => h(ModuleFollowUpForm, { resourceId: 'module_record:r1', title: 'Camera for Ola', onClose: nothing, onLinked: nothing, onRefresh: nothing }),
+  followup: () => h(ModuleFollowUpForm, { resourceId: 'module_record:r1', title: 'Camera for Ola', onClose: nothing, onLinked: nothing }),
   settings: () => h(ExperienceSettings, { experienceLabel: data.label, onBack: nothing,
     accounts: [{ key: 'a', label: 'ola@example.test', statusLabel: data.status }], selectedAccountKey: 'a', onSelectAccount: nothing,
     access: { state: 'active' }, onRevokeAccess: nothing,

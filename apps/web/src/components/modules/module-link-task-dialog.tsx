@@ -4,8 +4,7 @@ import { useEffect, useState } from 'react';
 import { Link2, Loader2, Search } from 'lucide-react';
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
-import { moduleActionFailure, moduleRequestError, type ModuleActionFailure } from '@/lib/modules';
-import { ModuleActionError } from './module-primitives';
+import { moduleApiError } from '@/lib/modules';
 import { statusLabel } from '@/lib/task-status-labels';
 
 type Task = { id: string; title: string; project_prefix: string; number: number; status: string };
@@ -17,16 +16,14 @@ function isTask(value: unknown): value is Task {
     && typeof row.status === 'string';
 }
 
-export function ModuleLinkTaskDialog({ resourceId, linkedTaskIds, onClose, onLinked, onRefresh }: {
-  resourceId: string; linkedTaskIds: string[]; onClose: () => void; onLinked: () => Promise<void>; onRefresh: () => Promise<unknown>;
+export function ModuleLinkTaskDialog({ resourceId, linkedTaskIds, onClose, onLinked }: {
+  resourceId: string; linkedTaskIds: string[]; onClose: () => void; onLinked: () => Promise<void>;
 }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Task[]>([]);
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** Linking failed because the record on the page is out of date. */
-  const [stale, setStale] = useState<ModuleActionFailure | null>(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let current = true;
@@ -53,16 +50,12 @@ export function ModuleLinkTaskDialog({ resourceId, linkedTaskIds, onClose, onLin
     if (busy) return;
     setBusy(task.id);
     setError(null);
-    setStale(null);
     try {
       const response = await api.post(`/api/tasks/${encodeURIComponent(task.id)}/module-records`, { resource_id: resourceId });
-      if (!response.ok) throw await moduleRequestError(response, 'Unable to link this task.');
+      if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to link this task.'));
       await onLinked();
       onClose();
-    } catch (reason) {
-      const failure = moduleActionFailure(reason, 'Unable to link this task.');
-      if (failure.refresh) setStale(failure); else setError(failure.message);
-    }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to link this task.'); }
     finally { setBusy(null); }
   };
 
@@ -72,7 +65,6 @@ export function ModuleLinkTaskDialog({ resourceId, linkedTaskIds, onClose, onLin
       <Search size={16} aria-hidden="true" />
       <input data-boxed autoFocus aria-label="Search existing tasks" value={query} disabled={Boolean(busy)} onChange={(event) => setQuery(event.target.value)} placeholder="Search by title or task ID…" className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none focus:shadow-none! focus-visible:outline-none!" />
     </label>
-    {stale && <ModuleActionError failure={stale} className="mt-3" onRefresh={() => { setStale(null); void onRefresh(); }} />}
     {error && <div role="alert" className="mt-3 text-sm text-[var(--error)]">{error}<button type="button" disabled={Boolean(busy)} onClick={() => setRetry((value) => value + 1)} className="ml-2 min-h-11 underline">Retry search</button></div>}
     {searching ? <p role="status" className="flex items-center gap-2 py-4 text-sm"><Loader2 size={14} className="animate-spin" />Searching tasks…</p>
       : !query.trim() ? <p className="py-4 text-sm text-[var(--on-surface-variant)]">Find a task to connect it to this record.</p>

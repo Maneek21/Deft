@@ -59,7 +59,7 @@ This is a core release with no Hermes compatibility claim.
 - The Knowledge picker of a team lists every page. Favourites and Shared with me say when they show only the last 200.
 - An Inbox entry that was closed more than a year ago no longer comes back as new.
 - Copy buttons work on every address, or show the text to copy by hand.
-- **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep.
+- **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep. It also stays open, with all that was typed, when the record is archived or the app is turned off meanwhile. An unsaved choice of links stays too.
 - A record of an app that is refused says which field is wrong, and why. The import preview does the same for each row, with the choices a column allows. Comparing duplicates, merging and the archive show people by name. A member who opens an app that is off reads that it is off, not an error.
 
 ### Known limits

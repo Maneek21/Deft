@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { Loader2 } from 'lucide-react';
 import { AppDialog } from '@/components/overlay-primitives';
 import { useModuleMembers } from '@/hooks/use-modules';
+import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
 import { ModuleRelationInput } from './module-relation-input';
 import { initialModuleRelationValues, moduleFormRelationPatch } from '@/lib/module-form-relations';
 import { mergeModuleRecordEdit, type ModuleRecordConflict } from '@/lib/module-record-conflict';
@@ -44,7 +45,8 @@ export function ModuleRecordFormDialog({
   initialData?: Record<string, unknown>;
   record?: ModuleRecord | null;
   onClose: () => void;
-  onSubmit: (data: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>, revision?: number) => Promise<void>;
+  /** `base` is the saved version that the change is against. */
+  onSubmit: (data: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>, base?: ModuleRecord) => Promise<void>;
   /** Reads the record as it is saved now, for when somebody else changed it meanwhile. */
   onReload?: () => Promise<ModuleRecord>;
 }) {
@@ -66,6 +68,7 @@ export function ModuleRecordFormDialog({
   const [conflicts, setConflicts] = useState<ModuleRecordConflict[]>([]);
   const [mergeNotice, setMergeNotice] = useState<string | null>(null);
   const [relationLabels, setRelationLabels] = useState<Record<string, string>>({});
+  const heldReason = useModulePageHold(open);
   // What is in the form at this moment, for an answer that comes back while the person types on.
   const typedRef = useRef({ values, changedFields });
   typedRef.current = { values, changedFields };
@@ -137,6 +140,8 @@ export function ModuleRecordFormDialog({
       if (choice === 'mine') next.add(conflict.key); else next.delete(conflict.key);
       return next;
     });
+    // It was about the value that is no longer there.
+    setErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== conflict.key)));
   };
 
   /** Somebody else saved first: bring the form up to their version, without losing or overwriting anything. */
@@ -192,7 +197,7 @@ export function ModuleRecordFormDialog({
     setSubmitError(null);
     setMergeNotice(null);
     try {
-      await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations, base?.revision);
+      await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations, base ?? undefined);
       onClose();
     } catch (error) {
       if (base && onReload && error instanceof ModuleRequestError && error.code === 'MODULE_REVISION_CONFLICT') {
@@ -254,7 +259,7 @@ export function ModuleRecordFormDialog({
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{choice === 'mine' ? 'Yours' : 'Theirs'}</span>
-                  <span className="block max-h-40 overflow-y-auto whitespace-pre-wrap break-words" style={{ color: 'var(--on-surface-variant)' }}>{inWords(field, conflict[choice])}</span>
+                  <span className="block max-h-40 overflow-y-auto whitespace-pre-wrap break-words" style={{ color: 'var(--on-surface-variant)' }}>{inWords(field, choice === 'theirs' && field.type === 'datetime' ? base?.data[field.key] : conflict[choice])}</span>
                 </span>
               </label>
             ))}
@@ -295,6 +300,7 @@ export function ModuleRecordFormDialog({
       }
     >
       <form id="module-record-form" className="space-y-4" onSubmit={handleSubmit}>
+        {heldReason && <ModuleHeldNotice>{`${heldReason} What you typed is still here.`}</ModuleHeldNotice>}
         {(submitError || mergeNotice) && (
           <div
             ref={submitErrorRef}

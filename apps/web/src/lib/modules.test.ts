@@ -620,4 +620,7 @@ test('a refused record says which field is wrong, by its label, and keeps the re
   assert.equal((await refused({ error: 'Something plain.' })).message, 'Something plain.');
   assert.equal((await refused({ error: 'Invalid app request', code: 'VALIDATION_ERROR', details: { issues: [{ path: ['rows', 3, 'name'], message: 'Invalid input' }] } })).message,
     'Row 4: Name has too many values. 100 is the most.');
+  const many = await refused({ error: 'Invalid app request', code: 'VALIDATION_ERROR', details: { issues: [{ path: ['relations', 'company'], message: 'Too big: expected array to have <=100 items' }] } });
+  assert.equal(many.message, 'Company has too many links. 100 is the most.');
+  assert.deepEqual(many.fieldErrors, { company: many.message });
 });

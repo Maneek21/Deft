@@ -1083,6 +1083,16 @@ export function isModuleOffError(error: unknown): boolean {
   return error instanceof ModuleRequestError && error.code === 'MODULE_DISABLED';
 }
 
+/** Why an app's page can no longer be shown, for somebody who is still editing on it. */
+export function modulePageTrouble(error: unknown, off = false): string {
+  if (off || isModuleOffError(error)) return 'This app was turned off. Nothing can be saved until a workspace owner or admin turns it on again.';
+  if (error instanceof ModuleRequestError) {
+    if (error.code === 'MODULE_RECORD_NOT_FOUND') return 'This record is no longer available. Someone may have archived it.';
+    if (error.status === 403 || error.status === 404) return 'This app is no longer available to you.';
+  }
+  return error ? 'The newest version could not be loaded.' : 'This app was changed, and this page no longer fits it.';
+}
+
 /** Said about a 409 that no fresh read clears: a reserved name and a version that is not higher name what to change instead. */
 const NOT_CLEARED_BY_REFRESH = new Set(['MODULE_SAVED_VIEW_CONFLICT', 'MODULE_IDENTITY_RESERVED', 'MODULE_UPDATE_NOT_AVAILABLE', 'MODULE_DISABLED']);
 const needsRefresh = (status: number, body: { code?: unknown }) => status === 409 && !NOT_CLEARED_BY_REFRESH.has(String(body.code));
@@ -1113,6 +1123,11 @@ function recordIssueMessages(body: unknown, collection: ModuleCollection, sent: 
     }
     const key = asString(issue.field) ?? asString(path[1]) ?? '';
     const field = collection.fields.find((candidate) => candidate.key === key);
+    // The one thing the request check refuses about a whole field of links is their number.
+    if (path[0] === 'relations' && path.length === 2 && field) {
+      reasons.set(key, `${field.label} has too many links. ${MODULE_LIMITS.relation_values_per_field} is the most.`);
+      continue;
+    }
     if (!key && issue.code !== 'record_too_large') continue;
     if (!reasons.has(key)) reasons.set(key, describeRecordIssue(field, { ...issue, field: key }, sent[key]));
   }

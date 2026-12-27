@@ -16,6 +16,7 @@ import { ModuleRelatedLatest } from '@/components/modules/module-related-latest'
 import { ModuleIncomingRecords } from '@/components/modules/module-incoming-records';
 import { ModuleResourceRelations } from '@/components/modules/module-resource-relations';
 import { ModuleMergeHistory } from '@/components/modules/module-merge-history';
+import { ModulePageHold, useHeldModulePage } from '@/components/modules/module-page-hold';
 import { ModuleRecordTaskLinks } from '@/components/modules/module-record-task-links';
 import { ModuleActionError, ModuleErrorState, ModuleLoadingState, ModuleOffState } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
@@ -29,6 +30,7 @@ import {
   getModuleRecordSubtitle,
   isModuleOffError,
   moduleActionFailure,
+  modulePageTrouble,
   moduleRequestError,
   normalizeModuleRecordResponse,
   type ModuleActionFailure,
@@ -54,9 +56,16 @@ export default function ModuleRecordDetailPage() {
   const recordId = params?.recordId ?? '';
   const moduleState = useModule(slug);
   const recordState = useModuleRecord(slug, collectionKey, recordId);
-  const installedModule = moduleState.module;
-  const record = recordState.record;
-  const collection = installedModule ? findModuleCollection(installedModule.manifest, collectionKey) : null;
+  const loadError = moduleState.error ?? recordState.error;
+  const loadedCollection = moduleState.module ? findModuleCollection(moduleState.module.manifest, collectionKey) : null;
+  const { kept, value: pageHold } = useHeldModulePage(
+    !loadError && moduleState.module?.enabled && recordState.record && loadedCollection && recordState.record.collectionKey === loadedCollection.key
+      ? { installedModule: moduleState.module, record: recordState.record, collection: loadedCollection } : null,
+    modulePageTrouble(loadError, moduleState.module?.enabled === false),
+  );
+  const installedModule = kept?.installedModule ?? moduleState.module;
+  const record = kept?.record ?? recordState.record;
+  const collection = kept?.collection ?? loadedCollection;
   const memberState = useModuleMembers(Boolean(collection?.fields.some((field) => field.type === 'member')));
   const [editingRecord, setEditingRecord] = useState<ModuleRecord | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -79,17 +88,17 @@ export default function ModuleRecordDetailPage() {
   const backHref = moduleListBackHref(slug, collectionKey, searchParams);
   const recordReturnHref = moduleRecordHrefFromReturnContext(slug, collectionKey, recordId, searchParams);
 
-  const handleUpdate = async (patch: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>, revision?: number) => {
-    if (!installedModule?.manifestDigest || !record || !collection || !editingRecord) throw new Error('This app’s current version is unavailable. Reload the page and try again.');
+  const handleUpdate = async (patch: Record<string, unknown>, idempotencyKey: string, unsetFields: string[], relations: Record<string, string[]>, base = editingRecord) => {
+    if (!installedModule?.manifestDigest || !record || !collection || !base) throw new Error('This app’s current version is unavailable. Reload the page and try again.');
     const response = await api.patch(`/api/modules/${encodeURIComponent(installedModule.slug)}/records/${encodeURIComponent(record.id)}`, {
       patch,
       unset_fields: unsetFields,
       relations,
-      expected_revision: revision ?? editingRecord.revision,
+      expected_revision: base.revision,
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
-    if (!response.ok) throw await moduleRequestError(response, `Unable to update ${collection.singularName.toLowerCase()}.`, { collection, data: { ...editingRecord.data, ...patch } });
+    if (!response.ok) throw await moduleRequestError(response, `Unable to update ${collection.singularName.toLowerCase()}.`, { collection, data: { ...base.data, ...patch } });
     await recordState.mutate();
     await refreshModuleCaches(installedModule.slug);
     setNotice('Changes saved.');
@@ -145,16 +154,15 @@ export default function ModuleRecordDetailPage() {
   // not-found response must not replace the successful action with an error.
   if (deleting || archivedRecord === `${slug}/${recordId}`) return <ModuleLoadingState label="Archiving record…" />;
   // An owner or admin still reads the app itself; its records say it is off.
-  if (isModuleOffError(moduleState.error) || isModuleOffError(recordState.error)) {
+  if (!kept && user?.role !== 'guest' && (isModuleOffError(moduleState.error) || isModuleOffError(recordState.error))) {
     return <ModuleOffState canManage={user?.role === 'owner' || user?.role === 'admin'} />;
   }
-  if (moduleState.isLoading || recordState.isLoading) return <ModuleLoadingState label="Loading record…" />;
-  if (moduleState.error || recordState.error || !installedModule || !record || !collection || record.collectionKey !== collection.key) {
-    const error = moduleState.error ?? recordState.error;
+  if (!kept && (moduleState.isLoading || recordState.isLoading)) return <ModuleLoadingState label="Loading record…" />;
+  if ((loadError && !kept) || !installedModule || !record || !collection || record.collectionKey !== collection.key) {
     return (
       <ModuleErrorState
         isGuest={user?.role === 'guest'}
-        message={error instanceof Error ? error.message : 'This record was not found or is no longer available.'}
+        message={loadError instanceof Error ? loadError.message : 'This record was not found or is no longer available.'}
         onRetry={() => void Promise.all([moduleState.mutate(), recordState.mutate()])}
       />
     );
@@ -177,6 +185,7 @@ export default function ModuleRecordDetailPage() {
   };
 
   return (
+    <ModulePageHold.Provider value={pageHold}>
     <div className="h-full overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="mx-auto max-w-6xl px-4 py-3 md:px-6 md:py-6">
         <Link href={backHref} className="inline-flex min-h-9 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1.5 text-[0.75rem] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -237,7 +246,7 @@ export default function ModuleRecordDetailPage() {
               enabled={canWrite}
               resourceRef={resourceRef}
             />
-            <ModuleRecordTaskLinks key={`tasks:${record.id}`} slug={installedModule.slug} recordId={record.id} resourceId={record.resourceId} title={title} returnHref={recordReturnHref} canWrite={canWrite} onRefresh={refreshRecord} />
+            <ModuleRecordTaskLinks key={`tasks:${record.id}`} slug={installedModule.slug} recordId={record.id} resourceId={record.resourceId} title={title} returnHref={recordReturnHref} canWrite={canWrite} />
           {collection.hasRelatedLatest && <ModuleRelatedLatest key={`latest:${record.id}`} slug={installedModule.slug} recordId={record.id} />}
           <ModuleIncomingRecords key={`incoming:${record.id}`} installedModule={installedModule} collection={collection} record={record} canWrite={canWrite} />
           <details className="deft-soft-card">
@@ -273,8 +282,7 @@ export default function ModuleRecordDetailPage() {
               slug={installedModule.slug}
               collection={collection}
               collections={installedModule.manifest.collections}
-              recordId={record.id}
-              recordRevision={record.revision}
+              record={record}
               manifestDigest={installedModule.manifestDigest ?? ''}
               canWrite={canWrite}
               onRecordChanged={refreshRecord}
@@ -317,6 +325,7 @@ export default function ModuleRecordDetailPage() {
         />
       )}
     </div>
+    </ModulePageHold.Provider>
   );
 }
 

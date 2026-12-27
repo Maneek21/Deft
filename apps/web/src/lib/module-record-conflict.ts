@@ -24,13 +24,20 @@ export function mergeModuleRecordEdit(
   touched: ReadonlySet<string>,
 ): { values: Record<string, unknown>; changed: Set<string>; conflicts: ModuleRecordConflict[]; updated: string[] } {
   const relations = new Set(collection.fields.filter((field) => field.type === 'relation').map((field) => field.key));
+  // Chosen from a list: the order they were ticked in says nothing.
+  const unordered = new Set(collection.fields.filter((field) => field.type === 'multi_select' || (field.type === 'member' && field.multiple)).map((field) => field.key));
   // As they would be sent, so that two ways to write one value are the same value.
-  const comparable = (from: Record<string, unknown>) => {
-    const sent = moduleRecordPayload(collection, from);
-    return (key: string) => JSON.stringify(relations.has(key) ? from[key] ?? [] : sent[key]);
+  const comparable = (data: Record<string, unknown>, links = data) => {
+    const sent = moduleRecordPayload(collection, data);
+    return (key: string) => {
+      const value = relations.has(key) ? links[key] ?? [] : sent[key];
+      return JSON.stringify(unordered.has(key) && Array.isArray(value) ? [...value].sort() : value);
+    };
   };
-  const newest = moduleRecordFormValues(collection, latest);
-  const [mine, before, now] = [comparable(values), comparable(moduleRecordFormValues(collection, base)), comparable(newest)];
+  const [opened, newest] = [moduleRecordFormValues(collection, base), moduleRecordFormValues(collection, latest)];
+  // The form holds less than what is saved (a time without its seconds), so what is saved is compared in full, and
+  // whether this person changed anything is asked of the form.
+  const [mine, shown, before, now] = [comparable(values), comparable(opened), comparable(base.data, opened), comparable(latest.data, newest)];
   const next = { ...values };
   const changed = new Set<string>();
   const conflicts: ModuleRecordConflict[] = [];
@@ -38,13 +45,13 @@ export function mergeModuleRecordEdit(
   for (const { key, type } of collection.fields) {
     if (type === 'resource_ref') continue;
     const theirsChanged = before(key) !== now(key);
-    const mineChanged = touched.has(key) && mine(key) !== before(key);
+    const mineChanged = touched.has(key) && mine(key) !== shown(key);
     if (mineChanged && mine(key) !== now(key)) {
       changed.add(key);
       if (theirsChanged) conflicts.push({ key, mine: values[key], theirs: newest[key], choice: null });
     } else {
       next[key] = newest[key];
-      if (theirsChanged && mine(key) !== now(key)) updated.push(key);
+      if (theirsChanged && !mineChanged) updated.push(key);
     }
   }
   return { values: next, changed, conflicts, updated };

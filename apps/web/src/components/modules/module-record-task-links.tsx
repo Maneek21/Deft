@@ -15,7 +15,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { ModuleFollowUpForm } from './module-followup-form';
 import { ModuleLinkTaskDialog } from './module-link-task-dialog';
 
-export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, returnHref, canWrite = false, onRefresh }: { slug: string; recordId: string; resourceId?: string; title?: string; returnHref: string; canWrite?: boolean; onRefresh: () => Promise<unknown> }) {
+export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, returnHref, canWrite = false }: { slug: string; recordId: string; resourceId?: string; title?: string; returnHref: string; canWrite?: boolean }) {
   const pageSize = 100;
   const [creating, setCreating] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -103,8 +103,8 @@ export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, retur
       {!loading && error && links.length > 0 && <div role="alert" className="px-4 py-3 text-xs">Unable to load more linked tasks. <button type="button" onClick={() => void state.mutate()} className="min-h-11 underline">Try again</button></div>}
       {!loading && !error && nextOffset !== null && <button type="button" disabled={state.isValidating} onClick={() => void state.setSize((size) => size + 1)} className="flex min-h-11 w-full items-center justify-center border-t px-4 text-xs underline disabled:opacity-60" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>{state.isValidating ? <><Loader2 size={12} className="mr-2 animate-spin" />Loading more…</> : 'Load more linked tasks'}</button>}
       <Link href={`/modules/${encodeURIComponent(slug)}?workspace=follow-ups`} className="flex min-h-11 items-center border-t px-4 text-xs underline" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>View follow-up queue</Link>
-      {creating && resourceId && <ModuleFollowUpForm resourceId={resourceId} title={title ?? 'this record'} onRefresh={onRefresh} onClose={() => setCreating(false)} onLinked={async () => { await state.mutate().catch(() => undefined); setNotice('Follow-up created and linked.'); }} />}
-      {linking && resourceId && <ModuleLinkTaskDialog resourceId={resourceId} linkedTaskIds={links.map((link) => link.taskId)} onRefresh={onRefresh} onClose={() => setLinking(false)} onLinked={async () => { await state.mutate().catch(() => undefined); setNotice('Task linked. Open it to update its owner, date, or status.'); }} />}
+      {creating && resourceId && <ModuleFollowUpForm resourceId={resourceId} title={title ?? 'this record'} onClose={() => setCreating(false)} onLinked={async () => { await state.mutate().catch(() => undefined); setNotice('Follow-up created and linked.'); }} />}
+      {linking && resourceId && <ModuleLinkTaskDialog resourceId={resourceId} linkedTaskIds={links.map((link) => link.taskId)} onClose={() => setLinking(false)} onLinked={async () => { await state.mutate().catch(() => undefined); setNotice('Task linked. Open it to update its owner, date, or status.'); }} />}
     </section>
   );
 }

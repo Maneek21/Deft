@@ -35,8 +35,15 @@ MANIFEST.collections[0].fields.push(
   { key: 'contact', label: 'Contact email', type: 'email', required: false },
   { key: 'labels', label: 'Labels', type: 'tags', required: false },
   { key: 'returned_at', label: 'Returned at', type: 'datetime', required: false },
+  { key: 'extras', label: 'Extras', type: 'relation', target_collection: 'items', required: false, multiple: true },
 );
 MANIFEST.collections[0].views[2].fields.push('labels', 'returned_at', 'contact');
+/** The same app with fields that link to another app: many links, and one. */
+const LINKING = structuredClone(MANIFEST);
+delete LINKING.$schema;
+LINKING.schema_version = '2';
+const other = { type: 'resource_ref', target: { module_id: 'workspace.stock', resource_type: 'shelves' }, required: false };
+LINKING.collections[0].fields.push({ key: 'shelves', label: 'Shelves', ...other, multiple: true }, { key: 'home_shelf', label: 'Home shelf', ...other, multiple: false });
 
 /** The server, as the page sees it: `on` answers one request at a time before the usual answers. */
 const SERVER = `(() => { const s = window.__server; const at = '/api/modules/${SLUG}'; return (method, bare, full) => {
@@ -49,6 +56,27 @@ const SERVER = `(() => { const s = window.__server; const at = '/api/modules/${S
     s.record = { ...s.record, data, revision: s.record.revision + 1,
       relations: (s.record.relations ?? []).map((group) => sent.relations[group.field_key] ? { ...group, records: sent.relations[group.field_key].map((id) => ({ id, collection_key: 'items', label: s.items[id] })) } : group) };
     return { body: { record: s.record } };
+  }
+  const linked = method === 'PUT' && /\\/relations\\/(\\w+)$/.exec(bare);
+  if (linked) {
+    const sent = window.__deftLastPut; s.puts.push(sent);
+    if (sent.expected_revision !== s.record.revision) return { status: 409, body: { error: 'The record changed since it was read', code: 'MODULE_REVISION_CONFLICT' } };
+    s.record = { ...s.record, revision: s.record.revision + 1, relations: s.record.relations.map((group) => group.field_key === linked[1] ? { ...group, records: sent.record_ids.map((id) => ({ id, collection_key: 'items', label: s.items[id] })) } : group) };
+    return { body: { relation: {} } };
+  }
+  const shelf = /\\/resource-relations\\/(\\w+)(\\/options)?$/.exec(bare);
+  if (shelf) {
+    const ref = (id) => ({ schema_version: 'deft.resource_ref.v1', provider: { kind: 'module', provider_instance_id: 'stock' }, resource_type: 'shelves', resource_id: id });
+    const resource = (id) => ({ ref: ref(id), label: 'Shelf ' + id, href: null });
+    const set = s.shelves[shelf[1]];
+    if (shelf[2]) return { body: { options: ['A', 'B', 'C', 'D'].map(resource) } };
+    if (method === 'PUT') {
+      const sent = window.__deftLastPut; s.puts.push(sent);
+      if (sent.expected_revision !== set.revision) return { status: 409, body: { error: 'Resource relation changed since it was read', code: 'RESOURCE_RELATION_REVISION_CONFLICT' } };
+      s.shelves[shelf[1]] = { revision: set.revision + 1, ids: sent.refs.map((item) => item.resource_id) };
+    }
+    const now = s.shelves[shelf[1]];
+    return { body: { relation: { revision: now.revision, items: now.ids.map((id) => ({ state: 'available', ref: ref(id), resource: resource(id) })) } } };
   }
   if (bare === '/api/modules') return { body: { modules: [s.installation] } };
   if (bare === at) return { body: { module: s.installation } };
@@ -90,9 +118,9 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-type Options = { width?: number; theme?: 'light' | 'dark'; role?: string; on?: string };
+type Options = { width?: number; theme?: 'light' | 'dark'; role?: string; on?: string; manifest?: object; view?: string };
 /** `on` is the source of a function `(method, path, full) => answer | undefined` that runs in the page. */
-async function open(t: any, scene: 'record' | 'workspace', { width = 1280, theme = 'light', role = 'member', on }: Options = {}) {
+async function open(t: any, scene: 'record' | 'workspace', { width = 1280, theme = 'light', role = 'member', on, manifest = MANIFEST, view = 'all' }: Options = {}) {
   const session = await browser.newContext({ viewport: { width, height: 900 }, timezoneId: 'Europe/Berlin' });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -101,19 +129,19 @@ async function open(t: any, scene: 'record' | 'workspace', { width = 1280, theme
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css: `${css}\n*{transition:none!important}` }) }) : route.abort());
-  await page.goto(`${ORIGIN}/modules/${SLUG}/loans${scene === 'record' ? '/r1' : '?view=all'}`);
+  await page.goto(`${ORIGIN}/modules/${SLUG}/loans${scene === 'record' ? '/r1' : `?view=${view}`}`);
   await page.evaluate((given: any) => {
     const w = window as any;
-    w.__server = { patches: [], installation: given.installation, record: given.record, items: { i1: 'Camera', i2: 'Tripod', i3: 'Lamp' } };
+    w.__server = { patches: [], puts: [], shelves: { shelves: { revision: 1, ids: ['A', 'B'] }, home_shelf: { revision: 1, ids: ['A'] } }, installation: given.installation, record: given.record, items: { i1: 'Camera', i2: 'Tripod', i3: 'Lamp' } };
     w.__deftScene = given.scene;
     w.__deftTestUser = { role: given.role };
     w.__deftTestParams = given.params;
   }, {
     scene, role,
     params: { slug: SLUG, collectionKey: 'loans', ...(scene === 'record' ? { recordId: 'r1' } : {}) },
-    installation: { id: 'inst-1', slug: SLUG, module_id: MANIFEST.id, source: 'upload', enabled: true, agent_access: 'none', manifest_digest: 'digest-1', manifest: MANIFEST },
+    installation: { id: 'inst-1', slug: SLUG, module_id: MANIFEST.id, source: 'upload', enabled: true, agent_access: 'none', manifest_digest: 'digest-1', manifest },
     record: { id: 'r1', collection_key: 'loans', revision: 1, data: { title: 'Camera for Ola', status: 'requested', notes: 'Back by Friday.', labels: ['studio'] },
-      relations: [{ field_key: 'item_id', records: [{ id: 'i1', collection_key: 'items', label: 'Camera' }] }], members: [] },
+      relations: [{ field_key: 'item_id', records: [{ id: 'i1', collection_key: 'items', label: 'Camera' }] }, { field_key: 'extras', records: [{ id: 'i1', collection_key: 'items', label: 'Camera' }] }], members: [] },
   });
   if (on) await page.evaluate(`window.__server.on = ${on}`);
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
@@ -162,7 +190,7 @@ for (const [scene, width, theme] of [['record', 1280, 'light'], ['workspace', 39
 /** Somebody else saves the record: what the server holds from now on. */
 const elsewhere = (page: any, data: Record<string, unknown>, item?: string) => page.evaluate(({ data, item }: any) => {
   const s = (window as any).__server;
-  s.record = { ...s.record, revision: s.record.revision + 1, data: { ...s.record.data, ...data }, ...(item ? { relations: [{ field_key: 'item_id', records: [{ id: item, collection_key: 'items', label: s.items[item] }] }] } : {}) };
+  s.record = { ...s.record, revision: s.record.revision + 1, data: { ...s.record.data, ...data }, ...(item ? { relations: s.record.relations.map((group: any) => group.field_key === 'item_id' ? { ...group, records: [{ id: item, collection_key: 'items', label: s.items[item] }] } : group) } : {}) };
 }, { data, item });
 const patches = (page: any) => page.evaluate(() => (window as any).__server.patches);
 const saved = (page: any) => page.evaluate(() => (window as any).__server.record);
@@ -282,19 +310,13 @@ test('archiving a record that changed says so in a full sentence, with a button 
   assert.deepEqual(errors, []);
 });
 
-test('so do changing its links and linking a task', async (t) => {
-  const { page, errors } = await open(t, 'record', { on: `(method, path) => method === 'PUT' || (method === 'POST' && path.endsWith('/module-records')) ? ${STALE} : undefined` });
+test('so does changing its links', async (t) => {
+  const { page, errors } = await open(t, 'record', { on: `(method) => method === 'PUT' ? ${STALE} : undefined` });
   const related = page.getByRole('region', { name: 'Related records' });
-  await related.getByRole('button', { name: 'Edit' }).click();
+  await related.getByRole('button', { name: 'Edit' }).first().click();
   await related.getByRole('button', { name: /Tripod/ }).click();
   await related.getByRole('button', { name: 'Save' }).click();
   await refreshes(page, related);
-  await elsewhere(page, { title: 'Older again' });
-  await page.getByRole('button', { name: 'Link task' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Search existing tasks').fill('camera');
-  await dialog.getByRole('button', { name: /Collect the camera/ }).click();
-  await refreshes(page, dialog);
   assert.deepEqual(errors, []);
 });
 
@@ -371,4 +393,250 @@ test('a guest reads what a guest has always read', async (t) => {
     await page.getByText('Guests can’t open workspace apps').waitFor();
     assert.equal(await page.getByText('This app is off').count(), 0);
   }
+});
+
+/** What the browser does by itself when somebody comes back to the tab, or after somebody else's change. */
+const reload = (page: any) => page.evaluate(() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); });
+const answers = (page: any, on?: string) => page.evaluate(`window.__server.on = ${on ?? 'undefined'}`);
+
+test('a guest reads the guest’s message first, also when the app is off', async (t) => {
+  for (const scene of ['workspace', 'record'] as const) {
+    const { page } = await open(t, scene, { role: 'guest', on: OFF });
+    await page.getByText('Guests can’t open workspace apps').waitFor();
+    assert.equal(await page.getByText('This app is off').count(), 0);
+  }
+});
+
+const NO_RECORD = `(method, path) => path.endsWith('/records/r1') ? { status: 404, body: { error: 'Record not found', code: 'MODULE_RECORD_NOT_FOUND' } } : undefined`;
+const FAILS = `(method, path) => method === 'GET' && (path === '/api/modules/${SLUG}' || path.endsWith('/records/r1')) ? { status: 500, body: { error: 'App request failed' } } : undefined`;
+const TURNED_OFF = 'This app was turned off. Nothing can be saved until a workspace owner or admin turns it on again. What you typed is still here.';
+for (const [what, on, role, said, after] of [
+  ['the record is archived', NO_RECORD, 'member', 'This record is no longer available. Someone may have archived it. What you typed is still here.', 'Record not found'],
+  ['the app is turned off', OFF, 'member', TURNED_OFF, 'This app is off'],
+  ['the app is turned off, for an owner', OFF_FOR_ADMIN, 'owner', TURNED_OFF, 'This app is off'],
+  ['one reload fails', FAILS, 'member', 'The newest version could not be loaded. What you typed is still here.', 'App request failed'],
+] as const) {
+  test(`${what} while somebody edits a record: the form stays with what was typed, and closed it shows the page’s own state`, async (t) => {
+    const { page, errors } = await open(t, 'record', { width: 390, role });
+    await page.getByRole('button', { name: 'Edit' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('#module-field-title').fill('My title');
+    await dialog.locator('#module-field-notes').fill('A long text');
+    await answers(page, on);
+    await reload(page);
+    await dialog.getByRole('alert').getByText(said, { exact: true }).waitFor();
+    assert.equal(await dialog.locator('#module-field-title').inputValue(), 'My title');
+    // The server refuses; the text stays then too.
+    if (on !== FAILS) {
+      await dialog.getByRole('button', { name: 'Save changes' }).click();
+      await dialog.getByRole('alert').nth(1).waitFor();
+    }
+    assert.equal(await dialog.locator('#module-field-notes').inputValue(), 'A long text');
+    await noSidewaysScroll(page);
+    // All is well again: no word of it any more, and still the same text.
+    await answers(page);
+    await reload(page);
+    await dialog.getByText(said).waitFor({ state: 'detached' });
+    assert.equal(await dialog.locator('#module-field-notes').inputValue(), 'A long text');
+    await answers(page, on);
+    await reload(page);
+    await dialog.getByText(said).waitFor();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByText(after).first().waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.equal(await page.getByRole('heading', { name: 'Camera for Ola' }).count(), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const [what, on, role, said, after] of [
+  ['the app is turned off', OFF, 'member', TURNED_OFF, 'This app is off'],
+  ['the app is turned off, for an owner', OFF_FOR_ADMIN, 'owner', TURNED_OFF, 'This app is off'],
+  ['one reload fails', FAILS, 'member', 'The newest version could not be loaded. What you typed is still here.', 'App request failed'],
+] as const) {
+  test(`${what} while somebody types a new record on the list page: the form stays`, async (t) => {
+    const { page, errors } = await open(t, 'workspace', { role });
+    await page.getByRole('button', { name: 'New loan' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('#module-field-title').fill('Lens for Mia');
+    await answers(page, on);
+    await reload(page);
+    await dialog.getByRole('alert').getByText(said, { exact: true }).waitFor();
+    assert.equal(await dialog.locator('#module-field-title').inputValue(), 'Lens for Mia');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByText(after).first().waitFor();
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('taking theirs clears the error of one’s own value, and a refusal quotes what was sent, not an older version', async (t) => {
+  const { page, errors } = await open(t, 'record');
+  await elsewhere(page, { contact: 'old@example.test' });
+  await reload(page);
+  await page.getByText('Revision 2').waitFor();
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#module-field-title').fill('My title');
+  await elsewhere(page, { title: 'Their title', contact: 'new@example.test' });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const choice = dialog.getByRole('group', { name: /Which value of Title/ });
+  await choice.getByRole('radio', { name: /^Yours/ }).check();
+  await answers(page, `(method) => method === 'PATCH' ? { status: 400, body: { error: 'The record data is invalid', code: 'MODULE_VALIDATION_ERROR', details: { issues: [
+    { field: 'title', code: 'invalid_value', message: 'Must be at most 5 characters' }, { field: 'contact', code: 'invalid_value', message: 'Must be a valid email address' }] } } } : undefined`);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const title = dialog.locator('#module-field-title');
+  await dialog.locator('#module-field-title[aria-invalid=true]').waitFor();
+  assert.match(await dialog.getByRole('alert').innerText(), /Contact email .* Found "new@example\.test"\./);
+  await choice.getByRole('radio', { name: /^Theirs/ }).check();
+  assert.equal(await title.inputValue(), 'Their title');
+  assert.equal(await title.getAttribute('aria-invalid'), 'false');
+  assert.equal(await dialog.locator('#module-field-contact').getAttribute('aria-invalid'), 'true', 'the other field keeps its error');
+  assert.deepEqual(errors, []);
+});
+
+test('only the seconds of a time differ: both values are shown in full, and theirs is kept to the second', async (t) => {
+  const { page } = await open(t, 'record');
+  await elsewhere(page, { returned_at: '2026-12-27T10:00:10.000Z' });
+  await reload(page);
+  await page.getByText('Revision 2').waitFor();
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#module-field-returned_at').fill('2026-12-27T12:00');
+  await elsewhere(page, { returned_at: '2026-12-27T10:00:45.000Z' });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const choice = dialog.getByRole('group', { name: /Which value of Returned at/ });
+  assert.match(await choice.innerText(), /Theirs\s+12\/27\/2026, 11:00:45/);
+  await choice.getByRole('radio', { name: /^Theirs/ }).check();
+  await dialog.locator('#module-field-title').fill('My title');
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal((await saved(page)).data.returned_at, '2026-12-27T10:00:45.000Z');
+});
+
+test('a card that cannot be moved says which field was refused', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { view: 'board', on: REFUSED('PATCH', `/api/modules/${SLUG}/records/r1`) });
+  await page.getByRole('button', { name: /^Change status/i }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox').selectOption('out');
+  await dialog.getByRole('button', { name: 'Save change' }).click();
+  const said = await dialog.getByRole('alert').innerText();
+  assert.match(said, /Status can’t be "out"\. Choose from: Requested, Out and Returned\./);
+  assert.doesNotMatch(said, /record data is invalid/);
+  assert.deepEqual(errors, []);
+});
+
+/** Somebody else saves other links on the record. */
+const linksElsewhere = (page: any, field: string, ids: string[]) => page.evaluate(({ field, ids }: any) => {
+  const s = (window as any).__server;
+  s.record = { ...s.record, revision: s.record.revision + 1, relations: s.record.relations.map((group: any) => group.field_key === field ? { ...group, records: ids.map((id: string) => ({ id, collection_key: 'items', label: s.items[id] })) } : group) };
+}, { field, ids });
+const linkIds = async (page: any, field: string) => (await saved(page)).relations.find((group: any) => group.field_key === field).records.map((row: any) => row.id);
+const puts = (page: any) => page.evaluate(() => (window as any).__server.puts);
+const ticked = (scope: any, name: string) => scope.getByRole('button', { name: new RegExp(`^${name}`) }).evaluate((el: Element) => Boolean(el.querySelector('svg')));
+
+test('links: Refresh keeps what was added and taken away, on top of what somebody else saved', async (t) => {
+  const { page, errors } = await open(t, 'record');
+  await page.getByRole('region', { name: 'Related records' }).getByRole('button', { name: 'Edit' }).nth(1).click();
+  const related = page.getByRole('region', { name: 'Related records' });
+  await related.getByRole('button', { name: /^Camera/ }).click();
+  await related.getByRole('button', { name: /^Lamp/ }).click();
+  await linksElsewhere(page, 'extras', ['i1', 'i2']);
+  await related.getByRole('button', { name: 'Save' }).click();
+  await related.getByRole('alert').getByRole('button', { name: 'Refresh' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('section[aria-labelledby=module-relations-heading] button')].some((el) => el.textContent?.startsWith('Tripod') && el.querySelector('svg')));
+  assert.equal(await ticked(related, 'Camera'), false);
+  assert.equal(await ticked(related, 'Lamp'), true);
+  await related.getByRole('button', { name: 'Save' }).click();
+  await related.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  assert.deepEqual((await puts(page)).map((put: any) => [put.expected_revision, put.record_ids]), [[1, ['i3']], [2, ['i2', 'i3']]]);
+  assert.deepEqual(await linkIds(page, 'extras'), ['i2', 'i3']);
+  assert.deepEqual(errors, []);
+});
+
+test('links: the revision sent is that of the links the choice is based on', async (t) => {
+  const { page } = await open(t, 'record');
+  // The links alone still come as they were: an answer from an earlier moment than the record's.
+  await answers(page, `((old) => (method, path) => method === 'GET' && path.endsWith('/records/r1/relations') ? { body: { relations: old } } : undefined)(window.__server.record.relations)`);
+  const related = page.getByRole('region', { name: 'Related records' });
+  await related.getByRole('button', { name: 'Edit' }).nth(1).click();
+  await related.getByRole('button', { name: /^Lamp/ }).click();
+  await linksElsewhere(page, 'extras', ['i1', 'i2']);
+  await reload(page);
+  await page.getByText('Revision 2').waitFor();
+  assert.equal(await ticked(related, 'Lamp'), true, 'a reload in the background keeps the choice');
+  await related.getByRole('button', { name: 'Save' }).click();
+  await page.getByText('Revision 3').waitFor();
+  assert.deepEqual(await linkIds(page, 'extras'), ['i1', 'i2', 'i3']);
+});
+
+test('one link: the own choice stays, and somebody else’s is named before it is replaced', async (t) => {
+  const { page } = await open(t, 'record');
+  const related = page.getByRole('region', { name: 'Related records' });
+  await related.getByRole('button', { name: 'Edit' }).first().click();
+  await linksElsewhere(page, 'item_id', ['i2']);
+  await reload(page);
+  await page.getByText('Revision 2').waitFor();
+  assert.equal(await ticked(related, 'Tripod'), true, 'no own choice yet: theirs is taken over');
+  await related.getByRole('button', { name: /^Lamp/ }).click();
+  assert.equal(await related.getByRole('alert').count(), 0);
+  await linksElsewhere(page, 'item_id', ['i1']);
+  await reload(page);
+  await related.getByText('Someone else chose Camera meanwhile. Saving puts your choice in its place.').waitFor();
+  assert.equal(await ticked(related, 'Lamp'), true);
+  assert.equal(await ticked(related, 'Camera'), false);
+  await related.getByRole('button', { name: 'Save' }).click();
+  await page.getByText('Revision 4').waitFor();
+  assert.deepEqual(await linkIds(page, 'item_id'), ['i3']);
+});
+
+test('an open link editor keeps its choice when a reload fails or the app is turned off', async (t) => {
+  const { page, errors } = await open(t, 'record');
+  const related = page.getByRole('region', { name: 'Related records' });
+  await related.getByRole('button', { name: 'Edit' }).nth(1).click();
+  await related.getByRole('button', { name: /^Lamp/ }).click();
+  await answers(page, `(method, path) => method === 'GET' && /records\\/r1(\\/relations)?$/.test(path) ? { status: 500, body: { error: 'App request failed' } } : undefined`);
+  await reload(page);
+  await related.getByText('The newest version could not be loaded. Your choice is still here.').waitFor();
+  assert.equal(await ticked(related, 'Lamp'), true);
+  await answers(page, OFF);
+  await reload(page);
+  await related.getByText(/^This app was turned off\./).waitFor();
+  await answers(page);
+  await reload(page);
+  await related.getByText(/Your choice is still here/).waitFor({ state: 'detached' });
+  assert.equal(await ticked(related, 'Lamp'), true);
+  assert.deepEqual(errors, []);
+});
+
+test('links to another app: the same, for many links and for one', async (t) => {
+  const { page, errors } = await open(t, 'record', { manifest: LINKING });
+  const region = page.getByRole('region', { name: 'Connected resources' });
+  await region.getByRole('button', { name: 'Edit' }).first().click();
+  await region.getByRole('button', { name: 'Shelf A' }).click();
+  await region.getByRole('button', { name: 'Shelf D' }).click();
+  const elsewhereShelves = (field: string, ids: string[]) => page.evaluate(({ field, ids }: any) => { const s = (window as any).__server; s.shelves[field] = { revision: s.shelves[field].revision + 1, ids }; }, { field, ids });
+  await elsewhereShelves('shelves', ['A', 'B', 'C']);
+  await region.getByRole('button', { name: 'Save' }).click();
+  await region.getByRole('alert').getByRole('button', { name: 'Refresh' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some((el) => el.textContent === 'Shelf C' && el.querySelector('svg')));
+  assert.equal(await ticked(region, 'Shelf A'), false);
+  assert.equal(await ticked(region, 'Shelf D'), true);
+  // The links of this field alone cannot be read again: the choice waits.
+  await answers(page, `(method, path) => method === 'GET' && path.endsWith('/shelves') ? { status: 500, body: { error: 'App request failed' } } : undefined`);
+  await reload(page);
+  await region.getByText('The newest links could not be loaded. Your choice is still here.').waitFor();
+  assert.equal(await ticked(region, 'Shelf D'), true);
+  await answers(page);
+  await region.getByRole('button', { name: 'Save' }).click();
+  await region.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  assert.deepEqual((await page.evaluate(() => (window as any).__server.shelves.shelves)).ids, ['B', 'C', 'D']);
+
+  await region.getByRole('button', { name: 'Edit' }).nth(1).click();
+  await region.getByRole('button', { name: 'Shelf B' }).click();
+  await elsewhereShelves('home_shelf', ['C']);
+  await reload(page);
+  await region.getByText('Someone else chose Shelf C meanwhile. Saving puts your choice in its place.').waitFor();
+  assert.equal(await ticked(region, 'Shelf B'), true);
+  assert.equal(await ticked(region, 'Shelf C'), false);
+  assert.deepEqual(errors, []);
 });
