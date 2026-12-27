@@ -7,7 +7,9 @@ import {
   ModuleFieldV2Schema,
   ModuleQueryFilterSchema,
   ModuleViewSchema,
+  moduleCollectionTitleFieldKey,
   parseSupportedDeftModuleManifest,
+  validateModuleRecordData,
 } from '../src/modules.js';
 import { validateJsonSchema } from './json-schema-subset.js';
 
@@ -80,7 +82,8 @@ describe('the published app file JSON Schema', () => {
 });
 
 describe('the app file reference people and their AI write from', () => {
-  const guide = readFileSync(new URL('../../../docs/module-reference.md', import.meta.url), 'utf8');
+  // A checkout on Windows may have changed the line ends.
+  const guide = readFileSync(new URL('../../../docs/module-reference.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
   test('its example is an app file Deft accepts', () => {
     const example = JSON.parse(/```json\n([\s\S]*?)```/u.exec(guide)![1]!) as Record<string, unknown>;
@@ -107,6 +110,27 @@ describe('the app file reference people and their AI write from', () => {
     ];
     assert.deepEqual(names.filter((name) => !guide.includes(`\`${name}\``)
       && !guide.includes(`\`search.${name}\``)), []);
+  });
+
+  test('what it says about defaults, emails and titles is what Deft does', () => {
+    const app = (fields: unknown[]) => ({ schema_version: '1', id: 'com.example.facts', slug: 'facts', version: '1.0.0', name: 'Facts', collections: [{ key: 'items', name: 'Items', fields }] });
+    const notes = { key: 'notes', label: 'Notes', type: 'text' };
+    const store = (field: Record<string, unknown>, data: unknown) => validateModuleRecordData(app([field]), 'items', data);
+
+    assert.ok(guide.includes('It fills only a missing value, not a stored empty text.'));
+    assert.deepEqual(store({ ...notes, default: 'x' }, {}), { success: true, data: { notes: 'x' } });
+    assert.deepEqual(store({ ...notes, default: 'x' }, { notes: '' }), { success: true, data: { notes: '' } });
+    assert.ok(guide.includes('An empty default does not help a required text: Deft refuses the record.'));
+    assert.equal(store({ ...notes, required: true, default: '' }, {}).success, false);
+
+    assert.ok(guide.includes('with a dot after the `@`'));
+    const email = { key: 'email', label: 'Email', type: 'email' };
+    assert.equal(store(email, { email: 'ada@example' }).success, false);
+    assert.equal(store(email, { email: 'ada@example.org' }).success, true);
+
+    assert.ok(guide.includes('a `text` field newly labelled `Title` or `Name` can become the title'));
+    const titleOf = (label: string) => moduleCollectionTitleFieldKey({ fields: [{ key: 'code', label: 'Code', type: 'text' }, { ...notes, label }] });
+    assert.deepEqual(['Notes', 'Title', 'Name'].map(titleOf), ['code', 'notes', 'notes']);
   });
 
   test('it gives the limits that refuse a file', () => {

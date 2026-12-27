@@ -81,7 +81,6 @@ const SERVER = `(() => { const s = window.__server; const at = '/api/modules/${S
   if (bare === '/api/modules') return { body: { modules: [s.installation] } };
   if (bare === at) return { body: { module: s.installation } };
   if (bare === at + '/records/r1') return { body: { record: s.record } };
-  if (bare === at + '/records/r1/relations') return { body: { relations: s.record.relations ?? [] } };
   if (bare === at + '/records/r1/tasks') return { body: { links: [], next_offset: null } };
   if (bare === at + '/records/query' || bare === at + '/records') return window.__deftLastPost?.collection_key === 'items' || full.includes('collection_key=items')
     ? { body: { records: Object.entries(s.items).map(([id, name]) => ({ id, collection_key: 'items', revision: 1, data: { name } })), next_cursor: null } }
@@ -487,8 +486,13 @@ test('taking theirs clears the error of one’s own value, and a refusal quotes 
   const title = dialog.locator('#module-field-title');
   await dialog.locator('#module-field-title[aria-invalid=true]').waitFor();
   assert.match(await dialog.getByRole('alert').innerText(), /Contact email .* Found "new@example\.test"\./);
+  assert.match(await dialog.getByRole('alert').innerText(), /Title/);
   await choice.getByRole('radio', { name: /^Theirs/ }).check();
   assert.equal(await title.inputValue(), 'Their title');
+  const said = await dialog.getByRole('alert').innerText();
+  assert.doesNotMatch(said, /Title/, 'the line above the form goes too');
+  assert.match(said, /^Contact email .*$/, 'the line about the other field stays');
+  assert.ok(await choice.getByRole('radio', { name: /^Theirs/ }).evaluate((el: Element) => el === document.activeElement), 'the choice keeps the focus');
   assert.equal(await title.getAttribute('aria-invalid'), 'false');
   assert.equal(await dialog.locator('#module-field-contact').getAttribute('aria-invalid'), 'true', 'the other field keeps its error');
   assert.deepEqual(errors, []);
@@ -511,6 +515,43 @@ test('only the seconds of a time differ: both values are shown in full, and thei
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await dialog.waitFor({ state: 'detached' });
   assert.equal((await saved(page)).data.returned_at, '2026-12-27T10:00:45.000Z');
+});
+
+test('the red line goes when it was about the one field a version was chosen for', async (t) => {
+  const { page } = await open(t, 'record');
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#module-field-title').fill('My title');
+  await elsewhere(page, { title: 'Their title' });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const choice = dialog.getByRole('group', { name: /Which value of Title/ });
+  await choice.getByRole('radio', { name: /^Yours/ }).check();
+  await answers(page, `(method) => method === 'PATCH' ? { status: 400, body: { error: 'The record data is invalid', code: 'MODULE_VALIDATION_ERROR', details: { issues: [{ field: 'title', code: 'invalid_value', message: 'Must be at most 5 characters' }] } } } : undefined`);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.locator('#module-field-title[aria-invalid=true]').waitFor();
+  assert.equal(await dialog.getByRole('alert').count(), 1);
+  await choice.getByRole('radio', { name: /^Theirs/ }).check();
+  assert.equal(await dialog.getByRole('alert').count(), 0);
+});
+
+test('Yours for a time that differs only in its seconds is still chosen after a third save, and is sent', async (t) => {
+  const { page, errors } = await open(t, 'record');
+  await page.getByRole('button', { name: 'Edit' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#module-field-returned_at').fill('2026-12-27T11:00');
+  await elsewhere(page, { returned_at: '2026-12-27T10:00:45.000Z' });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const yours = dialog.getByRole('group', { name: /Which value of Returned at/ }).getByRole('radio', { name: /^Yours/ });
+  await yours.check();
+  await elsewhere(page, { notes: 'Their notes' });
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.getByRole('alert').getByText(/New values from them: Notes\.\s+Look it over, then save again\./).waitFor();
+  assert.equal(await yours.isChecked(), true);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal((await saved(page)).data.returned_at, '2026-12-27T10:00:00.000Z');
+  assert.equal((await saved(page)).data.notes, 'Their notes');
+  assert.deepEqual(errors, []);
 });
 
 test('a card that cannot be moved says which field was refused', async (t) => {
@@ -553,9 +594,9 @@ test('links: Refresh keeps what was added and taken away, on top of what somebod
   assert.deepEqual(errors, []);
 });
 
-test('links: the revision sent is that of the links the choice is based on', async (t) => {
+test('links: shown and edited from the record itself, and the revision sent is that of the links the choice is based on', async (t) => {
   const { page } = await open(t, 'record');
-  // The links alone still come as they were: an answer from an earlier moment than the record's.
+  // The links alone would come as they were: an answer from an earlier moment than the record's.
   await answers(page, `((old) => (method, path) => method === 'GET' && path.endsWith('/records/r1/relations') ? { body: { relations: old } } : undefined)(window.__server.record.relations)`);
   const related = page.getByRole('region', { name: 'Related records' });
   await related.getByRole('button', { name: 'Edit' }).nth(1).click();
@@ -567,6 +608,8 @@ test('links: the revision sent is that of the links the choice is based on', asy
   await related.getByRole('button', { name: 'Save' }).click();
   await page.getByText('Revision 3').waitFor();
   assert.deepEqual(await linkIds(page, 'extras'), ['i1', 'i2', 'i3']);
+  await related.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  assert.deepEqual(await related.getByRole('link').allInnerTexts(), ['Camera', 'Camera', 'Tripod', 'Lamp']);
 });
 
 test('one link: the own choice stays, and somebody else’s is named before it is replaced', async (t) => {
@@ -581,11 +624,20 @@ test('one link: the own choice stays, and somebody else’s is named before it i
   assert.equal(await related.getByRole('alert').count(), 0);
   await linksElsewhere(page, 'item_id', ['i1']);
   await reload(page);
+  const replaced = related.getByText(/Saving puts your choice in its place/);
   await related.getByText('Someone else chose Camera meanwhile. Saving puts your choice in its place.').waitFor();
+  // They chose the same as this person: nothing would be replaced.
+  await linksElsewhere(page, 'item_id', ['i3']);
+  await reload(page);
+  await page.getByText('Revision 4').waitFor();
+  assert.equal(await replaced.count(), 0);
+  await linksElsewhere(page, 'item_id', ['i1']);
+  await reload(page);
+  await replaced.waitFor();
   assert.equal(await ticked(related, 'Lamp'), true);
   assert.equal(await ticked(related, 'Camera'), false);
   await related.getByRole('button', { name: 'Save' }).click();
-  await page.getByText('Revision 4').waitFor();
+  await page.getByText('Revision 6').waitFor();
   assert.deepEqual(await linkIds(page, 'item_id'), ['i3']);
 });
 
@@ -635,8 +687,26 @@ test('links to another app: the same, for many links and for one', async (t) => 
   await region.getByRole('button', { name: 'Shelf B' }).click();
   await elsewhereShelves('home_shelf', ['C']);
   await reload(page);
-  await region.getByText('Someone else chose Shelf C meanwhile. Saving puts your choice in its place.').waitFor();
+  const replaced = region.getByText('Someone else chose Shelf C meanwhile. Saving puts your choice in its place.');
+  await replaced.waitFor();
   assert.equal(await ticked(region, 'Shelf B'), true);
   assert.equal(await ticked(region, 'Shelf C'), false);
+  await elsewhereShelves('home_shelf', ['B']);
+  await reload(page);
+  await replaced.waitFor({ state: 'detached' });
+  assert.equal(await region.getByText(/Saving puts your choice/).count(), 0, 'they chose the same');
   assert.deepEqual(errors, []);
+});
+
+test('links to another app can be edited only once they are loaded', async (t) => {
+  const { page } = await open(t, 'record', { manifest: LINKING, on: `(method, path) => method === 'GET' && path.endsWith('/shelves') ? { status: 500, body: { error: 'App request failed' } } : undefined` });
+  const region = page.getByRole('region', { name: 'Connected resources' });
+  await region.getByText('Connected resources could not be loaded.').waitFor();
+  const [shelves, home] = [region.getByRole('button', { name: 'Edit' }).first(), region.getByRole('button', { name: 'Edit' }).nth(1)];
+  assert.equal(await shelves.isDisabled(), true);
+  assert.equal(await home.isEnabled(), true);
+  await answers(page);
+  await reload(page);
+  await region.getByRole('link', { name: 'Shelf B' }).waitFor();
+  assert.equal(await shelves.isEnabled(), true);
 });
