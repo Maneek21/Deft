@@ -43,15 +43,22 @@ function answerFor(id: string, method: string, bare: string) {
 async function twoTabs(t: any) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
   t.after(() => context.close());
-  await context.route('**/*', (route: any) => {
+  // Who asked for what. An answer in `held` waits, one in `down` is refused.
+  const asked: string[] = [];
+  const held = new Map<string, Promise<void>>();
+  const down = new Set<string>();
+  await context.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== ORIGIN) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
     const id = whoSent(request.headers().authorization);
     if (!id) return route.fulfill({ status: 401, json: { error: 'No', code: 'NO_TOKEN' } });
-    const { status = 200, body } = answerFor(id, request.method(), url.pathname);
-    return route.fulfill({ status, json: body });
+    const what = `${id} ${url.pathname}`;
+    asked.push(request.method() === 'GET' ? what : `${request.method()} ${what}`);
+    await held.get(what);
+    const { status = 200, body } = down.has(what) ? { status: 503, body: { error: 'Busy', code: 'UNAVAILABLE' } } : answerFor(id, request.method(), url.pathname);
+    return route.fulfill({ status, json: body }).catch(() => undefined); // Its page may be closed.
   });
   const tab = await context.newPage();
   const other = await context.newPage();
@@ -79,7 +86,19 @@ async function twoTabs(t: any) {
   await sidebar('harbor-client').waitFor();
   const deliver = (event: string, payload: object) => tab.evaluate(([e, p]: any) => (window as any).__lines.at(-1).deliver(e, p), [event, payload]);
   return {
-    tab, store, deliver, sidebar,
+    tab, store, deliver, sidebar, down,
+    /** How often this person asked for it. */
+    count: (id: string, address: string) => asked.filter((one) => one === `${id} ${address}`).length,
+    /** The person's next answers from there wait until the returned function is called. */
+    hold: (id: string, address: string) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.set(`${id} ${address}`, promise);
+      return () => { held.delete(`${id} ${address}`); resolve(); };
+    },
+    connected: (nth: number) => tab.waitForFunction((n: number) => (window as any).__lines[n - 1]?.connected, nth),
+    presence: () => tab.evaluate(() => [...(window as any).__chat().presence]),
+    /** What the frame held each time it was drawn for this person. */
+    pictures: (id: string) => tab.evaluate((who: string) => (window as any).__pictures.filter((one: any) => one.person === who).map((one: any) => one.kept), id) as Promise<string[]>,
     ring: (id: string, space: { id: string; name: string }, by: string) => deliver('huddle:ring', { huddle_id: id, space_id: space.id, space_name: space.name, created_by_name: by, participants: [{ user_id: 'x', user_name: by, muted: false }] }),
     rings: () => tab.getByText('started a huddle'),
     // Without styles both are there, the phone's and the wide screen's.
@@ -90,6 +109,7 @@ async function twoTabs(t: any) {
 }
 type Tabs = Awaited<ReturnType<typeof twoTabs>>;
 
+const ONCE = ['/api/auth/me', '/api/spaces', '/api/spaces/unread', '/api/members'];
 const harbor = THEIRS.ana!.rooms[0]!;
 const lamp = THEIRS.ben!.rooms[0]!;
 
@@ -115,7 +135,7 @@ test('somebody else signs in in another tab: nothing of the person before is lef
   await f.store('ben', 'ben-1');
   await f.sidebar('lamp-client').waitFor();
   // From the first picture of the new person on, not only at the end.
-  const seen: string[] = await f.tab.evaluate(() => (window as any).__pictures.filter((one: any) => one.person === 'ben').map((one: any) => one.kept));
+  const seen = await f.pictures('ben');
   assert.ok(seen.length > 0);
   for (const kept of seen) assert.doesNotMatch(kept, /harbor|mira|price/i);
   assert.equal(await f.rings().count(), 0);
@@ -124,6 +144,55 @@ test('somebody else signs in in another tab: nothing of the person before is lef
 
   await f.ring('call-2', lamp, 'Lena Voss');
   await f.rings().waitFor();
+});
+
+test('each of the two loads their page once, over one connection', async (t) => {
+  const f = await twoTabs(t);
+  const loadedOnce = async (id: string) => {
+    while (f.count(id, '/api/spaces/unread') === 0) await f.tab.waitForTimeout(20);
+    await f.tab.waitForTimeout(500);
+    assert.deepEqual(ONCE.map((address) => `${f.count(id, address)} ${address}`), ONCE.map((address) => `1 ${address}`), id);
+  };
+  await loadedOnce('ana');
+  assert.deepEqual(await f.lines(), [true]);
+  await f.store('ben', 'ben-1');
+  await f.sidebar('lamp-client').waitFor();
+  await loadedOnce('ben');
+  assert.deepEqual(await f.lines(), [false, true]);
+});
+
+test('what the new connection says before the next person is confirmed is kept for them', async (t) => {
+  const f = await twoTabs(t);
+  const confirm = f.hold('ben', '/api/auth/me');
+  await f.store('ben', 'ben-1');
+  await f.connected(2);
+  await f.deliver('presence:init', [{ user_id: 'lena', status: 'online' }]); // The server says it once.
+  confirm();
+  await f.sidebar('lamp-client').waitFor();
+  assert.deepEqual(await f.presence(), [['lena', 'online']]);
+  assert.deepEqual(await f.lines(), [false, true]);
+});
+
+test('a list of rooms that answers after somebody else signed in is not shown to them, also when theirs fails', async (t) => {
+  const f = await twoTabs(t);
+  const answer = f.hold('ana', '/api/spaces');
+  const confirm = f.hold('ben', '/api/auth/me');
+  f.down.add('ben /api/spaces');
+  const before = f.count('ana', '/api/spaces');
+  await f.tab.evaluate(() => { void (window as any).__chat().refreshSpaces(); });
+  while (f.count('ana', '/api/spaces') === before) await f.tab.waitForTimeout(20);
+  await f.store('ben', 'ben-1');
+  await f.connected(2);
+  const answered = f.tab.waitForResponse((response: any) => new URL(response.url()).pathname === '/api/spaces');
+  answer();
+  await answered;
+  await f.tab.waitForTimeout(200);
+  confirm();
+  await f.tab.waitForFunction(() => (window as any).__pictures.some((one: any) => one.person === 'ben'));
+  while (f.count('ben', '/api/spaces') === 0) await f.tab.waitForTimeout(20);
+  await f.tab.waitForTimeout(200);
+  for (const kept of await f.pictures('ben')) assert.doesNotMatch(kept, /harbor|mira/i);
+  assert.doesNotMatch(await f.tab.locator('body').innerText(), /harbor|Mira/);
 });
 
 test('somebody else signs in in another tab while a call runs here: the call ends, and the microphone with it', async (t) => {

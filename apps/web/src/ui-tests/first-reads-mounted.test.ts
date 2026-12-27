@@ -304,6 +304,33 @@ test('another sign-in while the page loads reads the room again as that person',
   assert.ok(!(await text(page)).includes(SAID));
 });
 
+test('rooms that answer after another person signed in are not listed for them', async (t) => {
+  const first = session('one');
+  const next = session('two', 'v1', 'other');
+  const rooms = gate();
+  const check = gate();
+  const { page, count, until } = await open(t, '/dashboard', {
+    [ME]: async (token) => { if (token === next) await check.opened; return { body: me(token === first ? 'viewer' : 'other') }; },
+    [ROOMS]: async (token) => { if (token !== first) return { status: 503, body: { error: 'Busy', code: 'UNAVAILABLE' } }; await rooms.opened; return { body: [room] }; },
+  });
+  await until(() => count(ROOMS) === 1, 'the rooms asked');
+  await settle();
+  await page.evaluate((token: string) => {
+    const old = localStorage.getItem('deft-refresh-token');
+    localStorage.setItem('deft-access-token', token);
+    localStorage.setItem('deft-refresh-token', token);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'deft-refresh-token', oldValue: old, newValue: token, storageArea: localStorage }));
+  }, next);
+  await until(() => count(ME) === 2, 'the other person checked');
+  rooms.open();
+  await settle();
+  check.open();
+  await settle();
+  await until(() => count(ROOMS) > 1, 'the rooms of the other person asked');
+  await settle();
+  assert.ok(!(await text(page)).includes('harbour'));
+});
+
 test('a start with only a refresh token refreshes once, for all three', async (t) => {
   const tokens: string[] = [];
   const fresh = session('one', 'v2');
