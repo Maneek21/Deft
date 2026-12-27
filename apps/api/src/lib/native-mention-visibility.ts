@@ -93,8 +93,19 @@ export function nativeSourceAccessSql(
     document: options.documents === false ? null : visibleDocumentIdSql(userId, orgId, sourceId),
     document_comment: null,
   };
+  // A comment follows its task's rule: planned once, the two kinds take one copy of it, on the task either names.
+  const taskOfEither = sql`(${kind} IN ('task', 'task_comment') AND EXISTS (
+        SELECT 1 FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
+        WHERE t.id = (CASE WHEN ${kind} = 'task' THEN ${sourceId} ELSE (SELECT tc.task_id FROM task_comments tc
+            WHERE tc.id = ${sourceId} AND tc.org_id = ${orgId} AND tc.is_deleted = false) END)
+          AND t.org_id = ${orgId} AND t.is_deleted = false AND p.is_deleted = false
+          AND ${nativeRestrictedTaskAccessSql(userId, options)}${once}))`;
   // The names are the keys above, written as literals as before; a kind with no rule matches nothing.
-  const ruled = Object.entries(branches).flatMap(([name, rule]) => rule ? [sql`(${kind} = ${sql.raw(`'${name}'`)} AND ${rule})`] : []);
+  const ruled = Object.entries(branches).flatMap(([name, rule]) => {
+    if (options.planOnce && name === 'task_comment') return [];
+    if (options.planOnce && name === 'task') return [taskOfEither];
+    return rule ? [sql`(${kind} = ${sql.raw(`'${name}'`)} AND ${rule})`] : [];
+  });
   return sql`(
     EXISTS (SELECT 1 FROM org_members nm WHERE nm.org_id = ${orgId}
       AND nm.user_id = ${userId} AND nm.is_active = true)
@@ -421,47 +432,48 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
   const ref = sql`replace(substring(${link} from '^/tasks\\?(?:[^#]*&)?task=([^&#]+)'), '%2D', '-')`;
   const refNumber = sql`substring(${ref} from '-([0-9]{1,9})$')`;
   const refPrefix = sql`left(${ref}, length(${ref}) - length(${refNumber}) - 1)`;
-  return sql`(NOT ${fullWorkspaceViewSql(userId, orgId)} AND (COALESCE((
+  return sql`(NOT ${fullWorkspaceViewSql(userId, orgId)} AND COALESCE((
     SELECT true FROM (
-        SELECT named.value AS task_id FROM jsonb_each_text(${object}) named
-          WHERE right(named.key, 7) = 'task_id' OR named.key = 'taskId'
-        UNION ALL SELECT listed.value FROM jsonb_array_elements_text(${taskIds}) listed
-        UNION ALL SELECT ${ref}
-        -- OFFSET 0: the link is taken apart once for the notice, not again for every project of the workspace.
-        UNION ALL SELECT ref_task.id FROM (SELECT upper(${refPrefix}) AS prefix, ${refNumber}::int AS number OFFSET 0) link_key
-          JOIN projects ref_project ON ref_project.org_id = ${orgId} AND upper(ref_project.prefix) = link_key.prefix
-          JOIN tasks ref_task ON ref_task.project_id = ref_project.id AND ref_task.org_id = ${orgId}
-            AND ref_task.number = link_key.number
-          WHERE link_key.number IS NOT NULL
-      ) noticed
-      JOIN tasks noticed_task ON noticed_task.id = noticed.task_id AND noticed_task.org_id = ${orgId}
-    WHERE ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('noticed_task'))} IS NOT TRUE
-      -- The notice also names the task's project (its key): hidden once that
-      -- project is no longer connected to what the guest can see, for
+        SELECT noticed_task.project_id, true AS of_task, noticed_task.hidden AS task_hidden
+        FROM (
+            SELECT named.value AS task_id FROM jsonb_each_text(${object}) named
+              WHERE right(named.key, 7) = 'task_id' OR named.key = 'taskId'
+            UNION ALL SELECT listed.value FROM jsonb_array_elements_text(${taskIds}) listed
+            UNION ALL SELECT ${ref}
+            -- OFFSET 0: the link is taken apart once for the notice, not again for every project of the workspace.
+            UNION ALL SELECT ref_task.id FROM (SELECT upper(${refPrefix}) AS prefix, ${refNumber}::int AS number OFFSET 0) link_key
+              JOIN projects ref_project ON ref_project.org_id = ${orgId} AND upper(ref_project.prefix) = link_key.prefix
+              JOIN tasks ref_task ON ref_task.project_id = ref_project.id AND ref_task.org_id = ${orgId}
+                AND ref_task.number = link_key.number
+              WHERE link_key.number IS NOT NULL
+          ) noticed
+          -- Each task by its key (OFFSET 0): a join let the planner hash every
+          -- task of the workspace once per notice.
+          CROSS JOIN LATERAL (SELECT named_task.project_id,
+              ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('named_task'))} IS NOT TRUE AS hidden
+            FROM tasks named_task WHERE named_task.id = noticed.task_id AND named_task.org_id = ${orgId} OFFSET 0) noticed_task
+        -- A notice may also name a project directly: a metadata key ending in
+        -- project_id (or projectId), or a /tasks?project= link.
+        UNION ALL SELECT named_project.value, false, false FROM jsonb_each_text(${object}) named_project
+          WHERE right(named_project.key, 10) = 'project_id' OR named_project.key = 'projectId'
+        UNION ALL SELECT substring(${link} from '^/tasks\\?(?:[^#]*&)?project=([^&#]+)'), false, false
+        OFFSET 0
+      ) noticed_ref
+    WHERE noticed_ref.task_hidden
+      -- The project of a named task (the notice also names its key) and a
+      -- project named directly, through one copy of the project rule: hidden
+      -- once the project is not connected to what the guest can see, for
       -- example after their only task in it was deleted (project-visibility.ts).
-      -- A lookup by the project's key, not a join: a join let the planner
-      -- hash every task of the workspace once per notice. tasks.project_id is
-      -- NOT NULL with a foreign key, so the lookup always finds one row.
-      OR COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'))} IS NOT TRUE
-        FROM projects noticed_project WHERE noticed_project.id = noticed_task.project_id), false)
-    LIMIT 1), false)
-    -- A notice may also name a project directly: a metadata key ending in
-    -- project_id (or projectId), or a /tasks?project= link. Hidden when the
-    -- guest may not see that project (project-visibility.ts). A mention in an
-    -- update of the project is read as the updates are (readsProjectUpdatesSql):
-    -- there a task of the project does not count.
-    OR COALESCE((
-      SELECT true FROM (
-          SELECT named_project.value AS project_id FROM jsonb_each_text(${object}) named_project
-            WHERE right(named_project.key, 10) = 'project_id' OR named_project.key = 'projectId'
-          UNION ALL SELECT substring(${link} from '^/tasks\\?(?:[^#]*&)?project=([^&#]+)')
-        ) noticed_ref
+      -- A mention in an update of the project is read as the updates are
+      -- (readsProjectUpdatesSql): there a task of the project does not count.
       -- A lookup by the project's key, not a join: a join let the planner
       -- test every project of the workspace (and scan its tasks) per notice.
-      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'), sql`${metadata}->>'project_update_id' IS NULL`)} IS NOT TRUE
-        FROM projects noticed_named_project
-        WHERE noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}), false)
-      LIMIT 1), false)))`;
+      -- A project named directly counts only in this workspace.
+      OR COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'),
+        sql`noticed_ref.of_task OR ${metadata}->>'project_update_id' IS NULL`)} IS NOT TRUE
+        FROM projects noticed_project WHERE noticed_project.id = noticed_ref.project_id
+          AND (noticed_ref.of_task OR noticed_project.org_id = ${orgId})), false)
+    LIMIT 1), false))`;
 }
 
 /** True when a notification about to be created may name a task or a project (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */

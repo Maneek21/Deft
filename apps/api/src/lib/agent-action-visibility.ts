@@ -8,10 +8,11 @@ import {visibleTaskCondition} from './task-visibility.js';
 import {resolveVisibleWikiSlugs, writableWikiPageCondition} from './wiki-visibility.js';
 import {captureEvidenceAvailableSql} from './capture-evidence.js';
 import {documentRoleFor} from './document-access.js';
-import {planOnceEnd, type PlanOnce} from './plan-once.js';
+import {planOnceEnd} from './plan-once.js';
+import type {SpaceReaderOptions} from './space-visibility.js';
 import {fullWorkspaceViewSql} from './people-visibility-sql.js';
 import {getActiveOrgMembership} from './org-membership.js';
-export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }, options?: PlanOnce) {
+export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }, options?: SpaceReaderOptions) {
   return sql`(
     ${agentActions.source} IS DISTINCT FROM 'defty_capture'
     OR (

@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
-import { planOnceEnd, type PlanOnce } from './plan-once.js';
-import { readableSpaceSql } from './space-visibility.js';
+import { planOnceEnd } from './plan-once.js';
+import { readableSpaceSql, type SpaceReaderOptions } from './space-visibility.js';
 
 /**
  * The rooms of the plan row `alias` (an `agent_plans` row in scope) are all
@@ -18,7 +18,7 @@ import { readableSpaceSql } from './space-visibility.js';
  * a plan (no `createPlanRow` caller set it), so no plan is bound by its
  * source message alone.
  */
-function planRoomsReadableSql(alias: string, reader: SQL, options?: PlanOnce): SQL {
+function planRoomsReadableSql(alias: string, reader: SQL, options?: SpaceReaderOptions): SQL {
   const col = (name: string) => sql.raw(`${alias}.${name}`);
   const sourceMessageId = sql`(${col('context')}->>'source_message_id')`;
   // Never NULL: a NULL here would read as "readable" where callers default a
@@ -27,10 +27,10 @@ function planRoomsReadableSql(alias: string, reader: SQL, options?: PlanOnce): S
     COALESCE(jsonb_typeof(${col('context')}->'source_message_id'), 'string') = 'string'
     -- An active member of the workspace, room or not: nobody runs a departed
     -- member's plan for them.
-    AND EXISTS (SELECT 1 FROM org_members plan_reader_membership
+    AND ${options?.activeNonGuest ? sql`true` : sql`EXISTS (SELECT 1 FROM org_members plan_reader_membership
       WHERE plan_reader_membership.org_id = ${col('org_id')}
         AND plan_reader_membership.user_id = ${reader}
-        AND plan_reader_membership.is_active = true${planOnceEnd(options)})
+        AND plan_reader_membership.is_active = true${planOnceEnd(options)})`}
     -- Check each named room through one copy of the read rule. A message
     -- with a missing or foreign room still produces a row and fails it.
     AND (SELECT COALESCE(
@@ -73,7 +73,7 @@ export function planCreatorKeepsRoomsSql(): SQL {
  * (default: the plan's creator) can read every room of its plan. A plan step's
  * own row may name fewer rooms than its plan.
  */
-export function actionPlanRoomsReadableSql(reader?: SQL, options?: PlanOnce): SQL {
+export function actionPlanRoomsReadableSql(reader?: SQL, options?: SpaceReaderOptions): SQL {
   // A scalar subquery per row with a plan (primary-key lookup), never a
   // hashed subplan over every plan: most actions are not plan steps.
   return sql`(CASE WHEN agent_actions.plan_id IS NULL THEN true ELSE COALESCE((

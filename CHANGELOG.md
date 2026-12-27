@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Changed
+
+- The database needs less memory to open the Inbox when it holds approvals. Everybody sees the same items as before.
+
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
 Repairs after 172. Saved work, notifications and chats behave as you expect in many small places, and guests see less of what is not theirs. No new settings.
