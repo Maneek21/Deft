@@ -8,7 +8,7 @@
 import type { JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { draftSpace } from './chat-drafts';
-import { keptDraft } from './composer-text';
+import { isBlank, keptDraft } from './composer-text';
 import { dropSend, failSend, keepSend, type KeptSend } from './kept-sends';
 import { beginSend, endSend, ownIds, type BeforeSend, type PendingSend } from './pending-sends';
 import { onSessionEnd } from './session-local-data';
@@ -22,11 +22,11 @@ export type BoxDocument = { id: string; title: string };
 
 /** What goes with a message's text. */
 type Attached = { quote: BoxQuote | null; files: readonly BoxFile[]; documents: readonly BoxDocument[] };
-/** `at`: its place among the messages sent (lib/composer-text.ts). `key`: its Idempotency-Key. `draftKey`: its box. */
-type Sent = { attached: Attached; body: string; at: number; key: string; draftKey: string | null };
+/** `at`: its place among the messages sent (lib/composer-text.ts). `key`: its Idempotency-Key. `draftKey`: its box, and whether a text left it. */
+type Sent = { attached: Attached; body: string; at: number; key: string; draftKey: string | null; hasText: boolean };
 type RoomSend<T extends Row> = PendingSend<T> & Sent;
 /** `posted`: the server may have it. `kept`: its name in the tab's storage (lib/kept-sends.ts). */
-type Tried = BeforeSend & { body: string; key: string; posted: boolean; attached: Attached; kept: string | null; draftKey: string | null };
+type Tried = BeforeSend & { body: string; key: string; posted: boolean; attached: Attached; kept: string | null; draftKey: string | null; hasText: boolean };
 export type RoomKept = KeptSend<Row, Attached>;
 
 export type RoomOutboxState<T extends Row> = {
@@ -136,23 +136,18 @@ onSessionEnd(() => {
   for (const listener of [...listeners]) listener.changed();
 });
 
-/** Whether something stands in the box of a message that failed: a text, or what went with it. */
-const standsInBox = ({ attached: { quote, files, documents }, draftKey }: Tried, state: RoomOutboxState<Row>) => Boolean(quote && state.quotes.includes(quote))
-  || files.some(({ id }) => state.files.some((file) => file.id === id)) || documents.some(({ id }) => state.documents.some((doc) => doc.id === id))
-  || Boolean(draftKey && keptDraft(draftKey));
+/** The rooms the person is in, as they were listed last; null before that. */
+let listed: ReadonlySet<string> | null = null;
+export const roomsListed = (ids: ReadonlySet<string>): void => { listed = ids; };
+export const roomLost = (id: string): void => { listed = listed && new Set([...listed].filter((other) => other !== id)); };
+onSessionEnd(() => { listed = null; });
+
+/** Whether a message that failed still stands in its box, its text or what went with it, in a room the person can open. */
+const standsInBox = ({ attached: { quote, files, documents }, hasText, draftKey }: Tried, state: RoomOutboxState<Row>) => (!draftKey || !listed || listed.has(draftSpace(draftKey)))
+  && (Boolean(quote && state.quotes.includes(quote)) || files.some(({ id }) => state.files.some((file) => file.id === id))
+    || documents.some(({ id }) => state.documents.some((doc) => doc.id === id)) || Boolean(hasText && draftKey && keptDraft(draftKey)));
 onUnsavedAsked(() => ([...rooms.values()].some((state) => state.sends.length + state.scheduling.length > 0 || state.tried.some((send) => standsInBox(send, state)))
   ? [{ kind: 'message' }] : []));
-
-/** The person is not in this room any more: what failed there cannot be sent. */
-export function forgetFailedSends(spaceId: string): void {
-  for (const [room, state] of rooms) {
-    const gone = state.tried.filter(({ draftKey }) => draftKey && draftSpace(draftKey) === spaceId);
-    if (gone.length === 0) continue;
-    for (const { kept } of gone) if (kept) dropSend(kept);
-    rooms.set(room, { ...state, tried: state.tried.filter((send) => !gone.includes(send)) });
-    for (const listener of [...listeners]) if (listener.room === room) listener.changed();
-  }
-}
 
 /** For the tab's storage: where it is posted, and what stood in the box of this draft. `kept` is told when it was taken. */
 export type Keep = { draftKey: string | null; path: string; post: unknown; doc: JSONContent; kept: () => void };
@@ -209,7 +204,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
     const again = tried.find((send) => send.body === body);
     const before = again?.posted ? again : undefined;
     const key = again?.key ?? crypto.randomUUID();
-    const sent: Sent = { attached, body, at, key, draftKey: keep?.draftKey ?? null };
+    const sent: Sent = { attached, body, at, key, draftKey: keep?.draftKey ?? null, hasText: Boolean(keep && !isBlank(keep.doc)) };
     const send = message && { ...beginSend(message.row, message.shown, before), ...sent, waits: before ? undefined : true as const };
     // Its box is sent: nothing of what stood there comes back after a reload, unless this message does.
     forget(tried);
@@ -229,7 +224,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
         quotes,
         files: state.files.filter((file) => !attached.files.some((one) => one.id === file.id)),
         documents: state.documents.filter((doc) => !attached.documents.some((one) => one.id === doc.id)),
-        tried: again ? state.tried.filter((one) => one !== again).map((one) => ({ ...one, kept: null })) : [],
+        tried: again ? state.tried.filter((one) => one !== again).map((one) => ({ ...one, kept: null, hasText: false })) : [],
       };
     });
     if (kept) keep!.kept();
@@ -285,7 +280,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
         ...back(send.attached, send.at, state),
         // Neither posted nor kept, it is a new message the next time.
         tried: key || kept ? [...state.tried, {
-          body: send.body, known: drawn?.known ?? new Set<string>(), since: drawn?.since ?? 0, key: key || send.key, posted: Boolean(key), attached: send.attached, kept, draftKey: send.draftKey,
+          body: send.body, known: drawn?.known ?? new Set<string>(), since: drawn?.since ?? 0, key: key || send.key, posted: Boolean(key), attached: send.attached, kept, draftKey: send.draftKey, hasText: send.hasText,
         }] : state.tried,
       }));
     },
@@ -297,16 +292,17 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
     resume(send, name, at) {
       const id = `sending:${at}`;
       const { attached, body, key, since, draftKey } = send;
+      const hasText = !isBlank(send.doc);
       known.add(name);
       if (send.failed) {
         update((state) => ({
           ...back(attached, at, state),
-          tried: [...state.tried, { body, known: new Set(send.known), since, key, posted: true, attached, kept: name, draftKey }],
+          tried: [...state.tried, { body, known: new Set(send.known), since, key, posted: true, attached, kept: name, draftKey, hasText }],
         }));
         return id;
       }
       underway.set(slot(id), { key, kept: name });
-      const sent: Sent = { attached, body, at, key, draftKey };
+      const sent: Sent = { attached, body, at, key, draftKey, hasText };
       const row = send.row && { ...send.row, id } as T;
       update((state) => (row
         ? { sends: [...state.sends, { ...beginSend(row, [], { known: new Set(send.known), since }), ...sent }] }

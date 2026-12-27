@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatDraftKey } from './chat-drafts';
 import { draftSession, keepDraft } from './composer-text';
-import { forgetFailedSends, roomOutbox } from './room-outbox';
+import { roomLost, roomOutbox, roomsListed } from './room-outbox';
 import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
 import { startTaskChange } from './task-saves';
@@ -66,6 +66,9 @@ test('a message that failed counts until it is sent, or its text is taken out of
   box(here!, null);
   room.accept('sending:5', null);
   counted(false, 'one of two sent again, and the other taken out of the box');
+  box(here!, doc);
+  counted(false, 'new words are no message yet');
+  box(here!, null);
 
   room.schedule('sending:6', 'Later', nothing, 6, from(here!));
   room.fail('sending:6', 'key-6');
@@ -75,19 +78,28 @@ test('a message that failed counts until it is sent, or its text is taken out of
   counted(false, 'taken out by hand');
 
   const file = { id: 'f1', url: '/f1', name: 'plan.txt', type: 'text/plain', size: 1 };
-  room.begin(message('sending:7'), 'file', { ...nothing, files: [file] }, [], 7, from(here!));
+  room.begin(message('sending:7'), 'file', { ...nothing, files: [file] }, [], 7, { ...from(here!), doc: { type: 'doc', content: [{ type: 'paragraph' }] } });
   room.fail('sending:7', 'key-7');
   counted(true, 'a file without words');
   room.change(() => ({ files: [] }));
   counted(false, 'the file taken away');
+  box(here!, doc);
+  counted(false, 'new words after a file without any');
+  box(here!, null);
 
   other.begin(message('sending:8'), 'Hello', nothing, [], 8, from(there!));
   other.fail('sending:8', 'key-8');
   box(there!, doc);
-  forgetFailedSends('space-1');
+  roomsListed(new Set(['space-1', 'space-2']));
+  roomLost('space-1');
   counted(true, 'another room was lost');
-  forgetFailedSends('space-2');
+  roomLost('space-2');
   counted(false, 'its room was lost');
+  other.begin(message('sending:9'), 'Bye', nothing, [], 9, from(there!));
+  other.fail('sending:9', 'key-9');
+  counted(false, 'it failed after the room was lost');
+  roomsListed(new Set(['space-2']));
+  counted(true, 'back in the room, with the words');
   clearSessionLocalData();
 });
 
