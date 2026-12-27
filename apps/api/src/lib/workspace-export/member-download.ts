@@ -67,7 +67,7 @@ export async function makeDownload(request: DownloadRequest, databaseUrl: string
     const { manifest } = await exportWorkspace({
       databaseUrl, workspace: request.orgId, scope: { kind: 'member', member: request.userId }, uploadsDir: request.uploads, outDir: content,
       deftVersion: request.deftVersion,
-      filesLeftOutReason: 'Files are not part of this download. Each one you can see is listed in data/files.jsonl; download it in Deft.',
+      filesLeftOutReason: 'Files are not part of this download. Each one you can see is listed in data/files.jsonl, and each voice message in data/voice_messages.jsonl; open it in Deft.',
       onBytes: (bytes) => {
         written += bytes;
         check();

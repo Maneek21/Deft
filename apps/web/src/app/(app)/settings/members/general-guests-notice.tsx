@@ -13,7 +13,7 @@ type GeneralGuests = {
   room: Room | null;
   guests: Guest[];
   can_remove: boolean;
-  /** Who made the room and takes people out of it. Nobody when they have left: then an owner does. */
+  /** Who made the room and takes people out of it. Nobody when they have left, or are a guest outside it: then an owner does. */
   remover_name: string | null;
 };
 

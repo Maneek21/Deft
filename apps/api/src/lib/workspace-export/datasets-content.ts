@@ -32,8 +32,8 @@ export function exportableTask(ctx: ExportContext, ref: SQL): SQL {
       AND ${userId ? visibleTaskCondition(userId) : sql`true`})`;
 }
 
-/** The member scope exports only the projects that member may see: for a guest, the connected ones (lib/project-visibility.ts). */
-function exportableProject(ctx: ExportContext): SQL {
+/** The member scope exports only the projects that member may see: for a guest, the connected ones (lib/project-visibility.ts). For a query on `projects export_project`. */
+export function exportableProject(ctx: ExportContext): SQL {
   const userId = memberId(ctx);
   return userId ? visibleProjectSql(userId, projectAliasColumns('export_project')) : sql`true`;
 }

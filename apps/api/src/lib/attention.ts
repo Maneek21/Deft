@@ -613,6 +613,8 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
         sourceType = 'notification';
         body = null;
       }
+      // In an update of a project: no message either. The notice's own rule asks who may read the updates.
+      if (!messageId && metadataString(metadata, 'project_update_id')) sourceType = 'notification';
       break;
     case 'message':
       lane = metadata.action_required === true || metadata.is_direct_message !== false ? 'needs_you' : 'updates';
@@ -1502,6 +1504,18 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     .where(and(inArray(notifications.id, missing.map((row) => row.id)), eq(notifications.is_read, false)))).map((row) => row.id));
   for (const notification of missing) {
     if (unread.has(notification.id)) await syncNotificationToAttention(notification, { deliver: false });
+  }
+
+  // 0.3.0-preview.172 noted a mention in a project update as one in a message, which hid its item here.
+  const inUpdates = legacyNotifications.filter((row) => row.type === 'mention' && metadataString(objectMetadata(row.metadata), 'project_update_id'));
+  if (inUpdates.length) {
+    await db.update(attentionItems).set({
+      source_type: 'notification', state: 'open_unseen', resolved_at: null, resolution: null,
+      version: sql`${attentionItems.version} + 1`, updated_at: new Date(),
+    }).where(and(
+      eq(attentionItems.org_id, params.orgId), eq(attentionItems.user_id, params.userId), eq(attentionItems.source_type, 'message'),
+      inArray(attentionItems.source_id, inUpdates.map((row) => row.id)),
+    ));
   }
 
   // Approval items closed because the user lost access open again once the

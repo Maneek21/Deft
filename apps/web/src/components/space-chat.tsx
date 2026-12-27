@@ -119,7 +119,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
+import { messageDeleted, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -140,6 +140,7 @@ import {
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { leftAloneNote } from '@/lib/chat-place';
 import { QuotedWords } from './quoted-words';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useArrivalMotion } from '@/lib/motion';
@@ -688,7 +689,7 @@ export function SpaceChat({
   const say = useCallback((message: string) => toast({ message }), [toast]);
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId, spaceId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
@@ -1131,6 +1132,7 @@ export function SpaceChat({
       // What the person reads stays where it is while these come in above it. Its end is held: its top may lose the day.
       const reading = listEnd.staying ? null : noteIn(scrollContainerRef.current, '[data-message-id]', 'data-message-id');
       if (reading) holdMessage(reading.id, 'bottom');
+      messagesRead(page.messages);
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
     } catch (error) {
@@ -1256,6 +1258,7 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
+      messagesRead(loaded);
       const withoutKept = takeKept();
       // Fetched rows are authoritative; live events received during the read
       // are replayed on top.
@@ -1316,6 +1319,7 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
+      messagesRead(loaded);
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
       beganWith(loaded);
@@ -1381,6 +1385,7 @@ export function SpaceChat({
     };
     const onDeleted = (data: { id: string }) => {
       deletedLive.current.add(data.id);
+      messageDeleted(data.id);
       live({ type: 'deleted', id: data.id });
     };
     // Read in this window or another; it says whether a later reply is still unread.
@@ -1448,6 +1453,7 @@ export function SpaceChat({
         const read = await readHistoryBackTo<Message>((path: string) => api.get(path), `/api/messages/${spaceId}`, shownBefore);
         const events = reads.settle(ticket);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
+        messagesRead(read.messages);
         const withoutKept = takeKept();
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
@@ -1717,6 +1723,7 @@ export function SpaceChat({
 
   const typingText = useTypingNames(spaceId, user?.id);
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
+  const aloneNote = leftAloneNote(spaces.find((space) => space.id === spaceId), user);
   const broadcasts = supportsChatBroadcasts(spaceType);
   const canRename = !isDm && spaces.some(s => s.id === spaceId && s.can_rename);
   const displayName = isDm
@@ -2104,6 +2111,9 @@ export function SpaceChat({
 
         {/* Rich text composer — hidden while recording so the recorder
             owns the input area (single focused interaction). */}
+        {!clipRecording && aloneNote && (
+          <p className="mx-4 mb-1.5 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{aloneNote}</p>
+        )}
         {!clipRecording && (
         <RichComposer
           key={spaceId}

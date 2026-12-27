@@ -380,12 +380,16 @@ authRoutes.post('/refresh', async (c) => {
 
 // POST /api/auth/logout — revoke the entire caller session, including access.
 authRoutes.post('/logout', async (c) => {
-  const parsed = z.object({ refreshToken: z.string().min(1).max(8192).optional() }).safeParse(await c.req.json().catch(() => null));
+  const parsed = z.object({
+    refreshToken: z.string().min(1).max(8192).optional(),
+    // This browser's notification subscription. One that is no hash never stops a log out.
+    endpoint_hash: z.string().regex(/^[0-9a-f]{64}$/).optional().catch(undefined),
+  }).safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
   try {
     const token = parsed.data.refreshToken;
     if (!token) return c.json({ ok: true }); // idempotent: nothing to revoke
-    await revokeWebSession(token);
+    await revokeWebSession(token, parsed.data.endpoint_hash);
     return c.json({ ok: true });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);

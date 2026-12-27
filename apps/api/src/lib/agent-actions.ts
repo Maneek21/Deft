@@ -2345,13 +2345,16 @@ export async function executeAction(
           });
         }
 
-        // Post system message in linked spaces only when status actually changed
+        // Post system message in linked spaces only when status actually changed, where every reader can open the task
         if (statusChanged) {
           try {
             const { projectSpaces, messages: msgTable, users: usersTable } = await import('@deft/db/schema');
-            const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
+            const { roomsWhereAllSeeTask } = await import('./task-status-effects.js');
+            const allSpaces = await db.select({ space_id: projectSpaces.space_id })
               .from(projectSpaces)
               .where(eq(projectSpaces.project_id, updatedTaskRow.project_id));
+            const readable = await roomsWhereAllSeeTask(db, orgId, taskId, allSpaces.map((ls) => ls.space_id));
+            const linkedSpaces = allSpaces.filter((ls) => readable.has(ls.space_id));
 
             if (linkedSpaces.length > 0) {
               // Get project prefix

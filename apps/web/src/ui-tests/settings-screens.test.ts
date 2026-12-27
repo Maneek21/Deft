@@ -137,7 +137,8 @@ const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
 async function show(page: string, options: {
-  api: (method: string, path: string, body?: unknown) => Reply | undefined;
+  /** `path` is without its query, `full` with it. */
+  api: (method: string, path: string, body: unknown, full: string) => Reply | undefined;
   role?: 'owner' | 'admin' | 'member' | 'guest';
   /** For a part of a page rather than a page. */
   props?: Record<string, unknown>;
@@ -155,7 +156,7 @@ async function show(page: string, options: {
   window.__api = (method: string, full: string, body?: unknown, key?: string) => {
     const bare = full.split('?')[0]!;
     calls.push({ method, path: bare, body, ...(key ? { key } : {}) });
-    return options.api(method, bare, body) ?? { body: [] };
+    return options.api(method, bare, body, full) ?? { body: [] };
   };
   const problems: string[] = [];
   window.console.error = (...args: unknown[]) => { problems.push(args.map(String).join(' ').slice(0, 400)); };
@@ -606,6 +607,24 @@ test('teams: a list that did not come is not “everyone” or “none”', asyn
   await page.until('the failures', () => page.text().includes('Could not load people.') && page.text().includes('You don’t have access to projects.'));
   assert.ok(page.text().includes('Could not load this team’s figures.'));
   assert.doesNotMatch(page.text(), /Everyone is on this team|No available projects/);
+});
+
+test('teams: the Knowledge picker holds every page, however many there are', async () => {
+  const pages = Array.from({ length: 5_130 }, (_, n) => ({ id: `w${n}`, title: `Page ${n}` }));
+  const asked: string[] = [];
+  const page = await show(TEAMS, {
+    api: (_method, at, _body, full) => {
+      if (at === '/api/wiki') {
+        const url = new URL(full, 'http://deft.test');
+        asked.push(url.search);
+        const from = (Number(url.searchParams.get('page') ?? 1) - 1) * 100;
+        return { body: { pages: pages.slice(from, from + 100), total: pages.length } };
+      }
+      return at === '/api/teams' ? { body: TWO_TEAMS } : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') } : undefined;
+    },
+  });
+  await page.until('the last hundred', () => asked.length === 52);
+  assert.deepEqual([asked[0], asked[1], asked.at(-1)], ['?limit=100', '?limit=100&page=2', '?limit=100&page=52']);
 });
 
 const GROUPS = 'app/(app)/settings/groups/page.tsx';
@@ -1698,6 +1717,17 @@ test('task rules: the project of a rule that was deleted is shown as such, and a
   await page.click('Save task rule');
   await page.until('it is sent', () => written(page, 'PATCH').length === 1);
   assert.equal((written(page, 'PATCH')[0] as any).project_id, 'p2');
+});
+
+test('task rules: a rule that names a person or label that is gone says so', async () => {
+  const several = { ...RULE, id: 'r2', name: 'Hand over', gone_steps: ['assign_to', 'add_label'], action_config: { actions: [{ kind: 'assign_to', user_id: 'u9' }, { kind: 'notify', user_id: 'u1' }, { kind: 'add_label', label_id: 'l9' }] } };
+  const page = await show(RULE_PAGE, { api: ruleApi([{ ...RULE, gone_steps: [] }, several]) });
+  await page.until('it says so', () => page.text().includes('Part of this rule does nothing: the person it assigns tasks to is no longer in the workspace, and its label was deleted. Edit the rule to choose again.'));
+  assert.equal(page.text().split('Part of this rule does nothing').length, 2, 'the other rule is whole');
+  // One the form can't show: it is not sent to the form.
+  const twice = { ...RULE, id: 'r3', name: 'Tell both', gone_steps: ['notify'], action_config: { actions: [{ kind: 'notify', user_id: 'u1' }, { kind: 'notify', user_id: 'u9' }] } };
+  const other = await show(RULE_PAGE, { api: ruleApi([twice]) });
+  await other.until('it says so', () => other.text().includes('a person it notifies is no longer in the workspace. Its actions can’t be edited here, so make a new rule and delete this one.'));
 });
 
 test('task rules: the page says who a rule acts for', async () => {

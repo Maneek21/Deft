@@ -776,7 +776,7 @@ messageRoutes.delete('/:id', async (c) => {
   }
 
   // An agent's proposal that hangs on this message closes with it: nobody could see it any more.
-  const { deleted, closedProposals } = await db.transaction(async (tx) => {
+  const { deleted, closedProposals } = await againAfterDeadlock(() => db.transaction(async (tx) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
       // Of two deletes at once, only one takes the message from the Inbox entries that count it.
@@ -787,7 +787,7 @@ messageRoutes.delete('/:id', async (c) => {
         removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       });
     return { deleted, closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId) };
-  });
+  }));
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
   if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id, messageId });

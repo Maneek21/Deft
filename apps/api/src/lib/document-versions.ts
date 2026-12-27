@@ -114,7 +114,7 @@ import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
-import { storableAppName } from './person-app-name.js';
+import { knownAppName } from './person-app-name.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { nullCharacterRefusal } from './null-character.js';
 
@@ -540,8 +540,8 @@ async function creditedFor<T extends { name: string | null }>(tx: Tx, orgId: str
     if (!agentId || !askerId) return row;
     // A person's own app has no user of its own: both ids are theirs.
     const own = agentId === askerId;
-    const maker = own ? appCredit(storableAppName(app)) : display(agentId);
-    return { ...row, name: agentVersionCredit(maker, display(askerId), summary ?? ''), ...(own ? { app_name: storableAppName(app) } : {}) };
+    const maker = own ? appCredit(knownAppName(app)) : display(agentId);
+    return { ...row, name: agentVersionCredit(maker, display(askerId), summary ?? ''), ...(own ? { app_name: knownAppName(app) } : {}) };
   });
 }
 

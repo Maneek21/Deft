@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -46,7 +47,7 @@ before(async () => {
 after(async () => { await browser?.close(); await Promise.all([deft?.close(), app?.close()]); });
 
 type Role = 'owner' | 'member' | 'guest';
-type State = { rows: Array<{ app: string; origin: string }>; role: Role; listStatus: number; deftUrl: string | null; api: string | null; local: boolean; calls: string[]; hold: Promise<void> | null; holdWrite?: Promise<void> };
+type State = { rows: Array<{ app: string; origin: string }>; role: Role; listStatus: number; deftUrl: string | null; api: string | null; local: boolean; calls: string[]; hold: Promise<void> | null; holdWrite?: Promise<void>; /** What a sign-out sent, when the server never answers it. */ unanswered?: unknown[] };
 const token = (id: string) => `h.${Buffer.from(JSON.stringify({ id, org_id: 'org', sid: `s-${id}` })).toString('base64url')}.s`;
 const NAMES: Record<string, string> = { ada: 'Ada Park', ben: 'Ben Ode' };
 
@@ -66,7 +67,7 @@ async function open(t: test.TestContext, { at = '/tasks', who = 'ada', manner = 
     const reply = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) }).catch(() => undefined);
     if (pathname.startsWith('/api/address-apps') || pathname.startsWith('/api/auth/')) state.calls.push(`${method} ${pathname}`);
     if (pathname === '/api/auth/login') { const { email } = JSON.parse(request.postData()); return reply(200, { accessToken: token(email), refreshToken: token(email) }); }
-    if (pathname === '/api/auth/logout') return reply(200, { ok: true });
+    if (pathname === '/api/auth/logout') return state.unanswered ? void state.unanswered.push(JSON.parse(request.postData())) : reply(200, { ok: true });
     if (!id) return reply(401, { error: 'Not signed in', code: 'UNAUTHORIZED' });
     if (pathname === '/api/auth/me') return reply(200, { user: { id, name: NAMES[id], email: `${id}@team.example`, timezone: 'Europe/Paris', role: state.role, appearance: null }, org: { id: 'org', name: 'Studio', slug: 'studio' } });
     if (pathname === '/api/address-apps') {
@@ -428,6 +429,40 @@ test('an app that does not answer holds a sign-out up for a second at most, and 
   await page.clock.resume();
   await page.getByRole('heading', { name: 'Sign in' }).waitFor();
   assert.deepEqual([new URL(page.url()).search.includes('expired'), state.calls.filter((call) => /address-apps/.test(call)), await page.evaluate(() => document.body.inert)], [false, [], false]);
+});
+
+const PUSH = 'https://push.example.test/here';
+test('neither the app nor the end of this browser’s notifications answers: the tokens go at the press, and the sign-out is done after a second', async (t) => {
+  const { session, page, state } = await open(t, { manner: 'deaf', clock: true, state: { unanswered: [] } });
+  // The browser has a subscription, and never says that it has ended either.
+  // Text, not a function: what compiles this file wraps functions in a helper the page does not have.
+  await session.addInitScript(`
+    const subscription = { endpoint: ${JSON.stringify(PUSH)}, toJSON: () => ({ keys: {} }), unsubscribe() { window.__pushEnds = true; return new Promise(() => {}); } };
+    const registration = { pushManager: { getSubscription: async () => { window.__pushRead = true; return subscription; } }, getNotifications: async () => [], active: { postMessage() {} } };
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => registration, register: async () => registration, ready: Promise.resolve(registration), addEventListener() {}, removeEventListener() {} } });
+  `);
+  await page.goto(`${DEFT()}/apps/at/email`);
+  await inside(page).getByText('ada in org').waitFor();
+  await until(() => page.evaluate(() => (window as any).__pushRead), true, 'the page knows the subscription');
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.clock.pauseAt(new Date(Date.now() + 120_000));
+  // In the step of the press itself, before anything can have answered.
+  const atThePress = await page.getByRole('menuitem', { name: 'Log out' }).evaluate((item: HTMLElement) => {
+    item.click();
+    return { tokens: [localStorage.getItem('deft-access-token'), localStorage.getItem('deft-refresh-token')], pushEnds: (window as any).__pushEnds, inert: document.body.inert };
+  });
+  assert.deepEqual(atThePress, { tokens: [null, null], pushEnds: true, inert: true });
+  await until(() => page.locator('iframe[title="Email"]').isVisible(), false, 'hidden');
+  await until(async () => (await heard(page)).at(-1), { is: 'deft', v: 1, say: 'out' }, 'the app is told');
+  // The request names the subscription, so the server ends it although the browser says nothing.
+  const endpoint_hash = createHash('sha256').update(PUSH).digest('hex');
+  await until(() => state.unanswered, [{ refreshToken: token('ada'), endpoint_hash }], 'one request, sent at the press');
+  await page.clock.runFor(990);
+  assert.equal(await page.getByRole('heading', { name: 'Sign in' }).count(), 0, 'the app has its second');
+  await page.clock.runFor(60);
+  // The clock stands still from here: what comes now has waited for nothing else.
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.deepEqual([await page.locator('iframe').count(), await page.evaluate(() => document.body.inert)], [0, false]);
 });
 
 test('without such a frame a sign-out waits for nothing', async (t) => {

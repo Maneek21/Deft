@@ -167,6 +167,32 @@ test('the list of changes names who made each one, and has decisions taken back 
   assert.deepEqual(guest.find(([operation]: [string]) => operation === 'create'), ['create', 'Ana Reyes']);
 });
 
+test('a guest reads the name of an agent of their room in the list of changes only while it works', { skip }, async () => {
+  const page = await call(ana, 'POST', '/api/wiki', text('Who watered the plants'));
+  await q('UPDATE wiki_pages SET origin_space_id=$2 WHERE id=$1', [page.body.id, room]);
+  const agents = [['Working Bot', true, false], ['Paused Bot', false, false], ['Deleted Bot', false, true]].map(([name, active, deleted]) => ({ id: randomUUID(), name, active, deleted }));
+  try {
+    for (const agent of agents) {
+      await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'agent',true)", [agent.id, `${agent.id}@example.test`, agent.name]);
+      await q(`INSERT INTO agent_employees(id,org_id,user_id,slug,name,system_prompt,is_byoa,trust_level,runtime_kind,role,is_active,is_deleted,created_by)
+        VALUES($1,$2,$3,$4,$5,'test',true,'standard','custom_mcp','custom',$6,$7,$8)`, [randomUUID(), orgId, agent.id, `log-${agent.id.slice(0, 8)}`, agent.name, agent.active, agent.deleted, ana]);
+      await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, agent.id]);
+      await q("INSERT INTO wiki_ops_log(id,org_id,operation,page_id,performed_by) VALUES($1,$2,'update',$3,$4)", [randomUUID(), orgId, page.body.id, agent.id]);
+    }
+    const names = async (user: string) => (await call(user, 'GET', '/api/wiki/log?limit=100')).body.entries
+      .filter((entry: any) => entry.page_id === page.body.id && entry.operation === 'update')
+      .map((entry: any) => `${entry.performed_by_name} (${entry.performed_by_kind})`).sort();
+    assert.deepEqual(await names(ana), ['Deleted Bot (agent)', 'Paused Bot (agent)', 'Working Bot (agent)']);
+    assert.deepEqual(await names(gus), ['Working Bot (agent)', 'null (agent)', 'null (agent)']);
+  } finally {
+    const ids = agents.map((agent) => agent.id);
+    await q('DELETE FROM wiki_ops_log WHERE performed_by=ANY($1)', [ids]);
+    await q('DELETE FROM space_members WHERE user_id=ANY($1)', [ids]);
+    await q('DELETE FROM agent_employees WHERE user_id=ANY($1)', [ids]);
+    await q('DELETE FROM users WHERE id=ANY($1)', [ids]);
+  }
+});
+
 /** Runs `work` while another connection holds the row; `held` is called once it waits, and then the row is let go. */
 async function whileHeld<T>(lock: string, id: string, work: () => Promise<T>, held: () => Promise<void> = async () => {}): Promise<T> {
   const other = new pg.Client({ connectionString: url });

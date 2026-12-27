@@ -40,6 +40,8 @@ export const dismissToastsAbout = (about: string) => set(toasts.filter((toast) =
 const mark = (id: number, how: Pick<Toast, 'kept' | 'pointed'>) => set(toasts.map((toast) => (toast.id === id ? { ...toast, ...how } : toast)));
 /** Whether the message of this `once` name is on the screen. */
 export const isToastShown = (once: string): boolean => toasts.some((toast) => toast.once === once);
+/** The `once` names of the messages on the screen. */
+export const shownToasts = (): string[] => toasts.flatMap((toast) => toast.once ?? []);
 /** Takes a message away that something newer has made pointless, by its `once` name. Whether there was one. */
 export function withdrawToast(once: string): boolean {
   const there = isToastShown(once);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { LINK_BATCH, LinkedDocumentsView, linkedDocumentsPageKey, linkedDocumentsPages, shownTaskTab, type LinkedDocumentRow } from './linked-docs';
+import { LINK_BATCH, LinkedDocumentsView, linkInTurn, linkedDocumentsPageKey, linkedDocumentsPages, shownTaskTab, type LinkedDocumentRow } from './linked-docs';
 import { linkableDrives } from './project-docs-tab';
 
 // A project's Docs tab and a task's linked docs: the list shows only what
@@ -32,6 +32,13 @@ test('each linked document is a link to the document, with its role and a named 
   assert.match(text, /Link a document/);
   assert.equal((html.match(/data-testid="linked-docs-item"/g) ?? []).length, 2);
   assert.ok(!html.includes('linked-docs-empty'));
+});
+
+test('somebody who may not link here reads the list, without the buttons', () => {
+  const html = render({ onRemove: undefined, onLink: undefined });
+  assert.match(readable(html), /Launch plan/);
+  assert.equal((html.match(/<button/g) ?? []).length, 0);
+  assert.doesNotMatch(readable(render({ docs: [], onRemove: undefined, onLink: undefined })), /Link a document/);
 });
 
 test('the list says nothing about links it was not sent: no count and no locked row', () => {
@@ -109,4 +116,31 @@ test('"Link a drive" offers the drives this viewer can open, bar frozen ones and
   assert.deepEqual(linkableDrives(drives, []).map((drive) => drive.id), ['d1', 'd2']);
   assert.deepEqual(linkableDrives(drives, [{ id: 'd1', name: 'Workspace', role: 'edit' }]).map((drive) => drive.id), ['d2']);
   assert.deepEqual(linkableDrives([], []), []);
+});
+
+test('documents picked together are linked one after the other, and only while the session goes on', async (t) => {
+  const stored = new Map([['deft-access-token', 'priya'], ['deft-refresh-token', 'priya']]);
+  const had = ['window', 'localStorage'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/tasks', href: '/tasks' } } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
+  } });
+  t.after(() => { for (const [name, own] of had) if (own) Object.defineProperty(globalThis, name, own); else Reflect.deleteProperty(globalThis, name); });
+  const linked: string[] = [];
+  let next = () => {};
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const id = JSON.parse(String(init.body)).document_id as string;
+    linked.push(id);
+    next();
+    return id === 'refused' ? new Response(JSON.stringify({ error: 'You cannot open it.' }), { status: 403 }) : new Response('{}');
+  });
+  const pick = (...ids: string[]) => linkInTurn('/api/tasks/t1/documents', ids.map((id) => ({ id })));
+  assert.equal(await pick('a', 'b'), null);
+  assert.equal(await pick('refused', 'c'), 'You cannot open it.');
+  const signIn = (who: string) => { for (const key of stored.keys()) stored.set(key, who); };
+  next = () => signIn('leo');
+  assert.equal(await pick('d', 'e'), undefined);
+  signIn('priya');
+  assert.equal(await pick('last'), undefined, 'the list is not read again either');
+  assert.deepEqual(linked, ['a', 'b', 'refused', 'c', 'd', 'last']);
 });

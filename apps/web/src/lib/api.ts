@@ -4,6 +4,7 @@ import { noteApiResponse } from './error-telemetry';
 import { isUnanswered, noteSentWrite, noteUnsentWrite, UnansweredWriteError, watchWrite } from './unsent-write';
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 import { forgetChatDraftOwner } from './chat-drafts';
+import { endAppSession } from './deft-app-bridge';
 import { rememberReturnAddress } from './return-address';
 import { signOutWaits } from './address-app-leave';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -24,11 +25,15 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
  * for that person. A request on the MCP authorization page belongs to the
  * outside client, whoever signs in, and `from=oauth` keeps the sign-in page
  * without COOP (next.config.ts), so the client's pop-up keeps its opener.
+ * In the phone app the page leaves once the app has forgotten its keys, a second later at most: the promise is that wait.
  */
-function sendToLoginAfterExpiry(session: string | null) {
+function sendToLoginAfterExpiry(session: string | null): Promise<void> | undefined {
   const oauth = window.location.pathname === '/oauth/authorize';
   rememberReturnAddress(oauth ? null : webSessionIdentity(session)?.split(':')[0] ?? null);
-  window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1';
+  const leave = () => { window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1'; };
+  const forgotten = endAppSession();
+  if (forgotten) return forgotten.then(leave);
+  leave();
 }
 
 // ── Concurrency-guarded token refresh ────────────────────────────────────────
@@ -164,6 +169,12 @@ function webSessionIdentity(token: string | null): string | null {
 export const readStoredAccessToken = (): string | null => readStoredToken('deft-access-token');
 export const readStoredRefreshToken = (): string | null => readStoredToken('deft-refresh-token');
 
+/** The server's own words for a sign-in that is over. Any other 401 or 403 may be of something in between. */
+const SESSION_OVER_CODES = new Set(['INVALID_TOKEN', 'NO_TOKEN', 'ORG_MEMBERSHIP_INACTIVE', 'TWO_STEP_REQUIRED', 'TWO_STEP_ENROLMENT_REQUIRED']);
+export async function saysSessionIsOver(response: Response): Promise<boolean> {
+  return (response.status === 401 || response.status === 403) && SESSION_OVER_CODES.has((await response.json().catch(() => null))?.code);
+}
+
 /** Null too where the browser refuses storage: nobody is signed in there. */
 function readStoredToken(key: string): string | null {
   if (typeof window === 'undefined') return null;
@@ -173,6 +184,15 @@ function readStoredToken(key: string): string | null {
 export function isSameWebSession(first: string | null, second: string | null): boolean {
   const firstIdentity = webSessionIdentity(first);
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
+}
+
+/** Whose session is stored, as `user id:workspace id`. */
+export const storedAccount = (): string | null =>
+  webSessionIdentity(readStoredAccessToken() ?? readStoredRefreshToken())?.split(':').slice(0, 2).join(':') ?? null;
+
+export function isSamePerson(first: string, second: string): boolean {
+  const person = webSessionIdentity(first)?.split(':')[0];
+  return person !== undefined && person === webSessionIdentity(second)?.split(':')[0];
 }
 
 /**
@@ -271,7 +291,7 @@ export async function refreshAccessToken(): Promise<string | null> {
       }
       refreshRateLimitStreak = 0;
       setSharedRefreshNotBefore(0);
-      if (r.status === 401 || r.status === 403) return null;
+      if (!r.ok && await saysSessionIsOver(r)) return null;
       if (!r.ok) throw new SessionRefreshUnavailableError();
       const j = await r.json();
       if (typeof j.accessToken !== 'string' || typeof j.refreshToken !== 'string') throw new SessionRefreshUnavailableError();
@@ -425,11 +445,13 @@ class ApiClient {
     const headers = new Headers(options.headers);
     if (!headers.has('Accept')) headers.set('Accept', ACCEPT);
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
+    // A sign-in has nothing to do with whoever is signed in still.
+    const signingIn = SESSION_REFRESH_EXEMPT_PATHS.has(path);
 
     // Proactive refresh: if we have a refresh token but no access token
     // (e.g. cold page load after access token expired), refresh upfront
     // so the initial request doesn't 401 and force a retry.
-    if (!this.accessToken && this.refreshToken) {
+    if (!signingIn && !this.accessToken && this.refreshToken) {
       await this.refreshFor(options.method, path);
       const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
       const currentRefreshToken = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : this.refreshToken;
@@ -445,7 +467,7 @@ class ApiClient {
     if (!this.accessToken && signOutWaits()) return new Response(null, { status: 401 });
 
     const requestAccessToken = this.accessToken;
-    if (this.accessToken) {
+    if (this.accessToken && !signingIn) {
       headers.set('Authorization', `Bearer ${this.accessToken}`);
     }
     const method = (options.method ?? 'GET').toUpperCase();
@@ -458,7 +480,7 @@ class ApiClient {
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
     // request exactly once. Only an explicitly denied refresh clears tokens.
-    if (response.status === 401 && !SESSION_REFRESH_EXEMPT_PATHS.has(path)) {
+    if (response.status === 401 && !signingIn) {
       if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       // Another request already refreshed this session: use its token before
       // asking for one more.
@@ -482,7 +504,8 @@ class ApiClient {
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
           console.warn('[auth] Session expired, redirecting to login');
-          sendToLoginAfterExpiry(requestSessionAnchor);
+          const leaving = sendToLoginAfterExpiry(requestSessionAnchor);
+          if (leaving) await leaving;
         }
       }
     }
@@ -532,13 +555,14 @@ class ApiClient {
     return this.fetch(path);
   }
 
-  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean }) {
+  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number; keepalive?: boolean; signal?: AbortSignal }) {
     const sent = this.fetch(path, {
       method: 'POST',
       ...(options?.keepalive ? { keepalive: true } : {}),
       requestTimeoutMs: options?.requestTimeoutMs,
       body: body ? JSON.stringify(body) : undefined,
       headers: options?.headers,
+      signal: options?.signal,
     });
     // One with a time limit ends by itself, and its screen says so.
     return options?.requestTimeoutMs ? sent : watchWrite(path, sent);
@@ -617,7 +641,8 @@ class ApiClient {
       } else {
         if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
-        if (typeof window !== 'undefined') sendToLoginAfterExpiry(requestSessionAnchor);
+        const leaving = typeof window !== 'undefined' ? sendToLoginAfterExpiry(requestSessionAnchor) : undefined;
+        if (leaving) await leaving;
       }
     }
 

@@ -310,7 +310,8 @@ test('without the flag nothing changes for the others', async (t) => {
   assert.deepEqual([chat.stop_reason, chat.tokens, older.asked[0]!.body.max_completion_tokens, older.asked[0]!.body.reasoning_effort], ['end_turn', undefined, 16_384, 'max']);
   const local = await start(t, 'ollama', () => madeUpAnswer('ollama', 'ok', { done_reason: 'length' }));
   const cut = await createAgentMessage({ ...base, resolved: local.resolved });
-  assert.deepEqual([cut.stop_reason, cut.tokens], ['end_turn', undefined]);
+  // As it is without connected writing: an answer cut at its length limit says so, from Ollama too.
+  assert.deepEqual([cut.stop_reason, cut.tokens], ['max_tokens', undefined]);
   assert.deepEqual(Object.keys(local.asked[0]!.body).sort(), ['messages', 'model', 'stream']);
   const responses = await start(t, 'openai-responses', () => madeUpAnswer('openai-responses', 'ok', { status: 'incomplete' }));
   await assert.rejects(createAgentMessage({ ...base, resolved: responses.resolved }), /incomplete/);

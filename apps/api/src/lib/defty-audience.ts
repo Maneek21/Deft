@@ -164,8 +164,8 @@ const COUNTS_ON_OPEN_TASK = sql`(reader_user.kind IS DISTINCT FROM 'agent' OR (
     AND connected.is_active AND NOT connected.is_deleted
 ) IS NOT TRUE)`;
 
-/** The statement deftyConversationAudience runs. Exported for its test. */
-export function conversationReadersQuery(orgId: string, conversationId: string): SQL {
+/** The statement deftyConversationAudience (one conversation) and deftyConversationAudiences (several) run. Exported for its test. */
+export function conversationReadersQuery(orgId: string, conversationId: string | readonly string[]): SQL {
   return sql`SELECT conv.id AS space_id, ${READER_FIELDS}
     FROM spaces conv
     LEFT JOIN LATERAL (
@@ -177,7 +177,7 @@ export function conversationReadersQuery(orgId: string, conversationId: string):
           AND workspace_member.role <> 'guest'
     ) reader ON true
     ${READER_JOINS}
-    WHERE conv.id = ${conversationId} AND conv.org_id = ${orgId}
+    WHERE conv.id = ${typeof conversationId === 'string' ? conversationId : sql`ANY(${textArray(conversationId)})`} AND conv.org_id = ${orgId}
       -- An agent can be both a room member and a workspace member.
       AND (conv.type IS DISTINCT FROM 'public' OR conv.is_archived IS NOT FALSE OR reader_user.kind IS DISTINCT FROM 'agent')`;
 }
@@ -188,6 +188,16 @@ export async function deftyConversationAudience(
 ): Promise<DeftyAudience> {
   const rows = (await executor.execute(conversationReadersQuery(orgId, conversationId))).rows as unknown as ReaderRow[];
   return audienceFromReaders(orgId, conversationId, askerId, rows);
+}
+
+/** deftyConversationAudience for each of `conversationIds`, in their order, with one query. */
+export async function deftyConversationAudiences(
+  orgId: string, conversationIds: readonly string[], askerId: string, executor: Executor = db,
+): Promise<DeftyAudience[]> {
+  const rows = (await executor.execute(conversationReadersQuery(orgId, conversationIds))).rows as unknown as Array<ReaderRow & { space_id: string }>;
+  const readers = new Map<string, ReaderRow[]>(conversationIds.map((id) => [id, []]));
+  for (const row of rows) readers.get(row.space_id)?.push(row);
+  return conversationIds.map((id) => audienceFromReaders(orgId, id, askerId, readers.get(id)!));
 }
 
 /** The conversation id of an audience that is not one room's. It is no room's id, so no single room passes as "this one". */

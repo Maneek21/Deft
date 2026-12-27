@@ -107,16 +107,20 @@ after(async () => {
   });
 });
 
-async function list(orgId: string) {
+async function ask(orgId: string, path = '') {
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: MEMBER, org_id: orgId, email: `${MEMBER}@test.local`, role: 'member', sid: `bmf-sid-${stamp}` });
     await next();
   });
   app.route('/api/bookmarks', (await import('../src/routes/bookmarks.js')).bookmarkRoutes);
-  const res = await app.request('/api/bookmarks');
+  const res = await app.request(`/api/bookmarks${path}`);
   const text = await res.text();
   assert.equal(res.status, 200, text);
+  return text;
+}
+async function list(orgId: string) {
+  const text = await ask(orgId);
   return { rows: JSON.parse(text) as Array<{ message_id: string; files: Array<Record<string, unknown>> }>, text };
 }
 
@@ -136,4 +140,10 @@ test('no file of a message that is deleted, in a private space the caller has le
   }
   // Seen from the other workspace the caller has nothing saved there that is readable.
   assert.deepEqual((await list(ORG_B)).rows, []);
+});
+
+test('whether a message is saved is said of the messages in the list, and of no other', async () => {
+  const saved = async (message: string) => JSON.parse(await ask(ORG_A, `/check/${message}`)).bookmarked;
+  assert.deepEqual([await saved(READABLE), await saved(PLAIN)], [true, true]);
+  for (const message of [DELETED, LEFT, OTHER_ORG, p('message-unknown')]) assert.equal(await saved(message), false, message);
 });

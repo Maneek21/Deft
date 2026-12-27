@@ -80,8 +80,8 @@ function Shell() {
     </ChatContext.Provider>
   );
 }
-localStorage.setItem('deft-access-token', 'mounted-test-token');
 const token = 'h.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 'test' })) + '.s';
+localStorage.setItem('deft-access-token', token);
 api.getAccessToken = () => token;
 createRoot(document.getElementById('root')).render(<Shell />);
 `;

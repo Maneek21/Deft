@@ -426,11 +426,12 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
           WHERE right(named.key, 7) = 'task_id' OR named.key = 'taskId'
         UNION ALL SELECT listed.value FROM jsonb_array_elements_text(${taskIds}) listed
         UNION ALL SELECT ${ref}
-        UNION ALL SELECT ref_task.id FROM tasks ref_task
-          JOIN projects ref_project ON ref_project.id = ref_task.project_id AND ref_project.org_id = ${orgId}
-          WHERE ${refNumber} IS NOT NULL AND ref_task.org_id = ${orgId}
-            AND upper(ref_project.prefix) = upper(${refPrefix})
-            AND ref_task.number = ${refNumber}::int
+        -- OFFSET 0: the link is taken apart once for the notice, not again for every project of the workspace.
+        UNION ALL SELECT ref_task.id FROM (SELECT upper(${refPrefix}) AS prefix, ${refNumber}::int AS number OFFSET 0) link_key
+          JOIN projects ref_project ON ref_project.org_id = ${orgId} AND upper(ref_project.prefix) = link_key.prefix
+          JOIN tasks ref_task ON ref_task.project_id = ref_project.id AND ref_task.org_id = ${orgId}
+            AND ref_task.number = link_key.number
+          WHERE link_key.number IS NOT NULL
       ) noticed
       JOIN tasks noticed_task ON noticed_task.id = noticed.task_id AND noticed_task.org_id = ${orgId}
     WHERE ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('noticed_task'))} IS NOT TRUE
