@@ -13,6 +13,7 @@ import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loade
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
 import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
+import { changedParts } from '@/lib/knowledge-activity';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 
 const KnowledgeGraph = lazy(() => import('./graph'));
@@ -77,7 +78,7 @@ function formatActivityDetails(operation: string, details: any): string {
   if (!details) return '';
   if (details.message) return details.message;
   if (details.title) return `${operation === 'create' ? 'Created' : 'Updated'} "${details.title}" (${details.type || ''})`;
-  if (details.updated_fields) return `Changed: ${details.updated_fields.join(', ')}`;
+  if (details.updated_fields) return changedParts(details.updated_fields);
   if (details.triggered_by) return `Cascade from "${details.triggered_by}"`;
   if (details.appended_text) return details.appended_text.slice(0, 100);
   return JSON.stringify(details).slice(0, 100);
