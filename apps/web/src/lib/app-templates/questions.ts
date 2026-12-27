@@ -14,7 +14,7 @@ const TODAY = 'Today is the date on which I ask this, where I am.';
 const ONLY_LIST = 'Do not change or send anything.';
 
 /** One question: which app, which day today is, what to list, and that nothing else happens. */
-const ask = (label: string, list: string): AppTemplateQuestion => ({ label, text: `In the app “{app}”: ${TODAY} ${list} ${ONLY_LIST}` });
+const ask = (label: string, list: string): AppTemplateQuestion => ({ label, text: `Look in the app “{app}”. ${TODAY} ${list} ${ONLY_LIST}` });
 
 export const APP_TEMPLATE_QUESTIONS: Readonly<Record<string, readonly AppTemplateQuestion[]>> = {
   'client-work': [
