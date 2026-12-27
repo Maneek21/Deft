@@ -2,9 +2,9 @@
   "schema_version": "1",
   "id": "com.example.vendor-tracker",
   "slug": "vendor-tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Vendor tracker",
-  "description": "Keep vendors, their contracts and renewal dates in one place.",
+  "description": "What you pay for, who looks after it, and what renews soon or can still be cancelled.",
   "icon": "package",
   "collections": [
     {
@@ -26,6 +26,46 @@
             { "value": "ended", "label": "Ended" }
           ]
         },
+        { "key": "owner", "label": "Owner", "type": "member" },
+        {
+          "key": "annual_cost",
+          "label": "Cost per year",
+          "description": "For a monthly bill, write twelve times the amount, so that totals add up.",
+          "type": "number"
+        },
+        {
+          "key": "currency",
+          "label": "Currency",
+          "type": "single_select",
+          "options": [
+            { "value": "usd", "label": "USD" },
+            { "value": "eur", "label": "EUR" },
+            { "value": "gbp", "label": "GBP" },
+            { "value": "inr", "label": "INR" },
+            { "value": "cad", "label": "CAD" },
+            { "value": "aud", "label": "AUD" },
+            { "value": "jpy", "label": "JPY" },
+            { "value": "cny", "label": "CNY" },
+            { "value": "sgd", "label": "SGD" },
+            { "value": "aed", "label": "AED" },
+            { "value": "chf", "label": "CHF" },
+            { "value": "nzd", "label": "NZD" }
+          ]
+        },
+        {
+          "key": "billing_period",
+          "label": "Billed",
+          "type": "single_select",
+          "options": [
+            { "value": "monthly", "label": "Every month" },
+            { "value": "quarterly", "label": "Every three months" },
+            { "value": "yearly", "label": "Every year" },
+            { "value": "once", "label": "Once" }
+          ]
+        },
+        { "key": "renews_on", "label": "Renews on", "type": "date" },
+        { "key": "cancel_by", "label": "Cancel by", "description": "The last day to say no before it renews.", "type": "date" },
+        { "key": "seats", "label": "Seats", "type": "number" },
         {
           "key": "category",
           "label": "Category",
@@ -38,20 +78,190 @@
             { "value": "other", "label": "Other" }
           ]
         },
-        { "key": "owner", "label": "Owner", "type": "member" },
-        { "key": "annual_cost", "label": "Annual cost", "type": "number" },
-        { "key": "renews_on", "label": "Renews on", "type": "date" },
-        { "key": "website", "label": "Website", "type": "url" },
         { "key": "contact_email", "label": "Contact email", "type": "email" },
         { "key": "notes", "label": "Notes", "type": "long_text" }
       ],
       "search": { "title_field": "name", "subtitle_fields": ["contact_email"], "fields": ["name", "contact_email", "notes"] },
       "views": [
-        { "key": "board", "name": "By status", "type": "board", "group_by": "status", "fields": ["name", "category", "owner", "renews_on"] },
-        { "key": "all", "name": "All vendors", "type": "table", "fields": ["name", "status", "category", "owner", "annual_cost", "renews_on"] },
-        { "key": "renewals", "name": "Renewals", "type": "timeline", "start_field": "renews_on", "fields": ["name", "status", "annual_cost"] },
-        { "key": "form", "name": "Add a vendor", "type": "form", "fields": ["name", "status", "category", "owner", "annual_cost", "renews_on", "website", "contact_email", "notes"] },
-        { "key": "detail", "name": "Vendor", "type": "detail", "fields": ["name", "status", "category", "owner", "annual_cost", "renews_on", "website", "contact_email", "notes"] }
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["name", "annual_cost", "currency", "renews_on", "owner"],
+          "summary": { "value_field": "annual_cost", "unit_field": "currency" },
+          "quick_filters": [
+            {
+              "key": "due_week",
+              "name": "Renews next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "cancel_week",
+              "name": "Cancel by: next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "late",
+              "name": "Renewal date passed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No renewal date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            { "key": "on_hold", "name": "On hold", "filters": [{ "field": "status", "operator": "eq", "value": "on_hold" }] }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All vendors",
+          "type": "table",
+          "fields": ["name", "status", "annual_cost", "currency", "billing_period", "seats", "renews_on"],
+          "quick_filters": [
+            {
+              "key": "due_week",
+              "name": "Renews next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "cancel_week",
+              "name": "Cancel by: next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "late",
+              "name": "Renewal date passed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No renewal date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            { "key": "on_hold", "name": "On hold", "filters": [{ "field": "status", "operator": "eq", "value": "on_hold" }] }
+          ]
+        },
+        {
+          "key": "renewals",
+          "name": "Renewals",
+          "type": "timeline",
+          "start_field": "renews_on",
+          "fields": ["name", "category", "status"],
+          "quick_filters": [
+            {
+              "key": "due_week",
+              "name": "Renews next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "cancel_week",
+              "name": "Cancel by: next 7 days",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "late",
+              "name": "Renewal date passed",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No renewal date",
+              "filters": [
+                { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
+                { "field": "renews_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            { "key": "on_hold", "name": "On hold", "filters": [{ "field": "status", "operator": "eq", "value": "on_hold" }] }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a vendor",
+          "type": "form",
+          "fields": [
+            "name",
+            "status",
+            "owner",
+            "annual_cost",
+            "currency",
+            "billing_period",
+            "renews_on",
+            "cancel_by",
+            "seats",
+            "category",
+            "contact_email",
+            "notes"
+          ]
+        },
+        {
+          "key": "detail",
+          "name": "Vendor",
+          "type": "detail",
+          "fields": [
+            "name",
+            "status",
+            "owner",
+            "annual_cost",
+            "currency",
+            "billing_period",
+            "renews_on",
+            "cancel_by",
+            "seats",
+            "category",
+            "contact_email",
+            "notes"
+          ]
+        }
       ]
     },
     {
@@ -67,24 +277,120 @@
           "type": "single_select",
           "required": true,
           "default": "draft",
-          "options": [
-            { "value": "draft", "label": "Draft" },
-            { "value": "signed", "label": "Signed" },
-            { "value": "expired", "label": "Expired" }
-          ]
+          "options": [{ "value": "draft", "label": "Draft" }, { "value": "signed", "label": "Signed" }, { "value": "expired", "label": "Expired" }]
         },
         { "key": "starts_on", "label": "Starts on", "type": "date" },
         { "key": "ends_on", "label": "Ends on", "type": "date" },
-        { "key": "value", "label": "Value", "type": "number" },
         { "key": "document_url", "label": "Document link", "type": "url" }
       ],
       "search": { "title_field": "title", "fields": ["title"] },
       "views": [
-        { "key": "board", "name": "By status", "type": "board", "group_by": "status", "fields": ["title", "vendor_id", "ends_on"] },
-        { "key": "all", "name": "All contracts", "type": "table", "fields": ["title", "vendor_id", "status", "starts_on", "ends_on", "value"] },
-        { "key": "terms", "name": "Terms", "type": "timeline", "start_field": "starts_on", "end_field": "ends_on", "fields": ["title", "vendor_id"] },
-        { "key": "form", "name": "Add a contract", "type": "form", "fields": ["title", "vendor_id", "status", "starts_on", "ends_on", "value", "document_url"] },
-        { "key": "detail", "name": "Contract", "type": "detail", "fields": ["title", "vendor_id", "status", "starts_on", "ends_on", "value", "document_url"] }
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["title", "vendor_id", "ends_on"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "End date passed",
+              "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "ends_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Ends next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "signed" },
+                { "field": "ends_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No end date",
+              "filters": [{ "field": "status", "operator": "in", "value": ["draft", "signed"] }, { "field": "ends_on", "operator": "is_empty", "value": true }]
+            },
+            { "key": "not_signed", "name": "Not signed", "filters": [{ "field": "status", "operator": "eq", "value": "draft" }] },
+            {
+              "key": "no_file",
+              "name": "No document link",
+              "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "document_url", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All contracts",
+          "type": "table",
+          "fields": ["title", "vendor_id", "status", "starts_on", "ends_on", "document_url"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "End date passed",
+              "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "ends_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Ends next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "signed" },
+                { "field": "ends_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No end date",
+              "filters": [{ "field": "status", "operator": "in", "value": ["draft", "signed"] }, { "field": "ends_on", "operator": "is_empty", "value": true }]
+            },
+            { "key": "not_signed", "name": "Not signed", "filters": [{ "field": "status", "operator": "eq", "value": "draft" }] },
+            {
+              "key": "no_file",
+              "name": "No document link",
+              "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "document_url", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "terms",
+          "name": "Terms",
+          "type": "timeline",
+          "start_field": "starts_on",
+          "end_field": "ends_on",
+          "fields": ["title", "vendor_id"],
+          "quick_filters": [
+            {
+              "key": "late",
+              "name": "End date passed",
+              "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "ends_on", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Ends next 7 days",
+              "filters": [
+                { "field": "status", "operator": "eq", "value": "signed" },
+                { "field": "ends_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No end date",
+              "filters": [{ "field": "status", "operator": "in", "value": ["draft", "signed"] }, { "field": "ends_on", "operator": "is_empty", "value": true }]
+            },
+            { "key": "not_signed", "name": "Not signed", "filters": [{ "field": "status", "operator": "eq", "value": "draft" }] },
+            {
+              "key": "no_file",
+              "name": "No document link",
+              "filters": [{ "field": "status", "operator": "eq", "value": "signed" }, { "field": "document_url", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a contract",
+          "type": "form",
+          "fields": ["title", "vendor_id", "status", "starts_on", "ends_on", "document_url"]
+        },
+        { "key": "detail", "name": "Contract", "type": "detail", "fields": ["title", "vendor_id", "status", "starts_on", "ends_on", "document_url"] }
       ]
     }
   ],

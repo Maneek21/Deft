@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import {
   DeftModuleManifestV1Schema,
   isFirstPartyReservedId,
@@ -14,11 +14,25 @@ import {
   installAppTemplate,
   type AppTemplate,
 } from './app-templates';
+import { resolveSampleData, resolveSampleDate } from './sample-dates';
+import { getUserTimezone, setUserTimezone } from './time';
 
-test('there are four starters, each a valid app file on its own with a board', () => {
-  assert.deepEqual(APP_TEMPLATES.map((template) => template.key), [
-    'hiring-pipeline', 'vendor-tracker', 'light-crm', 'content-calendar',
-  ]);
+/** Every word of a starter that a person reads. */
+function wordsOf(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(wordsOf);
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, item]) => (
+    ['name', 'singular_name', 'label', 'description'].includes(key) || typeof item === 'object' ? wordsOf(item) : []
+  ));
+}
+
+test('the starters are there, each a valid app file on its own with a board', () => {
+  const keys = APP_TEMPLATES.map((template) => template.key);
+  for (const key of ['client-work', 'customer-feedback', 'content-calendar', 'vendor-tracker', 'equipment', 'hiring-pipeline']) {
+    assert.ok(keys.includes(key), key);
+  }
+  assert.equal(new Set(keys).size, keys.length);
   for (const template of APP_TEMPLATES) {
     // The raw JSON file is what the website offers for download.
     const raw = JSON.parse(readFileSync(new URL(`./app-templates/${template.key}.json`, import.meta.url), 'utf8'));
@@ -29,7 +43,109 @@ test('there are four starters, each a valid app file on its own with a board', (
     assert.ok(defaultCollection?.views?.some((view) => view.type === 'board'), `${template.key} opens on a record type with a board`);
     const defaultView = defaultCollection?.views?.find((view) => view.key === template.manifest.navigation?.default_view);
     assert.equal(defaultView?.type, 'board', `${template.key} opens on its board`);
-    assert.doesNotMatch(`${template.name} ${template.description}`, /\b(modules?|collections?|manifests?)\b/i);
+    const words = [...wordsOf(raw), ...template.samples.flatMap((sample) => Object.values(sample.data).map(String))].join(' | ');
+    assert.doesNotMatch(words, /\b(modules?|collections?|manifests?)\b/i);
+  }
+});
+
+test('Light CRM is not on the page, because Contacts is the customer list, but its file for download is valid', () => {
+  assert.equal(getAppTemplate('light-crm'), null);
+  const read = (name: string) => JSON.parse(readFileSync(new URL(`./app-templates/${name}.json`, import.meta.url), 'utf8'));
+  const manifest = DeftModuleManifestV1Schema.parse(read('light-crm'));
+  for (const sample of read('light-crm.samples') as AppTemplate['samples']) {
+    const data = resolveSampleData(manifest, sample.collection, sample.data, '2027-02-26');
+    assert.equal(validateModuleRecordData(manifest, sample.collection, data).success, true, JSON.stringify(sample));
+  }
+});
+
+test('every starter file is on the page, but for Light CRM', () => {
+  const files = readdirSync(new URL('./app-templates/', import.meta.url))
+    .filter((name) => name.endsWith('.json') && !name.endsWith('.samples.json')).map((name) => name.replace(/\.json$/, ''));
+  assert.deepEqual(files.sort(), [...APP_TEMPLATES.map((template) => template.key), 'light-crm'].sort());
+});
+
+test('the samples of every starter show something late under a quick filter', () => {
+  const today = '2027-02-26';
+  for (const template of APP_TEMPLATES) {
+    const late = template.manifest.collections.flatMap((collection) => {
+      const presets = (collection.views ?? []).flatMap((view) => ('quick_filters' in view ? view.quick_filters ?? [] : []))
+        .filter((preset) => preset.filters.some((filter) => filter.operator === 'date_relative' && filter.value === 'past'));
+      const records = template.samples.filter((sample) => sample.collection === collection.key)
+        .map((sample) => resolveSampleData(template.manifest, collection.key, sample.data, today));
+      return presets.flatMap((preset) => records.filter((data) => preset.filters.every(({ field, operator, value }) => {
+        const held = data[field];
+        if (operator === 'date_relative') return typeof held === 'string' && held < today;
+        if (operator === 'in') return (value as unknown[]).includes(held);
+        if (operator === 'neq') return held !== value;
+        assert.equal(operator, 'eq', `${template.key}: ${preset.name}`);
+        return held === value;
+      })));
+    });
+    assert.ok(late.length > 0, template.key);
+  }
+});
+
+test('nobody in the samples has a full name, and every address is an example', () => {
+  for (const template of APP_TEMPLATES) {
+    for (const { data } of template.samples) {
+      for (const key of ['contact_name', 'decider', 'person', 'said_by']) {
+        if (data[key] !== undefined) assert.match(String(data[key]), /^\p{L}+ \p{Lu}\.(, .+)?$/u, `${template.key}: ${data[key]}`);
+      }
+      for (const [address] of JSON.stringify(data).matchAll(/https?:\/\/[^/"]+|@[\w.-]+/g)) assert.match(address, /^(https:\/\/|@)example\.com$/, `${template.key}: ${address}`);
+    }
+  }
+});
+
+test('every layout of a starter has quick filters, and a table shows no more than the seven fields it has room for', () => {
+  for (const template of APP_TEMPLATES) {
+    for (const collection of template.manifest.collections) {
+      for (const view of collection.views ?? []) {
+        if (view.type === 'form' || view.type === 'detail') continue;
+        assert.ok((view.quick_filters ?? []).length > 0, `${template.key}: ${collection.key}/${view.key}`);
+        if (view.type === 'table') assert.ok(view.fields.length <= 7, `${template.key}: ${collection.key}/${view.key}`);
+      }
+    }
+  }
+});
+
+test('a written sample date becomes a day of the person\'s own calendar', () => {
+  const before = getUserTimezone();
+  try {
+    setUserTimezone('Asia/Kolkata');
+    assert.equal(resolveSampleDate('today', '2027-02-26'), '2027-02-26');
+    assert.equal(resolveSampleDate('today+12', '2027-02-26'), '2027-03-10');
+    assert.equal(resolveSampleDate('today-60', '2027-02-26'), '2026-12-28');
+    assert.equal(resolveSampleDate('today+12T15:00', '2027-02-26'), '2027-03-10T09:30:00.000Z');
+    assert.equal(resolveSampleDate('todays news', '2027-02-26'), 'todays news');
+    // 02:30 does not exist on this day in Berlin, because the clocks go forward.
+    setUserTimezone('Europe/Berlin');
+    assert.equal(resolveSampleDate('today+1T02:30', '2027-03-27'), '2027-03-28T01:30:00.000Z');
+  } finally {
+    setUserTimezone(before);
+  }
+  const manifest = getAppTemplate('content-calendar')!.manifest;
+  assert.deepEqual(
+    resolveSampleData(manifest, 'pieces', { title: 'today', publish_on: 'today-1' }, '2027-01-01'),
+    { title: 'today', publish_on: '2026-12-31' },
+  );
+});
+
+test('the installer sends real dates of the person\'s day, not of the server\'s', async (context) => {
+  const before = getUserTimezone();
+  context.mock.timers.enable({ apis: ['Date'], now: new Date('2027-01-31T20:00:00Z') });
+  try {
+    for (const [zone, today] of [['America/Los_Angeles', '2027-01-31'], ['Asia/Kolkata', '2027-02-01']] as const) {
+      setUserTimezone(zone);
+      const server = fakeServer();
+      const template: AppTemplate = {
+        ...getAppTemplate('content-calendar')!,
+        samples: [{ collection: 'pieces', data: { title: 'today', publish_on: 'today' } }],
+      };
+      await installAppTemplate({ template, name: 'Plans', withSamples: true, fetch: server.fetch });
+      assert.deepEqual(server.calls[1]!.body.data, { title: 'today', publish_on: today });
+    }
+  } finally {
+    setUserTimezone(before);
   }
 });
 
@@ -37,10 +153,14 @@ test('every sample record is valid, and links only point at earlier samples of t
   for (const template of APP_TEMPLATES) {
     assert.ok(template.samples.length >= 3, template.key);
     const seen = new Map<string, string>();
+    // A date that is typed out goes stale.
+    assert.doesNotMatch(JSON.stringify(template.samples), /\d{4}-\d{2}-\d{2}/, template.key);
     for (const sample of template.samples) {
       const collection = template.manifest.collections.find((item) => item.key === sample.collection);
       assert.ok(collection, `${template.key}: ${sample.collection}`);
-      const result = validateModuleRecordData(template.manifest, sample.collection, sample.data);
+      const result = validateModuleRecordData(
+        template.manifest, sample.collection, resolveSampleData(template.manifest, sample.collection, sample.data, '2027-02-26'),
+      );
       assert.equal(result.success, true, `${template.key}: ${JSON.stringify(result)}`);
       for (const [fieldKey, refs] of Object.entries(sample.links ?? {})) {
         const field: { key: string; type: string; target_collection?: string } | undefined = collection!.fields
@@ -107,9 +227,11 @@ test('installs as an uploaded app, retries a taken slug with -2, and seeds paren
   const records = server.calls.filter((call) => call.path === '/api/modules/hiring-2/records');
   assert.equal(records.length, template.samples.length);
   assert.deepEqual(records.slice(0, 2).map((call) => call.body.collection_key), ['roles', 'roles']);
-  // The first candidate links to the first role, created as record-1.
-  assert.deepEqual(records[2]!.body.relations, { role_id: ['record-1'] });
-  assert.deepEqual(records[3]!.body.relations, { role_id: ['record-2'] });
+  // The roles were created as record-1 and record-2, in the order of the samples; each candidate links to their own.
+  assert.deepEqual(records.slice(0, 2).map((call) => (call.body.data as { title: string }).title), ['Product designer', 'Project manager']);
+  const roleOf = new Map(records.slice(2).map((call) => [(call.body.data as { name: string }).name, call.body.relations]));
+  assert.deepEqual(roleOf.get('Dana W.'), { role_id: ['record-1'] });
+  assert.deepEqual(roleOf.get('Riley C.'), { role_id: ['record-2'] });
   for (const call of records) {
     assert.equal(call.body.expected_manifest_digest, `sha256:${'a'.repeat(64)}`);
     assert.match(String(call.body.idempotency_key), /^template:[a-f0-9]{24}:\d+$/);
@@ -132,12 +254,12 @@ test('a known installed slug is skipped without a refused request', async () => 
 });
 
 test('a seeding failure keeps the app installed and says how far it got', async () => {
-  const template: AppTemplate = getAppTemplate('light-crm')!;
+  const template = getAppTemplate('client-work')!;
   const server = fakeServer({ failRecordAt: 3 });
   const result = await installAppTemplate({ template, name: 'Sales', withSamples: true, fetch: server.fetch });
   assert.equal(result.slug, 'sales');
   assert.equal(result.seeded, 2);
-  assert.match(result.seedError ?? '', /^The app is installed, but only 2 of 5 sample records were added\. The record data is invalid\.$/);
+  assert.equal(result.seedError, `The app is installed, but only 2 of ${template.samples.length} sample records were added. The record data is invalid.`);
 });
 
 test('an install refusal is thrown as readable text', async () => {
@@ -153,7 +275,7 @@ test('an install refusal is thrown as readable text', async () => {
 });
 
 test('a name that slugs to a built-in app moves on to -2, and the second install is named "<name> 2"', async () => {
-  const template = getAppTemplate('light-crm')!;
+  const template = getAppTemplate('client-work')!;
   const calls: Array<Record<string, unknown>> = [];
   const fetch = async (path: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -187,7 +309,7 @@ test('a first sample that fails reads "none of", and a parent without a readable
   const template = getAppTemplate('hiring-pipeline')!;
   const none = fakeServer({ failRecordAt: 1 });
   const first = await installAppTemplate({ template, name: 'Hiring', withSamples: true, fetch: none.fetch });
-  assert.match(first.seedError ?? '', /^The app is installed, but none of the 5 sample records were added\./);
+  assert.ok(first.seedError?.startsWith(`The app is installed, but none of the ${template.samples.length} sample records were added.`));
 
   const unreadable = async (path: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -198,7 +320,7 @@ test('a first sample that fails reads "none of", and a parent without a readable
   };
   const second = await installAppTemplate({ template, name: 'Hiring', withSamples: true, fetch: unreadable });
   assert.equal(second.seeded, 1);
-  assert.match(second.seedError ?? '', /only 1 of 5 sample records were added\. The new record could not be read back\.$/);
+  assert.ok(second.seedError?.endsWith(`only 1 of ${template.samples.length} sample records were added. The new record could not be read back.`));
 });
 
 test('an install answer without a digest keeps the app and says the samples were not added', async () => {

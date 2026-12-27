@@ -1,0 +1,59 @@
+{
+  "starter": "client-work",
+  "questions": [
+    {
+      "question": "Which client answers are late?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "sign_offs",
+          "filters": [
+            { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+            { "field": "due_on", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      },
+      "expected": ["New menu layout"]
+    },
+    {
+      "question": "Which invoices should be paid by now, the oldest first?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "invoices",
+          "filters": [{ "field": "state", "operator": "in", "value": ["sent", "disputed"] }, { "field": "due_on", "operator": "date_relative", "value": "past" }],
+          "sort": { "field": "due_on", "direction": "asc" }
+        }
+      },
+      "expected": ["HL-102", "HL-103"]
+    },
+    {
+      "question": "Which invoices are in dispute?",
+      "read": {
+        "operation": "module_record_query",
+        "input": { "collection_key": "invoices", "filters": [{ "field": "state", "operator": "eq", "value": "disputed" }] }
+      },
+      "expected": ["HL-103"]
+    },
+    {
+      "question": "Which retainers renew in the next 30 days?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "retainers",
+          "filters": [
+            { "field": "state", "operator": "eq", "value": "active" },
+            { "field": "renews_on", "operator": "gte", "value": "today" },
+            { "field": "renews_on", "operator": "lte", "value": "today+30" }
+          ]
+        }
+      },
+      "expected": ["Bakery photos and social posts"]
+    },
+    {
+      "question": "What has the dental practice said yes to, or still has to?",
+      "read": { "operation": "module_record_incoming", "record": "Dental practice", "input": { "collection_key": "sign_offs", "field_key": "client_id" } },
+      "expected": ["Appointment page text", "Waiting room poster"]
+    }
+  ]
+}

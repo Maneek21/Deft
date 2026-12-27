@@ -7,6 +7,7 @@ import { validateJsonSchema } from './json-schema-subset.js';
 const published = JSON.parse(readFileSync(new URL('../../../docs/schemas/deft.module.v1.schema.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 const templates = new URL('../../../apps/web/src/lib/app-templates/', import.meta.url);
 const starterFiles = readdirSync(templates).filter((name) => name.endsWith('.json') && !name.endsWith('.samples.json'));
+const sampleFiles = readdirSync(templates).filter((name) => name.endsWith('.samples.json'));
 
 function readJson(url: URL): Record<string, unknown> {
   return JSON.parse(readFileSync(url, 'utf8')) as Record<string, unknown>;
@@ -14,7 +15,9 @@ function readJson(url: URL): Record<string, unknown> {
 
 describe('the published app file JSON Schema', () => {
   test('accepts every starter app as written (defaulted properties are optional)', () => {
-    assert.equal(starterFiles.length, 4);
+    // Every starter comes with its samples, so the two lists count each other.
+    assert.ok(starterFiles.length > 0);
+    assert.deepEqual(starterFiles.map((name) => name.replace(/\.json$/, '')).sort(), sampleFiles.map((name) => name.replace(/\.samples\.json$/, '')).sort());
     for (const name of starterFiles) {
       const value = readJson(new URL(name, templates));
       assert.deepEqual(validateJsonSchema(published, value), [], name);
