@@ -24,6 +24,7 @@ import {
   setStatusFromArgs,
   openDeftyDm,
 } from '@/lib/quick-actions';
+import { leaveScreen } from '@/lib/use-leave-question';
 import { createReminderFromArgs } from '@/lib/reminder-command';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
 import { paletteFiles, type PaletteFile } from '@/lib/palette-files';
@@ -103,10 +104,17 @@ const SEARCHING: SearchStep = { kind: 'search' };
 
 export function CommandPalette() {
   const router = useRouter();
+  /** Goes there, unless something on the screen is not saved: then the person is asked first. */
+  const go = useCallback((to: string) => { leaveScreen(() => router.push(to)); }, [router]);
   const pathname = usePathname();
   const { user, org } = useAuth();
   const { saveStatus } = useOwnStatus();
-  const { openDmWith, presence } = useChatContext();
+  const { openDmWith: openChatWith, presence } = useChatContext();
+  const openDmWith = useCallback((id: string) => {
+    let opened = Promise.resolve(true);
+    leaveScreen(() => { opened = openChatWith(id); });
+    return opened;
+  }, [openChatWith]);
   // Defty by id: a guest's member list carries no one else's email (Q15).
   const deftyUserId = org?.defty_user_id ?? null;
   const { toggleTheme } = useTheme();
@@ -206,15 +214,19 @@ export function CommandPalette() {
     {
       label: 'Create task',
       icon: Plus,
-      action: () => { openTaskQuickCreate(router, pathname || ''); close(); },
+      action: () => { leaveScreen(() => openTaskQuickCreate(router, pathname || '')); close(); },
     },
     {
       label: 'New document',
       icon: FileText,
-      action: async () => {
-        const outcome = await createDocumentAndOpen(api, router);
-        // A failure keeps the palette open with the reason, rather than closing on nothing.
-        if (outcome.ok) close(); else setPromptError(outcome.message);
+      action: () => {
+        let asked = false;
+        asked = leaveScreen(async () => {
+          const outcome = await createDocumentAndOpen(api, router);
+          // A failure keeps the palette open with the reason, rather than closing on nothing.
+          if (outcome.ok) close(); else if (asked) toast({ message: outcome.message, tone: 'error' }); else setPromptError(outcome.message);
+        });
+        if (asked) close();
       },
     },
     {
@@ -268,7 +280,7 @@ export function CommandPalette() {
     {
       label: 'Open appearance settings',
       icon: Palette,
-      action: () => { router.push('/settings/appearance'); close(); },
+      action: () => { go('/settings/appearance'); close(); },
     },
     {
       label: 'Ask Defty',
@@ -278,12 +290,12 @@ export function CommandPalette() {
     {
       label: 'Open settings',
       icon: Settings,
-      action: () => { router.push('/settings'); close(); },
+      action: () => { go('/settings'); close(); },
     },
     {
       label: 'Go to Calendar',
       icon: CalendarDays,
-      action: () => { router.push('/calendar'); close(); },
+      action: () => { go('/calendar'); close(); },
     },
     {
       label: 'Print / Save as PDF',
@@ -296,7 +308,7 @@ export function CommandPalette() {
         }, 0);
       },
     },
-  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close, toast]);
+  ], [router, go, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close, toast]);
 
   // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {
@@ -516,45 +528,45 @@ export function CommandPalette() {
           }
           if (cmd.action) void Promise.resolve(cmd.action());
         } else if (selected.type === 'space') {
-          router.push(`/chat?space=${selected.item.id}`);
+          go(`/chat?space=${selected.item.id}`);
           close();
         } else if (selected.type === 'task') {
           const t = selected.item;
-          router.push(`/tasks?task=${t.project_prefix}-${t.number}`);
+          go(`/tasks?task=${t.project_prefix}-${t.number}`);
           close();
         } else if (selected.type === 'person') {
           void openDmWith(selected.item.id).finally(close);
         } else if (selected.type === 'message') {
           const m = selected.item;
-          router.push(`/chat?space=${m.space_id}&message=${m.id}`);
+          go(`/chat?space=${m.space_id}&message=${m.id}`);
           close();
         } else if (selected.type === 'moreMessages') {
           void loadMoreMessages(selectedIndex);
         } else if (selected.type === 'tag') {
-          router.push(`/settings/tags?tag=${selected.item.id}`);
+          go(`/settings/tags?tag=${selected.item.id}`);
           close();
         } else if (selected.type === 'moduleRecord') {
           const url = selected.item.url;
-          if (isSafeInternalPath(url)) router.push(url);
+          if (isSafeInternalPath(url)) go(url);
           close();
         } else if (selected.type === 'wiki') {
           const slug = selected.item.slug;
-          router.push(slug ? `/knowledge?slug=${slug}` : '/knowledge');
+          go(slug ? `/knowledge?slug=${slug}` : '/knowledge');
           close();
         } else if (selected.type === 'decision') {
           const slug = selected.item.slug;
-          router.push(slug ? `/knowledge?slug=${slug}` : '/knowledge');
+          go(slug ? `/knowledge?slug=${slug}` : '/knowledge');
           close();
         } else if (selected.type === 'document') {
-          router.push((selected.item as PaletteDocument).href);
+          go((selected.item as PaletteDocument).href);
           close();
         } else if (selected.type === 'file') {
-          router.push((selected.item as PaletteFile).href);
+          go((selected.item as PaletteFile).href);
           close();
         }
       }
     },
-    [flatItems, selectedIndex, router, close, activePrompt, query, openDmWith, loadMoreMessages, mode, filters, removeFilter, chooseFilter]
+    [flatItems, selectedIndex, go, close, activePrompt, query, openDmWith, loadMoreMessages, mode, filters, removeFilter, chooseFilter]
   );
 
   // Scroll selected item into view
@@ -744,7 +756,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(`/chat?space=${item.id}`); close(); }}
+                    onClick={() => { go(`/chat?space=${item.id}`); close(); }}
                   >
                     {isDirectChat(item.type) ? (
                       <>
@@ -778,7 +790,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(`/tasks?task=${item.project_prefix}-${item.number}`); close(); }}
+                    onClick={() => { go(`/tasks?task=${item.project_prefix}-${item.number}`); close(); }}
                   >
                     <span
                       className="text-[11px] px-1.5 py-0.5 rounded flex-shrink-0"
@@ -839,7 +851,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(`/chat?space=${item.space_id}&message=${item.id}`); close(); }}
+                    onClick={() => { go(`/chat?space=${item.space_id}&message=${item.id}`); close(); }}
                   >
                     <MessageSquare size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{attentionPreview(item.content)}</span>
@@ -893,7 +905,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(`/settings/tags?tag=${item.id}`); close(); }}
+                    onClick={() => { go(`/settings/tags?tag=${item.id}`); close(); }}
                   >
                     <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: item.color || 'var(--outline)' }} />
                     <span className="text-[13px]">#{item.name}</span>
@@ -917,7 +929,7 @@ export function CommandPalette() {
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
                     onClick={() => {
-                      if (isSafeInternalPath(item.url)) router.push(item.url);
+                      if (isSafeInternalPath(item.url)) go(item.url);
                       close();
                     }}
                   >
@@ -945,7 +957,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(item.slug ? `/knowledge?slug=${item.slug}` : '/knowledge'); close(); }}
+                    onClick={() => { go(item.slug ? `/knowledge?slug=${item.slug}` : '/knowledge'); close(); }}
                   >
                     <BookOpen size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{item.title}</span>
@@ -971,7 +983,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(item.href); close(); }}
+                    onClick={() => { go(item.href); close(); }}
                   >
                     <span className="flex-shrink-0 text-[13px] leading-none">
                       {item.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}
@@ -996,7 +1008,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(item.slug ? `/knowledge?slug=${item.slug}` : '/knowledge'); close(); }}
+                    onClick={() => { go(item.slug ? `/knowledge?slug=${item.slug}` : '/knowledge'); close(); }}
                   >
                     <Scale size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{item.title}</span>
@@ -1019,7 +1031,7 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(item.href); close(); }}
+                    onClick={() => { go(item.href); close(); }}
                   >
                     <span className="flex-shrink-0" style={{ color: 'var(--outline)' }}><DriveFileIcon name={item.name} mimeType={item.mimeType} size={14} /></span>
                     <span className="text-[13px] flex-1 truncate">{item.name}</span>

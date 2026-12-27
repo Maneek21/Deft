@@ -2246,8 +2246,9 @@ test('a drop on a card in another column is one change, and one that fails puts 
   await drop();
   await column(page, 'in_progress').locator('[data-task-card="t4"]').waitFor();
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
-  const { status, sort_order: place, expected_updated_at: version } = await page.evaluate(() => (window as any).__deftLastPatch);
-  assert.deepEqual([status, typeof place, version], ['in_progress', 'number', '2026-12-01T09:00:00.000Z']);
+  const [{ status, sort_order: place }, expected] = await page.evaluate(() => [(window as any).__deftLastPatch, (window as any).__deftLastExpected]);
+  // The one that failed may have arrived after all.
+  assert.deepEqual([status, typeof place, expected], ['in_progress', 'number', { status: ['todo', 'in_progress'] }]);
   assert.ok(place < 3, 'it stands before the card it was dropped on');
 });
 
@@ -3167,7 +3168,7 @@ test('a reaction on a task that was not saved goes back and says so, once', asyn
     await works(page);
     await react.click();
     await page.waitForTimeout(150);
-    assert.equal(await page.locator('[data-toast]').count(), 1, 'a saved one says nothing');
+    assert.equal(await page.locator('[data-toast]').count(), 0, 'a saved one says nothing, and takes the message away');
     assert.deepEqual(errors, []);
   }
 });
@@ -6167,6 +6168,47 @@ test('a title of the table that somebody else changed asks before it takes its p
   await pressUseMine(page).click();
   await messages(page).locator('[data-toast]').waitFor({ state: 'detached' });
   assert.equal((await kept(page)).title, 'Mine');
+});
+
+test('a change in the table goes by its own field: what somebody else changed beside it is no reason to refuse it', async (t) => {
+  const { page, errors } = await orderedServer(t, { at: '/tasks?project=p1&view=table' }, false);
+  const priority = page.getByLabel('Priority for Saddle stitch and trim');
+  const was = (await kept(page)).priority;
+  await colleague(page, { title: 'Theirs' });
+  await priority.selectOption('p0');
+  await page.getByRole('button', { name: 'Theirs', exact: true }).waitFor();
+  const now = await kept(page);
+  assert.deepEqual([now.priority, now.title], ['p0', 'Theirs']);
+  assert.deepEqual((await patches(page)).at(-1)!.expected, { priority: [was] });
+  assert.equal(await messages(page).locator('[data-toast]').count(), 0);
+
+  // The same field: theirs stays, and is shown.
+  await colleague(page, { priority: 'p2' });
+  await page.getByLabel('Priority for Theirs').selectOption('p3');
+  await messages(page).getByText('Not saved. Someone else changed it meanwhile.').waitFor();
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Priority for Theirs"]') as HTMLSelectElement).value === 'p2');
+  assert.equal((await kept(page)).priority, 'p2');
+  // Made again on what is there now, it is saved, and the message about it goes.
+  await page.getByLabel('Priority for Theirs').selectOption('p3');
+  await messages(page).locator('[data-toast]').waitFor({ state: 'detached', timeout: 3_000 });
+  assert.equal((await kept(page)).priority, 'p3');
+  assert.deepEqual(errors, []);
+});
+
+test('a status chosen in the open task can be taken back in the table while it is on its way', async (t) => {
+  const { page } = await orderedServer(t, { at: '/tasks?project=p1&view=table&task=FEST-4', width: 1440 });
+  const slow = await catchNext(page, PATCH_T4);
+  await pick(page, 'Status', 'Done');
+  await slow.caught();
+  const cell = page.locator('tr', { hasText: 'Saddle stitch and trim' }).locator('[data-column-id="status"] button');
+  await cell.click();
+  const menu = page.getByRole('menu', { name: 'Status' });
+  assert.equal(await menu.getByRole('menuitem', { name: 'Done', exact: true }).isDisabled(), true);
+  await menu.getByRole('menuitem', { name: 'To Do', exact: true }).click();
+  await slow.release();
+  await page.waitForFunction(() => (window as any).__patches.length === 2);
+  await drawn(page);
+  assert.equal((await kept(page)).status, 'todo');
 });
 
 test('a change of several tasks that is not sent after all does not hold the next one of them', async (t) => {

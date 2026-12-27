@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { onUnsavedAsked } from './unsaved-changes';
 
+/** The screens with something that is not saved, the one opened last at the end. */
+const askers: ((leave: () => void) => boolean)[] = [];
+/**
+ * For a way out that is neither a link nor Back (Quick Find): `leave` is done at once, or once the person has agreed to
+ * lose what is not saved. True when they are asked.
+ */
+export function leaveScreen(leave: () => void): boolean {
+  if (askers.at(-1)?.(leave)) return true;
+  leave();
+  return false;
+}
+
 /**
  * While `changed`, nothing leaves the screen without a question: a link anywhere in the app and the browser's Back or
  * Forward give `ask` what they would do, and closing or reloading the browser tab gets the browser's own question.
@@ -37,12 +49,15 @@ export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => v
       ask(() => window.history.go(steps));
     };
 
+    const asker = (leave: () => void) => { if (asks.current) ask(leave); return asks.current; };
+    askers.push(asker);
     const stopSaying = onUnsavedAsked(() => (asks.current ? [{ kind }] : []));
     window.addEventListener('beforeunload', unload);
     document.addEventListener('click', click, true);
     navigation?.addEventListener('navigate', step);
     return () => {
       asks.current = false;
+      askers.splice(askers.indexOf(asker), 1);
       stopSaying();
       window.removeEventListener('beforeunload', unload);
       document.removeEventListener('click', click, true);

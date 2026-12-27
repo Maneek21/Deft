@@ -28,7 +28,7 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { Copy, GripVertical, Link2, ListChecks, MoreHorizontal, OctagonMinus, Repeat, SmilePlus, Trash2 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
@@ -674,6 +674,7 @@ export function TaskReactionBar({
         said = notice !== null;
         throw new Error('reaction failed');
       }
+      withdrawToast('task-reaction');
     } catch {
       if (!said) toast({ message: mine ? "Couldn't remove your reaction. Try again." : "Couldn't add your reaction. Try again.", tone: 'error', once: 'task-reaction' });
       // Rollback by re-fetching the canonical list.

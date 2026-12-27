@@ -689,6 +689,8 @@ export function SpaceChat({
   const say = useCallback((message: string) => toast({ message }), [toast]);
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
+  /** How a try ended: a message that it did not work goes once the same worked. */
+  const ended = useCallback((worked: boolean, once: string, message: string) => { if (worked) withdrawToast(once); else sayFailed(message, once); }, [sayFailed]);
   const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
@@ -806,7 +808,7 @@ export function SpaceChat({
       if (activeSpaceIdRef.current === spaceId) setUnread({ from: messageId });
       say('Marked unread');
     }
-    else sayFailed('Failed to mark unread');
+    ended(done, `mark-unread:${spaceId}`, 'Failed to mark unread');
   };
 
   const togglePinForMessage = async (msg: Message) => {
@@ -817,7 +819,8 @@ export function SpaceChat({
     if (done) {
       setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
       void reloadPins();
-    } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    }
+    ended(done, `message-pin:${msg.id}`, pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   // The times of "Remind me" are closed again when the menu opens the next time.
@@ -830,7 +833,7 @@ export function SpaceChat({
       refreshKnowledgeDots();
       say(knowledgeSavedNotice(messageHasAttachments(msg)));
     }
-    else sayFailed('Failed to save knowledge');
+    ended(res.ok, `message-knowledge:${msg.id}`, 'Failed to save knowledge');
   };
 
   const captureRecentDiscussion = async () => {
@@ -841,7 +844,7 @@ export function SpaceChat({
         lookback_minutes: 120,
       });
       if (res.ok) say('Discussion capture queued');
-      else sayFailed('Failed to queue discussion capture');
+      ended(res.ok, `discussion-capture:${spaceId}`, 'Failed to queue discussion capture');
     } finally {
       setCapturingDiscussion(false);
     }
@@ -1134,9 +1137,10 @@ export function SpaceChat({
       if (reading) holdMessage(reading.id, 'bottom');
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
+      withdrawToast(`earlier:${spaceId}`);
     } catch (error) {
       if (error instanceof HistoryReadError) forgetIfRefused(spaceId, error.status);
-      if (visit.isCurrent() && reads.isLatest(ticket)) sayFailed('Could not load earlier messages. Try again.');
+      if (visit.isCurrent() && reads.isLatest(ticket)) sayFailed('Could not load earlier messages. Try again.', `earlier:${spaceId}`);
     } finally {
       reads.settle(ticket);
       // A read from a space the view has since left does not touch the new
@@ -1678,7 +1682,7 @@ export function SpaceChat({
   const handleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
     const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    if (!done) sayFailed("Couldn't add your reaction. Try again.");
+    ended(done, `message-reaction:${msgId}:${emoji}`, "Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1687,7 +1691,7 @@ export function SpaceChat({
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
       const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      if (!done) sayFailed("Couldn't remove your reaction. Try again.");
+      ended(done, `message-reaction:${msgId}:${emoji}`, "Couldn't remove your reaction. Try again.");
     } else {
       await handleReaction(msgId, emoji);
     }
@@ -1824,8 +1828,8 @@ export function SpaceChat({
             notifyLevel={notifyLevel}
             onNotifyLevel={(level) => {
               void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
-                .then((response) => { if (!response.ok) throw new Error('not saved'); })
-                .catch(() => { sayFailed(`Couldn't change alerts for ${displayName}. Try again.`); });
+                .then((response) => response.ok, () => false)
+                .then((worked) => ended(worked, `channel-alerts:${spaceId}`, `Couldn't change alerts for ${displayName}. Try again.`));
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
