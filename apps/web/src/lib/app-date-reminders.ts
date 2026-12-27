@@ -76,9 +76,9 @@ export function namesNowText({ count, told, names }: NamesNow, would = false): s
 const GONE = { records: 'these records', date: 'this date field', person: 'this person field', choice: 'this choice' } as const;
 
 /** What an owner or admin has to see to, or nothing. */
-export function reminderProblems(reminder: Reminder): string[] {
+export function reminderProblems(reminder: Reminder, canEdit = true): string[] {
   if (reminder.missing.length > 0) {
-    return [`Stopped. The app no longer has ${reminder.missing.map((part) => GONE[part]).join(' and ')}. Edit this reminder, or delete it.`];
+    return [`Stopped. The app no longer has ${reminder.missing.map((part) => GONE[part]).join(' and ')}. ${canEdit ? 'Edit this reminder, or delete it' : 'Delete this reminder'}.`];
   }
   return [
     ...(reminder.recipient_gone ? ['The chosen person can’t be reminded any more, so the other person is told. Choose somebody else.'] : []),

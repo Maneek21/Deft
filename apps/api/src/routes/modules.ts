@@ -62,7 +62,7 @@ import {
   replaceModuleRecordRelations,
   updateBundledModule,
   checkModuleInstallationUpgrade,
-  upgradeModuleInstallationToManifest,
+  replaceModuleManifest,
   updateModuleInstallation,
   updateModuleRecord,
   updateModuleSavedView,
@@ -256,11 +256,11 @@ moduleRoutes.post('/:slug/upgrade', async (c) => {
     const actor = moduleManagerFromContext(c);
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
-    const module = await upgradeModuleInstallationToManifest(actor, slug, upload.manifest, {
+    const { module, replaced } = await replaceModuleManifest(actor, slug, upload.manifest, {
       source: 'sideloaded',
       expected_active_manifest_digest: upload.expected_active_digest,
     });
-    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
+    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module, replaced.manifest) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -272,13 +272,12 @@ moduleRoutes.post('/:slug/upgrade/check', async (c) => {
     const actor = moduleManagerFromContext(c);
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
-    await checkModuleInstallationUpgrade(actor, slug, upload.manifest, {
+    const replaced = await checkModuleInstallationUpgrade(actor, slug, upload.manifest, {
       source: 'sideloaded',
       expected_active_manifest_digest: upload.expected_active_digest,
     });
     // The update would be saved, and would say which reminders it stops. So does this.
-    const { id } = await getModuleInstallation(actor, { slug }, { allowDisabledForAdmin: true });
-    const stopped = await stoppedReminders(actor.org_id, { id, manifest: upload.manifest });
+    const stopped = await stoppedReminders(actor.org_id, { id: replaced.id, manifest: upload.manifest }, replaced.manifest);
     return c.json({ ok: true, version: upload.manifest.version, ...(stopped.length > 0 ? { stopped_reminders: stopped } : {}) });
   } catch (error) {
     return moduleFailure(c, error);
@@ -298,8 +297,8 @@ moduleRoutes.post('/bundled/:slug/install', async (c) => {
 moduleRoutes.post('/bundled/:slug/update', async (c) => {
   try {
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
-    const actor = actorFromContext(c), module = await updateBundledModule(actor, slug);
-    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
+    const actor = actorFromContext(c), { module, replaced } = await updateBundledModule(actor, slug);
+    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module, replaced.manifest) });
   } catch (error) {
     return moduleFailure(c, error);
   }
