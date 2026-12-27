@@ -5,8 +5,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ModuleRecordExplorer } from '@/components/modules/module-record-explorer';
 import { AuthContext } from '@/lib/auth-context';
-import { moduleSortLabels, usableModuleSort } from '@/lib/module-saved-views';
-import { normalizeModuleManifest, type ModuleField } from '@/lib/modules';
+import { moduleSortLabels, moduleViewOwnSort, usableModuleSort } from '@/lib/module-saved-views';
+import { normalizeModuleManifest, type ModuleField, type ModuleView } from '@/lib/modules';
 
 // What the list of an app's records can be sorted by, with the app Contacts.
 const manifest = normalizeModuleManifest(JSON.parse(readFileSync(new URL('../../../../modules/bundled/contacts/deft.module.json', import.meta.url), 'utf8')));
@@ -53,4 +53,15 @@ test('what the server refuses to sort by is never offered, and is left out of an
   const own = { field: 'updated_at', direction: 'desc' as const };
   assert.equal(usableModuleSort(collection('contacts'), own), own);
   assert.equal(usableModuleSort(null, undefined), undefined);
+});
+
+test('only a timeline has an order of its own: by its start field, if a list can be sorted by that', () => {
+  const view = { key: 'v', name: 'V', type: 'timeline', fields: [], groupBy: null, startField: 'f', endField: null } as ModuleView;
+  const holding = (one: ModuleField) => ({ ...collection('contacts'), fields: [one] });
+  assert.deepEqual(moduleViewOwnSort(holding(field('date')), view), { field: 'f', direction: 'asc' });
+  assert.deepEqual(moduleViewOwnSort(holding(field('datetime')), view), { field: 'f', direction: 'asc' });
+  for (const one of [field('tags'), field('text')]) assert.equal(moduleViewOwnSort(holding(one), { ...view, startField: null }), undefined, 'no date to stand by');
+  assert.equal(moduleViewOwnSort(holding(field('tags')), view), undefined, 'what the server refuses to sort by');
+  assert.equal(moduleViewOwnSort(holding(field('date')), { ...view, type: 'table' }), undefined);
+  assert.equal(moduleViewOwnSort(null, view), undefined);
 });

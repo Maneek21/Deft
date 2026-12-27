@@ -53,6 +53,7 @@ import {
   moduleQueryFilterToFieldFilter,
   moduleSavedViewSortToRecordSort,
   moduleSavedViewToView,
+  moduleViewOwnSort,
   usableModuleSort,
   type ModuleSavedView,
 } from '@/lib/module-saved-views';
@@ -140,7 +141,9 @@ export function ModuleWorkspace() {
   const fieldFilter = collection ? moduleQueryFilterToFieldFilter(collection, filters) : null;
   const recordSort = moduleSavedViewSortToRecordSort(sort);
   /** What the rows on screen answer; the export asks the same, not a search that is typed but not shown yet. */
-  const shownQuery = { search: deferredSearch.trim(), filters, today, ...(sort ? { sort } : {}) };
+  // `sort` is only what the person or the saved view chose: the order a timeline has by itself is nothing to clear.
+  const shownSort = sort ?? moduleViewOwnSort(collection, view);
+  const shownQuery = { search: deferredSearch.trim(), filters, today, ...(shownSort ? { sort: shownSort } : {}) };
   const recordsState = useModuleRecords(
     slug,
     installedModule?.enabled && !showFollowUps ? collection?.key ?? '' : '',
