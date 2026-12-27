@@ -25,6 +25,8 @@ before(async () => {
 import { createRoot } from 'react-dom/client';
 import { Toasts } from './src/components/toast';
 import { SavedMessages } from './src/components/saved-messages';
+import { unsavedNow } from './src/lib/unsaved-changes';
+window.__unsaved = unsavedNow;
 const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);
 const beside = document.createElement('div'); document.body.appendChild(beside); window.__openSaved = () => createRoot(beside).render(<SavedMessages onClose={() => {}} />);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
@@ -64,7 +66,7 @@ const SERVER = `(() => {
   };
 })();`;
 
-async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0, onDocument = false } = {}) {
+async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0, onDocument = false, second = false } = {}) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: phone ? 390 : 1440, height: height || (phone ? 844 : 900) }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
@@ -74,6 +76,7 @@ async function open({ phone = false, thread = true, theme = 'light' as 'light' |
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
   await page.evaluate(SERVER);
+  if (second) await page.evaluate(() => { (window as any).__secondSpace = true; });
   if (onDocument) await page.evaluate(() => { (window as any).__deftOnDocument = true; });
   await page.addScriptTag({ content: js });
   await (thread ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
@@ -106,6 +109,9 @@ test('the writer has the whole menu; another person has it without Edit and Dele
   } finally { await close(); }
 });
 
+/** What the question before logging out counts now. */
+const unsaved = (page: any): Promise<unknown[]> => page.evaluate(() => (window as any).__unsaved());
+
 for (const phone of [false, true]) {
   test(`${phone ? 'phone' : 'laptop'}: edit saves the reply; Escape leaves the box and not the thread; a refusal keeps the text`, async () => {
     const { page, errors, close } = await open({ phone });
@@ -130,9 +136,11 @@ for (const phone of [false, true]) {
       await page.keyboard.press('Enter');
       await reply(page, 'r1').getByRole('alert').getByText('Forbidden').waitFor();
       assert.match(await box.innerText(), /write to them/);
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'logging out asks first');
       await page.evaluate(() => { delete (window as any).__answers['PATCH /api/messages/r1']; });
       await reply(page, 'r1').getByRole('button', { name: 'Save message' }).click();
       await box.waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), []);
       assert.deepEqual(await page.evaluate(() => (window as any).__deftLastPatch), { content: '<p>I will <s>call</s> write to them</p>' });
       await deliver(page, 'message:edited', { id: 'r1', space_id: 's1', content: '<p>I will write to them</p>', edited_at: '2026-10-22T10:05:00.000Z' });
       await reply(page, 'r1').getByText('I will write to them').waitFor();
@@ -172,6 +180,88 @@ for (const phone of [false, true]) {
 }
 
 for (const place of ['room', 'thread'] as const) {
+  for (const heard of ['at once', 'when the connection is back'] as const) test(`${place}: an edit that failed is asked about no more once its message is deleted, heard ${heard}`, async () => {
+    const id = place === 'thread' ? 'r1' : 'm2';
+    const { page, errors, close } = await open({ thread: place === 'thread' });
+    try {
+      const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+      await message.hover();
+      await message.getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await message.getByRole('alert').waitFor();
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      if (place === 'thread') {
+        await deliver(page, 'message:deleted', { id: 'm1', space_id: 's1', parent_id: null });
+        await page.getByText('This message was deleted').first().waitFor();
+        assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'the thread is open, and its edit can still be saved');
+      }
+      if (heard === 'at once') await deliver(page, 'message:deleted', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null });
+      else {
+        await page.evaluate(([path, gone]: string[]) => {
+          const w = window as any, { body } = w.__deftApiOverride('GET', path);
+          const list = body.replies ? 'replies' : 'messages';
+          w.__answers[`GET ${path}`] = { body: { ...body, [list]: body[list].map((row: any) => (row.id === gone ? { ...row, content: '', is_deleted: true } : row)) } };
+          w.__deftDeliver('disconnect', 'transport close');
+          w.__deftDeliver('connect');
+          w.__deftDeliver('presence:init', []);
+        }, [place === 'thread' ? '/api/messages/m1/thread' : '/api/messages/s1', id]);
+      }
+      await message.getByRole('textbox', { name: 'Edit message' }).waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit that failed is still asked about in another ${place}, where it waits with its words`, async () => {
+    const id = place === 'thread' ? 'r1' : 'm2';
+    const { page, errors, close } = await open({ thread: place === 'thread', second: true });
+    /** Opens a thread with the button of its message, or a room as a link does. */
+    const goTo = async (to: string) => {
+      if (place === 'room') return page.evaluate((space: string) => { history.pushState(null, '', `/chat?space=${space}`); dispatchEvent(new PopStateEvent('popstate')); }, to);
+      const root = page.locator(`[data-message-id="${to}"]`);
+      await root.hover();
+      await root.getByRole('button', { name: 'Reply', exact: true }).click();
+    };
+    const [here, there] = place === 'thread' ? ['m1', 'm2'] : ['s1', 's2'];
+    try {
+      await page.evaluate(() => {
+        const [lee, priya] = [{ user_id: 'u-lee', user_name: 'Lee Moreau' }, { user_id: 'u-priya', user_name: 'Priya Shah' }];
+        const row = (id: string, more: object) => ({ id, space_id: 's1', user_kind: 'human', user_avatar: null, is_deleted: false, is_pinned: false, edited_at: null,
+          created_at: '2026-10-22T10:00:03.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], ...more });
+        Object.assign((window as any).__answers, {
+          'GET /api/messages/m2/thread': { body: { parent: row('m2', { ...priya, content: '<p>I will write</p>' }), replies: [row('r9', { ...lee, parent_id: 'm2', content: '<p>Fine</p>' })] } },
+          'GET /api/messages/s2': { body: { messages: [row('n1', { ...lee, space_id: 's2', content: '<p>Welcome</p>' })] } },
+        });
+      });
+      const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+      const other = place === 'thread' ? reply(page, 'r9') : page.locator('[data-message-id="n1"]');
+      await message.hover();
+      await message.getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await message.getByRole('alert').waitFor();
+      await goTo(there!);
+      await other.waitFor();
+      await message.waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }], 'it waits in the first one');
+      await goTo(here!);
+      const box = message.getByRole('textbox', { name: 'Edit message' });
+      await box.getByText('write to them').waitFor();
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      await message.getByRole('button', { name: 'Cancel editing' }).click();
+      await box.waitFor({ state: 'detached' });
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
   // Priya wrote m2 in the room, and r1 in the thread.
   const openEdit = async (more: { thread?: boolean; onDocument?: boolean } = {}) => {
     const opened = await open({ thread: place === 'thread', ...more });
