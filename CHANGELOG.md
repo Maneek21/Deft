@@ -26,7 +26,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Changed
 
-- **Guests see less.** They see shared views only of projects shared with them, of an agent only whether it is connected, and no parts of deleted tasks. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
+- **Guests see less.** They see shared views only of projects shared with them, and no parts of deleted tasks. Of an agent they get no figures about how much it works and no notes about its connection. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
 - **Agents in a shared chat** answer only from what everybody there may open, and read a document before they replace a part of it.
 - **Somebody invited back** who can still sign in is a member at once. Agents, documents and drives that were shared with them by name are shared again only when somebody names them again. Someone who had already come back before this update keeps what they had.
 - An owner can take guests out of the general room also when its maker is a guest.
@@ -66,6 +66,7 @@ This is a core release with no Hermes compatibility claim.
 - **Text can go missing** when one person changes the kind of a paragraph, for example into a heading, while another types in it.
 - While a large import runs, saving in the same drive waits until it is done. In our tests that was up to 2.3 seconds for 200 documents on a server, and up to 15 seconds on a slow computer. Nothing is lost.
 - Somebody who leaves a room, or is taken out of it, is not told that the messages they had planned for it are called off.
+- **A browser you logged out of before this update** may still show your notifications. Open Deft in that browser once, or remove it from the list under **Browser notifications** in **Settings → Profile**.
 - Notifications on phones and in Safari were not tested on real devices.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)
