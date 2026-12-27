@@ -396,14 +396,15 @@ export async function listResourceRelation(
         )).orderBy(asc(resourceRelationEdges.position))
       : [];
     const items: ResourceRelationListResultV1['items'] = [];
-    for (const ref of direct?.refs ?? edges.map(rowRef)) {
-      try {
-        const resource = await resourceAuthorizationService.resolve(actorContext(actor), ref);
-        items.push({ state: 'available', ref, resource });
-      } catch (error) {
-        if (!isResourceAuthorizationError(error) || error.code === 'RESOURCE_PROVIDER_FAILURE') throw error;
-        items.push({ state: 'unavailable', ref });
+    const refs = direct?.refs ?? edges.map(rowRef);
+    for (const [index, outcome] of (await resolveCandidates(actorContext(actor), refs)).entries()) {
+      const ref = refs[index]!;
+      if (outcome.ok) {
+        items.push({ state: 'available', ref, resource: outcome.projection });
+        continue;
       }
+      if (!isResourceAuthorizationError(outcome.error) || outcome.error.code === 'RESOURCE_PROVIDER_FAILURE') throw outcome.error;
+      items.push({ state: 'unavailable', ref });
     }
     return ResourceRelationListResultV1Schema.parse({
       schema_version: RESOURCE_CONTRACT_VERSIONS.relation,

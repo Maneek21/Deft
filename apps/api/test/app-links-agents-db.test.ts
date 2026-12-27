@@ -17,7 +17,7 @@ import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { moduleResourceProviderAdapter } from '../src/lib/resource-provider-adapters.js';
-import { addRecord, archive, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, questionsDuring, seedLinkOrg, setApp, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addRecord, archive, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, questionsDuring, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -137,6 +137,12 @@ test('many links: a list names the first three and counts the rest, the record n
   assert.match(stored[0]!.text, /"source_provider_instance_id" = \$\d+ and "resource_relation_sets"."source_resource_type" in/);
   const one = ((await executeModuleReadOperation(employeeActor(org), 'module_record_get', { record_id: many })).result as any).record;
   assert.deepEqual([names(one).length, names(one)[98], Object.hasOwn(one.links[1], 'more'), one.links[1].not_available], [99, 'Many 099', false, true]);
+  // So does its page on the web, in the stored order and without a round of questions for each.
+  const page = await questionsDuring(() => web(org)(`/invoices/records/${many}/resource-relations/also_for`));
+  const items = page.answer.body.relation.items as { state: string; ref: { resource_id: string }; resource?: { label: string } }[];
+  assert.deepEqual(items.map((item) => item.ref.resource_id), companies);
+  assert.deepEqual(items.map((item) => item.state === 'available' ? item.resource!.label : item.state), companies.map((_, n) => n === 1 ? 'unavailable' : `Many ${String(n).padStart(3, '0')}`));
+  assert.ok(page.questions.length < 40, `${page.questions.length} questions`);
 });
 
 test('when the other app cannot be asked the links are not available, and the log says so without a name', { skip }, async () => {
