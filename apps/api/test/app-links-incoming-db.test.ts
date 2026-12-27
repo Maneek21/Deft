@@ -1,11 +1,14 @@
 // The page of a linked record also lists what links to it from other apps.
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, before, mock } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { getIO, setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { archiveModuleRecord, getModuleInstallation, getModuleRecord, listIncomingModuleLinks } from '../src/lib/module-service.js';
-import { addPersonField, addRecord, dropLinkOrg, employeeActor, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addPersonField, addRecord, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, ref, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -132,4 +135,42 @@ test('a stored link that names a record of another workspace shows nothing, on e
   const outgoing = await web(other)(`/invoices/records/${theirs}/resource-relations/company`);
   assert.deepEqual(outgoing.body.relation.items.map((item: any) => item.state), ['unavailable']);
   assert.doesNotMatch(outgoing.text, /Ours/);
+});
+
+test('saving and removing links is announced once, with the ids of the record that holds them only; a replay is not', { skip }, async () => {
+  if (!getIO()) setupSocket(createServer());
+  const sent: { room: string; event: string; payload: unknown }[] = [];
+  let down = false;
+  const to = mock.method(getIO()!, 'to', (room: string) => ({ emit: (event: string, payload: unknown) => {
+    if (down) throw new Error('no connection');
+    return sent.push({ room, event, payload }) > 0;
+  } }) as never);
+  const warn = mock.method(console, 'warn', () => undefined);
+  try {
+    const company = await addRecord(org, 'contacts', 'Announced');
+    const holder = await addRecord(org, 'invoices', 'INV-LIVE');
+    const { revision } = await getModuleRecord(org.actor, holder);
+    const event = { room: `org-members:${org.orgId}`, event: 'module:record:changed', payload: { change: 'updated', installation_id: org.invoices, module_id: INVOICES_ID,
+      record_id: holder, collection_key: 'invoices', revision } };
+    const put = (body: unknown) => web(org)(`/invoices/records/${holder}/resource-relations/company`, { method: 'PUT', body });
+    const add = { refs: [ref(org.contacts, 'companies', company)], expected_revision: 0, idempotency_key: randomUUID() };
+    for (const [body, replayed, events] of [
+      [add, false, [event]],
+      [add, true, []],
+      [{ ...add, idempotency_key: randomUUID() }, undefined, []], // refused: the links changed since
+      [{ refs: [], expected_revision: 1, idempotency_key: randomUUID() }, false, [event]],
+    ] as const) {
+      sent.length = 0;
+      const answer = await put(body);
+      assert.deepEqual([answer.status, answer.body.relation?.replayed], replayed === undefined ? [409, undefined] : [200, replayed], answer.text);
+      assert.deepEqual(sent, events);
+      for (const target of [company, org.contacts, CONTACTS_ID]) assert.ok(!JSON.stringify(sent).includes(target), target);
+    }
+
+    down = true;
+    const quiet = await put({ ...add, expected_revision: 2, idempotency_key: randomUUID() });
+    assert.equal(quiet.status, 200, quiet.text);
+    assert.deepEqual(titles(await web(org)(incoming(company))), ['INV-LIVE'], 'saved, though nobody could be told');
+    assert.equal(warn.mock.callCount(), 1);
+  } finally { to.mock.restore(); warn.mock.restore(); }
 });

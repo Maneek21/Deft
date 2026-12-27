@@ -27,6 +27,7 @@ import { db } from './db.js';
 import { logId } from './log-metadata.js';
 import { readModuleDirectResourceRelations } from './module-direct-resource-relations.js';
 import {
+  emitRecordChange,
   resolveModuleRelationEndpointWithExecutor,
   type ModuleInstallationView,
   type ModuleRelationEndpoint,
@@ -176,6 +177,23 @@ async function lockedModuleEndpoints(
   return endpoints;
 }
 
+/** Names only the record that holds the links: who hears it may not be able to open what it links to. */
+function announceLinksChanged(orgId: string, { installation, record }: ModuleRelationEndpoint): void {
+  try {
+    emitRecordChange(orgId, {
+      change: 'updated',
+      installation_id: installation.id,
+      module_id: installation.module_id,
+      record_id: record.id,
+      collection_key: record.collection_key,
+      revision: record.revision,
+    });
+  } catch {
+    // The links are saved already.
+    console.warn(`[modules] a change of links in installation ${logId(installation.id)} could not be announced`);
+  }
+}
+
 export async function replaceResourceRelation(
   actor: ModuleActor,
   inputValue: unknown,
@@ -189,7 +207,7 @@ export async function replaceResourceRelation(
   try {
     await preflight(actor, input);
     const inputDigest = digestInput(input);
-    return await db.transaction(async (tx) => {
+    const saved = await db.transaction(async (tx) => {
       const sourceLockDigest = createHash('sha256')
         .update(resourceRefIdentity(input.source))
         .digest('hex');
@@ -241,14 +259,14 @@ export async function replaceResourceRelation(
             409,
           );
         }
-        return ResourceRelationReplaceResultV1Schema.parse({
+        return { source, result: ResourceRelationReplaceResultV1Schema.parse({
           schema_version: RESOURCE_CONTRACT_VERSIONS.relation,
           source: input.source,
           relation_key: input.relation_key,
           revision: receipt.result_revision,
           refs: receipt.result_refs,
           replayed: true,
-        });
+        }) };
       }
 
       const sourceTuple = refTuple(input.source);
@@ -350,15 +368,17 @@ export async function replaceResourceRelation(
         after_state: { revision: nextRevision, target_count: input.refs.length },
         metadata: { relation_key: input.relation_key },
       });
-      return ResourceRelationReplaceResultV1Schema.parse({
+      return { source, result: ResourceRelationReplaceResultV1Schema.parse({
         schema_version: RESOURCE_CONTRACT_VERSIONS.relation,
         source: input.source,
         relation_key: input.relation_key,
         revision: nextRevision,
         refs: input.refs,
         replayed: false,
-      });
+      }) };
     });
+    if (!saved.result.replayed) announceLinksChanged(actor.org_id, saved.source);
+    return saved.result;
   } catch (error) {
     return relationFailure(error);
   }
@@ -499,6 +519,11 @@ export async function withModuleRecordLinks(
       eq(resourceRelationSets.source_provider_kind, 'module'),
       eq(resourceRelationSets.source_provider_instance_id, installationId),
       inArray(resourceRelationSets.source_resource_type, types),
+      // Only the fields that lead to an app this actor may read; two record types can share a field key.
+      or(...targets.map(({ type, field }) => and(
+        eq(resourceRelationSets.source_resource_type, type),
+        eq(resourceRelationSets.relation_key, field.key),
+      ))),
       inArray(resourceRelationSets.source_resource_id, linking.map((record) => record.id)),
     ))
     .as('linked');

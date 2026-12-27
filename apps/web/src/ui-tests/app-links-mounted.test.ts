@@ -18,14 +18,17 @@ const manifest = normalizeModuleManifest({ schema_version: '2', id: 'org.example
     { key: 'company', label: 'Billed to', type: 'resource_ref', target, multiple: location.search.includes('many') }] }] });`,
   '<ModuleResourceRelations slug="invoices" collection={manifest.collections[0]} recordId="inv-1" canWrite />');
   company = await pageScript(`import { ModuleIncomingRecords } from '@/components/modules/module-incoming-records';
+import { useModuleRealtime } from '@/hooks/use-modules';
 import { getSocket } from '@/lib/socket';
 import { normalizeModuleManifest, normalizeModuleRecordResponse } from '@/lib/modules';
 const manifest = normalizeModuleManifest({ schema_version: '1', id: 'com.deft.contacts', slug: 'contacts', version: '1.0.0', name: 'Contacts',
   collections: [{ key: 'companies', name: 'Companies', singular_name: 'Company', fields: [{ key: 'name', label: 'Name', type: 'text', required: true }] }] });
 const record = normalizeModuleRecordResponse({ record: { id: 'c1', collection_key: 'companies', revision: 1, data: { name: 'Acme' } } });
+// The sidebar, which is beside every page, listens for all apps.
+const Sidebar = () => { useModuleRealtime(); return null; };
 // What the page's one connection to the server hears.
 window.hear = (event, payload) => getSocket(localStorage.getItem('deft-access-token')).listeners(event).forEach((listener) => listener(payload));`,
-  '<main><p>Acme</p><ModuleIncomingRecords installedModule={{ slug: "contacts", manifest }} collection={manifest.collections[0]} record={record} canWrite /></main>');
+  '<main><Sidebar /><p>Acme</p><ModuleIncomingRecords installedModule={{ slug: "contacts", manifest }} collection={manifest.collections[0]} record={record} canWrite /></main>');
 });
 after(async () => { await browser?.close(); });
 
@@ -167,15 +170,33 @@ test('with nothing to show the page says nothing; a failure can be tried again',
   await second.tab.getByRole('link', { name: /INV-1/ }).waitFor();
 });
 
-test('a change in the other app is on the open page without a reload', async () => {
+test('a change in the other app is on the open page without a reload, and is read once', async () => {
   let links = [incoming(1)];
-  const { tab } = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path === LINKS ? { body: { links, next_cursor: null } } : null);
+  const { tab, sent } = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path === LINKS ? { body: { links, next_cursor: null } } : null);
   const section = tab.getByRole('region', { name: 'Linked from other apps' });
   await section.getByRole('link', { name: /INV-1/ }).waitFor();
+  const readsDuring = async (work: () => Promise<unknown>) => {
+    const reads = () => sent.filter((one) => one.path === LINKS).length;
+    const before = reads();
+    await work();
+    // Longer than a listener that waits for the end of a burst.
+    await tab.waitForTimeout(2000);
+    return reads() - before;
+  };
+  // As lib/module-service.ts sends them: a saved record and saved links are the same event, and none names the address of the app.
+  const source = { installation_id: 'invoices-1', module_id: 'org.example.invoices' };
+  const record = { change: 'updated', ...source, record_id: 'i2', collection_key: 'invoices', revision: 1 };
   links = [incoming(1), incoming(2)];
-  await tab.evaluate(() => (window as any).hear('module:record:changed', { module_slug: 'invoices' }));
-  await section.getByRole('link', { name: /INV-2/ }).waitFor();
-  links = [];
-  await tab.evaluate(() => (window as any).hear('module:changed', { module_slug: 'invoices' }));
-  await section.waitFor({ state: 'detached' });
+  assert.equal(await readsDuring(async () => {
+    await tab.evaluate((payload: unknown) => (window as any).hear('module:record:changed', payload), record);
+    await section.getByRole('link', { name: /INV-2/ }).waitFor();
+  }), 1);
+  // The app is switched off, and on again.
+  for (const [now, state] of [[[], 'detached'], [[incoming(1)], 'visible']] as const) {
+    links = [...now];
+    assert.equal(await readsDuring(async () => {
+      await tab.evaluate((payload: unknown) => (window as any).hear('module:changed', payload), { change: 'configured', ...source, slug: 'invoices' });
+      await section.waitFor({ state });
+    }), 1);
+  }
 });

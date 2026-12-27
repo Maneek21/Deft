@@ -1,11 +1,13 @@
 // Choosing a record of another app to link to: the search runs on the server,
 // over every record, and the first page stays short.
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, before, mock } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { ResourceAuthorizationError } from '../src/lib/resource-authorization.js';
+import { moduleResourceProviderAdapter } from '../src/lib/resource-provider-adapters.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
-import { addRecord, dropLinkOrg, link, questionsDuring, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addRecord, archive, dropLinkOrg, link, questionsDuring, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -106,4 +108,36 @@ test('an app that is turned off or removed offers nothing, to an owner either', 
     assert.equal(gone.status, 404);
     assert.doesNotMatch(gone.text, /Company|options|has_more/);
   });
+});
+
+test('a record archived or closed in the same moment is left out, and only a failure is an error', { skip }, async () => {
+  const [gone, shut] = [await addRecord(org, 'contacts', 'Moment A'), await addRecord(org, 'contacts', 'Moment B')];
+  await addRecord(org, 'contacts', 'Moment C');
+  const resolveMany = moduleResourceProviderAdapter.resolveMany.bind(moduleResourceProviderAdapter);
+  // Between the search and the check of what it found.
+  const during = async (meanwhile: typeof resolveMany) => {
+    const between = mock.method(moduleResourceProviderAdapter, 'resolveMany', meanwhile);
+    try { return await web(org)(options('Moment')); } finally { between.mock.restore(); }
+  };
+  const left = await during(async (context, refs) => {
+    await archive(org, 'contacts', gone);
+    return (await resolveMany(context, refs)).map((outcome, index) => refs[index]!.resource_id !== shut ? outcome
+      : { ok: false, error: new ResourceAuthorizationError('Resource access denied', 'RESOURCE_ACCESS_DENIED', 403) });
+  });
+  assert.equal(left.status, 200, left.text);
+  assert.deepEqual([labels(left), left.body.has_more], [['Moment C'], false]);
+
+  const log = mock.method(console, 'error', () => undefined);
+  try {
+    // The whole question fails, or that for one record: never a list that is only shorter.
+    for (const failing of [
+      async () => { throw new Error('connection lost'); },
+      async (context, refs) => (await resolveMany(context, refs)).map((outcome, index) => index > 0 ? outcome
+        : { ok: false, error: new ResourceAuthorizationError('Resource provider failed safely', 'RESOURCE_PROVIDER_FAILURE', 500) }),
+    ] as (typeof resolveMany)[]) {
+      const failed = await during(failing);
+      assert.equal(failed.status, 500);
+      assert.deepEqual(failed.body, { error: 'App request failed', code: 'INTERNAL_ERROR' });
+    }
+  } finally { log.mock.restore(); }
 });

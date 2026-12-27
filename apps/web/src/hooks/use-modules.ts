@@ -229,7 +229,10 @@ export function useIncomingModuleRecords(slug: string, recordId: string, collect
   };
 }
 
-/** What links to this record from other apps, a page at a time. */
+/**
+ * What links to this record from other apps, a page at a time. A change in any app reads it again: the sidebar's
+ * useModuleRealtime refreshes every registered list.
+ */
 export function useIncomingModuleLinks(slug: string, recordId: string) {
   const { sessionCacheScope } = useAuth();
   const swr = useSWRInfinite<unknown>((pageIndex, previous) => {
@@ -242,19 +245,6 @@ export function useIncomingModuleLinks(slug: string, recordId: string) {
     () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
     [sessionCacheScope, slug, swr.mutate],
   );
-  // The page itself listens to its own app only; these links come from the others.
-  useEffect(() => {
-    const token = window.localStorage.getItem('deft-access-token');
-    if (!sessionCacheScope || !token) return;
-    const socket = getSocket(token);
-    const refetch = createCoalescedRefetch(() => { void swr.mutate(); });
-    const events = ['module:changed', 'module:record:changed'] as const;
-    events.forEach((event) => socket.on(event, refetch.schedule));
-    return () => {
-      refetch.cancel();
-      events.forEach((event) => socket.off(event, refetch.schedule));
-    };
-  }, [sessionCacheScope, swr.mutate]);
   const pages = (swr.data ?? []).map(normalizeIncomingLinksPage);
   return {
     ...swr,
