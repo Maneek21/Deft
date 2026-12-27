@@ -108,7 +108,19 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 const FRAME_LISTS = { use: [readByTheFrame] };
 
+/**
+ * The frame holds a lot of whoever is signed in: rooms, an open thread, counts, who is online, a call and what rings, all
+ * heard over their connection. Another tab can sign in the next one while this frame stands, so each session gets a frame
+ * of its own, before anything is drawn for it. The first session keeps the frame that waited for it; a renewal is none.
+ */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  const { sessionCacheScope } = useAuth();
+  const [frame, setFrame] = useState({ of: sessionCacheScope, turn: 0 });
+  if (sessionCacheScope && sessionCacheScope !== frame.of) setFrame({ of: sessionCacheScope, turn: frame.of ? frame.turn + 1 : frame.turn });
+  return <AppFrame key={frame.turn}>{children}</AppFrame>;
+}
+
+function AppFrame({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
   useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
