@@ -62,3 +62,19 @@ test('the same options or people in another order are the same value; the order 
   assert.deepEqual([...reordered.changed], ['kinds']);
   assert.deepEqual(merge(record(1, {}, ['i1', 'i2']), record(2, {}, ['i2', 'i1']), { title: 'B' }).updated, ['items']);
 });
+
+test('a field for which Yours was chosen stays mine when a third save of another field comes in between, also when the form shows one text for both', () => {
+  const [mine, theirs] = ['2026-12-27T10:00:00Z', '2026-12-27T10:00:45Z'];
+  const typed = moduleRecordFormValues(collection, record(1, { at: mine })).at;
+  const second = record(2, { title: 'A', at: theirs });
+  const asked = merge(record(1, { title: 'A', at: '2026-12-27T09:00:00Z' }), second, { at: typed });
+  assert.deepEqual(asked.conflicts.map(({ key, choice }) => [key, choice]), [['at', null]]);
+  const next = (latest: ModuleRecord, yours: string[]) => mergeModuleRecordEdit(collection, second, latest, asked.values, asked.changed, new Set(yours));
+  const again = next(record(3, { title: 'Third', at: theirs }), ['at']);
+  assert.deepEqual(again.conflicts.map(({ key, choice }) => [key, choice]), [['at', 'mine']]);
+  assert.deepEqual([...again.changed], ['at']);
+  assert.equal(again.values.at, typed);
+  assert.deepEqual(again.updated, ['title']);
+  // They changed the field once more: that is a new question.
+  assert.deepEqual(next(record(3, { title: 'A', at: '2026-12-27T11:00:00Z' }), ['at']).conflicts.map(({ choice }) => choice), [null]);
+});
