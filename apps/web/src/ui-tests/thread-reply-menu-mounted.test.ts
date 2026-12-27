@@ -188,7 +188,7 @@ for (const place of ['room', 'thread'] as const) {
       await message.getByRole('button', { name: 'More message actions' }).click();
       await pick(page, 'Edit');
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
-      await page.evaluate((path) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
       await page.keyboard.type(' to them');
       await page.keyboard.press('Enter');
       await message.getByRole('alert').waitFor();
