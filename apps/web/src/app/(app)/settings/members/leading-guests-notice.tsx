@@ -123,7 +123,7 @@ export function LeadingGuestsNotice({ people, onEnded }: {
       {asking && (
         <ConfirmDialog
           title={`End the lead of ${asking.name}?`}
-          message={`${asking.name} will no longer lead ${whatTheyLead(asking)}.${asking.projects.length ? ' They stop seeing the tasks they saw only as lead.' : ''} They keep their place in teams and the tasks given to them. You can name a new lead at any time.`}
+          message={`${asking.name} will no longer lead ${whatTheyLead(asking)}.${asking.projects.length ? ' They stop seeing the tasks they saw only as lead.' : ''} Any place they have in a team stays, and so do the tasks given to them. You can name a new lead at any time.`}
           confirmLabel="End lead"
           danger
           onConfirm={() => { void end(asking); setAsking(null); }}
