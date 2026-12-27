@@ -259,7 +259,7 @@
           "quick_filters": [
             {
               "key": "week",
-              "name": "Missing, next 7 days",
+              "name": "Not ready, next 7 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "needed_on", "operator": "date_relative", "value": "next_7_days" }
@@ -267,7 +267,7 @@
             },
             {
               "key": "late",
-              "name": "Missing and late",
+              "name": "Not ready and late",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "needed_on", "operator": "date_relative", "value": "past" }
@@ -275,7 +275,7 @@
             },
             {
               "key": "gear",
-              "name": "Gear still missing",
+              "name": "Gear not ready",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "kind", "operator": "eq", "value": "gear" }
@@ -283,7 +283,7 @@
             },
             {
               "key": "people",
-              "name": "People still missing",
+              "name": "People not ready",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "kind", "operator": "eq", "value": "person" }
@@ -308,7 +308,7 @@
           "quick_filters": [
             {
               "key": "week",
-              "name": "Missing, next 7 days",
+              "name": "Not ready, next 7 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "needed_on", "operator": "date_relative", "value": "next_7_days" }
@@ -316,7 +316,7 @@
             },
             {
               "key": "late",
-              "name": "Missing and late",
+              "name": "Not ready and late",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "needed_on", "operator": "date_relative", "value": "past" }
@@ -324,7 +324,7 @@
             },
             {
               "key": "gear",
-              "name": "Gear still missing",
+              "name": "Gear not ready",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "kind", "operator": "eq", "value": "gear" }
@@ -332,7 +332,7 @@
             },
             {
               "key": "people",
-              "name": "People still missing",
+              "name": "People not ready",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "kind", "operator": "eq", "value": "person" }
@@ -352,11 +352,11 @@
           "key": "all",
           "name": "Full list",
           "type": "table",
-          "fields": ["name", "kind", "status", "needed_on", "shots", "notes"],
+          "fields": ["name", "kind", "status", "needed_on", "shots", "owner", "notes"],
           "quick_filters": [
             {
               "key": "week",
-              "name": "Missing, next 7 days",
+              "name": "Not ready, next 7 days",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "needed_on", "operator": "date_relative", "value": "next_7_days" }
@@ -364,7 +364,7 @@
             },
             {
               "key": "late",
-              "name": "Missing and late",
+              "name": "Not ready and late",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "needed_on", "operator": "date_relative", "value": "past" }
@@ -372,7 +372,7 @@
             },
             {
               "key": "gear",
-              "name": "Gear still missing",
+              "name": "Gear not ready",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "kind", "operator": "eq", "value": "gear" }
@@ -380,7 +380,7 @@
             },
             {
               "key": "people",
-              "name": "People still missing",
+              "name": "People not ready",
               "filters": [
                 { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
                 { "field": "kind", "operator": "eq", "value": "person" }

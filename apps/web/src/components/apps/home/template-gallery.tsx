@@ -14,12 +14,15 @@ export function TemplateGallery<T extends AppTemplate>({
   templates,
   busy,
   locked = false,
+  nameFor,
   onInstall,
 }: {
   templates: readonly T[];
   busy: boolean;
   /** True while another action on the page runs, or the app list is loading. */
   locked?: boolean;
+  /** The name an app gets when the person asks for this one: another when an app has it already. */
+  nameFor?: (name: string) => string;
   /** Resolves true when the app is installed, which closes the preview. */
   onInstall: (template: T, name: string, withSamples: boolean) => Promise<boolean> | void;
 }) {
@@ -54,6 +57,7 @@ export function TemplateGallery<T extends AppTemplate>({
           template={chosen}
           busy={busy}
           locked={locked}
+          nameFor={nameFor}
           onClose={close}
           onInstall={(name, withSamples) => { void Promise.resolve(onInstall(chosen, name, withSamples)).then((ok) => { if (ok) setChosen(null); }); }}
         />

@@ -8,6 +8,7 @@ import {
 } from '@deft/shared/modules';
 import {
   APP_TEMPLATES,
+  appTemplateInstallName,
   appTemplateSlug,
   buildAppTemplateManifest,
   getAppTemplate,
@@ -64,25 +65,121 @@ test('every starter file is on the page, but for Light CRM', () => {
   assert.deepEqual(files.sort(), [...APP_TEMPLATES.map((template) => template.key), 'light-crm'].sort());
 });
 
-test('the samples of every starter show something late under a quick filter', () => {
-  const today = '2027-02-26';
-  for (const template of APP_TEMPLATES) {
-    const late = template.manifest.collections.flatMap((collection) => {
-      const presets = (collection.views ?? []).flatMap((view) => ('quick_filters' in view ? view.quick_filters ?? [] : []))
-        .filter((preset) => preset.filters.some((filter) => filter.operator === 'date_relative' && filter.value === 'past'));
-      const records = template.samples.filter((sample) => sample.collection === collection.key)
-        .map((sample) => resolveSampleData(template.manifest, collection.key, sample.data, today));
-      return presets.flatMap((preset) => records.filter((data) => preset.filters.every(({ field, operator, value }) => {
-        const held = data[field];
-        if (operator === 'date_relative') return typeof held === 'string' && held < today;
-        if (operator === 'in') return (value as unknown[]).includes(held);
-        if (operator === 'neq') return held !== value;
-        assert.equal(operator, 'eq', `${template.key}: ${preset.name}`);
-        return held === value;
-      })));
-    });
-    assert.ok(late.length > 0, template.key);
+/** The quick filters of every layout, each with the layout and the record type it stands in. */
+const presetsOf = (template: AppTemplate) => template.manifest.collections.flatMap((collection) => (collection.views ?? []).flatMap((view) => (
+  ('quick_filters' in view ? view.quick_filters ?? [] : []).map((preset) => ({ collection, view, preset }))
+)));
+const dayAfter = (day: string, days: number) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+/** What a quick filter finds on one day, counted as the server counts: 7 days are today and the 6 after it. */
+function matches(data: Record<string, unknown>, filters: Array<{ field: string; operator: string; value: unknown }>, today: string): boolean {
+  return filters.every(({ field, operator, value }) => {
+    const held = data[field];
+    if (operator === 'eq') return held === value;
+    if (operator === 'neq') return held !== value;
+    if (operator === 'in') return (value as unknown[]).includes(held);
+    if (operator === 'is_empty') return (held === undefined) === value;
+    assert.equal(operator, 'date_relative');
+    if (typeof held !== 'string') return false;
+    if (value === 'past') return held < today;
+    if (value === 'today') return held === today;
+    const days = { next_7_days: 7, next_30_days: 30 }[value as string];
+    assert.ok(days, String(value));
+    return held >= today && held < dayAfter(today, days);
+  });
+}
+
+test('every quick filter finds a sample on whatever day a starter is added', () => {
+  // On most days nothing is filmed: an empty list is the right answer there.
+  const honestlyEmpty = ['shoot-planner: shots, Today'];
+  const empty = new Set<string>();
+  // Every weekday, the ends of all months, the turn of a year and a 29 February.
+  for (let day = '2027-12-01'; day < '2029-01-02'; day = dayAfter(day, 1)) {
+    for (const template of APP_TEMPLATES) {
+      const records = template.samples.map((sample) => {
+        const result = validateModuleRecordData(template.manifest, sample.collection, resolveSampleData(template.manifest, sample.collection, sample.data, day));
+        assert.ok(result.success);
+        return { collection: sample.collection, data: result.data as Record<string, unknown> };
+      });
+      for (const { collection, preset } of presetsOf(template)) {
+        const found = records.some((record) => record.collection === collection.key && matches(record.data, preset.filters, day));
+        if (!found) empty.add(`${template.key}: ${collection.key}, ${preset.name}`);
+      }
+    }
   }
+  assert.deepEqual([...empty], honestlyEmpty);
+});
+
+test('a quick filter says the days it takes, and is the same in every layout', () => {
+  for (const template of APP_TEMPLATES) {
+    const seen = new Map<string, string>();
+    for (const { collection, view, preset } of presetsOf(template)) {
+      const at = `${template.key}: ${collection.key}/${view.key}, ${preset.name}`;
+      for (const { operator, value } of preset.filters) {
+        if (operator !== 'date_relative') continue;
+        assert.equal(/next 7 days/i.test(preset.name), value === 'next_7_days', at);
+        assert.equal(/next 30 days/i.test(preset.name), value === 'next_30_days', at);
+      }
+      const known = `${collection.key}.${preset.key}`;
+      const now = JSON.stringify([preset.name, preset.filters]);
+      assert.equal(seen.get(known) ?? now, now, at);
+      seen.set(known, now);
+    }
+  }
+});
+
+test('a board or a table that is narrowed by a date shows that date', () => {
+  for (const template of APP_TEMPLATES) {
+    for (const { collection, view, preset } of presetsOf(template)) {
+      if (view.type !== 'board' && view.type !== 'table') continue;
+      for (const { field, operator } of preset.filters) {
+        if (operator === 'date_relative') assert.ok(view.fields.includes(field), `${template.key}: ${collection.key}/${view.key}, ${preset.name} shows ${field}`);
+      }
+    }
+  }
+});
+
+test('a list holds what its name says', () => {
+  const filtersOf = (key: string, collection: string, name: string) => {
+    const found = presetsOf(getAppTemplate(key)!).filter((item) => item.collection.key === collection && item.preset.name === name);
+    assert.ok(found.length > 0, `${key}: ${collection}, ${name}`);
+    return found[0]!.preset.filters;
+  };
+  const taken = (key: string, collection: string, name: string, field: string) => (
+    filtersOf(key, collection, name).filter((filter) => filter.field === field).flatMap((filter) => [filter.value].flat())
+  );
+  // A client who asked for changes has answered; an invoice in dispute is not paid.
+  for (const name of ['Waiting for an answer', 'Late', 'Due next 7 days', 'No date']) assert.deepEqual(taken('client-work', 'sign_offs', name, 'state'), ['with_client'], name);
+  for (const name of ['Not paid yet', 'Late', 'Due next 7 days', 'No due date']) assert.deepEqual(taken('client-work', 'invoices', name, 'state'), ['sent', 'disputed'], name);
+  assert.deepEqual(taken('content-calendar', 'pieces', 'Waiting for a yes', 'status'), ['review']);
+  // Where a week is too short to act.
+  for (const [key, collection, name, field] of [
+    ['client-work', 'retainers', 'Renews next 30 days', 'renews_on'], ['vendor-tracker', 'vendors', 'Renews next 30 days', 'renews_on'],
+    ['vendor-tracker', 'vendors', 'Cancel by: next 30 days', 'cancel_by'], ['vendor-tracker', 'contracts', 'Ends next 30 days', 'ends_on'],
+    ['event-planner', 'events', 'Next 30 days', 'held_on'],
+  ] as const) assert.deepEqual(taken(key, collection, name, field), ['next_30_days'], `${key}: ${name}`);
+  assert.deepEqual(taken('event-planner', 'events', 'Planning or confirmed', 'status'), ['planning', 'confirmed']);
+  assert.deepEqual(taken('event-planner', 'guests', 'Speakers who have not answered', 'answer'), ['to_invite', 'waiting']);
+});
+
+test('the form of a handover says that the status of the item is changed by hand, both ways', () => {
+  const handovers = getAppTemplate('equipment')!.manifest.collections.find(({ key }) => key === 'handovers')!;
+  const said = handovers.fields.find(({ key }) => key === 'state')!.description ?? '';
+  assert.match(said, /by hand/);
+  assert.match(said, /goes out/);
+  assert.match(said, /comes back/);
+  assert.ok(handovers.views!.find(({ type }) => type === 'form')!.fields.includes('state'));
+});
+
+test('the name an app will get is known before: the next free number, by name and by address', () => {
+  const app = (name: string, slug: string) => ({ slug, moduleId: `workspace.${slug}`, manifest: { name } }) as never;
+  assert.equal(appTemplateInstallName('Vendor tracker', []), 'Vendor tracker');
+  assert.equal(appTemplateInstallName('Vendor tracker', [app('Vendor tracker', 'vendor-tracker')]), 'Vendor tracker 2');
+  // The app that was added first is called something else now, but keeps its address.
+  assert.equal(appTemplateInstallName('Vendor tracker', [app('Suppliers', 'vendor-tracker')]), 'Vendor tracker 2');
+  const both = [app('Suppliers', 'vendor-tracker'), app('Vendor tracker 2', 'other')];
+  const given = appTemplateInstallName('Vendor tracker', both);
+  assert.equal(given, 'Vendor tracker 3');
+  assert.equal(appTemplateInstallName(given, both), given);
 });
 
 test('nobody in the samples has a full name, and every address is an example', () => {

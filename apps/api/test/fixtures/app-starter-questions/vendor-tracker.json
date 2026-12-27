@@ -10,8 +10,7 @@
           "collection_key": "vendors",
           "filters": [
             { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-            { "field": "renews_on", "operator": "gte", "value": "today" },
-            { "field": "renews_on", "operator": "lte", "value": "today+30" }
+            { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
           ],
           "sort": { "field": "renews_on", "direction": "asc" }
         }
@@ -19,14 +18,14 @@
       "expected": ["Design tool", "Acme Hosting"]
     },
     {
-      "question": "What must we cancel this week if we do not want it?",
+      "question": "What must we cancel in the next 30 days if we do not want it?",
       "read": {
         "operation": "module_record_query",
         "input": {
           "collection_key": "vendors",
           "filters": [
             { "field": "status", "operator": "in", "value": ["active", "on_hold"] },
-            { "field": "cancel_by", "operator": "date_relative", "value": "next_7_days" }
+            { "field": "cancel_by", "operator": "date_relative", "value": "next_30_days" }
           ]
         }
       },
@@ -47,16 +46,16 @@
       "expected": ["Newsletter tool"]
     },
     {
-      "question": "Which software do we pay for?",
+      "question": "Which software do we pay for by the seat?",
       "read": {
         "operation": "module_record_query",
         "input": {
           "collection_key": "vendors",
-          "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "category", "operator": "eq", "value": "software" }],
+          "filters": [{ "field": "status", "operator": "in", "value": ["active", "on_hold"] }, { "field": "category", "operator": "eq", "value": "software" }, { "field": "seats", "operator": "is_empty", "value": false }],
           "sort": { "field": "name", "direction": "asc" }
         }
       },
-      "expected": ["Acme Hosting", "Design tool", "Newsletter tool"]
+      "expected": ["Design tool", "Newsletter tool"]
     },
     {
       "question": "Which vendors does nobody look after?",

@@ -25,6 +25,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep. It also stays open, with all that was typed, when the record is archived or the app is turned off meanwhile. An unsaved choice of links stays too.
 - A record of an app that is refused says which field is wrong, and why. The import preview does the same for each row, with the choices a column allows. Comparing duplicates, merging and the archive show people by name. A member who opens an app that is off reads that it is off, not an error.
 - A timeline in an app shows its records in date order, the earliest first and those without a date last, not in the order of the last edit. An order you choose still comes first.
+- A time in a record of an app is shown, typed and saved in the time zone you chose in Deft, as elsewhere, not in that of the browser.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 

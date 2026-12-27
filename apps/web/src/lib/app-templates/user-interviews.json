@@ -213,7 +213,7 @@
               "name": "Not sure yet",
               "filters": [{ "field": "state", "operator": "in", "value": ["once", "disputed"] }]
             },
-            { "key": "sure", "name": "We can rely on it", "filters": [{ "field": "state", "operator": "eq", "value": "often" }] }
+            { "key": "sure", "name": "Heard often", "filters": [{ "field": "state", "operator": "eq", "value": "often" }] }
           ]
         },
         {
@@ -227,7 +227,7 @@
               "name": "Not sure yet",
               "filters": [{ "field": "state", "operator": "in", "value": ["once", "disputed"] }]
             },
-            { "key": "sure", "name": "We can rely on it", "filters": [{ "field": "state", "operator": "eq", "value": "often" }] }
+            { "key": "sure", "name": "Heard often", "filters": [{ "field": "state", "operator": "eq", "value": "often" }] }
           ]
         },
         { "key": "form", "name": "Add a claim", "type": "form", "fields": ["name", "quote", "shown_by", "against", "state"] },

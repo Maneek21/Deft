@@ -40,7 +40,7 @@
         "operation": "module_record_query",
         "input": {
           "collection_key": "feedback",
-          "filters": [{ "field": "kind", "operator": "eq", "value": "problem" }, { "field": "said_on", "operator": "gte", "value": "today-14" }],
+          "filters": [{ "field": "kind", "operator": "eq", "value": "problem" }, { "field": "said_on", "operator": "gte", "value": "today-13" }],
           "sort": { "field": "said_on", "direction": "desc" }
         }
       },

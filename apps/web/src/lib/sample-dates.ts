@@ -1,5 +1,5 @@
 import type { DeftModuleManifest } from '@deft/shared/modules';
-import { dateKeyInUserTimezone, userWallTimeToIso } from './time';
+import { dateKeyInUserTimezone, userWallTimeOrLaterToIso } from './time';
 
 /**
  * Dates in a starter's samples are written against the day of the install, so
@@ -20,13 +20,7 @@ export function resolveSampleDate(value: unknown, today: string): unknown {
   if (!match) return value;
   const [, sign, count, hour, minute] = match;
   const day = shiftDay(today, count ? Number(`${sign}${count}`) : 0);
-  if (hour === undefined) return day;
-  try {
-    return userWallTimeToIso(day, `${hour}:${minute}`);
-  } catch {
-    // That hour is skipped on this day, because the clocks change: one hour later exists.
-    return userWallTimeToIso(day, `${String((Number(hour) + 1) % 24).padStart(2, '0')}:${minute}`);
-  }
+  return hour === undefined ? day : userWallTimeOrLaterToIso(day, `${hour}:${minute}`);
 }
 
 /** Sample data with its dates as days of the person's own calendar. Text that only looks like a date stays. */

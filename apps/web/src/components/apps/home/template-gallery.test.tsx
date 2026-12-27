@@ -31,6 +31,21 @@ test('sample records read as records, and a link reads as the title of the recor
   assert.match(String(dana.data.next_step_on), /^\d{4}-\d{2}-\d{2}$/);
 });
 
+test('what a sample leaves out has the default of the app file, as after an install', () => {
+  const interviews = getAppTemplate('user-interviews')!;
+  const manifest = normalizeModuleManifest(interviews.manifest);
+  const ruth = sampleModuleRecords(interviews, manifest).find(({ data }) => data.name === 'Ruth A.')!;
+  assert.equal(interviews.samples.find(({ data }) => data.name === 'Ruth A.')!.data.may_quote, undefined);
+  assert.equal(ruth.data.may_quote, 'not_asked');
+});
+
+test('the look before adding starts with the name the app will get, and the questions use it', () => {
+  const vendors = getAppTemplate('vendor-tracker')!;
+  const html = render(<TemplatePreview template={vendors} busy={false} locked={false} nameFor={(name) => `${name} 2`} onClose={noop} onInstall={noop} />);
+  assert.match(html, /<input[^>]*value="Vendor tracker 2"/);
+  assert.match(preview(vendors), /Look in the app “Vendor tracker”/);
+});
+
 test('every starter previews what it is for, its record types and its own samples on the board', () => {
   for (const template of APP_TEMPLATES) {
     const html = preview(template);

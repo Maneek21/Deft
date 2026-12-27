@@ -158,7 +158,7 @@ for (const template of APP_TEMPLATES) {
           const page = await queryModuleRecords(owner, {
             module_id: row.module_id, collection_key: collection.key, filters: preset.filters, today, limit: 100,
           });
-          if (collection.key === main && ['late', 'no_date', 'due_week'].includes(preset.key)) {
+          if (collection.key === main && ['late', 'no_date', 'due_week', 'due_30_days'].includes(preset.key)) {
             assert.ok(page.records.length > 0, `${template.key}: ${preset.name}`);
           }
         }

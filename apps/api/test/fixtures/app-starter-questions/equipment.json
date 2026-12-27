@@ -38,7 +38,7 @@
       "expected": ["Tom B.", "Sam R., freelancer"]
     },
     {
-      "question": "Which items need a check this week or are late for one?",
+      "question": "Which items need a check in the next 7 days or are late for one?",
       "read": {
         "operation": "module_record_query",
         "input": {

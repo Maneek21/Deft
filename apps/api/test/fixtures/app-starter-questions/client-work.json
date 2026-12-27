@@ -8,7 +8,7 @@
         "input": {
           "collection_key": "sign_offs",
           "filters": [
-            { "field": "state", "operator": "in", "value": ["with_client", "changes_asked"] },
+            { "field": "state", "operator": "eq", "value": "with_client" },
             { "field": "due_on", "operator": "date_relative", "value": "past" }
           ]
         }
@@ -43,8 +43,7 @@
           "collection_key": "retainers",
           "filters": [
             { "field": "state", "operator": "eq", "value": "active" },
-            { "field": "renews_on", "operator": "gte", "value": "today" },
-            { "field": "renews_on", "operator": "lte", "value": "today+30" }
+            { "field": "renews_on", "operator": "date_relative", "value": "next_30_days" }
           ]
         }
       },

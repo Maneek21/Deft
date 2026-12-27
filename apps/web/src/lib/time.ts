@@ -93,6 +93,16 @@ export function userWallTimeToIso(dateKey: string, time: string): string {
   return instant.toISOString();
 }
 
+/** As userWallTimeToIso, but a time that is skipped on that day, because the clocks change, is the one an hour later. */
+export function userWallTimeOrLaterToIso(dateKey: string, time: string): string {
+  try {
+    return userWallTimeToIso(dateKey, time);
+  } catch {
+    const [hour, minute] = time.split(':');
+    return userWallTimeToIso(dateKey, `${String((Number(hour) + 1) % 24).padStart(2, '0')}:${minute}`);
+  }
+}
+
 /** Date and time input values for an instant in the signed-in user's timezone. */
 export function wallTimePartsInUserTimezone(value: string | Date): { date: string; time: string } {
   const instant = typeof value === 'string' ? parseDate(value) : value;
