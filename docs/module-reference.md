@@ -110,7 +110,7 @@ A collection can have up to 8 views. Each needs a unique `key`, a `name`, a `typ
 
 - `table`, `form` and `detail` need no other properties. Deft uses the first `form` and the first `detail` view of a collection. A form also asks for required fields that it does not list.
 - `board` needs `group_by` pointing to a `single_select`, `member` or `tags` field. An optional `summary` adds up a number per column and unit: `"summary": { "value_field": "amount", "unit_field": "currency" }`. Its `value_field` must be a `number`, and both its `unit_field` and the board's `group_by` a `single_select`.
-- `timeline` needs `start_field` and optionally `end_field`. Each must point to a `date` or `datetime` field.
+- `timeline` needs `start_field` and optionally `end_field`. Each must point to a `date` or `datetime` field. Until a person chooses an order, the list stands by `start_field`, the earliest first and records without a date last.
 
 A view can declare up to 8 `quick_filters`, each with a unique `key`, a `name` and 1–16 entries in `filters`. Each entry needs `field`, `operator` and `value`. A record must match every entry. Choose a field in the collection other than `relation` or `resource_ref`.
 

@@ -196,6 +196,31 @@ test('all pages are in the file, in the order of the list', options, async () =>
   }
 });
 
+test('by a date, the earliest first, what has no date is last: on the last page and at the end of the file', options, async () => {
+  const person = as(people.member!);
+  const early = await make(loans, 'loans', { title: 'Dated first', due_on: '2025-12-31' });
+  const late = await make(loans, 'loans', { title: 'Without a date' });
+  try {
+    // Edited last, so the usual order would put these two at the top.
+    const ask = { ...LIST, sort: { field: 'due_on', direction: 'asc' } };
+    const listed: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await (await person('query', { ...ask, limit: 50, ...(cursor && { cursor }) })).json() as { records: Array<{ data: { title: string } }>; next_cursor: string | null };
+      listed.push(...page.records.map((record) => record.data.title));
+      cursor = page.next_cursor;
+    } while (cursor);
+    assert.deepEqual([listed.length, listed[0], listed[1], listed.at(-1)], [253, 'Dated first', 'Loan 00001', 'Without a date']);
+    const { rows } = await file(await person('export', ask));
+    assert.deepEqual(rows.map((row) => row[0]!.replace(/^'=/, '=')), listed);
+  } finally {
+    for (const id of [early, late]) {
+      await ws.run(sql`DELETE FROM module_mutation_receipts WHERE record_id = ${id}`);
+      await ws.run(sql`DELETE FROM module_records WHERE id = ${id}`);
+    }
+  }
+});
+
 test('the search and the filters are kept', options, async () => {
   const person = as(people.member!);
   const back = { field: 'status', operator: 'eq', value: 'back' };
