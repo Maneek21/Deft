@@ -4458,7 +4458,10 @@ export async function readModuleListForExport(executor: ModuleDbExecutor, actorV
         const row = byId.get(id)!;
         return toRecord(row.record, installation, row.version);
       }), manifest, EXPORT_IDS_AT_ONCE);
-      const labels = await resourceLabelsByRecord(executor, actor, installation.id, input.collection_key, ids);
+      const linksToOtherApps = (collectionFor(manifest, input.collection_key).fields as ModuleField[]).some((field) => field.type === 'resource_ref');
+      const labels = linksToOtherApps
+        ? await resourceLabelsByRecord(executor, actor, installation.id, input.collection_key, ids)
+        : new Map<string, Map<string, string[]>>();
       return records.map((record) => ({ record, resourceLabels: labels.get(record.id) ?? new Map() }));
     },
   };

@@ -37,7 +37,7 @@ export async function exportModuleListCsv(actor: ModuleActor, query: ModuleListQ
       orgId: actor.org_id, actorType: 'user', actorId: actor.actor_id, action: 'module.records_exported',
       entityType: 'module_installation', entityId: installationId, metadata: { rows, collection_key: collection.key },
     }, db);
-    return `${fileNamePart(collection.name)}-${query.today ?? new Date().toISOString().slice(0, 10)}`;
+    return `${fileNamePart(collection.name, 'list')}-${query.today ?? new Date().toISOString().slice(0, 10)}`;
   });
 }
 
