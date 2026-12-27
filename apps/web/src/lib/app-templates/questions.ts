@@ -29,22 +29,22 @@ export const APP_TEMPLATE_QUESTIONS: Readonly<Record<string, readonly AppTemplat
   ],
   'content-calendar': [
     ask('What should be out by now but is not?', 'List the “Content” whose “Publish on” is before today and whose “Status” is not “Published”. Give the status, author and date, the oldest first.'),
-    ask('What goes out in the next 7 days, in order?', 'List the “Content” whose “Publish on” is today or one of the 7 days after it and whose “Status” is not “Published”, by date. Give the channel, status and author.'),
+    ask('What goes out in the next 7 days, in order?', 'List the “Content” whose “Publish on” is today or one of the 6 days after it and whose “Status” is not “Published”, by date. Give the channel, status and author.'),
     ask('What has no date or no author?', 'List the “Content” with no “Publish on” or no “Author”, and say which of the two is missing. Leave out what is “Published”.'),
   ],
   'vendor-tracker': [
     ask('Which renewal dates have passed?', 'List the “Vendors” whose “Renews on” is before today and whose “Status” is “Active” or “On hold”. Give the owner, cost and date, the oldest first.'),
-    ask('What renews or must be cancelled in the next 7 days?', 'List the “Vendors” whose “Cancel by” or “Renews on” is today or one of the 7 days after it and whose “Status” is “Active” or “On hold”. Say which of the two dates it is, the soonest first.'),
+    ask('What renews or must be cancelled in the next 7 days?', 'List the “Vendors” whose “Cancel by” or “Renews on” is today or one of the 6 days after it and whose “Status” is “Active” or “On hold”. Say which of the two dates it is, the soonest first.'),
     ask('What has no renewal date or no owner?', 'List the “Vendors” with no “Renews on” or no “Owner” whose “Status” is “Active” or “On hold”, and say which of the two is missing.'),
   ],
   'equipment': [
     ask('Who should have brought something back by now?', 'List the “Handovers” that are “Out” and whose “Due back” is before today. Give the item and the number of days it is late.'),
-    ask('Which items need a check this week or are late for one?', 'List the “Items” whose “Next check” is before today, today or one of the 7 days after it, the oldest first.'),
+    ask('Which items need a check this week or are late for one?', 'List the “Items” whose “Next check” is before today, today or one of the 6 days after it, the oldest first.'),
     ask('What is free to take?', 'List the “Items” whose “Status” is “Here”, and say which of them have a “Next check” before today.'),
   ],
   'hiring-pipeline': [
     ask('Who waits for a next step that is late?', 'List the “Candidates” whose “Next step on” is before today and whose “Stage” is not “Hired” or “Declined”. Give the stage, owner and date, the oldest first.'),
-    ask('Who do we talk to in the next 7 days, in order?', 'List the “Candidates” whose “Next step on” is today or one of the 7 days after it, by date. Give the stage and owner. Leave out “Hired” and “Declined”.'),
+    ask('Who do we talk to in the next 7 days, in order?', 'List the “Candidates” whose “Next step on” is today or one of the 6 days after it, by date. Give the stage and owner. Leave out “Hired” and “Declined”.'),
     ask('Who has no next step or no owner?', 'List the “Candidates” with no “Next step on” or no “Owner”, and say which of the two is missing. Leave out “Hired” and “Declined”.'),
   ],
   'shoot-planner': [
@@ -53,13 +53,13 @@ export const APP_TEMPLATE_QUESTIONS: Readonly<Record<string, readonly AppTemplat
     ask('Which must-have shots have no shoot day yet?', 'List the “Shots” with the priority “Must have” and no “Shoot day” whose “Status” is “To plan” or “Planned”.'),
   ],
   'event-planner': [
-    ask('Which vendor is late with something?', 'List what is “Still owed” whose “Due on” is before today and whose “Status” is “Waiting” or “In dispute”. Give the vendor and the date, the oldest first.'),
+    ask('Which vendor is late with something?', 'List what is “Still to come” whose “Due on” is before today and whose “Status” is “Waiting” or “In dispute”. Give the vendor and the date, the oldest first.'),
     ask('Which speakers should have answered by now?', 'List the “Guests and speakers” with the role “Speaker” whose “Answer” is “Waiting” and whose “Answer due” is before today.'),
     ask('Who is coming and needs something special?', 'List the “Guests and speakers” whose “Answer” is “Coming” and who have something in “Food or access needs”, for events from today on.'),
   ],
   'user-interviews': [
     ask('Which interviews do we still have to write up?', 'List the “Interviews” whose “Status” is “To write up”, and say how many days ago each was held.'),
-    ask('Who are we talking to in the next 7 days?', 'List the “Interviews” that are “Planned” and whose “Date” is today or one of the 7 days after it, by date. Give the person and the interviewer.'),
+    ask('Who are we talking to in the next 7 days?', 'List the “Interviews” that are “Planned” and whose “Date” is today or one of the 6 days after it, by date. Give the person and the interviewer.'),
     ask('Who has not answered us for more than a week?', 'List the “People” whose “Status” is “Asked” and whose “Asked on” is more than 7 days before today, the oldest first.'),
   ],
 };

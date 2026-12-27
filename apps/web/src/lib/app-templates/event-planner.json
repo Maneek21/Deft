@@ -397,11 +397,11 @@
       ]
     },
     {
-      "key": "owed",
-      "name": "Still owed",
-      "singular_name": "Owed item",
+      "key": "to_come",
+      "name": "Still to come",
+      "singular_name": "Item to come",
       "fields": [
-        { "key": "name", "label": "What they owe us", "type": "text", "required": true },
+        { "key": "name", "label": "What is to come", "type": "text", "required": true },
         { "key": "supplier_id", "label": "Vendor", "type": "relation", "target_collection": "suppliers" },
         { "key": "due_on", "label": "Due on", "type": "date" },
         {
@@ -527,11 +527,11 @@
         },
         {
           "key": "form",
-          "name": "Add an owed item",
+          "name": "Add an item to come",
           "type": "form",
           "fields": ["name", "supplier_id", "due_on", "status", "notes"]
         },
-        { "key": "detail", "name": "Owed item", "type": "detail", "fields": ["name", "supplier_id", "due_on", "status", "notes"] }
+        { "key": "detail", "name": "Item to come", "type": "detail", "fields": ["name", "supplier_id", "due_on", "status", "notes"] }
       ]
     }
   ],

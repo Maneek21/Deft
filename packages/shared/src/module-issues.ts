@@ -330,6 +330,10 @@ function issueMessage(issue: RawIssue, path: Array<string | number>, input: unkn
       return customMessage(issue.message) ?? 'has a value that is not allowed';
     }
     case 'invalid_format': {
+      // A choice such as "5": the letters rule alone reads as if a digit were allowed there.
+      if (lastKey === 'value' && path.at(-3) === 'options' && typeof value === 'string' && /^[^A-Za-z]/.test(value)) {
+        return `must start with a letter, such as five or stars_5 (found ${quote(value)})`;
+      }
       const custom = customMessage(issue.message);
       if (custom) return custom;
       if (issue.format === 'email') return 'must be an email address';

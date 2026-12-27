@@ -4,7 +4,7 @@ An App file (`deft.module.json`) describes record types, fields and views. It ru
 
 ## Example of a filter for invoices over 5,000
 
-Save this complete file as `deft.module.json`. The **Over 5,000** filter compares a number. The search result shows the invoice number as its title and the supplier as its subtitle.
+Save this complete file as `deft.module.json`. The **Over 5,000** filter compares a number. The search result shows the invoice number as its title and the vendor as its subtitle.
 
 ```json
 {
@@ -19,20 +19,20 @@ Save this complete file as `deft.module.json`. The **Over 5,000** filter compare
       "name": "Invoices",
       "fields": [
         { "key": "invoice_number", "label": "Invoice number", "type": "text", "required": true },
-        { "key": "supplier", "label": "Supplier", "type": "text" },
+        { "key": "vendor", "label": "Vendor", "type": "text" },
         { "key": "amount", "label": "Amount", "type": "number" }
       ],
       "search": {
         "title_field": "invoice_number",
-        "subtitle_fields": ["supplier"],
-        "fields": ["invoice_number", "supplier"]
+        "subtitle_fields": ["vendor"],
+        "fields": ["invoice_number", "vendor"]
       },
       "views": [
         {
           "key": "all",
           "name": "All invoices",
           "type": "table",
-          "fields": ["invoice_number", "supplier", "amount"],
+          "fields": ["invoice_number", "vendor", "amount"],
           "quick_filters": [
             {
               "key": "large",
@@ -100,7 +100,7 @@ A list shows only the name of a linked record, and cannot search, filter, sort o
 
 For each collection with `search`, choose a `title_field` that is required or has a default. List 1–16 distinct keys in `search.fields` and optionally up to 3 distinct keys in `subtitle_fields`. Use only fields declared in the collection. Every type except `member`, `relation` and `resource_ref` is allowed. Search finds a choice by its label.
 
-**Include the title and every subtitle in `search.fields`.** For example, removing `supplier` from that list above gives `Search fields must include subtitle field: supplier` even though the table still displays it.
+**Include the title and every subtitle in `search.fields`.** For example, removing `vendor` from that list above gives `Search fields must include subtitle field: vendor` even though the table still displays it.
 
 Without `search`, a record is named by its first `text` field with the key or label `title` or `name`, otherwise by its first field, and search finds it by that name only.
 

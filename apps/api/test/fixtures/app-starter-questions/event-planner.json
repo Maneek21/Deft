@@ -5,7 +5,7 @@
       {
         "operation": "module_record_query",
         "input": {
-          "collection_key": "owed",
+          "collection_key": "to_come",
           "filters": [
             { "field": "status", "operator": "in", "value": ["waiting", "disputed"] },
             { "field": "due_on", "operator": "date_relative", "value": "past" }
@@ -16,12 +16,12 @@
     "expected": { "titles": ["Power plan for the stage"], "relations": { "supplier_id": ["Sound and light crew"] } }
   },
   {
-    "question": "What does the lunch caterer still owe us?",
+    "question": "What is still to come from the lunch caterer?",
     "reads": [
       { "operation": "module_record_query", "input": { "collection_key": "suppliers", "search": "Lunch caterer" } },
       {
         "operation": "module_record_incoming",
-        "input": { "record_id": "{{record_id}}", "collection_key": "owed", "field_key": "supplier_id" }
+        "input": { "record_id": "{{record_id}}", "collection_key": "to_come", "field_key": "supplier_id" }
       }
     ],
     "expected": { "titles": ["Bill without the service charge", "Final menu with allergens"] }
