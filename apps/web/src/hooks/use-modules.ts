@@ -242,6 +242,19 @@ export function useIncomingModuleLinks(slug: string, recordId: string) {
     () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
     [sessionCacheScope, slug, swr.mutate],
   );
+  // The page itself listens to its own app only; these links come from the others.
+  useEffect(() => {
+    const token = window.localStorage.getItem('deft-access-token');
+    if (!sessionCacheScope || !token) return;
+    const socket = getSocket(token);
+    const refetch = createCoalescedRefetch(() => { void swr.mutate(); });
+    const events = ['module:changed', 'module:record:changed'] as const;
+    events.forEach((event) => socket.on(event, refetch.schedule));
+    return () => {
+      refetch.cancel();
+      events.forEach((event) => socket.off(event, refetch.schedule));
+    };
+  }, [sessionCacheScope, swr.mutate]);
   const pages = (swr.data ?? []).map(normalizeIncomingLinksPage);
   return {
     ...swr,
@@ -304,16 +317,20 @@ export function useResourceRelationOptions(
   recordId: string,
   fieldKey: string,
   query: string,
+  /** The first 25, or up to 100 of the same search. */
+  limit: 25 | 100,
   enabled = true,
 ) {
   const { sessionCacheScope } = useAuth();
-  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  const suffix = `?${new URLSearchParams({ ...(query.trim() ? { q: query.trim() } : {}), limit: String(limit) })}`;
   const key = slug && recordId && fieldKey && enabled
     ? `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/resource-relations/${encodeURIComponent(fieldKey)}/options${suffix}`
     : null;
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, key), fetchModuleJson, {
     revalidateOnFocus: false,
     revalidateOnReconnect: true,
+    // The first ones stay on the page while the rest are fetched; another search starts empty.
+    keepPreviousData: limit > 25,
   });
   const options = useMemo<ResourceProjection[]>(
     () => normalizeResourceOptionsResponse(swr.data),

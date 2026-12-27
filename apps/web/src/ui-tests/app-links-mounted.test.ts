@@ -18,10 +18,13 @@ const manifest = normalizeModuleManifest({ schema_version: '2', id: 'org.example
     { key: 'company', label: 'Billed to', type: 'resource_ref', target, multiple: location.search.includes('many') }] }] });`,
   '<ModuleResourceRelations slug="invoices" collection={manifest.collections[0]} recordId="inv-1" canWrite />');
   company = await pageScript(`import { ModuleIncomingRecords } from '@/components/modules/module-incoming-records';
+import { getSocket } from '@/lib/socket';
 import { normalizeModuleManifest, normalizeModuleRecordResponse } from '@/lib/modules';
 const manifest = normalizeModuleManifest({ schema_version: '1', id: 'com.deft.contacts', slug: 'contacts', version: '1.0.0', name: 'Contacts',
   collections: [{ key: 'companies', name: 'Companies', singular_name: 'Company', fields: [{ key: 'name', label: 'Name', type: 'text', required: true }] }] });
-const record = normalizeModuleRecordResponse({ record: { id: 'c1', collection_key: 'companies', revision: 1, data: { name: 'Acme' } } });`,
+const record = normalizeModuleRecordResponse({ record: { id: 'c1', collection_key: 'companies', revision: 1, data: { name: 'Acme' } } });
+// What the page's one connection to the server hears.
+window.hear = (event, payload) => getSocket(localStorage.getItem('deft-access-token')).listeners(event).forEach((listener) => listener(payload));`,
   '<main><p>Acme</p><ModuleIncomingRecords installedModule={{ slug: "contacts", manifest }} collection={manifest.collections[0]} record={record} canWrite /></main>');
 });
 after(async () => { await browser?.close(); });
@@ -33,24 +36,27 @@ const closed = (n: number) => ({ state: 'unavailable', ref: ref(`c${n}`) });
 const PATH = '/api/modules/invoices/records/inv-1/resource-relations/company';
 
 /** 150 companies behind the API, which gives 25 at a time and searches in all of them. */
-async function open(items: unknown[], many = false) {
+async function open(items: unknown[], many = false, afterSave?: unknown[]) {
   const saved: Sent[] = [];
-  let query = '';
+  const asked: Sent['query'][] = [];
   const page = await openPage(browser, picker, `/modules/invoices/invoices/inv-1${many ? '?many' : ''}`, (sent) => {
     if (sent.path === `${PATH}/options`) {
-      const found = Array.from({ length: 150 }, (_, n) => resource(n + 1)).filter((one) => one.label.toLowerCase().includes(query.toLowerCase()));
-      return { body: { options: found.slice(0, 25), has_more: found.length > 25 } };
+      // Answered from the question that was sent, not from what the test typed.
+      asked.push(sent.query);
+      const found = Array.from({ length: 150 }, (_, n) => resource(n + 1)).filter((one) => one.label.toLowerCase().includes((sent.query.q ?? '').toLowerCase()));
+      const limit = Number(sent.query.limit);
+      return { body: { options: found.slice(0, limit), has_more: found.length > limit } };
     }
     if (sent.path !== PATH) return null;
-    if (sent.method === 'PUT') saved.push(sent);
+    if (sent.method === 'PUT') { saved.push(sent); if (afterSave) items = afterSave; }
     return { body: { relation: { revision: 1, items } } };
   });
-  const type = async (text: string) => { query = text; await page.tab.getByRole('textbox', { name: 'Search Billed to' }).fill(text); };
-  return { ...page, saved, type };
+  const type = async (text: string) => { await page.tab.getByRole('textbox', { name: 'Search Billed to' }).fill(text); };
+  return { ...page, saved, asked, type };
 }
 
 test('the first page is short and says so; a later company is found by name, stays chosen and is saved', async () => {
-  const { tab, saved, type } = await open([linked(120)]);
+  const { tab, saved, asked, type } = await open([linked(120)]);
   await tab.getByRole('button', { name: 'Edit' }).click();
   await tab.getByText('Showing the first 25. Search to find others.').waitFor();
   assert.equal(await tab.getByRole('button', { name: /^Company/ }).count(), 25);
@@ -69,6 +75,43 @@ test('the first page is short and says so; a later company is found by name, sta
   await tab.getByRole('button', { name: 'Save' }).click();
   await tab.getByRole('button', { name: 'Edit' }).waitFor();
   assert.deepEqual(saved[0]!.body.refs, [ref('c101')]);
+  // The words and the number go to the server; the record type is the one the field in the address declares.
+  assert.deepEqual(asked, [{ limit: '25' }, { q: 'company 101', limit: '25' }, { q: 'company 003', limit: '25' }]);
+});
+
+test('when more than 25 share a name, Load more shows up to a hundred and then asks for more of the name', async () => {
+  const { tab, asked, type } = await open([]);
+  await tab.getByRole('button', { name: 'Edit' }).click();
+  await type('company');
+  const options = tab.getByRole('group', { name: 'Billed to: options' });
+  const more = tab.getByRole('button', { name: 'Load more' });
+  while (!asked.some((one) => one.q === 'company')) await tab.waitForTimeout(20);
+  await tab.getByText('Showing the first 25. Search to find others.').waitFor();
+  await more.focus();
+  await tab.keyboard.press('Enter');
+  await tab.getByText('Showing the first 100. Type more of the name to find others.').waitFor();
+  assert.equal(await options.getByRole('button').count(), 100);
+  assert.equal(await more.count(), 0);
+  assert.equal(await options.evaluate((list: Element) => list === document.activeElement), true, 'focus is not lost with the button');
+  assert.deepEqual(asked.at(-1), { q: 'company', limit: '100' });
+  await type('company 0');
+  await tab.getByText('Showing the first 25. Search to find others.').waitFor();
+  assert.deepEqual(asked.at(-1), { q: 'company 0', limit: '25' }, 'another search starts with the first ones again');
+  assert.equal(await more.count(), 1);
+});
+
+test('the name of a record that was picked is forgotten when editing ends', async () => {
+  // Saved, and its app is switched off a moment later.
+  const { tab } = await open([], false, [closed(3)]);
+  await tab.getByRole('button', { name: 'Edit' }).click();
+  await tab.getByRole('button', { name: 'Company 003', exact: true }).click();
+  await tab.getByRole('button', { name: 'Save' }).click();
+  await tab.getByText('Not available').waitFor();
+  await tab.getByRole('button', { name: 'Edit' }).click();
+  const chosen = tab.getByRole('list', { name: 'Billed to: chosen' });
+  await chosen.waitFor();
+  assert.match(await chosen.innerText(), /Not available/);
+  assert.doesNotMatch(await chosen.innerText(), /Company 003/);
 });
 
 test('what cannot be opened is one "Not available", with no name and no number, and can be taken away', async () => {
@@ -109,6 +152,11 @@ test('with nothing to show the page says nothing; a failure can be tried again',
   while (!sent.some((one) => one.path === LINKS)) await tab.waitForTimeout(20);
   await tab.waitForTimeout(100);
   assert.equal(await tab.getByText('Linked from').count(), 0);
+  const empty = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path === LINKS ? { body: { links: [], next_cursor: 'more' } } : null);
+  await empty.tab.getByText('Acme').waitFor();
+  while (!empty.sent.some((one) => one.path === LINKS)) await empty.tab.waitForTimeout(20);
+  await empty.tab.waitForTimeout(100);
+  assert.equal(await empty.tab.getByText('Linked from').count(), 0, 'nor is there a card without a line');
 
   let broken = true;
   const second = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path !== LINKS ? null
@@ -117,4 +165,17 @@ test('with nothing to show the page says nothing; a failure can be tried again',
   broken = false;
   await second.tab.getByRole('button', { name: 'Try again' }).click();
   await second.tab.getByRole('link', { name: /INV-1/ }).waitFor();
+});
+
+test('a change in the other app is on the open page without a reload', async () => {
+  let links = [incoming(1)];
+  const { tab } = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path === LINKS ? { body: { links, next_cursor: null } } : null);
+  const section = tab.getByRole('region', { name: 'Linked from other apps' });
+  await section.getByRole('link', { name: /INV-1/ }).waitFor();
+  links = [incoming(1), incoming(2)];
+  await tab.evaluate(() => (window as any).hear('module:record:changed', { module_slug: 'invoices' }));
+  await section.getByRole('link', { name: /INV-2/ }).waitFor();
+  links = [];
+  await tab.evaluate(() => (window as any).hear('module:changed', { module_slug: 'invoices' }));
+  await section.waitFor({ state: 'detached' });
 });

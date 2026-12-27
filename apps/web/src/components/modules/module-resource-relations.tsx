@@ -69,11 +69,15 @@ function ResourceReferenceField({
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
   const [searched, setSearched] = useState('');
-  const optionsState = useResourceRelationOptions(slug, recordId, field.key, searched, editing);
+  // The search "Load more" was pressed for.
+  const [moreFor, setMoreFor] = useState<string | null>(null);
+  const showsMore = moreFor === searched;
+  const optionsState = useResourceRelationOptions(slug, recordId, field.key, searched, showsMore ? 100 : 25, editing);
   const [selected, setSelected] = useState<ResourceRef[]>([]);
   // Names of what was picked here: a later search no longer lists them.
   const [picked, setPicked] = useState<Record<string, string>>({});
   const searchRef = useRef<HTMLInputElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +108,14 @@ function ResourceReferenceField({
     ...(selected.every(isNamed) ? [] : [{ key: 'not-available', label: 'Not available', remove: () => setSelected((current) => current.filter(isNamed)) }]),
   ];
 
+  const stopEditing = () => {
+    setIntentKey(null);
+    setQuery('');
+    setMoreFor(null);
+    setPicked({});
+    setEditing(false);
+  };
+
   const save = async () => {
     setBusy(true);
     setError(null);
@@ -120,9 +132,7 @@ function ResourceReferenceField({
       );
       if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${field.label.toLowerCase()}.`));
       await relationState.mutate();
-      setIntentKey(null);
-      setQuery('');
-      setEditing(false);
+      stopEditing();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Unable to update connected resources.');
     } finally {
@@ -215,8 +225,8 @@ function ResourceReferenceField({
               className="deft-input pl-9! pr-3!"
             />
           </label>
-          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
-            {optionsState.isLoading ? (
+          <div ref={optionsRef} tabIndex={-1} role="group" aria-label={`${field.label}: options`} className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
+            {optionsState.isLoading && optionsState.options.length === 0 ? (
               <div className="flex min-h-20 items-center justify-center gap-2 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
                 <Loader2 size={14} className="animate-spin" /> Loading options…
               </div>
@@ -247,13 +257,16 @@ function ResourceReferenceField({
             })}
           </div>
           <p role="status" className="mt-2 text-[0.75rem] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>
-            {optionsState.hasMore && `Showing the first ${optionsState.options.length}. Search to find others.`}
+            {optionsState.hasMore && `Showing the first ${optionsState.options.length}. ${showsMore && !optionsState.isLoading ? 'Type more of the name' : 'Search'} to find others.`}
           </p>
+          {optionsState.hasMore && !showsMore && (
+            <button type="button" onClick={() => { setMoreFor(searched); optionsRef.current?.focus(); }} className="min-h-11 text-[0.75rem] underline">Load more</button>
+          )}
           {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => { setIntentKey(null); setQuery(''); setEditing(false); }}
+              onClick={stopEditing}
               disabled={busy}
               className="deft-btn deft-btn-secondary"
             >

@@ -46,7 +46,7 @@ export function ModuleIncomingRecords({ installedModule, collection, record, can
 function IncomingLinks({ slug, recordId }: { slug: string; recordId: string }) {
   const state = useIncomingModuleLinks(slug, recordId);
   const headingId = useId();
-  if (!state.error && state.links.length === 0 && !state.nextCursor) return null;
+  if (!state.error && state.links.length === 0) return null;
   return <section aria-labelledby={headingId} className="deft-soft-card min-w-0 overflow-hidden">
     <h2 id={headingId} className="border-b px-4 py-3 text-sm font-semibold" style={{ borderColor: 'var(--ghost-border)' }}>Linked from other apps</h2>
     {state.error && <div role="alert" className="px-4 py-3 text-sm"><p>Links from other apps could not be loaded.</p><button type="button" className="min-h-11 underline" onClick={() => void state.mutate()}>Try again</button></div>}

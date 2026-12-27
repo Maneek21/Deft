@@ -40,7 +40,7 @@ export async function pageScript(imports: string, element: string): Promise<stri
 
 export const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 
-export type Sent = { method: string; path: string; body: any };
+export type Sent = { method: string; path: string; query: Record<string, string>; body: any };
 export type Reply = { status?: number; body: unknown } | null;
 
 /**
@@ -70,7 +70,7 @@ export async function openPage(browser: any, script: string, at: string, answer:
       loads += 1;
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Deft</title><div id="root"></div>' });
     }
-    const one: Sent = { method: request.method(), path: url.pathname, body: request.postData() ? JSON.parse(request.postData()) : null };
+    const one: Sent = { method: request.method(), path: url.pathname, query: Object.fromEntries(url.searchParams), body: request.postData() ? JSON.parse(request.postData()) : null };
     sent.push(one);
     const reply = await answer(one) ?? (url.pathname === '/api/auth/me'
       ? { body: { user: { id: 'ada', name: 'Ada', email: 'ada@example.test', timezone: 'Europe/Paris', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } } }
