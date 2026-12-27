@@ -12,7 +12,6 @@ import { files, messages, scheduledMessages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { dequeueJob, enqueue, QUEUE_NAMES } from '../src/lib/queues.js';
 import { giveUpScheduledMessage } from '../src/lib/scheduled-work-notice.js';
-import { takeSeatInTx } from '../src/lib/space-seats.js';
 import { rehydratePendingScheduledMessages, sendScheduledMessage } from '../src/workers/handlers/scheduled-message-send.js';
 import { _processDequeuedJobForTest } from '../src/workers/index.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
@@ -270,30 +269,6 @@ test('what an earlier version left with a failed job is ended by the next start'
   await rehydratePendingScheduledMessages();
   await work();
   assert.deepEqual([await status(late), await status(next), await sent(room), await notices(person)], ['cancelled', 'sent', ['next'], [notice('late')]]);
-});
-
-test('who leaves a room is told of each message that is called off with it, and of no other', options, async () => {
-  const [person, stays] = [await ws.person('Lea'), await ws.person('Lou')];
-  const [room, elsewhere] = [await ws.room('private', [person, stays]), await ws.room('private', [person])];
-  const ids = [await plan(room, person, 'one', -60), await plan(room, person, 'two', -90)];
-  const others = [await plan(elsewhere, person, 'elsewhere', -60), await plan(room, stays, 'stays', -60)];
-  const { showNotices } = await db.transaction((tx) => takeSeatInTx(tx, { orgId: ws.orgId, spaceId: room, userId: person }));
-  showNotices();
-  assert.deepEqual(await Promise.all([...ids, ...others].map(status)), ['cancelled', 'cancelled', 'pending', 'pending']);
-  assert.deepEqual([await notices(person), await notices(stays)], [[notice('one'), notice('two')], []]);
-});
-
-test('who loses the room with the workspace is not told, and a notice that cannot be written keeps nobody in the room', options, async (t) => {
-  const [gone, person] = [await ws.person('Mo'), await ws.person('Ned')];
-  const room = await ws.room('private', [gone, person]);
-  const ids = [await plan(room, gone, 'gone', -60), await plan(room, person, 'words', -60)];
-  await hand.query('UPDATE org_members SET is_active = false WHERE user_id = $1', [gone]);
-  await db.transaction((tx) => takeSeatInTx(tx, { orgId: ws.orgId, spaceId: room, userId: gone }));
-  await hand.query(`ALTER TABLE notifications ADD CONSTRAINT no_notice_here CHECK (user_id <> '${person}') NOT VALID`);
-  t.after(() => hand.query('ALTER TABLE notifications DROP CONSTRAINT IF EXISTS no_notice_here'));
-  const { removed } = await db.transaction((tx) => takeSeatInTx(tx, { orgId: ws.orgId, spaceId: room, userId: person }));
-  assert.equal(removed.length, 1);
-  assert.deepEqual([await Promise.all(ids.map(status)), await notices(gone), await notices(person)], [['cancelled', 'cancelled'], [], []]);
 });
 
 test('after the last try, somebody removed from the workspace at that moment is not told', options, async () => {

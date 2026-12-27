@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { isBlankHtml } from '@deft/shared/rich-text';
 import { tryChatWrite } from '@/lib/chat-write';
-import { isSignedInStill } from '@/lib/session-writer';
+import { draftSession } from '@/lib/composer-text';
 import { onUnsavedAsked } from '@/lib/unsaved-changes';
 
 /**
@@ -40,9 +40,9 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     if (!content.trim()) return false;
     const attempt = ++editAttempt.current;
     setEditError(null);
-    const session = api.getAccessToken();
+    const session = draftSession();
     // Also when the room is left before the answer.
-    const over = onUnsavedAsked(() => (isSignedInStill(session) ? [{ kind: 'edit' }] : []));
+    const over = onUnsavedAsked(() => (session === draftSession() ? [{ kind: 'edit' }] : []));
     const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content })).finally(over);
     if (attempt !== editAttempt.current) {
       if (!done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');

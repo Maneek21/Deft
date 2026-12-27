@@ -77,7 +77,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     if (allowed && !(await allowed(tx))) return null;
     // The agents before the room, which the delete locks: a schedule's work takes them in this order (lib/agent-schedules.ts).
     await lockAffectedAgentsInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId });
-    const { removed, ownAgents, showNotices } = await takeSeatInTx(tx, { orgId, spaceId, userId });
+    const { removed, ownAgents } = await takeSeatInTx(tx, { orgId, spaceId, userId });
     // Removing the seat changes visibility immediately. Lock agents and their
     // requests before the room and document hooks take proposal locks.
     const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId }) : null;
@@ -88,11 +88,10 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     // memberships, links, shares) leaves with the person, in this transaction.
     const change = { orgId, spaceId, userIds: [userId, ...ownAgents] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
-    return { removed, closedActions, documentLoss, stoppedWork, showNotices };
+    return { removed, closedActions, documentLoss, stoppedWork };
   });
   if (!done) return null;
-  const { removed, closedActions, documentLoss, stoppedWork, showNotices } = done;
-  showNotices();
+  const { removed, closedActions, documentLoss, stoppedWork } = done;
   // Receipts and attention items (never throws; the sweep repairs a failure).
   if (removed.length) await refreshDeliveryLines(orgId, { spaceId, userId });
   await finishLostRoomCancellations(orgId, closedActions);

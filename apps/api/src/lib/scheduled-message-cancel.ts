@@ -36,12 +36,12 @@ export async function releaseScheduledMessageAttachments(
  * worker has claimed at this moment is skipped, not waited for: the worker
  * re-checks membership before sending and cancels it itself. An invitation
  * back waits for it (`wait`): a claim that is rolled back would find the
- * person a member again. Answers the messages it cancelled.
+ * person a member again.
  */
 export async function cancelPendingScheduledMessages(
   tx: CoreDatabaseTransaction,
   params: { orgId: string; spaceId?: string; userId: string; wait?: boolean },
-): Promise<Array<typeof scheduledMessages.$inferSelect>> {
+): Promise<number> {
   const pending = await tx.select({ id: scheduledMessages.id })
     .from(scheduledMessages)
     .where(and(
@@ -51,15 +51,15 @@ export async function cancelPendingScheduledMessages(
       eq(scheduledMessages.status, 'pending'),
     ))
     .for('update', params.wait ? {} : { skipLocked: true });
-  if (pending.length === 0) return [];
+  if (pending.length === 0) return 0;
   const cancelled = await tx.update(scheduledMessages)
     .set({ status: 'cancelled' })
     .where(and(
       inArray(scheduledMessages.id, pending.map((row) => row.id)),
       eq(scheduledMessages.status, 'pending'),
     ))
-    .returning();
+    .returning({ content: scheduledMessages.content });
   const attachmentIds = Array.from(new Set(cancelled.flatMap((row) => extractLegacyAttachmentIds(row.content))));
   await releaseScheduledMessageAttachments(tx, { ...params, attachmentIds });
-  return cancelled;
+  return cancelled.length;
 }
