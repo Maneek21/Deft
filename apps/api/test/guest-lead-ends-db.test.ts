@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { humanProjectCreate, humanProjectUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { projectRoutes } from '../src/routes/projects.js';
@@ -25,6 +25,8 @@ let fx: DrivesFixture;
 
 before(async () => {
   if (!url) return;
+  // Up to seven requests stand still at once here; the app itself keeps four connections, and the rest would wait for one.
+  db.$client.options.max = 10;
   fx = await setupDrivesFixture('guest-lead-ends', { routes: [
     { path: '/api/members', app: memberRoutes }, { path: '/api/projects', app: projectRoutes },
     { path: '/api/tasks', app: taskRoutes }, { path: '/api/teams', app: teamRoutes },
