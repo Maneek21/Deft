@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { normalizeModuleManifest } from './modules';
 import {
+  MODULE_RELATIVE_DATE_CHOICES,
   buildModuleSavedViewConfig,
   resolveModuleViewLayoutKey,
   moduleFieldFilterToQuery,
@@ -12,6 +13,10 @@ import {
   normalizeModuleSavedViewsResponse,
 } from './module-saved-views';
 import type { ModuleCollection } from './modules';
+import { MODULE_RELATIVE_DATE_PERIODS } from '@deft/shared/modules';
+import { parseModuleListContext, moduleListParams } from './module-list-context';
+import { moduleTaskCalendarDay } from './module-task-links';
+import { getUserTimezone, setUserTimezone } from './time';
 
 test('saving and reopening the CRM pipeline preserves its currency summary', () => {
   const manifest = normalizeModuleManifest(JSON.parse(readFileSync(new URL('../../../../modules/bundled/contacts/deft.module.json', import.meta.url), 'utf8')));
@@ -138,4 +143,33 @@ test('saved closing-date presets preserve relative intent rather than a fixed ca
   const saved = normalizeModuleSavedViewsResponse({ views: [{ id: 'relative', installation_id: 'install', module_id: 'com.deft.contacts', collection_key: 'deals', owner_user_id: 'owner', name: 'Closing soon', config }] })[0]!;
   assert.deepEqual(saved.config.filters, preset.filters);
   assert.equal(saved.config.filters[1]!.value, 'next_7_days');
+});
+
+test('a date field is narrowed by each relative period, and the choice survives the address and a saved view', () => {
+  const dated: ModuleCollection = { ...collection, fields: [...collection.fields,
+    { ...collection.fields[0]!, key: 'due_on', label: 'Due on', type: 'date' }, { ...collection.fields[0]!, key: 'seen_at', label: 'Seen at', type: 'datetime' }] };
+  assert.deepEqual([...MODULE_RELATIVE_DATE_PERIODS], ['past', 'today', 'next_7_days', 'next_30_days']);
+  assert.deepEqual(MODULE_RELATIVE_DATE_CHOICES.map((choice) => choice.value), [...MODULE_RELATIVE_DATE_PERIODS], 'the page offers what the server knows');
+  for (const value of MODULE_RELATIVE_DATE_PERIODS) {
+    const filters = moduleFieldFilterToQuery(dated, { fieldKey: 'due_on', value });
+    assert.deepEqual(filters, [{ field: 'due_on', operator: 'date_relative', value }]);
+    assert.deepEqual(moduleQueryFilterToFieldFilter(dated, filters), { fieldKey: 'due_on', value });
+    const params = moduleListParams({ viewKey: 'all', savedViewId: null, search: '', filters, sort: undefined, filtersExplicit: true });
+    assert.deepEqual(parseModuleListContext(params).filters, filters);
+  }
+  assert.deepEqual(moduleFieldFilterToQuery(dated, { fieldKey: 'due_on', value: 'next_90_days' }), []);
+  assert.deepEqual(moduleFieldFilterToQuery(dated, { fieldKey: 'seen_at', value: 'next_30_days' }), [], 'only a date without a time');
+});
+
+test('the calendar day a relative period starts on is the day where the person is, also at the end of a month', () => {
+  const instant = new Date('2026-01-31T20:00:00Z');
+  const before = getUserTimezone();
+  try {
+    setUserTimezone('America/Los_Angeles');
+    assert.equal(moduleTaskCalendarDay(instant), '2026-01-31');
+    setUserTimezone('Pacific/Auckland');
+    assert.equal(moduleTaskCalendarDay(instant), '2026-02-01');
+  } finally {
+    setUserTimezone(before);
+  }
 });

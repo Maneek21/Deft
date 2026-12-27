@@ -1,0 +1,67 @@
+[
+  {
+    "question": "Which interviews do we still have to write up?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": { "collection_key": "interviews", "filters": [{ "field": "status", "operator": "eq", "value": "held" }] }
+      }
+    ],
+    "expected": { "titles": ["Why Priya left"] }
+  },
+  {
+    "question": "Who are we talking to in the next 7 days?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "interviews",
+          "filters": [
+            { "field": "status", "operator": "eq", "value": "planned" },
+            { "field": "held_on", "operator": "date_relative", "value": "next_7_days" }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Lucas brings in his first file"], "relations": { "person_id": ["Lucas E."] } }
+  },
+  {
+    "question": "Who has not answered us for more than a week?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "people",
+          "filters": [
+            { "field": "status", "operator": "eq", "value": "asked" },
+            { "field": "asked_on", "operator": "lt", "value": "today-7" }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Mei C."] }
+  },
+  {
+    "question": "Which interviews show that the price puts small teams off, and which speak against it?",
+    "reads": [
+      { "operation": "module_record_query", "input": { "collection_key": "learnings", "search": "price puts small teams off" } }
+    ],
+    "expected": {
+      "titles": ["The price puts small teams off"],
+      "relations": { "shown_by": ["Why Priya left"], "against": ["How Tomas sets up his team"] }
+    }
+  },
+  {
+    "question": "Which claims can we not rely on yet?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "learnings",
+          "filters": [{ "field": "state", "operator": "in", "value": ["once", "disputed"] }]
+        }
+      }
+    ],
+    "expected": { "titles": ["People do not find the undo button", "The price puts small teams off"] }
+  }
+]

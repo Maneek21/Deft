@@ -1,30 +1,37 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Check, ChevronRight, Link2, Loader2, Pencil, Search, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { chosenLinks, toggleLink, type LinkChoice } from '@/lib/module-link-choice';
 import {
   humanizeIdentifier,
-  moduleApiError,
+  moduleActionFailure,
+  moduleRequestError,
   resourceRefKey,
   resourceRefPayload,
+  type ModuleActionFailure,
   type ModuleCollection,
   type ModuleField,
   type ResourceRef,
 } from '@/lib/modules';
 import { useResourceRelation, useResourceRelationOptions } from '@/hooks/use-modules';
+import { ModuleHeldNotice, useModulePageHold } from './module-page-hold';
+import { ModuleActionError } from './module-primitives';
 
 export function ModuleResourceRelations({
   slug,
   collection,
   recordId,
   canWrite,
+  onRefresh,
 }: {
   slug: string;
   collection: ModuleCollection;
   recordId: string;
   canWrite: boolean;
+  onRefresh: () => Promise<unknown>;
 }) {
   const fields = collection.fields.filter((field) => field.type === 'resource_ref');
   if (fields.length === 0) return null;
@@ -47,6 +54,7 @@ export function ModuleResourceRelations({
             recordId={recordId}
             field={field}
             canWrite={canWrite}
+            onRefresh={onRefresh}
           />
         ))}
       </div>
@@ -59,37 +67,70 @@ function ResourceReferenceField({
   recordId,
   field,
   canWrite,
+  onRefresh,
 }: {
   slug: string;
   recordId: string;
   field: ModuleField;
   canWrite: boolean;
+  onRefresh: () => Promise<unknown>;
 }) {
   const relationState = useResourceRelation(slug, recordId, field.key);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
-  const optionsState = useResourceRelationOptions(slug, recordId, field.key, query, editing);
-  const [selected, setSelected] = useState<ResourceRef[]>([]);
+  const [searched, setSearched] = useState('');
+  // The search "Load more" was pressed for.
+  const [moreFor, setMoreFor] = useState<string | null>(null);
+  const showsMore = moreFor === searched;
+  const optionsState = useResourceRelationOptions(slug, recordId, field.key, searched, showsMore ? 100 : 25, editing);
+  // Names of what was picked here: a later search no longer lists them.
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const searchRef = useRef<HTMLInputElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const [choice, setChoice] = useState<LinkChoice<ResourceRef>>(new Map());
+  // The links saved when this person last chose, to say when somebody else replaced the one link of a field since.
+  const [seen, setSeen] = useState('');
+  const heldReason = useModulePageHold(editing);
   const [busy, setBusy] = useState(false);
   const [intentKey, setIntentKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ModuleActionFailure | null>(null);
+
+  // The links and the revision that is sent come from one answer.
+  const { items, revision } = relationState.relation;
+  const saved = items.map((item) => item.ref);
+  const savedKey = saved.map(resourceRefKey).join();
+  const selected = chosenLinks(saved, choice, resourceRefKey, field.multiple);
+  const replaced = editing && !busy && !field.multiple && choice.size > 0 && seen !== savedKey && selected.map(resourceRefKey).join() !== savedKey;
 
   useEffect(() => {
-    if (editing) setSelected(relationState.relation.items.map((item) => item.ref));
-  }, [editing, relationState.relation.items]);
+    const timer = window.setTimeout(() => setSearched(query), query ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
   const toggle = (ref: ResourceRef) => {
-    const key = resourceRefKey(ref);
-    setSelected((current) => {
-      const present = current.some((candidate) => resourceRefKey(candidate) === key);
-      if (present) return current.filter((candidate) => resourceRefKey(candidate) !== key);
-      return field.multiple ? [...current, ref] : [ref];
-    });
+    setSeen(savedKey);
+    setChoice(toggleLink(saved, choice, ref, resourceRefKey, field.multiple));
   };
-  const selectedUnavailable = relationState.relation.items.filter((item) => (
-    item.state === 'unavailable'
-    && selected.some((candidate) => resourceRefKey(candidate) === resourceRefKey(item.ref))
-  ));
+  const labels = new Map(Object.entries(picked));
+  for (const item of items) if (item.resource) labels.set(resourceRefKey(item.ref), item.resource.label);
+  const isNamed = (ref: ResourceRef) => labels.has(resourceRefKey(ref));
+  const removeUnnamed = () => {
+    setSeen(savedKey);
+    setChoice(selected.filter((ref) => !isNamed(ref)).reduce((current, ref) => toggleLink(saved, current, ref, resourceRefKey, field.multiple), choice));
+  };
+  // What cannot be opened is one line, whatever there is of it: no name and no number.
+  const chosen = [
+    ...selected.filter(isNamed).map((ref) => ({ key: resourceRefKey(ref), label: labels.get(resourceRefKey(ref))!, remove: () => toggle(ref) })),
+    ...(selected.every(isNamed) ? [] : [{ key: 'not-available', label: 'Not available', remove: removeUnnamed }]),
+  ];
+
+  const stopEditing = () => {
+    setIntentKey(null);
+    setQuery('');
+    setMoreFor(null);
+    setPicked({});
+    setEditing(false);
+  };
 
   const save = async () => {
     setBusy(true);
@@ -101,17 +142,15 @@ function ResourceReferenceField({
         `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/resource-relations/${encodeURIComponent(field.key)}`,
         {
           refs: selected.map(resourceRefPayload),
-          expected_revision: relationState.relation.revision,
+          expected_revision: revision,
           idempotency_key: activeIntentKey,
         },
       );
-      if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${field.label.toLowerCase()}.`));
+      if (!response.ok) throw await moduleRequestError(response, `Unable to update ${field.label.toLowerCase()}.`);
       await relationState.mutate();
-      setIntentKey(null);
-      setQuery('');
-      setEditing(false);
+      stopEditing();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Unable to update connected resources.');
+      setError(moduleActionFailure(caught, 'Unable to update connected resources.'));
     } finally {
       setBusy(false);
     }
@@ -132,8 +171,10 @@ function ResourceReferenceField({
             onClick={() => {
               setError(null);
               setIntentKey(createResourceRelationIntentKey());
+              setChoice(new Map());
               setEditing(true);
             }}
+            disabled={!relationState.data}
             className="deft-btn deft-btn-secondary"
           >
             <Pencil size={12} /> Edit
@@ -145,12 +186,12 @@ function ResourceReferenceField({
         <div className="mt-3 flex items-center gap-2 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
           <Loader2 size={14} className="animate-spin" /> Loading resources…
         </div>
-      ) : relationState.error ? (
+      ) : relationState.error && !(editing && relationState.data) ? (
         <p className="mt-3 text-[0.75rem]" style={{ color: 'var(--error)' }}>Connected resources could not be loaded.</p>
       ) : !editing ? (
         relationState.relation.items.length > 0 ? (
           <div className="mt-3 space-y-1.5">
-            {relationState.relation.items.map((item) => item.state === 'available' && item.resource ? (
+            {relationState.relation.items.map((item) => item.resource && (
               <Link
                 key={resourceRefKey(item.ref)}
                 href={item.resource.href ?? '#'}
@@ -160,51 +201,50 @@ function ResourceReferenceField({
                 <span className="min-w-0 flex-1 truncate text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>{item.resource.label}</span>
                 <ChevronRight size={13} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
               </Link>
-            ) : (
+            ))}
+            {relationState.relation.items.some((item) => !item.resource) && (
               <div
-                key={resourceRefKey(item.ref)}
                 className="flex min-h-10 items-center rounded-lg px-2.5 text-[0.75rem]"
                 style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}
               >
-                Unavailable resource
+                Not available
               </div>
-            ))}
+            )}
           </div>
         ) : <p className="mt-3 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>No connected resources.</p>
       ) : (
         <div className="mt-3">
-          {selectedUnavailable.length > 0 && (
-            <div className="mb-2 space-y-1 rounded-lg p-2" style={{ background: 'var(--surface-container-low)' }}>
-              {selectedUnavailable.map((item) => (
-                <div key={resourceRefKey(item.ref)} className="flex min-h-9 items-center gap-2 px-1">
-                  <span className="min-w-0 flex-1 truncate text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                    Unavailable resource
-                  </span>
+          {chosen.length > 0 && (
+            <ul aria-label={`${field.label}: chosen`} className="mb-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-2" style={{ background: 'var(--surface-container-low)' }}>
+              {chosen.map((item) => (
+                <li key={item.key} className="flex min-h-9 items-center gap-2 px-1">
+                  <span className="min-w-0 flex-1 truncate text-[0.75rem]" style={{ color: 'var(--on-surface)' }}>{item.label}</span>
                   <button
                     type="button"
-                    onClick={() => toggle(item.ref)}
-                    className="flex min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium"
+                    aria-label={`Remove ${item.label}`}
+                    onClick={() => { item.remove(); searchRef.current?.focus(); }}
+                    className="flex min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1 rounded-md px-2 text-[0.75rem] font-medium"
                     style={{ color: 'var(--error)' }}
                   >
                     <X size={11} /> Remove
                   </button>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
           <label className="relative block">
             <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--outline)' }} />
             <span className="sr-only">Search {field.label}</span>
             <input
+              ref={searchRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={`Search ${humanizeIdentifier(field.targetResourceType ?? 'resources').toLowerCase()}`}
               className="deft-input pl-9! pr-3!"
-             
             />
           </label>
-          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
-            {optionsState.isLoading ? (
+          <div ref={optionsRef} tabIndex={-1} role="group" aria-label={`${field.label}: options`} className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
+            {optionsState.isLoading && optionsState.options.length === 0 ? (
               <div className="flex min-h-20 items-center justify-center gap-2 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
                 <Loader2 size={14} className="animate-spin" /> Loading options…
               </div>
@@ -218,7 +258,8 @@ function ResourceReferenceField({
                 <button
                   key={resourceRefKey(option.ref)}
                   type="button"
-                  onClick={() => toggle(option.ref)}
+                  aria-pressed={checked}
+                  onClick={() => { setPicked((current) => ({ ...current, [resourceRefKey(option.ref)]: option.label })); toggle(option.ref); }}
                   className="flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 text-left"
                   style={{ background: checked ? 'var(--bg-active)' : 'transparent' }}
                 >
@@ -233,11 +274,19 @@ function ResourceReferenceField({
               );
             })}
           </div>
-          {error && <p role="alert" className="mt-2 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{error}</p>}
+          <p role="status" className="mt-2 text-[0.75rem] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>
+            {optionsState.hasMore && `Showing the first ${optionsState.options.length}. ${showsMore && !optionsState.isLoading ? 'Type more of the name' : 'Search'} to find others.`}
+          </p>
+          {optionsState.hasMore && !showsMore && (
+            <button type="button" onClick={() => { setMoreFor(searched); optionsRef.current?.focus(); }} className="min-h-11 text-[0.75rem] underline">Load more</button>
+          )}
+          {(heldReason || relationState.error) && <ModuleHeldNotice className="mt-2">{`${heldReason ?? 'The newest links could not be loaded.'} Your choice is still here.`}</ModuleHeldNotice>}
+          {replaced && <ModuleHeldNotice className="mt-2">{`${items.length > 0 ? `Someone else chose ${items.map((item) => item.resource?.label ?? 'an unavailable resource').join(', ')} meanwhile.` : 'Someone else removed this link meanwhile.'} Saving puts your choice in its place.`}</ModuleHeldNotice>}
+          {error && <ModuleActionError failure={error} className="mt-2" onRefresh={() => { setError(null); setIntentKey(null); void Promise.all([relationState.mutate(), onRefresh()]); }} />}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => { setIntentKey(null); setQuery(''); setEditing(false); }}
+              onClick={stopEditing}
               disabled={busy}
               className="deft-btn deft-btn-secondary"
             >

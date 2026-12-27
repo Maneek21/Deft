@@ -4,8 +4,10 @@ import {
   bumpPatchIfUnchanged,
   checkModuleManifestEdit,
   compareVersions,
+  fetchModuleCheck,
   nextPatchVersion,
   saveModuleManifestEdit,
+  tryModuleManifestEdit,
 } from './module-version-bump';
 
 const DIGEST = `sha256:${'b'.repeat(64)}`;
@@ -102,8 +104,59 @@ test('a stale digest and records that do not fit come back as readable text', as
   }), { status: 400 });
   await assert.rejects(
     () => saveModuleManifestEdit({ slug: 'hiring', source: source('1.0.0'), activeDigest: DIGEST, activeVersion: '1.0.0', fetch: misfit }),
-    (error: unknown) => error instanceof Error && error.message === lines[0],
+    (error: unknown) => error instanceof Error && error.message === MISFIT_TEXT(2, 'records in this app do', lines[0]!),
   );
+});
+
+const MISFIT_TEXT = (count: number, who: string, line: string) => `The file is fine, but ${count} ${who} not fit it:\n${line}\n`
+  + 'Nothing was saved. Fix that in the app first, in archived records too, or change the file so that it fits.';
+
+test('Check and Save both name the reminders that the update stops', async () => {
+  const answer = async () => new Response(JSON.stringify({ module: {}, stopped_reminders: ['Candidates: 1 day before Interview'] }));
+  const edit = { slug: 'hiring', source: source('1.0.0'), activeDigest: DIGEST, activeVersion: '1.0.0' };
+  const checked = await tryModuleManifestEdit({ ...edit, fetch: answer });
+  assert.equal(checked.ok && checked.stopped, ' A reminder will stop, because the app will no longer have what it needs: Candidates: 1 day before Interview.');
+  assert.equal((await saveModuleManifestEdit({ ...edit, fetch: answer })).stopped, ' A reminder stopped, because the app no longer has what it needs: Candidates: 1 day before Interview.');
+  const quiet = async () => new Response('{"ok":true}');
+  const silent = await tryModuleManifestEdit({ ...edit, fetch: quiet });
+  assert.equal(silent.ok && silent.stopped, '');
+  assert.equal((await saveModuleManifestEdit({ ...edit, fetch: quiet })).stopped, '');
+});
+
+test('Check asks the server for the same update as Save, and answers in the same words', async () => {
+  const calls: Array<{ path: string; init: RequestInit }> = [];
+  let answer = () => new Response('{"ok":true}');
+  const fetch = async (path: string, init: RequestInit) => { calls.push({ path, init }); return answer(); };
+  const edit = { slug: 'hiring', source: source('1.0.0'), activeDigest: DIGEST, activeVersion: '1.0.0', fetch };
+  const good = await tryModuleManifestEdit(edit);
+  assert.equal(good.ok && good.preview.version, '1.0.1');
+  await saveModuleManifestEdit(edit);
+  assert.deepEqual(calls.map((call) => call.path), ['/api/modules/hiring/upgrade/check', '/api/modules/hiring/upgrade']);
+  const { signal, ...checkInit } = calls[0]!.init;
+  assert.ok(signal, 'a Check can be stopped');
+  assert.deepEqual(checkInit, calls[1]!.init);
+
+  const one = ['Candidates → Stage: has a value the new version does not allow in "Dana Example"'];
+  const refusals: Array<[number, unknown, string, string?]> = [
+    [429, { error: 'Another check is running. Try again in a few seconds.', code: 'MODULE_CHECK_BUSY' }, 'Another check is running. Try again in a few seconds.'],
+    [400, { error: one[0], code: 'MODULE_VALIDATION_ERROR', details: { lines: one, record_count: 1 } }, MISFIT_TEXT(1, 'record in this app does', one[0]!)],
+    [409, { error: 'Existing links in role do not fit version 1.0.1 of the app', code: 'MODULE_VALIDATION_ERROR' },
+      'The file is fine, but what is already in this app does not fit it:\nExisting links in role do not fit version 1.0.1 of the app\n'
+      + 'Nothing was saved. Fix that in the app first, in archived records too, or change the file so that it fits.'],
+    [403, { error: 'Only workspace owners and admins can manage apps', code: 'MODULE_ACCESS_DENIED' }, 'Only workspace owners and admins can manage apps'],
+    [500, null, 'Unable to save Hiring.', 'Unable to check Hiring.'],
+  ];
+  for (const [status, body, text, checkText = text] of refusals) {
+    answer = () => new Response(JSON.stringify(body), { status });
+    const refused = await tryModuleManifestEdit(edit);
+    assert.equal(!refused.ok && refused.lines.join('\n'), checkText);
+    await assert.rejects(() => saveModuleManifestEdit(edit), (error: unknown) => error instanceof Error && error.message === text);
+  }
+
+  // A file that is wrong by itself is never sent.
+  const sent = calls.length;
+  assert.equal((await tryModuleManifestEdit({ ...edit, source: '{ nope' })).ok, false);
+  assert.equal(calls.length, sent);
 });
 
 test('a lower version, or one that changes only build metadata, is refused by the check', async () => {
@@ -115,4 +168,21 @@ test('a lower version, or one that changes only build metadata, is refused by th
   assert.equal(pre.ok, true);
   assert.equal(compareVersions('1.0.0', '1.0.0-rc.1')! > 0, true);
   assert.equal(compareVersions('1.0.0-alpha.2', '1.0.0-alpha.10')! < 0, true);
+});
+
+test('a Check that gets no answer stops after a minute and says that nothing was saved', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signals: AbortSignal[] = [];
+  const silent = (_path: string, init: RequestInit) => { signals.push(init.signal!); return new Promise<Response>(() => {}); };
+  const late = /could not be finished\. Nothing was saved\./;
+  const asked = [
+    tryModuleManifestEdit({ slug: 'hiring', source: source('1.0.0'), activeDigest: DIGEST, activeVersion: '1.0.0', fetch: silent }),
+    fetchModuleCheck('/api/modules/hiring/upgrade/check', { method: 'POST' }, silent),
+  ].map((check) => check.then(() => 'answered', (error: Error) => error.message));
+  while (signals.length < 2) await new Promise((done) => setImmediate(done));
+  t.mock.timers.tick(59_000);
+  assert.deepEqual(signals.map((signal) => signal.aborted), [false, false]);
+  t.mock.timers.tick(1_000);
+  for (const said of await Promise.all(asked)) assert.match(said, late);
+  assert.deepEqual(signals.map((signal) => signal.aborted), [true, true]);
 });

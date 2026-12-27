@@ -9,6 +9,7 @@ import {
   eq,
   gt,
   inArray,
+  ne,
   or,
   sql,
   type SQL,
@@ -60,6 +61,7 @@ import {
   describeVersionNotHigher,
   getModuleOperationInputJsonSchema,
   isFirstPartyReservedId,
+  isModuleRelativeDatePeriod,
   digestSupportedModuleManifest as digestModuleManifest,
   formatModuleRecordResourceId,
   parseSupportedDeftModuleManifest as parseDeftModuleManifest,
@@ -101,8 +103,8 @@ import {
 import { db } from './db.js';
 import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
-import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
-import { ModuleError } from './module-errors.js';
+import { cleanIssueLabel, describeRecordIssue, limitIssueLines } from '@deft/shared/module-issues';
+import { isModuleError, ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { carryReminderMarks, restartReminders } from './app-date-reminder-marks.js';
@@ -703,7 +705,7 @@ function emitModuleChange(orgId: string, payload: Record<string, unknown>): void
   getIO()?.to(`org-members:${orgId}`).emit('module:changed', payload);
 }
 
-function emitRecordChange(orgId: string, payload: Record<string, unknown>): void {
+export function emitRecordChange(orgId: string, payload: Record<string, unknown>): void {
   getIO()?.to(`org-members:${orgId}`).emit('module:record:changed', payload);
 }
 
@@ -1264,7 +1266,7 @@ async function prepareRelationReplacements(
         'Links must point to active records of the declared record type',
         'MODULE_VALIDATION_ERROR',
         400,
-        { invalid_record_ids: invalid },
+        { invalid_record_ids: invalid, invalid_relation_field: field.key },
       );
     }
   }
@@ -2519,14 +2521,50 @@ export async function installBundledModule(
   return installModuleFromManifest(actorValue, manifest, { source: 'bundled' });
 }
 
+type ModuleUpgradeOptions = {
+  source: 'bundled' | 'sideloaded' | 'registry';
+  expected_active_manifest_digest?: string;
+};
+
+/** Thrown at the end of a checked update, so that its transaction is taken back. */
+class ModuleUpgradeCheckPassed extends Error {}
+
+/**
+ * One Check at a time in this server process: a Check of a big app holds one of
+ * the few connections for ordinary requests, and locks the app's records.
+ */
+let upgradeCheckRunning = false;
+
+/**
+ * Check in the app editor: the very update that Save makes, always taken back.
+ * It throws what the update would throw, and returns when the update would be
+ * saved. It keeps nothing and sends no live signal.
+ */
+export async function checkModuleInstallationUpgrade(
+  actor: ModuleActor,
+  routeSlug: string,
+  manifest: unknown,
+  options: ModuleUpgradeOptions,
+): Promise<void> {
+  // Before the transaction, so that whoever has to wait takes no connection and no lock.
+  if (upgradeCheckRunning) {
+    throw new ModuleError('Another check is running. Try again in a few seconds.', 'MODULE_CHECK_BUSY', 429);
+  }
+  upgradeCheckRunning = true;
+  try {
+    await upgradeModuleInstallationToManifest(actor, routeSlug, manifest, { ...options, check_only: true });
+  } catch (error) {
+    if (!(error instanceof ModuleUpgradeCheckPassed)) throw error;
+  } finally {
+    upgradeCheckRunning = false;
+  }
+}
+
 export async function upgradeModuleInstallationToManifest(
   actorValue: ModuleActor,
   routeSlug: string,
   manifestValue: unknown,
-  options: {
-    source: 'bundled' | 'sideloaded' | 'registry';
-    expected_active_manifest_digest?: string;
-  },
+  options: ModuleUpgradeOptions & { check_only?: boolean },
 ): Promise<ModuleInstallationView> {
   const actor = validatedActor(actorValue);
   assertLifecycleAccess(actor);
@@ -2790,7 +2828,20 @@ export async function upgradeModuleInstallationToManifest(
       .for('update');
     for (const savedView of savedViews) {
       const config = ModuleSavedViewConfigSchema.parse(savedView.config);
-      validateSavedViewConfig(manifest, savedView.collection_key, config);
+      try {
+        validateSavedViewConfig(manifest, savedView.collection_key, config);
+      } catch (error) {
+        if (!(error instanceof ModuleError)) throw error;
+        // Saved views are personal: only their owner is told the name.
+        const view = savedView.owner_user_id === actor.actor_id
+          ? `Your saved view "${cleanIssueLabel(savedView.name) ?? savedView.id}"`
+          : 'A view that another member saved';
+        throw new ModuleError(
+          `${view} does not fit version ${manifest.version} of the app: ${error.message}`,
+          error.code,
+          error.status,
+        );
+      }
     }
 
     const now = new Date();
@@ -2875,6 +2926,7 @@ export async function upgradeModuleInstallationToManifest(
         saved_views_revalidated: savedViews.length,
       },
     });
+    if (options.check_only) throw new ModuleUpgradeCheckPassed();
     return { installation, version: activated };
   });
 
@@ -4068,7 +4120,7 @@ function assertModuleFilterCompatibility(
   }
   if (filter.operator === 'date_relative') {
     if (field.type !== 'date') moduleValidationError('date_relative requires a date field');
-    if (typeof filter.value !== 'string' || !['past', 'today', 'next_7_days'].includes(filter.value)) moduleValidationError('Invalid relative date period');
+    if (!isModuleRelativeDatePeriod(filter.value)) moduleValidationError('Invalid relative date period');
     return;
   }
   if (filter.operator === 'is_empty') {
@@ -4223,7 +4275,7 @@ function moduleFilterCondition(
     const anchor = sql`${today}::date`;
     if (filter.value === 'past') return sql`${date} < ${anchor}`;
     if (filter.value === 'today') return sql`${date} = ${anchor}`;
-    return sql`(${date} >= ${anchor} AND ${date} < ${anchor} + 7)`;
+    return sql`(${date} >= ${anchor} AND ${date} < ${anchor} + ${filter.value === 'next_30_days' ? 30 : 7}::integer)`;
   }
   if (filter.operator === 'is_empty') {
     const empty = sql`(${valueExpression} IS NULL OR ${valueExpression} IN ('null'::jsonb, '""'::jsonb, '[]'::jsonb))`;
@@ -4363,6 +4415,148 @@ export async function summarizeModuleRecords(actorValue: ModuleActor, inputValue
   };
 }
 
+/** Which records a list shows, and in which order: for its pages and for its export. */
+function moduleListSql(
+  actor: ModuleActor,
+  installationId: string,
+  manifest: DeftModuleManifestV1,
+  input: ModuleListQuery,
+): { where: SQL | undefined; orderBy: SQL[] } {
+  const collection = collectionFor(manifest, input.collection_key);
+  const direction = input.sort?.direction === 'asc' ? asc : desc;
+  return {
+    where: and(
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.installation_id, installationId),
+      eq(moduleRecords.collection_key, input.collection_key),
+      eq(moduleRecords.is_deleted, false),
+      ...(input.search ? [moduleQuerySearchCondition(input.search, collection)] : []),
+      ...input.filters.map((filter) => moduleFilterCondition(manifest, input.collection_key, filter, input.today)),
+    ),
+    orderBy: [direction(moduleSortExpression(manifest, input.collection_key, input.sort)), direction(moduleRecords.id)],
+  };
+}
+
+export type ModuleListQuery = Omit<ModuleRecordQueryRequest, 'limit' | 'cursor'>;
+/** One question to Postgres holds at most 65,535 values, and the records of one page can link to more than that. */
+const EXPORT_IDS_AT_ONCE = 30_000;
+
+async function askInParts<T>(ids: string[], atOnce: number, ask: (part: string[]) => Promise<T[]>): Promise<T[]> {
+  const answers: T[][] = [];
+  for (let start = 0; start < ids.length; start += atOnce) answers.push(await ask(ids.slice(start, start + atOnce)));
+  return answers.flat();
+}
+
+export type ModuleListExportRow = { record: ModuleRecord; resourceLabels: Map<string, string[]> };
+
+/**
+ * A whole list for its export (lib/module-csv-export.ts), with the checks and the order of queryModuleRecords, which
+ * asks for one page. `ids` holds one more than `maximum` when there are more.
+ */
+export async function readModuleListForExport(executor: ModuleDbExecutor, actorValue: ModuleActor, input: ModuleListQuery, maximum: number) {
+  const actor = validatedActor(actorValue);
+  const { installation, version } = await findInstallation(executor, actor, { moduleId: input.module_id }, 'read');
+  const manifest = await verifyManifest(version);
+  const { where, orderBy } = moduleListSql(actor, installation.id, manifest, input);
+  const found = await executor.select({ id: moduleRecords.id }).from(moduleRecords).where(where).orderBy(...orderBy).limit(maximum + 1);
+  return {
+    installationId: installation.id,
+    collection: collectionFor(manifest, input.collection_key),
+    ids: found.map((row) => row.id),
+    async rows(ids: string[]): Promise<ModuleListExportRow[]> {
+      const rows = await executor
+        .select({ record: moduleRecords, version: moduleVersions })
+        .from(moduleRecords)
+        .innerJoin(moduleVersions, and(
+          eq(moduleVersions.org_id, moduleRecords.org_id),
+          eq(moduleVersions.installation_id, moduleRecords.installation_id),
+          eq(moduleVersions.id, moduleRecords.validated_version_id),
+        ))
+        .where(and(eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installation.id), inArray(moduleRecords.id, ids)));
+      await Promise.all([...new Map(rows.map((row) => [row.version.id, row.version])).values()].map(verifyManifest));
+      const byId = new Map(rows.map((row) => [row.record.id, row]));
+      const records = await resolveModuleRecordFields(executor, actor, ids.map((id) => {
+        const row = byId.get(id)!;
+        return toRecord(row.record, installation, row.version);
+      }), manifest, EXPORT_IDS_AT_ONCE);
+      const linksToOtherApps = (collectionFor(manifest, input.collection_key).fields as ModuleField[]).some((field) => field.type === 'resource_ref');
+      const labels = linksToOtherApps
+        ? await resourceLabelsByRecord(executor, actor, installation.id, input.collection_key, ids)
+        : new Map<string, Map<string, string[]>>();
+      return records.map((record) => ({ record, resourceLabels: labels.get(record.id) ?? new Map() }));
+    },
+  };
+}
+
+/**
+ * The names behind the links to records of other apps, by record and field. Each other app is read as the caller may
+ * read it. As on the record's page, those that are gone or out of reach are one "Not available", with no name and no
+ * number.
+ */
+async function resourceLabelsByRecord(
+  executor: ModuleDbExecutor,
+  actor: ModuleActor,
+  installationId: string,
+  collectionKey: string,
+  recordIds: string[],
+): Promise<Map<string, Map<string, string[]>>> {
+  const edges = await executor
+    .select({
+      source: resourceRelationSets.source_resource_id,
+      field: resourceRelationSets.relation_key,
+      provider: resourceRelationEdges.target_provider_kind,
+      installation: resourceRelationEdges.target_provider_instance_id,
+      type: resourceRelationEdges.target_resource_type,
+      target: resourceRelationEdges.target_resource_id,
+    })
+    .from(resourceRelationSets)
+    .innerJoin(resourceRelationEdges, and(
+      eq(resourceRelationEdges.org_id, resourceRelationSets.org_id),
+      eq(resourceRelationEdges.relation_set_id, resourceRelationSets.id),
+      eq(resourceRelationEdges.is_deleted, false),
+    ))
+    .where(and(
+      eq(resourceRelationSets.org_id, actor.org_id),
+      eq(resourceRelationSets.source_provider_kind, 'module'),
+      eq(resourceRelationSets.source_provider_instance_id, installationId),
+      eq(resourceRelationSets.source_resource_type, collectionKey),
+      inArray(resourceRelationSets.source_resource_id, recordIds),
+    ))
+    .orderBy(asc(resourceRelationEdges.position), asc(resourceRelationEdges.id));
+  const names = new Map<string, string>();
+  const linked = edges.filter((edge) => edge.provider === 'module');
+  for (const target of new Set(linked.map((edge) => edge.installation))) {
+    let manifest: DeftModuleManifestV1;
+    try {
+      manifest = await verifyManifest((await findInstallation(executor, actor, { installationId: target }, 'read')).version);
+    } catch (error) {
+      if (isModuleError(error)) continue;
+      throw error;
+    }
+    const targetIds = [...new Set(linked.filter((edge) => edge.installation === target).map((edge) => edge.target))];
+    const rows = await askInParts(targetIds, EXPORT_IDS_AT_ONCE, (part) => executor.select().from(moduleRecords).where(and(
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.installation_id, target),
+      eq(moduleRecords.is_deleted, false),
+      inArray(moduleRecords.id, part),
+    )));
+    for (const row of rows) names.set(`${target}\0${row.collection_key}\0${row.id}`, referenceFor(row, manifest).label);
+  }
+  const labels = new Map<string, Map<string, string[]>>();
+  const closed = new Set<string[]>();
+  for (const edge of edges) {
+    const fields = labels.get(edge.source) ?? new Map<string, string[]>();
+    labels.set(edge.source, fields);
+    const own = fields.get(edge.field) ?? [];
+    fields.set(edge.field, own);
+    const name = names.get(`${edge.installation}\0${edge.type}\0${edge.target}`);
+    if (name === undefined) closed.add(own);
+    else own.push(name);
+  }
+  for (const own of closed) own.push('Not available');
+  return labels;
+}
+
 export async function queryModuleRecords(
   actorValue: ModuleActor,
   input: ModuleRecordQueryRequest,
@@ -4370,19 +4564,9 @@ export async function queryModuleRecords(
   const actor = validatedActor(actorValue);
   const installation = await findInstallation(db, actor, { moduleId: input.module_id }, 'read');
   const manifest = await verifyManifest(installation.version);
-  collectionFor(manifest, input.collection_key);
+  const { where, orderBy } = moduleListSql(actor, installation.installation.id, manifest, input);
   const offset = decodeCursor(input.cursor);
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
-  const conditions: SQL[] = [
-    eq(moduleRecords.org_id, actor.org_id),
-    eq(moduleRecords.installation_id, installation.installation.id),
-    eq(moduleRecords.collection_key, input.collection_key),
-    eq(moduleRecords.is_deleted, false),
-    ...(input.search ? [moduleQuerySearchCondition(input.search, collectionFor(manifest, input.collection_key))] : []),
-    ...input.filters.map((filter) => moduleFilterCondition(manifest, input.collection_key, filter, input.today)),
-  ];
-  const sortExpression = moduleSortExpression(manifest, input.collection_key, input.sort);
-  const sortDirection = input.sort?.direction ?? 'desc';
 
   const rows = await db
     .select({ record: moduleRecords, version: moduleVersions })
@@ -4392,11 +4576,8 @@ export async function queryModuleRecords(
       eq(moduleVersions.installation_id, moduleRecords.installation_id),
       eq(moduleVersions.id, moduleRecords.validated_version_id),
     ))
-    .where(and(...conditions))
-    .orderBy(
-      sortDirection === 'asc' ? asc(sortExpression) : desc(sortExpression),
-      sortDirection === 'asc' ? asc(moduleRecords.id) : desc(moduleRecords.id),
-    )
+    .where(where)
+    .orderBy(...orderBy)
     .limit(limit + 1)
     .offset(offset);
 
@@ -4677,6 +4858,8 @@ async function resolveModuleRecordFields(
   actor: ModuleActor,
   records: ModuleRecord[],
   manifest: DeftModuleManifestV1,
+  /** How many linked records or people one question asks for. */
+  idsAtOnce = Infinity,
 ): Promise<ModuleRecord[]> {
   if (records.length === 0) return [];
   const recordIds = records.map((record) => record.id);
@@ -4696,17 +4879,15 @@ async function resolveModuleRecordFields(
     ))
     .orderBy(asc(moduleRecordRelations.field_key), asc(moduleRecordRelations.position));
   const targetIds = [...new Set(edges.map((edge) => edge.target_record_id))];
-  const targets = targetIds.length === 0
-    ? []
-    : await executor
-      .select()
-      .from(moduleRecords)
-      .where(and(
-        eq(moduleRecords.org_id, actor.org_id),
-        eq(moduleRecords.installation_id, installationId),
-        eq(moduleRecords.is_deleted, false),
-        inArray(moduleRecords.id, targetIds),
-      ));
+  const targets = await askInParts(targetIds, idsAtOnce, (part) => executor
+    .select()
+    .from(moduleRecords)
+    .where(and(
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.installation_id, installationId),
+      eq(moduleRecords.is_deleted, false),
+      inArray(moduleRecords.id, part),
+    )));
   const targetById = new Map(targets.map((target) => [target.id, target]));
   const edgesBySourceField = new Map<string, RelationRow[]>();
   for (const edge of edges) {
@@ -4726,17 +4907,15 @@ async function resolveModuleRecordFields(
       if (Array.isArray(value)) value.forEach((id) => memberIds.add(id));
     }
   }
-  const memberRows = memberIds.size === 0
-    ? []
-    : await executor
-      .select({ id: users.id, name: users.name })
-      .from(orgMembers)
-      .innerJoin(users, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, actor.org_id),
-        eq(orgMembers.is_active, true),
-        inArray(orgMembers.user_id, [...memberIds]),
-      ));
+  const memberRows = await askInParts([...memberIds], idsAtOnce, (part) => executor
+    .select({ id: users.id, name: users.name })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, actor.org_id),
+      eq(orgMembers.is_active, true),
+      inArray(orgMembers.user_id, part),
+    )));
   const memberLabelById = new Map(memberRows.map((member) => [
     member.id,
     member.name.trim().slice(0, 500) || member.id,
@@ -4778,6 +4957,8 @@ export async function listModuleRecordReferences(
   slug: string,
   collectionKey: string,
   ids?: string[],
+  /** Without ids: only records whose name contains `search`, at most `limit` of them. */
+  page: { search?: string; limit?: number } = {},
 ): Promise<ModuleRecordReference[]> {
   const actor = validatedActor(actorValue);
   const installation = await findInstallation(db, actor, { slug }, 'read');
@@ -4791,12 +4972,13 @@ export async function listModuleRecordReferences(
     eq(moduleRecords.is_deleted, false),
   ];
   if (ids) conditions.push(inArray(moduleRecords.id, ids));
+  else if (page.search) conditions.push(literalModuleIlike(moduleRecords.search_title, page.search));
   const rows = await db
     .select()
     .from(moduleRecords)
     .where(and(...conditions))
     .orderBy(asc(moduleRecords.search_title), asc(moduleRecords.id))
-    .limit(ids ? Math.min(ids.length, 100) : 100);
+    .limit(ids ? Math.min(ids.length, 100) : page.limit ?? 100);
   return rows.map((row) => referenceFor(row, manifest));
 }
 
@@ -4942,6 +5124,100 @@ export async function listIncomingModuleRecords(
     toRecord(row.record, installation.installation, row.version)
   )), manifest);
   return { records, next_cursor: rows.length > limit ? encodeCursor(offset + limit) : null };
+}
+
+export type IncomingModuleLink = {
+  id: string;
+  title: string;
+  app_name: string;
+  record_type: string;
+  field_label: string;
+  href: string;
+};
+
+/**
+ * What links to this record through a `resource_ref` field of another app the
+ * actor may read. An app that is turned off, removed or closed to the actor is
+ * left out in the query itself, so neither a page nor its cursor counts it.
+ */
+export async function listIncomingModuleLinks(
+  actorValue: ModuleActor,
+  recordId: string,
+  input: { expectedInstallationId: string; limit?: number; cursor?: string },
+): Promise<{ links: IncomingModuleLink[]; next_cursor: string | null }> {
+  const actor = validatedActor(actorValue);
+  const target = await moduleRecordForRelation(db, actor, recordId, input.expectedInstallationId);
+  const { installation: targetInstallation } = await findInstallation(db, actor, { installationId: target.installation_id }, 'read');
+  const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
+  const page = (size: number, offset: number) => db
+    .select({ id: resourceRelationEdges.id, fieldKey: resourceRelationSets.relation_key, record: moduleRecords, installation: moduleInstallations, version: moduleVersions })
+    .from(resourceRelationEdges)
+    .innerJoin(resourceRelationSets, and(
+      eq(resourceRelationSets.id, resourceRelationEdges.relation_set_id),
+      eq(resourceRelationSets.org_id, resourceRelationEdges.org_id),
+      eq(resourceRelationSets.source_provider_kind, 'module'),
+    ))
+    .innerJoin(moduleRecords, and(
+      eq(moduleRecords.id, resourceRelationSets.source_resource_id),
+      eq(moduleRecords.org_id, resourceRelationSets.org_id),
+      eq(moduleRecords.installation_id, resourceRelationSets.source_provider_instance_id),
+      eq(moduleRecords.collection_key, resourceRelationSets.source_resource_type),
+      ne(moduleRecords.installation_id, target.installation_id),
+      eq(moduleRecords.is_deleted, false),
+    ))
+    .innerJoin(moduleInstallations, and(
+      eq(moduleInstallations.id, moduleRecords.installation_id),
+      eq(moduleInstallations.org_id, moduleRecords.org_id),
+      eq(moduleInstallations.is_deleted, false),
+      eq(moduleInstallations.is_enabled, true),
+    ))
+    .innerJoin(moduleVersions, installationJoinCondition())
+    .where(and(
+      eq(resourceRelationEdges.org_id, actor.org_id),
+      eq(resourceRelationEdges.target_provider_kind, 'module'),
+      eq(resourceRelationEdges.target_provider_instance_id, target.installation_id),
+      eq(resourceRelationEdges.target_resource_type, target.collection_key),
+      eq(resourceRelationEdges.target_resource_id, target.id),
+      eq(resourceRelationEdges.is_deleted, false),
+      ...(actor.kind === 'defty' || actor.kind === 'agent_employee' ? [inArray(moduleInstallations.agent_access, ['read', 'write'])] : []),
+    ))
+    .orderBy(asc(moduleInstallations.slug), asc(moduleRecords.search_title), asc(moduleRecords.id), asc(resourceRelationSets.relation_key), asc(resourceRelationEdges.id))
+    .limit(size + 1)
+    .offset(offset);
+
+  // As in the search over all apps: one app whose stored file cannot be used is left out, and never fails the others.
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
+  const links: IncomingModuleLink[] = [];
+  let offset = decodeCursor(input.cursor);
+  let more = true;
+  // A page of which nothing may be shown is passed over: an answer without links is also the last one.
+  while (more && links.length === 0) {
+    const rows = await page(limit, offset);
+    for (const row of rows.slice(0, limit)) {
+      assertInstallationAccess(actor, row.installation, 'read');
+      if (!manifests.has(row.version.id)) {
+        const manifest = await verifyManifest(row.version).catch(() => null);
+        if (!manifest) reportUnreadableAppFile(row.installation.id);
+        manifests.set(row.version.id, manifest);
+      }
+      const manifest = manifests.get(row.version.id);
+      const collection = manifest?.collections.find((candidate) => candidate.key === row.record.collection_key);
+      const field = (collection?.fields as ModuleField[] | undefined)?.find((candidate) => candidate.key === row.fieldKey);
+      if (!manifest || !collection || field?.type !== 'resource_ref'
+        || field.target.module_id !== targetInstallation.module_id || field.target.resource_type !== target.collection_key) continue;
+      links.push({
+        id: row.id,
+        title: referenceFor(row.record, manifest).label,
+        app_name: manifest.name,
+        record_type: collection.singular_name ?? collection.name,
+        field_label: field.label,
+        href: `/modules/${encodeURIComponent(row.installation.slug)}/${encodeURIComponent(collection.key)}/${encodeURIComponent(row.record.id)}`,
+      });
+    }
+    more = rows.length > limit;
+    offset += limit;
+  }
+  return { links, next_cursor: more ? encodeCursor(offset) : null };
 }
 
 export async function replaceModuleRecordRelations(
@@ -5105,13 +5381,15 @@ async function moduleImportPreviewWithExecutor(executor: ModuleDbExecutor, actor
   }
   const rows: ImportRow[] = input.rows.map((raw, index) => {
     const result = validateModuleRecordData(manifest, collection.key, raw);
-    const issues = result.success ? [] : result.issues.map((issue) => `${issue.field ?? 'Row'}: ${issue.message}`);
+    const issues = result.success ? [] : result.issues.map((issue) => describeRecordIssue(
+      collection.fields.find((field) => field.key === issue.field), issue, issue.field ? raw[issue.field] : undefined));
     for (const field of collection.fields) {
-      if (raw[field.key] !== undefined && ['relation', 'resource_ref', 'member'].includes(field.type)) issues.push(`${field.label}: link or assign this field after importing`);
+      if (raw[field.key] !== undefined && field.type === 'member') issues.push(`${field.label} can’t be imported. Set it on the record after the import.`);
     }
     const data = result.success ? result.data : raw;
     const key = data[input.match_field];
-    if (typeof key !== 'string' || !key.trim()) issues.push(`${matchField.label}: a value is required for duplicate matching`);
+    // Not a second reason beside "is required".
+    if ((typeof key !== 'string' || !key.trim()) && !(matchField.required && !key)) issues.push(`${matchField.label} needs a value in every row, because it is used to find duplicates.`);
     return { index, data, issues, state: issues.length ? 'invalid' : 'new', matches: [] };
   });
   const keys = [...new Set(rows.filter((row) => row.state !== 'invalid').map((row) => String(row.data[input.match_field]).trim().toLowerCase()))];
@@ -5182,6 +5460,19 @@ export async function commitModuleImport(actorValue: ModuleActor, inputValue: un
 }
 
 
+/**
+ * The names of the people whom these stored values name in the record type's
+ * person fields, somebody who has left included. Only for people of this
+ * workspace, now or before: any other id gets no name.
+ */
+async function namedPeople(executor: DbExecutor, orgId: string, manifest: DeftModuleManifestV1, collectionKey: string, stored: unknown[]): Promise<Array<{ id: string; label: string }>> {
+  const ids = [...new Set(stored.flatMap((data) => [...storedMemberIdsByField(manifest, collectionKey, data).values()].flatMap((named) => [...named])))];
+  if (ids.length === 0) return [];
+  const rows = await executor.select({ id: users.id, name: users.name }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, ids)));
+  return rows.flatMap((row) => row.name.trim() ? [{ id: row.id, label: row.name.trim().slice(0, 500) }] : []);
+}
+
 export async function listArchivedModuleRecords(actorValue: ModuleActor, installationId: string, inputValue: unknown) {
   const actor = validatedActor(actorValue);
   if (actor.kind !== 'human') throw new ModuleError('Archive access requires a workspace member', 'MODULE_ACCESS_DENIED', 403);
@@ -5194,7 +5485,8 @@ export async function listArchivedModuleRecords(actorValue: ModuleActor, install
     eq(moduleRecords.collection_key, input.collection_key), eq(moduleRecords.is_deleted, true),
     ...(input.search ? [ilike(moduleRecords.search_title, `%${escapeModuleLikeLiteral(input.search)}%`)] : []),
   )).orderBy(desc(moduleRecords.deleted_at), desc(moduleRecords.id)).offset(input.offset).limit(input.limit + 1);
-  return { records: rows.slice(0, input.limit).map((row) => ({ id: row.id, collection_key: row.collection_key,
+  return { members: await namedPeople(db, actor.org_id, manifest, input.collection_key, rows.slice(0, input.limit).map((row) => row.data)),
+    records: rows.slice(0, input.limit).map((row) => ({ id: row.id, collection_key: row.collection_key,
     label: row.search_title || projectModuleRecordDisplayTitle(manifest, row.collection_key, row.data) || row.id,
     subtitle: row.search_subtitle, data: row.data,
     revision: row.revision, archived_at: row.deleted_at?.toISOString() ?? null })),
@@ -5281,7 +5573,8 @@ export async function listModuleDuplicateCandidates(actorValue: ModuleActor, ins
           subtitle: row.search_subtitle, revision: row.revision, data: row.data })),
         record_offset: recordOffset, next_record_offset: rows.length > 10 ? recordOffset + 10 : null });
     }
-    return { groups, next_offset: grouped.length > input.limit ? input.offset + input.limit : null };
+    const members = await namedPeople(tx, actor.org_id, manifest, collection.key, groups.flatMap((group) => group.records.map((row) => row.data)));
+    return { groups, members, next_offset: grouped.length > input.limit ? input.offset + input.limit : null };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
@@ -5362,6 +5655,7 @@ async function moduleMergeSnapshot(executor: DbExecutor, actor: ModuleActor, ins
     source: { ...referenceFor(source, manifest), data: source.data, revision: source.revision },
     target: { ...referenceFor(target, manifest), data: target.data, revision: target.revision },
     conflicts: plan.conflicts, ready: plan.ready, merged_data: data,
+    members: await namedPeople(executor, actor.org_id, manifest, collection.key, [source.data, target.data]),
     related_records: related.map((record) => referenceFor(record, manifest)),
     relations: Object.entries(plan.relations).map(([field_key, targets]) => ({ field_key, records: targets.map((id) => ({ ...referenceFor(byId.get(id)!, manifest), archived: byId.get(id)!.is_deleted })) })),
     incoming_record_count: plan.affected_record_ids.filter((id) => id !== target.id).length, task_count: taskContext.taskIds.length,
@@ -5442,12 +5736,18 @@ export async function listModuleMergeHistory(actorValue: ModuleActor, installati
   const input = ModuleMergeHistoryRequestSchema.parse(inputValue);
   const actor = validatedActor(actorValue);
   if (actor.kind !== 'human') throw new ModuleError('Merge history requires a workspace member', 'MODULE_ACCESS_DENIED', 403);
-  await findInstallation(db, actor, { installationId }, 'write');
+  const installation = await findInstallation(db, actor, { installationId }, 'write');
+  const manifest = await verifyManifest(installation.version);
   const rows = await db.select({ id: moduleRecordMerges.id, source_record_id: moduleRecordMerges.source_record_id,
     target_record_id: moduleRecordMerges.target_record_id, source_data: moduleRecordMerges.source_data,
     target_data: moduleRecordMerges.target_data, created_at: moduleRecordMerges.created_at }).from(moduleRecordMerges).where(and(eq(moduleRecordMerges.org_id, actor.org_id),
       eq(moduleRecordMerges.installation_id, installationId), or(eq(moduleRecordMerges.source_record_id, recordId), eq(moduleRecordMerges.target_record_id, recordId))))
       .orderBy(desc(moduleRecordMerges.created_at), desc(moduleRecordMerges.id)).offset(input.offset).limit(26);
   // Task context and IDs deliberately stay out of this response; live task endpoints enforce current visibility.
-  return { merges: rows.slice(0, 25), next_offset: rows.length > 25 ? input.offset + 25 : null };
+  const shown = rows.slice(0, 25);
+  // Both records of a merge are of the same record type.
+  const [record] = shown.length === 0 ? [] : await db.select({ collection_key: moduleRecords.collection_key }).from(moduleRecords).where(and(
+    eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installationId), eq(moduleRecords.id, recordId))).limit(1);
+  const members = record ? await namedPeople(db, actor.org_id, manifest, record.collection_key, shown.flatMap((row) => [row.source_data, row.target_data])) : [];
+  return { merges: shown, members, next_offset: rows.length > 25 ? input.offset + 25 : null };
 }

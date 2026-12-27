@@ -713,7 +713,11 @@ test('a stopped reminder cannot be switched on and says why; the way to it stays
   assert.equal((await listed(fx.people.admin)).has_date_reminders, undefined);
   const { reminder } = await (await fx.request(fx.people.admin, 'POST', '/api/modules/way/date-reminders', input())).json() as { reminder: { id: string } };
   const without = manifest('1.1.0', (fields) => fields.filter(({ type }) => type !== 'date'), 'way');
-  const answer = await fx.request(fx.people.owner, 'POST', '/api/modules/way/upgrade', without, { 'x-deft-expected-manifest-digest': route.manifest_digest, 'content-type': 'application/vnd.deft.module+json' });
+  const headers = { 'x-deft-expected-manifest-digest': route.manifest_digest, 'content-type': 'application/vnd.deft.module+json' };
+  const look = async (file: unknown) => (await fx.request(fx.people.owner, 'POST', '/api/modules/way/upgrade/check', file, headers)).json();
+  assert.deepEqual(await look(without), { ok: true, version: '1.1.0', stopped_reminders: ['Vendors: 7 days before renews_on'] }, 'the look before the update names it too');
+  assert.deepEqual(await look(manifest('1.1.0', (fields) => fields, 'way')), { ok: true, version: '1.1.0' });
+  const answer = await fx.request(fx.people.owner, 'POST', '/api/modules/way/upgrade', without, headers);
   assert.equal(answer.status, 200, await answer.clone().text());
   assert.deepEqual((await answer.json() as { stopped_reminders: string[] }).stopped_reminders, ['Vendors: 7 days before renews_on']);
   assert.equal((await listed(fx.people.admin)).has_date_reminders, true);

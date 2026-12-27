@@ -1602,6 +1602,13 @@ export const ModuleRecordSearchRequestSchema = z
     }
   });
 
+/** What a `date_relative` filter takes. Next 7 and next 30 days count today, so they end 6 and 29 days after it. */
+export const MODULE_RELATIVE_DATE_PERIODS = ['past', 'today', 'next_7_days', 'next_30_days'] as const;
+
+export function isModuleRelativeDatePeriod(value: unknown): value is (typeof MODULE_RELATIVE_DATE_PERIODS)[number] {
+  return (MODULE_RELATIVE_DATE_PERIODS as readonly unknown[]).includes(value);
+}
+
 export const ModuleQueryFilterSchema = z
   .strictObject({
     field: ModuleFieldKeySchema,
@@ -1609,8 +1616,8 @@ export const ModuleQueryFilterSchema = z
     value: ModuleRecordFieldValueSchema,
   })
   .superRefine((filter, ctx) => {
-    if (filter.operator === 'date_relative' && (typeof filter.value !== 'string' || !['past', 'today', 'next_7_days'].includes(filter.value))) {
-      ctx.addIssue({ code: 'custom', path: ['value'], message: 'date_relative requires past, today or next_7_days' });
+    if (filter.operator === 'date_relative' && !isModuleRelativeDatePeriod(filter.value)) {
+      ctx.addIssue({ code: 'custom', path: ['value'], message: 'date_relative requires past, today, next_7_days or next_30_days' });
     }
     if (filter.operator === 'is_empty' && typeof filter.value !== 'boolean') {
       ctx.addIssue({ code: 'custom', path: ['value'], message: 'is_empty requires a boolean value' });
@@ -1953,6 +1960,23 @@ export const ModuleMemberGroupSchema = z.strictObject({
   members: z.array(ModuleMemberReferenceSchema).max(MODULE_LIMITS.relation_values_per_field),
 });
 
+/** Records of other apps that a record links to, as an agent is told of them. */
+export const ModuleRecordLinkGroupSchema = z.strictObject({
+  field_key: ModuleFieldKeySchema,
+  records: z.array(z.strictObject({
+    record_id: OpaqueIdSchema,
+    title: z.string().max(MODULE_LIMITS.search_title_chars),
+    type: ModuleDisplayNameSchema,
+    app: ModuleDisplayNameSchema,
+    module_id: ModuleIdSchema,
+    collection_key: ModuleKeySchema,
+  })).max(MODULE_LIMITS.relation_values_per_field),
+  /** In a list: how many further records the caller could open. The record itself names them all. */
+  more: z.number().int().positive().max(MODULE_LIMITS.relation_values_per_field).optional(),
+  /** At least one link leads to a record the caller cannot open, never how many; or the whole app is closed to it, linked to or not. */
+  not_available: z.boolean(),
+});
+
 export const ModuleRecordSchema = z.strictObject({
   resource_id: ModuleRecordResourceIdSchema,
   id: OpaqueIdSchema,
@@ -1963,6 +1987,7 @@ export const ModuleRecordSchema = z.strictObject({
   data: ModuleRecordDataSchema,
   relations: z.array(ModuleRelationGroupSchema).max(MODULE_LIMITS.fields_per_collection),
   members: z.array(ModuleMemberGroupSchema).max(MODULE_LIMITS.fields_per_collection),
+  links: z.array(ModuleRecordLinkGroupSchema).max(MODULE_LIMITS.fields_per_collection).optional(),
   revision: ModuleExpectedRevisionSchema,
   created_at: IsoTimestampSchema,
   updated_at: IsoTimestampSchema,
@@ -2132,6 +2157,7 @@ export type ModuleSavedViewCreateRequest = z.infer<typeof ModuleSavedViewCreateR
 export type ModuleSavedViewUpdateRequest = z.infer<typeof ModuleSavedViewUpdateRequestSchema>;
 export type ModuleSavedView = z.infer<typeof ModuleSavedViewSchema>;
 export type ModuleRecordReference = z.infer<typeof ModuleRecordReferenceSchema>;
+export type ModuleRecordLinkGroup = z.infer<typeof ModuleRecordLinkGroupSchema>;
 export type ModuleRelationGroup = z.infer<typeof ModuleRelationGroupSchema>;
 export type ModuleMemberReference = z.infer<typeof ModuleMemberReferenceSchema>;
 export type ModuleMemberGroup = z.infer<typeof ModuleMemberGroupSchema>;

@@ -33,8 +33,9 @@ export type ModuleDescription = {
   access: string;
 };
 
+/** What assertInstallationAccess (apps/api/src/lib/module-access-policy.ts) allows a person: every role but guest. */
 export const MODULE_ACCESS_SENTENCE =
-  "Owners, admins and members can see and change these records. Guests can't.";
+  'Everyone in the workspace except guests can see and change these records.';
 
 const MAX_OPTIONS_LISTED = 6;
 

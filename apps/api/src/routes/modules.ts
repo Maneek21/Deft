@@ -53,6 +53,7 @@ import {
   listModuleInstallations,
   listModuleNavigation,
   listModuleRecords,
+  listIncomingModuleLinks,
   listIncomingModuleRecords,
   listModuleRecordReferences,
   listModuleSavedViews,
@@ -60,6 +61,7 @@ import {
   summarizeModuleRecords,
   replaceModuleRecordRelations,
   updateBundledModule,
+  checkModuleInstallationUpgrade,
   upgradeModuleInstallationToManifest,
   updateModuleInstallation,
   updateModuleRecord,
@@ -68,13 +70,16 @@ import {
 import { createAppDateReminder, deleteAppDateReminder, listAppDateReminders, previewAppDateReminder, stoppedReminders, updateAppDateReminder } from '../lib/app-date-reminders.js';
 import { appsWithReminders } from '../lib/app-date-reminder-marks.js';
 import { isModuleError, ModuleError } from '../lib/module-errors.js';
+import { exportModuleListCsv } from '../lib/module-csv-export.js';
+import { csvFileResponse, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { parseModuleManifestUpload } from '../lib/module-manifest-upload.js';
 import {
   listResourceRelation,
   replaceResourceRelation,
   ResourceRelationError,
 } from '../lib/resource-relation-service.js';
-import { resourceAuthorizationService } from '../lib/resource-provider-adapters.js';
+import { isResourceAuthorizationError } from '../lib/resource-authorization.js';
+import { resolveCandidates } from '../lib/resource-search-service.js';
 
 export const moduleRoutes = new Hono();
 
@@ -256,6 +261,25 @@ moduleRoutes.post('/:slug/upgrade', async (c) => {
       expected_active_manifest_digest: upload.expected_active_digest,
     });
     return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+/** The same update, tried and taken back: a refusal here is the refusal the update would give. */
+moduleRoutes.post('/:slug/upgrade/check', async (c) => {
+  try {
+    const actor = moduleManagerFromContext(c);
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
+    await checkModuleInstallationUpgrade(actor, slug, upload.manifest, {
+      source: 'sideloaded',
+      expected_active_manifest_digest: upload.expected_active_digest,
+    });
+    // The update would be saved, and would say which reminders it stops. So does this.
+    const { id } = await getModuleInstallation(actor, { slug }, { allowDisabledForAdmin: true });
+    const stopped = await stoppedReminders(actor.org_id, { id, manifest: upload.manifest });
+    return c.json({ ok: true, version: upload.manifest.version, ...(stopped.length > 0 ? { stopped_reminders: stopped } : {}) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -455,6 +479,26 @@ moduleRoutes.post('/:slug/records/query', async (c) => {
   }
 });
 
+/** The list that the same body asks `/records/query` for, whole, as a CSV file. */
+moduleRoutes.post('/:slug/records/export', async (c) => {
+  try {
+    const actor = actorFromContext(c);
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    const body = recordQueryBodySchema.omit({ limit: true, cursor: true }).parse(await c.req.json().catch(() => null));
+    const installation = await getModuleInstallation(actor, { slug });
+    return csvFileResponse(await exportModuleListCsv(actor, { module_id: installation.module_id, ...body }, c.req.raw.signal));
+  } catch (error) {
+    if (error instanceof TaskExportError) {
+      if (error.status === 503) c.header('Retry-After', String(TASK_EXPORT_RETRY_SECONDS));
+      return c.json({ error: error.message, code: error.code }, error.status);
+    }
+    // The tab was closed or the request was stopped: no failure, and nobody reads this.
+    const { signal } = c.req.raw;
+    if (signal.aborted && error === signal.reason) return new Response(null, { status: 499 });
+    return moduleFailure(c, error);
+  }
+});
+
 moduleRoutes.post('/:slug/records', async (c) => {
   try {
     const actor = actorFromContext(c);
@@ -502,6 +546,20 @@ moduleRoutes.get('/:slug/records/:recordId/incoming-relations', async (c) => {
       ...query,
       expectedInstallationId: installation.id,
     }));
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+moduleRoutes.get('/:slug/records/:recordId/incoming-links', async (c) => {
+  try {
+    const actor = actorFromContext(c);
+    const installation = await getModuleInstallation(actor, { slug: ModuleSlugSchema.parse(c.req.param('slug')) });
+    const query = z.strictObject({
+      limit: z.coerce.number().int().min(1).max(100).default(25),
+      cursor: z.string().max(200).optional(),
+    }).parse(c.req.query());
+    return c.json(await listIncomingModuleLinks(actor, c.req.param('recordId'), { ...query, expectedInstallationId: installation.id }));
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -561,6 +619,8 @@ moduleRoutes.get('/:slug/records/:recordId/resource-relations/:fieldKey/options'
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     const fieldKey = ModuleFieldKeySchema.parse(c.req.param('fieldKey'));
     const query = z.string().trim().max(200).default('').parse(c.req.query('q') ?? '');
+    // The picker shows 25 at once and 100 at most; the rest are found by name.
+    const limit = z.coerce.number().int().min(1).max(100).default(25).parse(c.req.query('limit'));
     const installation = await getModuleInstallation(actor, { slug });
     const record = await getModuleRecord(actor, c.req.param('recordId'));
     if (record.installation_id !== installation.id || installation.manifest.schema_version !== '2') {
@@ -576,16 +636,20 @@ moduleRoutes.get('/:slug/records/:recordId/resource-relations/:fieldKey/options'
       actor,
       target.slug,
       field.target.resource_type,
+      undefined,
+      { search: query, limit: limit + 1 },
     );
-    const options = [];
-    for (const reference of references) {
-      if (query && !reference.label.toLocaleLowerCase().includes(query.toLocaleLowerCase())) continue;
-      options.push(await resourceAuthorizationService.resolve(
-        { org_id: actor.org_id, actor },
-        moduleResourceRef(target.id, field.target.resource_type, reference.id),
-      ));
-    }
-    return c.json({ options });
+    const outcomes = await resolveCandidates(
+      { org_id: actor.org_id, actor },
+      references.slice(0, limit).map((reference) => moduleResourceRef(target.id, field.target.resource_type, reference.id)),
+    );
+    const options = outcomes.flatMap((outcome) => {
+      if (outcome.ok) return [outcome.projection];
+      // Archived or closed since the search a moment ago: left out. A failure is never a short list.
+      if (isResourceAuthorizationError(outcome.error) && outcome.error.code !== 'RESOURCE_PROVIDER_FAILURE') return [];
+      throw outcome.error;
+    });
+    return c.json({ options, has_more: references.length > limit });
   } catch (error) {
     return moduleFailure(c, error);
   }
