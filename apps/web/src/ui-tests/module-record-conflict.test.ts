@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mergeModuleRecordEdit, moduleRecordFormValues } from './module-record-conflict';
-import type { ModuleCollection, ModuleRecord } from './modules';
+import { mergeModuleRecordEdit, moduleRecordFormValues } from '../lib/module-record-conflict';
+import type { ModuleCollection, ModuleRecord } from '../lib/modules';
 
 const field = (key: string, type: string) => ({ key, label: key, type, required: false, description: null, options: [], multiple: true, targetCollection: null, targetModuleId: null, targetResourceType: null });
 const collection = { key: 'loans', name: 'Loans', singularName: 'Loan', description: null, titleField: 'title', subtitleFields: [], views: [],

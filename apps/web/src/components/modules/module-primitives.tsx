@@ -12,10 +12,13 @@ import {
   Loader2,
   Package,
   RefreshCw,
+  Settings2,
   TableProperties,
   UsersRound,
   type LucideIcon,
 } from 'lucide-react';
+import { EmptyState } from '@/components/empty-state';
+import { MODULE_SETTINGS_HREF } from '@/lib/module-navigation';
 import type { ModuleActionFailure } from '@/lib/modules';
 
 const MODULE_ICONS: Record<string, LucideIcon> = {
@@ -43,6 +46,17 @@ export function ModuleLoadingState({ label = 'Loading apps…' }: { label?: stri
       <Loader2 size={22} className="animate-spin" style={{ color: 'var(--primary)' }} />
       <span className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>{label}</span>
     </div>
+  );
+}
+
+export function ModuleOffState({ canManage }: { canManage: boolean }) {
+  return (
+    <EmptyState
+      icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
+      title="This app is off"
+      description="Its records are kept. A workspace owner or admin can turn it back on in Settings → Apps."
+      action={canManage ? { label: 'Open app settings', href: MODULE_SETTINGS_HREF } : undefined}
+    />
   );
 }
 

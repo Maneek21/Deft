@@ -17,7 +17,7 @@ import { ModuleIncomingRecords } from '@/components/modules/module-incoming-reco
 import { ModuleResourceRelations } from '@/components/modules/module-resource-relations';
 import { ModuleMergeHistory } from '@/components/modules/module-merge-history';
 import { ModuleRecordTaskLinks } from '@/components/modules/module-record-task-links';
-import { ModuleActionError, ModuleErrorState, ModuleLoadingState } from '@/components/modules/module-primitives';
+import { ModuleActionError, ModuleErrorState, ModuleLoadingState, ModuleOffState } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { moduleListBackHref, moduleRecordHrefFromReturnContext } from '@/lib/module-list-context';
@@ -27,6 +27,7 @@ import {
   getModuleCollectionFields,
   getModuleRecordTitle,
   getModuleRecordSubtitle,
+  isModuleOffError,
   moduleActionFailure,
   moduleRequestError,
   normalizeModuleRecordResponse,
@@ -143,6 +144,10 @@ export default function ModuleRecordDetailPage() {
   // Archiving invalidates this record before navigation commits. Its expected
   // not-found response must not replace the successful action with an error.
   if (deleting || archivedRecord === `${slug}/${recordId}`) return <ModuleLoadingState label="Archiving record…" />;
+  // An owner or admin still reads the app itself; its records say it is off.
+  if (isModuleOffError(moduleState.error) || isModuleOffError(recordState.error)) {
+    return <ModuleOffState canManage={user?.role === 'owner' || user?.role === 'admin'} />;
+  }
   if (moduleState.isLoading || recordState.isLoading) return <ModuleLoadingState label="Loading record…" />;
   if (moduleState.error || recordState.error || !installedModule || !record || !collection || record.collectionKey !== collection.key) {
     const error = moduleState.error ?? recordState.error;

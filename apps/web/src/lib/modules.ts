@@ -1078,6 +1078,11 @@ export class ModuleRequestError extends Error {
   }
 }
 
+/** The answer about an app that is turned off. Whoever gets it may know that much, and nothing else about the app. */
+export function isModuleOffError(error: unknown): boolean {
+  return error instanceof ModuleRequestError && error.code === 'MODULE_DISABLED';
+}
+
 /** Said about a 409 that no fresh read clears: a reserved name and a version that is not higher name what to change instead. */
 const NOT_CLEARED_BY_REFRESH = new Set(['MODULE_SAVED_VIEW_CONFLICT', 'MODULE_IDENTITY_RESERVED', 'MODULE_UPDATE_NOT_AVAILABLE', 'MODULE_DISABLED']);
 const needsRefresh = (status: number, body: { code?: unknown }) => status === 409 && !NOT_CLEARED_BY_REFRESH.has(String(body.code));

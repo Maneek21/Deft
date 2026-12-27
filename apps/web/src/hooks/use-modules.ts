@@ -18,6 +18,7 @@ import { moduleSessionRequestPath } from '@/lib/module-session-cache';
 import { onSessionEnd } from '@/lib/session-local-data';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
 import {
+  ModuleRequestError,
   normalizeBundledModulesResponse,
   normalizeInstalledModulesResponse,
   normalizeModuleInstallation,
@@ -45,8 +46,12 @@ async function fetchModuleJson(path: string): Promise<unknown> {
   path = sessionSWRPath(path);
   const response = await api.get(path);
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: unknown };
-    throw new Error(typeof body.error === 'string' ? body.error : 'Unable to load app data.');
+    const body = await response.json().catch(() => ({})) as { error?: unknown; code?: unknown };
+    throw new ModuleRequestError(
+      typeof body.error === 'string' ? body.error : 'Unable to load app data.',
+      typeof body.code === 'string' ? body.code : null,
+      response.status,
+    );
   }
   return response.json();
 }

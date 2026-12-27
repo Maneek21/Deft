@@ -25,6 +25,7 @@ import {
   ModuleErrorState,
   ModuleIcon,
   ModuleLoadingState,
+  ModuleOffState,
 } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
 import { getAppNavigationItems, getAppNavigationModuleOwner } from '@/lib/app-navigation';
@@ -39,6 +40,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import {
   getDefaultModuleCollection,
+  isModuleOffError,
   moduleApiError,
   moduleRequestError,
   moduleCollectionHref,
@@ -269,6 +271,7 @@ export function ModuleWorkspace() {
     }), { scroll: false });
   };
 
+  if (isModuleOffError(moduleState.error)) return <ModuleOffState canManage={canManage} />;
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
   if (moduleState.error || !installedModule) {
     return (
@@ -349,12 +352,7 @@ export function ModuleWorkspace() {
           )}
 
           {!installedModule.enabled ? (
-            <EmptyState
-              icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
-              title="This app is off"
-              description="Its records are kept. A workspace owner or admin can turn it back on in Settings → Apps."
-              action={canManage ? { label: 'Open app settings', href: MODULE_SETTINGS_HREF } : undefined}
-            />
+            <ModuleOffState canManage={canManage} />
           ) : showFollowUps ? <ModuleFollowUpQueue key={slug} slug={slug} /> : !collection || !view ? (
             <EmptyState
               icon={<TableProperties size={20} style={{ color: 'var(--outline)' }} />}

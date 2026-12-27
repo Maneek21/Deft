@@ -6,7 +6,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { parseDeftModuleManifest } from '@deft/shared/modules';
 import { moduleRecords, orgs, users, orgMembers } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
-import { createModuleRecord, humanModuleActor, installModuleFromManifest } from '../src/lib/module-service.js';
+import { createModuleRecord, humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -49,7 +49,7 @@ async function workspace(people: string[] = []) {
   };
   const create = async (data: Record<string, string | string[]>) => (await createModuleRecord(owner, { module_id: installation.module_id, collection_key: 'loans', data, relations: {},
     expected_manifest_digest: installation.manifest_digest, idempotency_key: randomUUID() })).record!;
-  return { orgId, ids, installation, as, create };
+  return { orgId, ids, owner, installation, as, create };
 }
 
 test('the import preview says in plain words what is wrong with a row', { skip: !canRun }, async () => {
@@ -106,4 +106,24 @@ test('duplicates, merge preview, merge history and the archive name the people i
   await db.update(moduleRecords).set({ data: { title: 'camera', borrower: stranger } }).where(eq(moduleRecords.id, third.id));
   assert.doesNotMatch(JSON.stringify((await as('member')('/duplicates?collection_key=loans&match_field=title')).body), /Stranger/);
   assert.equal((await as('guest')('/duplicates?collection_key=loans&match_field=title')).status, 404);
+});
+
+test('a turned-off app tells a member only that it is off, and a guest nothing', { skip: !canRun }, async () => {
+  const { ids, installation, owner, as, create } = await workspace(['Mia Holt']);
+  const record = await create({ title: 'Hidden camera', borrower: ids['Mia Holt']! });
+  await updateModuleInstallation(owner, installation.slug, { enabled: false });
+  const paths = ['', `/records/${record.id}?collection_key=loans`, '/records?collection_key=loans', `/records/${record.id}/relations`, `/records/${record.id}/merge-history`,
+    '/duplicates?collection_key=loans&match_field=title', '/archive?collection_key=loans', '/saved-views'];
+  for (const path of paths) {
+    const member = await as('member')(path);
+    assert.deepEqual(member, { status: 409, body: { error: 'This app is turned off', code: 'MODULE_DISABLED' } }, path);
+    const guest = await as('guest')(path);
+    assert.ok([403, 404].includes(guest.status), path);
+    assert.doesNotMatch(JSON.stringify(guest.body), /MODULE_DISABLED|turned off|Secret|Hidden|Mia/, path);
+  }
+  assert.deepEqual((await as('guest')('')).body, { error: 'App not found', code: 'MODULE_NOT_FOUND' });
+  const forOwner = await as('owner')('');
+  assert.equal(forOwner.status, 200);
+  assert.equal(forOwner.body.module.enabled, false);
+  assert.equal((await as('owner')(`/records/${record.id}?collection_key=loans`)).body.code, 'MODULE_DISABLED');
 });

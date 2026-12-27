@@ -339,3 +339,36 @@ test('the merge history of a record shows people by name', async (t) => {
   assert.equal(await page.getByText(/u-mia|u-gone/).count(), 0);
   assert.deepEqual(errors, []);
 });
+
+const OFF = `(method, path) => path.startsWith('/api/modules/${SLUG}') ? { status: 409, body: { error: 'This app is turned off', code: 'MODULE_DISABLED' } } : undefined`;
+/** An owner or admin still gets the app itself, marked as off. */
+const OFF_FOR_ADMIN = `(method, path) => path === '/api/modules/${SLUG}' ? { body: { module: { ...window.__server.installation, enabled: false } } } : (${OFF})(method, path)`;
+for (const scene of ['workspace', 'record'] as const) {
+  test(`an app that is off says so to a member, at the address of its ${scene === 'record' ? 'record' : 'list'} (390 px)`, async (t) => {
+    const { page, errors } = await open(t, scene, { width: 390, theme: 'dark', on: OFF });
+    await page.getByRole('heading', { name: 'This app is off' }).waitFor();
+    assert.ok(await page.getByText(/Its records are kept\. A workspace owner or admin can turn it back on/).isVisible());
+    assert.equal(await page.getByRole('link', { name: 'Open app settings' }).count(), 0);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.doesNotMatch(await page.locator('body').innerText(), /Equipment loans|Camera/);
+    // Turned on again: the page is there without a reload of the browser.
+    await page.evaluate(() => { (window as any).__server.on = undefined; });
+    await page.evaluate(() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); });
+    await page.getByRole('heading', { name: scene === 'record' ? 'Camera for Ola' : 'Loans' }).first().waitFor();
+    assert.deepEqual(errors, []);
+  });
+
+  test(`an owner is shown the way to the settings, at the address of the ${scene === 'record' ? 'record' : 'list'}`, async (t) => {
+    const { page } = await open(t, scene, { role: 'owner', on: OFF_FOR_ADMIN });
+    await page.getByRole('heading', { name: 'This app is off' }).waitFor();
+    assert.ok(await page.getByRole('link', { name: 'Open app settings' }).isVisible());
+  });
+}
+
+test('a guest reads what a guest has always read', async (t) => {
+  for (const scene of ['workspace', 'record'] as const) {
+    const { page } = await open(t, scene, { role: 'guest', on: `(method, path) => path.startsWith('/api/modules/') ? { status: 404, body: { error: 'App not found', code: 'MODULE_NOT_FOUND' } } : undefined` });
+    await page.getByText('Guests can’t open workspace apps').waitFor();
+    assert.equal(await page.getByText('This app is off').count(), 0);
+  }
+});
