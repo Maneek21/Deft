@@ -349,12 +349,6 @@ export function getApprovalTier(action: string, approvalTierOverride?: ApprovalT
   return approvalTierOverride ?? TOOL_APPROVAL_TIERS[action] ?? 'full';
 }
 
-/**
- * Build an MCP ToolResult shaped like the "queued for approval" pseudo-response
- * from §3.4 of the Deft Agentic Vision plan. The LLM reads the JSON string in
- * content[0].text and is instructed by AGENTS.md to tell the user that the
- * action is pending human review.
- */
 /** What the same call with the same key hears of a proposal that was rejected or expired, instead of a second card. */
 export function endedProposal(actionId: string, status: 'rejected' | 'expired', reason: string | null) {
   return {
@@ -368,6 +362,12 @@ export function endedProposal(actionId: string, status: 'rejected' | 'expired', 
   };
 }
 
+/**
+ * Build an MCP ToolResult shaped like the "queued for approval" pseudo-response
+ * from §3.4 of the Deft Agentic Vision plan. The LLM reads the JSON string in
+ * content[0].text and is instructed by AGENTS.md to tell the user that the
+ * action is pending human review.
+ */
 export function asPseudoResult(actionId: string, message: string): ToolResult {
   return textResult({
     status: 'queued_for_approval',

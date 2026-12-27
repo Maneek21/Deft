@@ -1197,7 +1197,7 @@ export function validateModuleFieldValue(
         return validationIssue(field.key, 'invalid_value', 'Member IDs must be unique valid identifiers within the field limit');
       }
       if (!values.every((item) => OPAQUE_ID_PATTERN.test(item))) {
-        return validationIssue(field.key, 'invalid_value', 'Must be a member ID from member_list, not a name');
+        return validationIssue(field.key, 'invalid_value', 'Must be a member ID, not a name');
       }
       return null;
     }

@@ -919,6 +919,28 @@ export function moduleBulkCreateParamsRunnable(params: unknown): boolean {
   }
 }
 
+/** The digest of a stored batch: the one kept when it ended, or that of the rows it still holds. Null when it has neither. */
+function storedBulkCreateInputDigest(stored: unknown): string | null {
+  const params = stored && typeof stored === 'object' ? stored as Record<string, unknown> : {};
+  if (typeof params.input_digest === 'string') return params.input_digest;
+  return moduleBulkCreateParamsRunnable(params)
+    ? moduleBulkCreateInputDigest(normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, params) as ModuleRecordBulkCreateParams)
+    : null;
+}
+
+/** What is noted on a batch while it waits for a decision. */
+const BULK_CREATE_QUEUE_NOTES = {
+  first: 'Bulk create requires full human approval. No records have been created.',
+  retry: 'Bulk create retry requires fresh human approval. No additional records have been created.',
+  reused: 'Bulk create already requires human approval',
+} as const;
+
+/** Why a proposal ended. What was noted when it was queued says nothing about that. */
+function endedReason(error: string | null): string | null {
+  return !error || error.startsWith('Approval policy changed') || (Object.values(BULK_CREATE_QUEUE_NOTES) as string[]).includes(error)
+    ? null : error;
+}
+
 /** One reviewed parent action owns a batch. Child record receipts remain
  * independently idempotent. A terminal partial failure is retained and an
  * exact resubmission creates a linked, newly reviewed retry attempt. */
@@ -961,26 +983,25 @@ export async function claimModuleBulkCreateAgentAction(params: {
         sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
         sql`${agentActions.params}->>'idempotency_digest' = ${idempotencyDigest}`,
       );
-    const [existing] = await tx.select().from(agentActions).where(and(
+    const rows = await tx.select().from(agentActions).where(and(
       eq(agentActions.org_id, params.orgId),
       eq(agentActions.action, MODULE_RECORD_BULK_CREATE_ACTION),
       actorScope,
       inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
       idempotencyMatch,
-    )).orderBy(desc(agentActions.created_at)).limit(1);
+    )).orderBy(desc(agentActions.created_at));
+    // An agent employee's own call hears how its same batch ended, also when other content was refused under the key since.
+    // Other content that waits or was approved under the key is a conflict; with neither, this is a new proposal.
+    const ownCall = Boolean(params.agentEmployeeId) && params.values.source === 'mcp' && !params.values.plan_id;
+    const sameBatch = (row: (typeof rows)[number]) => storedBulkCreateInputDigest(row.params) === inputDigest;
+    const existing = ownCall
+      ? rows.find((row) => (row.approval_status === 'pending' || row.approval_status === 'approved') && !sameBatch(row)) ?? rows.find(sameBatch)
+      : rows[0];
     if (existing) {
       const existingParams = existing.params && typeof existing.params === 'object'
         ? existing.params as Record<string, unknown>
         : {};
-      const existingInputDigest = typeof existingParams.input_digest === 'string'
-        ? existingParams.input_digest
-        : moduleBulkCreateInputDigest(
-          normalizeAgentModuleBulkCreateParams(
-            MODULE_RECORD_BULK_CREATE_ACTION,
-            existingParams,
-          ) as ModuleRecordBulkCreateParams,
-        );
-      if (existingInputDigest !== inputDigest) {
+      if (!sameBatch(existing)) {
         throw new Error('Idempotency key was already used for a different batch of app records');
       }
       const partialResult = existing.result && typeof existing.result === 'object'
@@ -4117,10 +4138,8 @@ async function executeActionDirectLocked(
   }
   if (isModuleRecordBulkCreateAction(action) && actionRecord.approval_status === 'pending') {
     const error = reusedModuleBulkCreateAction
-      ? actionRecord.error ?? 'Bulk create already requires human approval'
-      : retryModuleBulkCreateAction
-        ? 'Bulk create retry requires fresh human approval. No additional records have been created.'
-        : 'Bulk create requires full human approval. No records have been created.';
+      ? actionRecord.error ?? BULK_CREATE_QUEUE_NOTES.reused
+      : retryModuleBulkCreateAction ? BULK_CREATE_QUEUE_NOTES.retry : BULK_CREATE_QUEUE_NOTES.first;
     if (!reusedModuleBulkCreateAction) {
       await db.update(agentActions).set({ error }).where(and(
         eq(agentActions.id, actionRecord.id), eq(agentActions.org_id, orgId),
@@ -4255,9 +4274,7 @@ async function executeActionDirectLocked(
     };
   }
   if (reusedModuleTaskLinkAction && (actionRecord.approval_status === 'rejected' || actionRecord.approval_status === 'expired')) {
-    // What was noted when the proposal was queued says nothing about its end.
-    const reason = actionRecord.error?.startsWith('Approval policy changed') ? null : actionRecord.error;
-    return { actionId: actionRecord.id, success: false, result: null, error: endedProposal(actionRecord.id, actionRecord.approval_status, reason).error };
+    return { actionId: actionRecord.id, success: false, result: null, error: endedProposal(actionRecord.id, actionRecord.approval_status, endedReason(actionRecord.error)).error };
   }
   if (
     reusedModuleBulkCreateAction
@@ -4268,8 +4285,8 @@ async function executeActionDirectLocked(
       success: false,
       result: actionRecord.result,
       error: options?.agentEmployeeId
-        ? endedProposal(actionRecord.id, actionRecord.approval_status, actionRecord.error).error
-        : actionRecord.error ?? `Bulk create was ${actionRecord.approval_status}`,
+        ? endedProposal(actionRecord.id, actionRecord.approval_status, endedReason(actionRecord.error)).error
+        : endedReason(actionRecord.error) ?? `Bulk create was ${actionRecord.approval_status}`,
     };
   }
 

@@ -1095,14 +1095,21 @@ function parseRecordData(
   manifest: DeftModuleManifestV1,
   collectionKey: string,
   data: unknown,
+  /** An agent's tool reads the refusal: it is told where a member id comes from. */
+  options: { forAgent?: boolean } = {},
 ): ModuleRecordData {
   try {
     return parseModuleRecordData(manifest, collectionKey, data);
   } catch (error) {
-    if (error instanceof ModuleRecordValidationError) throw validationError(error);
-    throw error;
+    if (!(error instanceof ModuleRecordValidationError)) throw error;
+    if (!options.forAgent) throw validationError(error);
+    const people = new Set(collectionFor(manifest, collectionKey).fields.flatMap((field) => field.type === 'member' ? [field.key] : []));
+    throw validationError(new ModuleRecordValidationError(error.issues.map((issue) => issue.field !== null && people.has(issue.field)
+      ? { ...issue, message: `${issue.message}. ${WHERE_A_MEMBER_ID_COMES_FROM}` } : issue)));
   }
 }
+
+const WHERE_A_MEMBER_ID_COMES_FROM = 'A person field takes a member id from member_list, not a name.';
 
 async function assertMemberFieldsValid(
   executor: DbExecutor,
@@ -1180,7 +1187,7 @@ async function assertMemberFieldsValid(
     }
   }
   if (options.forAgent && problems.some(({ id }) => !memberIds.has(id))) {
-    sentences.push('A person field takes a member id from member_list, not a name.');
+    sentences.push(WHERE_A_MEMBER_ID_COMES_FROM);
   }
   sentences.push(options.appUpdate
     ? 'Clear or replace them in those records, then update the App again.'
@@ -1543,6 +1550,20 @@ export async function expirePendingModuleActions(
         }))).digest('hex')}`,
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
+    // An employee's batch keeps the digest of its key and the action it retries, so the same call hears how it ended.
+    if (action.action === 'module_record_bulk_create' && action.agent_employee_id) {
+      if (typeof params.idempotency_digest === 'string') {
+        terminalParams.idempotency_digest = params.idempotency_digest;
+      } else if (typeof params.idempotency_key === 'string') {
+        const { moduleBulkCreateActionIdempotencyDigest } = await import('./agent-actions.js');
+        terminalParams.idempotency_digest = moduleBulkCreateActionIdempotencyDigest({
+          orgId, userId: action.user_id, agentEmployeeId: action.agent_employee_id, idempotencyKey: params.idempotency_key,
+        });
+      }
+      if (typeof params.__deft_bulk_retry_of_action_id === 'string') {
+        terminalParams.__deft_bulk_retry_of_action_id = params.__deft_bulk_retry_of_action_id;
+      }
+    }
     // A person's own import keeps naming that person (kind and client only).
     if (proposedByPerson) {
       const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
@@ -3158,7 +3179,7 @@ export async function preflightModuleMutationWithExecutor(
     );
     assertExpectedManifest(installation.version, createInput.expected_manifest_digest);
     const manifest = await verifyManifest(installation.version);
-    const data = parseRecordData(manifest, createInput.collection_key, createInput.data);
+    const data = parseRecordData(manifest, createInput.collection_key, createInput.data, { forAgent: isAgentCaller(actor) });
     const relations = ModuleRelationPatchSchema.parse(createInput.relations ?? {});
     await assertMemberFieldsValid(executor, actor.org_id, manifest, createInput.collection_key, data, { forAgent: isAgentCaller(actor) });
     await prepareRelationReplacements(
@@ -3215,7 +3236,7 @@ export async function preflightModuleMutationWithExecutor(
     };
     for (const field of updateInput.unset_fields ?? []) delete merged[field];
     const manifest = await verifyManifest(installation.version);
-    const data = parseRecordData(manifest, current.collection_key, merged);
+    const data = parseRecordData(manifest, current.collection_key, merged, { forAgent: isAgentCaller(actor) });
     // An edit keeps a person who has left in the field that already named them.
     await assertMemberFieldsValid(executor, actor.org_id, manifest, current.collection_key, data, {
       forAgent: isAgentCaller(actor),
@@ -3261,7 +3282,7 @@ async function createModuleRecordWithExecutor(
     );
     assertExpectedManifest(installation.version, input.expected_manifest_digest);
     const manifest = await verifyManifest(installation.version);
-    const data = parseRecordData(manifest, input.collection_key, input.data);
+    const data = parseRecordData(manifest, input.collection_key, input.data, { forAgent: isAgentCaller(actor) });
     const relationReplacements = ModuleRelationPatchSchema.parse(input.relations ?? {});
     await assertMemberFieldsValid(tx, actor.org_id, manifest, input.collection_key, data, { forAgent: isAgentCaller(actor) });
 
@@ -3458,7 +3479,7 @@ export async function updateModuleRecord(
     const merged: Record<string, unknown> = { ...(current.data as Record<string, unknown>), ...patch };
     for (const field of unsetFields) delete merged[field];
     const manifest = await verifyManifest(installation.version);
-    const data = parseRecordData(manifest, current.collection_key, merged);
+    const data = parseRecordData(manifest, current.collection_key, merged, { forAgent: isAgentCaller(actor) });
     // An edit keeps a person who has left in the field that already named them.
     await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data, {
       forAgent: isAgentCaller(actor),

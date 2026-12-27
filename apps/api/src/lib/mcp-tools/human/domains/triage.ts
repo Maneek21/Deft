@@ -276,16 +276,22 @@ export async function humanActivityQuery(args: { limit?: number; tool_name?: str
     created_at: Date;
   }>;
   const enriched = await enrichOAuthAuditActions(ctx.org_id, ctx.user_id, actions);
-  return textResult(hasScope(ctx, 'read:modules') ? enriched : enriched.map(withoutAppRecords));
+  if (hasScope(ctx, 'read:modules')) return textResult(enriched);
+  // Read here: the registry is made of these files.
+  const { HUMAN_TOOLS } = await import('../registry.js');
+  return textResult(enriched.map((action) => withoutAppRecords(action, HUMAN_TOOLS)));
 }
 
 /**
  * A call of an app tool, for a key that may not read apps: that it happened, and nothing of what it was about. The log
- * holds the calls of all the person's keys, so another key's record ids would come through here.
+ * holds the calls of all the person's keys, so another key's record ids would come through here. An installed app
+ * chooses the names of its tools, so every tool that is not one of Deft's own (`own`) counts as an app's.
  */
-function withoutAppRecords<T extends { metadata: Record<string, unknown> | null; receipt: { title: string; detail: string; target_kind?: string } }>(action: T): T {
+function withoutAppRecords<T extends { metadata: Record<string, unknown> | null; receipt: { title: string; detail: string; target_kind?: string } }>(
+  action: T, own: Readonly<Record<string, unknown>>,
+): T {
   const tool = action.metadata?.tool_name;
-  if (typeof tool !== 'string' || !/^(?:module|app)_/.test(tool)) return action;
+  if (typeof tool !== 'string' || (Object.hasOwn(own, tool) && !/^(?:module|app)_/.test(tool))) return action;
   const { title, detail, target_kind } = action.receipt;
   const success = action.metadata?.success;
   return {
