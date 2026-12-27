@@ -5,11 +5,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import type pg from 'pg';
-import type { ModuleActor } from '@deft/shared/modules';
+import pg from 'pg';
+import { parseSupportedDeftModuleManifest, type ModuleActor } from '@deft/shared/modules';
 import { RESOURCE_CONTRACT_VERSIONS, type ModuleResourceRefV1 } from '@deft/shared/resources';
 import {
-  createModuleRecord, employeeModuleActor, getModuleInstallation, humanModuleActor, installBundledModule, updateModuleInstallation,
+  archiveModuleRecord, createModuleRecord, employeeModuleActor, getModuleInstallation, getModuleRecord, humanModuleActor, installBundledModule, updateModuleInstallation, upgradeModuleInstallationToManifest,
 } from '../../src/lib/module-service.js';
 import { moduleRoutes } from '../../src/routes/modules.js';
 
@@ -107,6 +107,34 @@ export async function whileRemoved(client: pg.Client, installation: string, work
   try { await work(); } finally {
     await client.query('UPDATE module_installations SET is_deleted = false, deleted_at = NULL, deleted_by_actor_type = NULL, deleted_by_actor_id = NULL WHERE id = $1', [installation]);
   }
+}
+
+export async function archive(org: LinkOrg, app: 'contacts' | 'invoices', record: string): Promise<void> {
+  await archiveModuleRecord(org.actor, { record_id: record, expected_revision: (await getModuleRecord(org.actor, record)).revision,
+    expected_manifest_digest: (await getModuleInstallation(org.actor, { slug: app })).manifest_digest, idempotency_key: `archive-${record}` });
+}
+
+/** Updates the invoices app to a version with one more link field, `person`, which points to the people of Contacts. */
+export async function addPersonField(org: LinkOrg): Promise<void> {
+  const file = structuredClone(invoicesFile);
+  file.version = '1.1.0';
+  file.collections[0]!.fields.push({ key: 'person', label: 'Person', type: 'resource_ref', target: { module_id: CONTACTS_ID, resource_type: 'contacts' } });
+  const { manifest_digest } = await getModuleInstallation(org.actor, { slug: 'invoices' });
+  await upgradeModuleInstallationToManifest(org.actor, 'invoices', parseSupportedDeftModuleManifest(file), { source: 'sideloaded', expected_active_manifest_digest: manifest_digest });
+}
+
+export type Question = { text: string; values: unknown[] };
+
+/** What the server asks the database while `work` runs. */
+export async function questionsDuring<T>(work: () => Promise<T>): Promise<{ answer: T; questions: Question[] }> {
+  const questions: Question[] = [];
+  const client = pg.Client.prototype as any;
+  const query = client.query;
+  client.query = function (this: unknown, asked: any, values: unknown, ...rest: unknown[]) {
+    questions.push({ text: typeof asked === 'string' ? asked : asked.text, values: Array.isArray(values) ? values : asked.values ?? [] });
+    return query.call(this, asked, values, ...rest);
+  };
+  try { return { answer: await work(), questions }; } finally { client.query = query; }
 }
 
 export async function dropLinkOrg(client: pg.Client, org: LinkOrg): Promise<void> {

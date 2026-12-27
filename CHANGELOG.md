@@ -13,11 +13,11 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### Changed
 
 - **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
-- **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. It needs read access in both apps. Without that it is told only that something is not available.
+- **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
 
 ### Fixed
 
-- **A link from one app to another finds every record.** The list to choose from shows the first 25 and searches all of them by name. Until now it only knew the first hundred.
+- **A link from one app to another finds every record.** The list to choose from shows the first 25, up to 100 with **Load more**, and searches all of them by name. Until now it only knew the first hundred.
 - **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)

@@ -1964,7 +1964,9 @@ export const ModuleRecordLinkGroupSchema = z.strictObject({
     module_id: ModuleIdSchema,
     collection_key: ModuleKeySchema,
   })).max(MODULE_LIMITS.relation_values_per_field),
-  /** At least one link leads to a record the caller cannot open. Never how many. */
+  /** In a list: how many further records the caller could open. The record itself names them all. */
+  more: z.number().int().positive().max(MODULE_LIMITS.relation_values_per_field).optional(),
+  /** At least one link leads to a record the caller cannot open, never how many; or the whole app is closed to it, linked to or not. */
   not_available: z.boolean(),
 });
 

@@ -77,9 +77,6 @@ import { resolveCandidates } from '../lib/resource-search-service.js';
 
 export const moduleRoutes = new Hono();
 
-/** How many records the picker of a link shows at once; the rest are found by name. */
-const RESOURCE_OPTIONS_PAGE = 25;
-
 const lifecycleSchema = z.strictObject({
   enabled: z.boolean().optional(),
   agent_access: z.enum(['none', 'read', 'write']).optional(),
@@ -542,6 +539,8 @@ moduleRoutes.get('/:slug/records/:recordId/resource-relations/:fieldKey/options'
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     const fieldKey = ModuleFieldKeySchema.parse(c.req.param('fieldKey'));
     const query = z.string().trim().max(200).default('').parse(c.req.query('q') ?? '');
+    // The picker shows 25 at once and 100 at most; the rest are found by name.
+    const limit = z.coerce.number().int().min(1).max(100).default(25).parse(c.req.query('limit'));
     const installation = await getModuleInstallation(actor, { slug });
     const record = await getModuleRecord(actor, c.req.param('recordId'));
     if (record.installation_id !== installation.id || installation.manifest.schema_version !== '2') {
@@ -558,17 +557,17 @@ moduleRoutes.get('/:slug/records/:recordId/resource-relations/:fieldKey/options'
       target.slug,
       field.target.resource_type,
       undefined,
-      { search: query, limit: RESOURCE_OPTIONS_PAGE + 1 },
+      { search: query, limit: limit + 1 },
     );
     const outcomes = await resolveCandidates(
       { org_id: actor.org_id, actor },
-      references.slice(0, RESOURCE_OPTIONS_PAGE).map((reference) => moduleResourceRef(target.id, field.target.resource_type, reference.id)),
+      references.slice(0, limit).map((reference) => moduleResourceRef(target.id, field.target.resource_type, reference.id)),
     );
     const options = outcomes.map((outcome) => {
       if (!outcome.ok) throw outcome.error;
       return outcome.projection;
     });
-    return c.json({ options, has_more: references.length > RESOURCE_OPTIONS_PAGE });
+    return c.json({ options, has_more: references.length > limit });
   } catch (error) {
     return moduleFailure(c, error);
   }

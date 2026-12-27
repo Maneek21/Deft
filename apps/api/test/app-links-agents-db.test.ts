@@ -1,7 +1,7 @@
 // An agent that reads a record of one app is told the title and type of the
 // record of another app it links to, only when it may read both apps.
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, before, mock } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -16,7 +16,8 @@ import { ROOM_GUEST_REFUSAL } from '../src/lib/mcp-tools/room-reads.js';
 import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
-import { addRecord, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, seedLinkOrg, setApp, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { moduleResourceProviderAdapter } from '../src/lib/resource-provider-adapters.js';
+import { addRecord, archive, CONTACTS_ID, dropLinkOrg, employeeActor, INVOICES_ID, link, questionsDuring, seedLinkOrg, setApp, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -34,7 +35,7 @@ const both = () => [
   { field_key: 'company', records: [company(acme, 'Acme')], not_available: false },
   { field_key: 'also_for', records: [company(globex, 'Globex'), company(acme, 'Acme')], not_available: false },
 ];
-/** And once the other app is closed to it: no name, and no number of links. */
+/** And once the other app is closed to it: no name, and the same whether or not there is a link. */
 const closed = [{ field_key: 'company', records: [], not_available: true }, { field_key: 'also_for', records: [], not_available: true }];
 
 before(async () => {
@@ -104,6 +105,55 @@ test('agent access off in the other app: only "not available", no name, no id an
     assert.deepEqual(answer.links, closed, name);
     for (const secret of ['Acme', 'Globex', acme, globex]) assert.ok(!answer.text.includes(secret), `${name}: ${secret}`);
   }
+});
+
+test('a closed app gives the same answer for a record that links to it and one that does not', { skip }, async () => {
+  await setApp(org, 'invoices', { agent_access: 'read' });
+  await setApp(org, 'contacts', { agent_access: 'none' });
+  const plain = await addRecord(org, 'invoices', 'INV-PLAIN');
+  const read = async (id: string) => ((await executeModuleReadOperation(employeeActor(org), 'module_record_get', { record_id: id })).result as any).record.links;
+  assert.deepEqual(await read(plain), closed);
+  assert.deepEqual(await read(plain), await read(invoice));
+  await setApp(org, 'contacts', { agent_access: 'read' });
+  assert.deepEqual(await read(plain), [{ field_key: 'company', records: [], not_available: false }, { field_key: 'also_for', records: [], not_available: false }]);
+});
+
+test('many links: a list names the first three and counts the rest, the record names all, and what is archived is in neither', { skip }, async () => {
+  await setApp(org, 'invoices', { agent_access: 'read' });
+  await setApp(org, 'contacts', { agent_access: 'read' });
+  const companies: string[] = [];
+  for (let n = 0; n < 100; n += 1) companies.push(await addRecord(org, 'contacts', `Many ${String(n).padStart(3, '0')}`));
+  const many = await addRecord(org, 'invoices', 'INV-MANY');
+  await link(org, many, companies, 'also_for');
+  await archive(org, 'contacts', companies[1]!);
+  const names = (record: any) => record.links[1].records.map((one: { title: string }) => one.title);
+  const list = await questionsDuring(() => executeModuleReadOperation(employeeActor(org), 'module_record_query', { module_id: INVOICES_ID, collection_key: 'invoices', filters: [], limit: 100 }));
+  const listed = (list.answer.result as any).items.find((item: { id: string }) => item.id === many);
+  assert.deepEqual([names(listed), listed.links[1].more, listed.links[1].not_available], [['Many 000', 'Many 002', 'Many 003'], 96, true]);
+  assert.ok(list.questions.every(({ values }) => values.length <= 110), 'no question grows with the number of links');
+  // The stored links are asked for by record type too, as their index has it.
+  const stored = list.questions.filter(({ text }) => text.includes('"resource_relation_edges"'));
+  assert.equal(stored.length, 1);
+  assert.match(stored[0]!.text, /"source_provider_instance_id" = \$\d+ and "resource_relation_sets"."source_resource_type" in/);
+  const one = ((await executeModuleReadOperation(employeeActor(org), 'module_record_get', { record_id: many })).result as any).record;
+  assert.deepEqual([names(one).length, names(one)[98], Object.hasOwn(one.links[1], 'more'), one.links[1].not_available], [99, 'Many 099', false, true]);
+});
+
+test('when the other app cannot be asked the links are not available, and the log says so without a name', { skip }, async () => {
+  await setApp(org, 'invoices', { agent_access: 'read' });
+  await setApp(org, 'contacts', { agent_access: 'read' });
+  const lines: string[] = [];
+  const warn = mock.method(console, 'warn', (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); });
+  const broken = mock.method(moduleResourceProviderAdapter, 'resolveMany', async () => { throw new Error('connection lost while reading Acme'); });
+  try {
+    const answer = await executeModuleReadOperation(employeeActor(org), 'module_record_get', { record_id: invoice });
+    assert.deepEqual((answer.result as any).record.links, closed);
+  } finally { broken.mock.restore(); warn.mock.restore(); }
+  assert.deepEqual(lines, [`[modules] links of installation ${org.invoices} could not be read; they are shown as not available`]);
+  // A closed app is no failure.
+  await setApp(org, 'contacts', { agent_access: 'none' });
+  const quiet = mock.method(console, 'warn', () => undefined);
+  try { await executeModuleReadOperation(employeeActor(org), 'module_record_get', { record_id: invoice }); assert.equal(quiet.mock.callCount(), 0); } finally { quiet.mock.restore(); }
 });
 
 test('agent access off in the app that holds the link: no record at all, as before', { skip }, async () => {

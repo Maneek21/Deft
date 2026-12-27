@@ -5,7 +5,7 @@ import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { archiveModuleRecord, getModuleInstallation, getModuleRecord, listIncomingModuleLinks } from '../src/lib/module-service.js';
-import { addRecord, dropLinkOrg, employeeActor, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addPersonField, addRecord, dropLinkOrg, employeeActor, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -60,6 +60,21 @@ test('a link that was taken away is gone, and pages hold every link once', { ski
   const moved = first.body.links[0].href.split('/').at(-1);
   await link(org, moved, [], 'company', 1);
   assert.deepEqual(titles(await web(org)(incoming(busy))), ['B-2', 'B-3', 'B-4', 'B-5']);
+});
+
+test('a link of a field that points to another record type today is not listed, and a page of such links is passed over', { skip }, async () => {
+  await addPersonField(org);
+  const [target, alone] = [await addRecord(org, 'contacts', 'Moved'), await addRecord(org, 'contacts', 'Moved alone')];
+  for (let n = 1; n <= 5; n += 1) await link(org, await addRecord(org, 'invoices', `OLD-${n}`), [target]);
+  for (let n = 1; n <= 3; n += 1) await link(org, await addRecord(org, 'invoices', `ALONE-${n}`), [alone]);
+  await link(org, await addRecord(org, 'invoices', 'Z-KEPT'), [target], 'also_for');
+  assert.equal((await web(org)(incoming(target))).body.links.length, 6);
+  // Written straight into the table: links to a company, under a field that points to people.
+  await client.query(`UPDATE resource_relation_sets SET relation_key = 'person' WHERE org_id = $1 AND relation_key = 'company'
+    AND id IN (SELECT relation_set_id FROM resource_relation_edges WHERE target_resource_id = ANY($2))`, [org.orgId, [target, alone]]);
+  const answer = await web(org)(incoming(target, '?limit=2'));
+  assert.deepEqual([titles(answer), answer.body.next_cursor], [['Z-KEPT'], null]);
+  assert.deepEqual((await web(org)(incoming(alone, '?limit=2'))).body, nothing);
 });
 
 test('an archived record that links here is not named', { skip }, async () => {

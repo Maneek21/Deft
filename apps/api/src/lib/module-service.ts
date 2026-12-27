@@ -4793,7 +4793,7 @@ export async function listModuleRecordReferences(
     .from(moduleRecords)
     .where(and(...conditions))
     .orderBy(asc(moduleRecords.search_title), asc(moduleRecords.id))
-    .limit(Math.min(ids?.length ?? page.limit ?? 100, 100));
+    .limit(ids ? Math.min(ids.length, 100) : page.limit ?? 100);
   return rows.map((row) => referenceFor(row, manifest));
 }
 
@@ -4964,8 +4964,7 @@ export async function listIncomingModuleLinks(
   const target = await moduleRecordForRelation(db, actor, recordId, input.expectedInstallationId);
   const { installation: targetInstallation } = await findInstallation(db, actor, { installationId: target.installation_id }, 'read');
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
-  const offset = decodeCursor(input.cursor);
-  const rows = await db
+  const page = (size: number, offset: number) => db
     .select({ id: resourceRelationEdges.id, fieldKey: resourceRelationSets.relation_key, record: moduleRecords, installation: moduleInstallations, version: moduleVersions })
     .from(resourceRelationEdges)
     .innerJoin(resourceRelationSets, and(
@@ -4998,33 +4997,42 @@ export async function listIncomingModuleLinks(
       ...(actor.kind === 'defty' || actor.kind === 'agent_employee' ? [inArray(moduleInstallations.agent_access, ['read', 'write'])] : []),
     ))
     .orderBy(asc(moduleInstallations.slug), asc(moduleRecords.search_title), asc(moduleRecords.id), asc(resourceRelationSets.relation_key), asc(resourceRelationEdges.id))
-    .limit(limit + 1)
+    .limit(size + 1)
     .offset(offset);
 
   // As in the search over all apps: one app whose stored file cannot be used is left out, and never fails the others.
   const manifests = new Map<string, DeftModuleManifestV1 | null>();
   const links: IncomingModuleLink[] = [];
-  for (const row of rows.slice(0, limit)) {
-    assertInstallationAccess(actor, row.installation, 'read');
-    if (!manifests.has(row.version.id)) {
-      const manifest = await verifyManifest(row.version).catch(() => null);
-      if (!manifest) reportUnreadableAppFile(row.installation.id);
-      manifests.set(row.version.id, manifest);
+  let offset = decodeCursor(input.cursor);
+  let more = true;
+  // A page of which nothing may be shown is passed over: an answer without links is also the last one.
+  while (more && links.length === 0) {
+    const rows = await page(limit, offset);
+    for (const row of rows.slice(0, limit)) {
+      assertInstallationAccess(actor, row.installation, 'read');
+      if (!manifests.has(row.version.id)) {
+        const manifest = await verifyManifest(row.version).catch(() => null);
+        if (!manifest) reportUnreadableAppFile(row.installation.id);
+        manifests.set(row.version.id, manifest);
+      }
+      const manifest = manifests.get(row.version.id);
+      const collection = manifest?.collections.find((candidate) => candidate.key === row.record.collection_key);
+      const field = (collection?.fields as ModuleField[] | undefined)?.find((candidate) => candidate.key === row.fieldKey);
+      if (!manifest || !collection || field?.type !== 'resource_ref'
+        || field.target.module_id !== targetInstallation.module_id || field.target.resource_type !== target.collection_key) continue;
+      links.push({
+        id: row.id,
+        title: referenceFor(row.record, manifest).label,
+        app_name: manifest.name,
+        record_type: collection.singular_name ?? collection.name,
+        field_label: field.label,
+        href: `/modules/${encodeURIComponent(row.installation.slug)}/${encodeURIComponent(collection.key)}/${encodeURIComponent(row.record.id)}`,
+      });
     }
-    const manifest = manifests.get(row.version.id);
-    const collection = manifest?.collections.find((candidate) => candidate.key === row.record.collection_key);
-    const field = (collection?.fields as ModuleField[] | undefined)?.find((candidate) => candidate.key === row.fieldKey);
-    if (!manifest || !collection || field?.type !== 'resource_ref' || field.target.module_id !== targetInstallation.module_id) continue;
-    links.push({
-      id: row.id,
-      title: referenceFor(row.record, manifest).label,
-      app_name: manifest.name,
-      record_type: collection.singular_name ?? collection.name,
-      field_label: field.label,
-      href: `/modules/${encodeURIComponent(row.installation.slug)}/${encodeURIComponent(collection.key)}/${encodeURIComponent(row.record.id)}`,
-    });
+    more = rows.length > limit;
+    offset += limit;
   }
-  return { links, next_cursor: rows.length > limit ? encodeCursor(offset + limit) : null };
+  return { links, next_cursor: more ? encodeCursor(offset) : null };
 }
 
 export async function replaceModuleRecordRelations(

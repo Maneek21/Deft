@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportWorkspace } from '../src/lib/workspace-export/export.js';
 import { NOT_INCLUDED, type ExportScope } from '../src/lib/workspace-export/format.js';
-import { addRecord, CONTACTS_ID, dropLinkOrg, link, seedLinkOrg, setApp, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addRecord, archive, CONTACTS_ID, dropLinkOrg, link, seedLinkOrg, setApp, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -91,6 +91,22 @@ test('one person gets no link to or from an app that is turned off; the whole wo
   } finally { await setApp(org, 'contacts', { enabled: true }); }
   await setApp(org, 'invoices', { enabled: false });
   try { assert.equal(await (await run({ kind: 'member', member: org.member })).has(LINKS), false); } finally { await setApp(org, 'invoices', { enabled: true }); }
+});
+
+test('a linked record that is archived is left out, and the numbers of the others show no gap', { skip }, async () => {
+  const [gone, stays] = [await addRecord(org, 'contacts', 'Gone Ltd'), await addRecord(org, 'contacts', 'Stays Ltd')];
+  const source = await addRecord(org, 'invoices', 'GAP');
+  await link(org, source, [acme, gone, stays], 'also_for');
+  await archive(org, 'contacts', gone);
+  try {
+    for (const scope of [{ kind: 'workspace' }, { kind: 'member', member: org.member }] as const) {
+      const whole = await run(scope);
+      const own = (await whole.rows(LINKS)).filter((row) => row.source_record_id === source);
+      assert.deepEqual(own.map((row) => [row.target_record_id, row.position]), [[acme, 0], [stays, 1]]);
+      assert.ok(!(await whole.text(LINKS)).includes(gone));
+      assert.doesNotMatch(await whole.text('data/modules/contacts/collections/companies.jsonl'), /Gone Ltd/);
+    }
+  } finally { await link(org, source, [], 'also_for', 1); }
 });
 
 test('a removed app, a guest and another workspace: no link', { skip }, async () => {

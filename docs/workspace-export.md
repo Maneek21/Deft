@@ -154,7 +154,7 @@ document's Markdown copy, an image of a Deft file is written as
 | `modules/<slug>/schema.json` | (one object) | the module's collections and their fields: `key`, `label`, `type`, `required`, `multiple`, `options`, `target_module_id` (for a link to a record of another module), `target_collection` |
 | `modules/<slug>/collections/<collection>.jsonl` | record | `id`, `collection`, `revision`, `fields` (only fields the module declares), `created_at`, `updated_at` |
 | `modules/<slug>/relations.jsonl` | link between records | `field`, `source_record_id`, `target_record_id`, `position`, `created_at` |
-| `modules/<slug>/links.jsonl` | link from a field of type `resource_ref`, usually to a record of another module | `field`, `source_record_id`, `target_module_id` (find its `folder` in `modules.jsonl`), `target_collection`, `target_record_id`, `position`, `created_at` |
+| `modules/<slug>/links.jsonl` | link from a field of type `resource_ref`, usually to a record of another module | `field`, `source_record_id`, `target_module_id` (find its `folder` in `modules.jsonl`), `target_collection`, `target_record_id`, `position` (counted over the links in this file), `created_at` |
 
 A user id names someone in the workspace; an id that would name anyone else is
 written as `null`. `parent_missing` is true when a reply's message was deleted

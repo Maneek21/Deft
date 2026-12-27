@@ -173,12 +173,14 @@ export async function exportModules(snapshot: Snapshot, writer: ArchiveWriter, c
   }
   await listed.close();
 
-  // Links to records of any module, after the loop has settled which modules this export holds.
+  // Links to records of any module, after the loop has settled which modules this export holds. Their positions are
+  // counted here: a gap in the stored ones would tell of a link that is left out.
   const held = sql.join([...exported.keys()].map((id) => sql`${id}`), sql`, `);
   for (const [installation, folder] of exported) {
     const links = await writer.jsonl(`${folder}/links.jsonl`);
     for await (const link of snapshot.rows(sql`SELECT s.relation_key AS field, source.id AS source_record_id, i.module_id AS target_module_id,
-        target.collection_key AS target_collection, target.id AS target_record_id, e.position, e.created_at
+        target.collection_key AS target_collection, target.id AS target_record_id,
+        (row_number() OVER (PARTITION BY s.id ORDER BY e.position, e.id) - 1)::int AS position, e.created_at
         FROM resource_relation_sets s
         JOIN resource_relation_edges e ON e.relation_set_id = s.id AND e.org_id = ${ctx.orgId} AND e.is_deleted = false AND e.target_provider_kind = 'module'
         JOIN module_records source ON source.id = s.source_resource_id AND source.org_id = ${ctx.orgId} AND source.is_deleted = false

@@ -9,7 +9,7 @@ import {
   getModuleInstallation, getModuleRecord, getModuleSchema, listModuleSummaries, queryModuleRecords,
   listIncomingModuleRecords, getModuleRelatedLatest, type ModuleInstallationView,
 } from './module-service.js';
-import { withModuleRecordLinks } from './resource-relation-service.js';
+import { LISTED_LINK_NAMES, withModuleRecordLinks } from './resource-relation-service.js';
 import { searchAuthorizedModuleResources } from './resource-search-service.js';
 import { readModuleTaskLinks } from './module-task-read-operation.js';
 
@@ -75,7 +75,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
     case 'module_record_query': {
       const request = requests.module_record_query.parse(input);
       const page = await queryModuleRecords(actor, request);
-      const result = results.module_record_query.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor), next_cursor: page.next_cursor });
+      const result = results.module_record_query.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor });
       // Resolve once before projecting the page rather than issuing one lookup per row.
       if (page.records.length) await installationFor(request.module_id);
       return { result, citations: await recordSources(result.items) };
@@ -84,7 +84,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
       const request = requests.module_record_incoming.parse(input);
       const record = await getModuleRecord(actor, request.record_id);
       const page = await listIncomingModuleRecords(actor, request.record_id, { ...request, expectedInstallationId: record.installation_id });
-      const result = results.module_record_incoming.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor), next_cursor: page.next_cursor });
+      const result = results.module_record_incoming.parse({ items: await withModuleRecordLinks(actor, page.records, installationFor, LISTED_LINK_NAMES), next_cursor: page.next_cursor });
       if (page.records.length) await installationFor(record.module_id);
       return { result, citations: await recordSources(result.items) };
     }

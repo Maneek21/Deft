@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import {
   auditLog,
+  moduleRecords,
   resourceRelationEdges,
   resourceRelationReceipts,
   resourceRelationSets,
@@ -21,8 +22,9 @@ import {
   type ResourceRelationReplaceInputV1,
   type ResourceRelationReplaceResultV1,
 } from '@deft/shared/resources';
-import type { ModuleActor, ModuleFieldV2, ModuleRecord, ModuleRecordLinkGroup } from '@deft/shared/modules';
+import { MODULE_LIMITS, type ModuleActor, type ModuleFieldV2, type ModuleRecord, type ModuleRecordLinkGroup } from '@deft/shared/modules';
 import { db } from './db.js';
+import { logId } from './log-metadata.js';
 import { readModuleDirectResourceRelations } from './module-direct-resource-relations.js';
 import {
   resolveModuleRelationEndpointWithExecutor,
@@ -415,67 +417,141 @@ export async function listResourceRelation(
   }
 }
 
+/** How many linked records a list names for each field; the record itself names them all. */
+export const LISTED_LINK_NAMES = 3;
+/** How many linked records are asked about at a time. */
+const LINK_PART = 500;
+
 /**
  * The records of one app with what their `resource_ref` fields link to: title,
  * type and app of each record this actor could open itself, checked as for a
- * direct read. Anything else is only `not_available`. `installationFor` is the
- * caller's getModuleInstallation for the same actor.
+ * direct read. Anything else is only `not_available`, and that is all there is
+ * of an app closed to the actor, linked to or not. At most `names` records of
+ * a field are named, and `more` counts the others it could open.
+ * `installationFor` is the caller's getModuleInstallation for the same actor.
  */
 export async function withModuleRecordLinks(
   actor: ModuleActor,
   records: ModuleRecord[],
   installationFor: (moduleId: string) => Promise<ModuleInstallationView>,
+  names: number = MODULE_LIMITS.relation_values_per_field,
 ): Promise<ModuleRecord[]> {
   if (records.length === 0) return records;
   const { id: installationId, manifest } = await installationFor(records[0]!.module_id);
-  const linkFields = (record: ModuleRecord) => (
-    manifest.collections.find((collection) => collection.key === record.collection_key)?.fields as ModuleFieldV2[] | undefined ?? []
-  ).flatMap((field) => field.type === 'resource_ref' ? [field] : []);
-  const linking = records.filter((record) => linkFields(record).length > 0);
+  const linkFields = new Map(manifest.collections.map((collection) => [
+    collection.key,
+    (collection.fields as ModuleFieldV2[]).flatMap((field) => field.type === 'resource_ref' ? [field] : []),
+  ]));
+  const linking = records.filter((record) => linkFields.get(record.collection_key)?.length);
   if (linking.length === 0) return records;
+  const types = [...new Set(linking.map((record) => record.collection_key))];
+  const reportFailure = () => console.warn(`[modules] links of installation ${logId(installationId)} could not be read; they are shown as not available`);
 
-  const edges = await db.select({ source: resourceRelationSets.source_resource_id, field: resourceRelationSets.relation_key, edge: resourceRelationEdges })
-    .from(resourceRelationSets)
+  // The apps they lead to, each asked once and under the same access rule.
+  const apps = new Map<string, ModuleInstallationView>();
+  for (const moduleId of new Set(types.flatMap((type) => linkFields.get(type)!).map((field) => field.target.module_id))) {
+    try {
+      apps.set(moduleId, await installationFor(moduleId));
+    } catch (error) {
+      if (!isModuleError(error)) reportFailure();
+    }
+  }
+  const targets = types.flatMap((type) => linkFields.get(type)!.flatMap((field) => {
+    const app = apps.get(field.target.module_id);
+    const collection = app?.manifest.collections.find((candidate) => candidate.key === field.target.resource_type);
+    return app && collection ? [{ type, field, app, collection }] : [];
+  }));
+  const linkKey = (...parts: string[]) => parts.join('\u0000');
+  const targetByField = new Map(targets.map((target) => [linkKey(target.type, target.field.key), target]));
+
+  // The first links of each field that lead to a record still there, and how many there are of these and in all.
+  const linked = db.select({
+    type: resourceRelationSets.source_resource_type,
+    source: resourceRelationSets.source_resource_id,
+    field: resourceRelationSets.relation_key,
+    target_id: resourceRelationEdges.target_resource_id,
+    is_there: sql<boolean>`${moduleRecords.id} IS NOT NULL`.as('is_there'),
+    place: sql<number>`row_number() OVER (PARTITION BY ${resourceRelationSets.id} ORDER BY ${moduleRecords.id} IS NULL, ${resourceRelationEdges.position})::int`.as('place'),
+    there: sql<number>`count(${moduleRecords.id}) OVER (PARTITION BY ${resourceRelationSets.id})::int`.as('there'),
+    total: sql<number>`count(*) OVER (PARTITION BY ${resourceRelationSets.id})::int`.as('total'),
+  }).from(resourceRelationSets)
     .innerJoin(resourceRelationEdges, and(
       eq(resourceRelationEdges.org_id, resourceRelationSets.org_id),
       eq(resourceRelationEdges.relation_set_id, resourceRelationSets.id),
       eq(resourceRelationEdges.is_deleted, false),
     ))
+    .leftJoin(moduleRecords, and(
+      eq(moduleRecords.id, resourceRelationEdges.target_resource_id),
+      eq(moduleRecords.org_id, actor.org_id),
+      eq(moduleRecords.is_deleted, false),
+      eq(moduleRecords.installation_id, resourceRelationEdges.target_provider_instance_id),
+      eq(moduleRecords.collection_key, resourceRelationEdges.target_resource_type),
+      or(...targets.map(({ type, field, app, collection }) => and(
+        eq(resourceRelationSets.source_resource_type, type),
+        eq(resourceRelationSets.relation_key, field.key),
+        eq(moduleRecords.installation_id, app.id),
+        eq(moduleRecords.collection_key, collection.key),
+      ))),
+    ))
     .where(and(
       eq(resourceRelationSets.org_id, actor.org_id),
       eq(resourceRelationSets.source_provider_kind, 'module'),
       eq(resourceRelationSets.source_provider_instance_id, installationId),
+      inArray(resourceRelationSets.source_resource_type, types),
       inArray(resourceRelationSets.source_resource_id, linking.map((record) => record.id)),
     ))
-    .orderBy(asc(resourceRelationEdges.position));
-  const refs = new Map(edges.map(({ edge }) => [resourceRefIdentity(rowRef(edge)), rowRef(edge)]));
-  const outcomes = await resolveCandidates(actorContext(actor), [...refs.values()]);
-  const open = new Map([...refs.keys()].flatMap((key, index) => {
-    const outcome = outcomes[index]!;
-    return outcome.ok ? [[key, outcome.projection] as const] : [];
-  }));
-
-  // The apps they lead to, for the names of app and type: each once, and answered under the same access rule.
-  const apps = new Map<string, ModuleInstallationView>();
-  for (const moduleId of open.size === 0 ? [] : new Set(linking.flatMap(linkFields).map((field) => field.target.module_id))) {
-    const app = await installationFor(moduleId).catch(() => null);
-    if (app) apps.set(moduleId, app);
+    .as('linked');
+  const rows = targets.length === 0 ? [] : await db.select().from(linked).where(lte(linked.place, names)).orderBy(asc(linked.place));
+  const rowsByField = new Map<string, typeof rows>();
+  const refs = new Map<string, ResourceRefV1>();
+  const refFor = (target: (typeof targets)[number], id: string): ResourceRefV1 => ({
+    schema_version: RESOURCE_CONTRACT_VERSIONS.ref,
+    provider: { kind: 'module', provider_instance_id: target.app.id },
+    resource_type: target.collection.key,
+    resource_id: id,
+  });
+  for (const row of rows) {
+    const key = linkKey(row.type, row.source, row.field);
+    const group = rowsByField.get(key);
+    if (group) group.push(row);
+    else rowsByField.set(key, [row]);
+    const target = targetByField.get(linkKey(row.type, row.field));
+    if (target && row.is_there) {
+      const ref = refFor(target, row.target_id);
+      refs.set(resourceRefIdentity(ref), ref);
+    }
   }
 
+  const titles = new Map<string, string>();
+  const asked = [...refs];
+  let failed = false;
+  for (let start = 0; start < asked.length; start += LINK_PART) {
+    const part = asked.slice(start, start + LINK_PART);
+    const outcomes = await resolveCandidates(actorContext(actor), part.map(([, ref]) => ref));
+    outcomes.forEach((outcome, index) => {
+      if (outcome.ok) titles.set(part[index]![0], outcome.projection.label);
+      else if (!isResourceAuthorizationError(outcome.error) || outcome.error.code === 'RESOURCE_PROVIDER_FAILURE') failed = true;
+    });
+  }
+  if (failed) reportFailure();
+
   return records.map((record) => {
-    const fields = linkFields(record);
-    if (fields.length === 0) return record;
+    const fields = linkFields.get(record.collection_key);
+    if (!fields?.length) return record;
     const links = fields.map((field): ModuleRecordLinkGroup => {
-      const own = edges.filter((row) => row.source === record.id && row.field === field.key).map(({ edge }) => rowRef(edge));
-      const app = apps.get(field.target.module_id);
-      const type = app?.manifest.collections.find((collection) => collection.key === field.target.resource_type);
-      const named = !app || !type ? [] : own.flatMap((ref) => {
-        const resource = open.get(resourceRefIdentity(ref));
-        if (!resource || ref.provider.provider_instance_id !== app.id || ref.resource_type !== type.key) return [];
-        return [{ record_id: ref.resource_id, title: resource.label, type: type.singular_name ?? type.name, app: app.manifest.name,
-          module_id: app.module_id, collection_key: type.key }];
+      const target = targetByField.get(linkKey(record.collection_key, field.key));
+      if (!target) return { field_key: field.key, records: [], not_available: true };
+      const group = rowsByField.get(linkKey(record.collection_key, record.id, field.key)) ?? [];
+      const own = group.filter((row) => row.is_there);
+      const named = own.flatMap((row) => {
+        const title = titles.get(resourceRefIdentity(refFor(target, row.target_id)));
+        return title === undefined ? [] : [{ record_id: row.target_id, title, type: target.collection.singular_name ?? target.collection.name,
+          app: target.app.manifest.name, module_id: target.app.module_id, collection_key: target.collection.key }];
       });
-      return { field_key: field.key, records: named, not_available: named.length < own.length };
+      const { there, total } = group[0] ?? { there: 0, total: 0 };
+      // The others are counted only beside a name: an app closed a moment ago leaves no number.
+      const more = named.length > 0 ? there - own.length : 0;
+      return { field_key: field.key, records: named, ...(more > 0 ? { more } : {}), not_available: named.length < own.length || there < total };
     });
     return { ...record, links };
   });

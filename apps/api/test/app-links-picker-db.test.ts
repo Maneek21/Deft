@@ -5,7 +5,7 @@ import test, { after, before } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
-import { addRecord, dropLinkOrg, link, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
+import { addRecord, dropLinkOrg, link, questionsDuring, seedLinkOrg, setApp, web, whileRemoved, type LinkOrg } from './fixtures/app-links.js';
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -13,7 +13,7 @@ let client: pg.Client;
 let org: LinkOrg;
 let other: LinkOrg;
 let invoice: string;
-const options = (query = '') => `/invoices/records/${invoice}/resource-relations/company/options${query && `?q=${encodeURIComponent(query)}`}`;
+const options = (query = '', limit?: number) => `/invoices/records/${invoice}/resource-relations/company/options?${new URLSearchParams({ q: query, ...(limit ? { limit: String(limit) } : {}) })}`;
 const labels = (answer: { body: any }) => answer.body.options.map((option: { label: string }) => option.label);
 
 before(async () => {
@@ -40,6 +40,24 @@ test('the first page is short, in order, and says there is more', { skip }, asyn
   assert.equal(first.status, 200, first.text);
   assert.deepEqual(labels(first), Array.from({ length: 25 }, (_, n) => `Company ${String(n + 1).padStart(3, '0')}`));
   assert.equal(first.body.has_more, true);
+});
+
+test('up to a hundred can be shown, and only while there are others the answer says so', { skip }, async () => {
+  const hundred = await web(org)(options('Company', 100));
+  assert.deepEqual([hundred.body.options.length, hundred.body.has_more], [100, true]);
+  const all = await web(org)(options('Company 0', 100));
+  assert.deepEqual([all.body.options.length, all.body.has_more], [99, false]);
+  assert.equal((await web(org)(options('Company', 101))).status, 400);
+});
+
+test('the database is asked for the words, the record type and one more than is shown', { skip }, async () => {
+  for (const [limit, asked] of [[undefined, 26], [100, 101]] as const) {
+    const { questions } = await questionsDuring(() => web(org)(options('company 1', limit)));
+    const search = questions.filter(({ values }) => values.includes('%company 1%'));
+    assert.equal(search.length, 1);
+    assert.match(search[0]!.text, /"collection_key" = \$\d+.*"search_title" ILIKE.*limit \$\d+$/is);
+    assert.deepEqual(search[0]!.values, [org.orgId, org.contacts, 'companies', false, '%company 1%', asked]);
+  }
 });
 
 test('a record past the first hundred is found by its name, in any case, and can be linked', { skip }, async () => {
