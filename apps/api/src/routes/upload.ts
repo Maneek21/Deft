@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
+import { attachmentDerivatives, files, messageAttachments, taskAttachments, tasks } from '@deft/db/schema';
 import { documentAttachments } from '@deft/db/documents';
 import { basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,6 +22,7 @@ import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { unattachedFileSql } from '../lib/task-attachments.js';
+import { emitOrgTaskEvent } from '../socket.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
@@ -110,6 +111,7 @@ uploadRoutes.post(
     await localFileStore.put(uniqueName, buffer);
 
     let inserted: typeof files.$inferSelect | undefined;
+    let task: { id: string; project_id: string } | undefined;
     try {
       inserted = await db.transaction(async (tx) => {
         // The document's write locks come first: the actor, its drive, then
@@ -161,6 +163,8 @@ uploadRoutes.post(
             file_id: row.id,
             position: 0,
           });
+          [task] = await tx.select({ id: tasks.id, project_id: tasks.project_id }).from(tasks)
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).limit(1);
         }
         if (documentId) {
           // Not in the document's content yet: only its editors can fetch it
@@ -180,6 +184,9 @@ uploadRoutes.post(
       await localFileStore.delete(uniqueName);
       throw error;
     }
+
+    // Open screens of the task read its files again, as they do when one is removed (routes/tasks.ts).
+    if (task) emitOrgTaskEvent(user.org_id, 'task:updated', { ...task, changed_fields: ['attachments'] });
 
     return c.json({
       id: inserted!.id,

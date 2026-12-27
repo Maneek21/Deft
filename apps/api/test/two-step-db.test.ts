@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -412,6 +412,52 @@ test('two-step verification', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_
     return (await db.select().from(notifications).where(eq(notifications.user_id, userId)))
       .filter((row) => (row.metadata as Json | null)?.kind === kind);
   };
+
+  // Browser notifications go with the sign-ins.
+  const pushFor = async (who: { id: string; org_id: string }) => {
+    const { webPushSubscriptions } = await import('@deft/db/schema');
+    const [row] = await db.insert(webPushSubscriptions).values({ org_id: who.org_id, user_id: who.id, endpoint: 'x', endpoint_hash: randomBytes(32).toString('hex'), p256dh: 'x', auth: 'x' }).returning();
+    return row!.endpoint_hash;
+  };
+  const pushOf = async (who: { id: string }) => {
+    const { webPushSubscriptions } = await import('@deft/db/schema');
+    return (await db.select().from(webPushSubscriptions).where(eq(webPushSubscriptions.user_id, who.id))).map((row) => row.endpoint_hash).sort();
+  };
+
+  await t.test('a sign-in with a recovery code ends the notifications of every browser of that person, and a wrong one ends none', async () => {
+    const [who, other] = [await enrolledPerson(), await enrolledPerson()];
+    const mine = [await pushFor(who), await pushFor(who)].sort();
+    const theirs = await pushFor(other);
+    const first = await login(who.email);
+    assert.equal((await post('/api/auth/two-step/verify', { challenge_token: first.json.two_step.token, recovery_code: other.recoveryCodes[0] })).status, 401);
+    assert.deepEqual(await pushOf(who), mine);
+    await loginWithCode(who);
+    assert.deepEqual(await pushOf(who), mine, 'a code of the authenticator ends nothing');
+    await signInWithRecoveryCode(who.email, who.recoveryCodes[0]!);
+    assert.deepEqual(await pushOf(who), []);
+    assert.deepEqual(await pushOf(other), [theirs]);
+  });
+
+  await t.test('a log out beside a recovery code used in another browser, and a renewal: all of it finishes, ten times', async () => {
+    const { WebSessionRefusedError } = await import('../src/lib/web-sessions.js');
+    const { webPushSubscriptions } = await import('@deft/db/schema');
+    for (let round = 0; round < 10; round++) {
+      const who = await enrolledPerson();
+      const sessions = [who, await loginWithCode(who), await loginWithCode(who)];
+      const mine = [await pushFor(who), await pushFor(who), await pushFor(who)];
+      const challenge = (await login(who.email)).json.two_step.token;
+      const [used, renewal, ...rest] = await Promise.all([
+        post('/api/auth/two-step/verify', { challenge_token: challenge, recovery_code: who.recoveryCodes[0] }),
+        rotateWebSession(sessions[2]!.refreshToken).catch((error: unknown) => error),
+        ...sessions.map(({ refreshToken }, index) => post('/api/auth/logout', { refreshToken, endpoint_hash: mine[index] })),
+        ...mine.map((hash) => db.update(webPushSubscriptions).set({ failure_count: 1 }).where(eq(webPushSubscriptions.endpoint_hash, hash))),
+      ] as const);
+      assert.equal(used.status, 200, JSON.stringify(used.json));
+      if (renewal instanceof Error) assert.ok(renewal instanceof WebSessionRefusedError, String(renewal));
+      for (const answer of rest.slice(0, 3)) assert.equal((answer as { status: number }).status, 200);
+      assert.deepEqual(await pushOf(who), []);
+    }
+  });
 
   await t.test('15.1: a recovery code works once, ends every other session and gives only a token that sets up a new authenticator', async () => {
     const who = await enrolledPerson();

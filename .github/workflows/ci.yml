@@ -205,7 +205,7 @@ jobs:
       - if: needs.changes.outputs.docs_only != 'true'
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # release tag + origin/master are the add-only baseline
+          fetch-depth: 0 # release tag + origin/maintenance/171 are the add-only baseline
       - if: needs.changes.outputs.docs_only != 'true'
         uses: pnpm/action-setup@v6.1.1
         with:
@@ -221,8 +221,8 @@ jobs:
         name: Test add-only gate rejection and acceptance fixtures
         run: pnpm --filter @deft/db exec tsx --test scripts/add-only-upgrades.test.ts
       - if: needs.changes.outputs.docs_only != 'true'
-        name: Require additive upgrades since the release on origin/master
-        run: pnpm --filter @deft/db check:add-only-upgrades
+        name: Require additive upgrades since the release on origin/maintenance/171
+        run: pnpm --filter @deft/db check:add-only-upgrades origin/maintenance/171
       - if: needs.changes.outputs.docs_only != 'true'
         name: Check public documentation and tutorial manifest
         run: pnpm docs:check

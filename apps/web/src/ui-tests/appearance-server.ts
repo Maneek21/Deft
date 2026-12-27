@@ -35,7 +35,7 @@ export function lookServer() {
     if (url.pathname === '/api/auth/two-step/verify') return reply(200, session(sent.challenge_token));
     // An expired session: `/me` is refused, and so is the refresh that follows.
     if (state.expired && (url.pathname === '/api/auth/me' || url.pathname === '/api/auth/refresh')) {
-      return reply(401, { error: 'Expired', code: 'UNAUTHORIZED' });
+      return reply(401, { error: 'Expired', code: 'INVALID_TOKEN' });
     }
     if (url.pathname === '/api/auth/me') {
       const id = whoIsAsking();
