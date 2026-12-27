@@ -113,7 +113,7 @@ test('an agent is listed only what it may read: access in both apps', { skip }, 
   await setApp(org, 'invoices', { agent_access: 'read' });
   assert.equal((await read()).links[0]?.title, 'INV-1');
   await setApp(org, 'contacts', { agent_access: 'none' });
-  await assert.rejects(read(), { code: 'MODULE_ACCESS_DENIED' });
+  await assert.rejects(read(), { code: 'MODULE_RECORD_NOT_FOUND' });
 });
 
 test('a guest and another workspace get the answer of a missing app or record', { skip }, async () => {

@@ -85,7 +85,17 @@ function timestampText(value: Date | string): string {
  */
 export async function loadActionRequesterIds(rows: readonly RequesterActionRow[],
   executor: Pick<typeof db, 'execute'> = db): Promise<Map<string, string>> {
-  const requesters = new Map<string, string>();
+  return new Map([...await loadActionRequesters(rows, executor)].map(([id, requester]) => [id, requester.id]));
+}
+
+/**
+ * The requester of each row, and who really asked the employee for the work
+ * (`asker`: a message, an assignment or a comment that the server recorded).
+ * Null when nobody did: the requester is then only who reviews it.
+ */
+export async function loadActionRequesters(rows: readonly RequesterActionRow[],
+  executor: Pick<typeof db, 'execute'> = db): Promise<Map<string, { id: string; asker: string | null }>> {
+  const requesters = new Map<string, { id: string; asker: string | null }>();
   if (rows.length === 0) return requesters;
   const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
   const input = JSON.stringify(unique.map((row) => ({
@@ -101,12 +111,12 @@ export async function loadActionRequesterIds(rows: readonly RequesterActionRow[]
     channel_event_id: row.channel_event_id,
     created_at: timestampText(row.created_at),
   })));
-  const result = await executor.execute(sql`SELECT requester_row.id, ${actionRequesterIdSql('requester_row')} AS requester_id
+  const result = await executor.execute(sql`SELECT requester_row.id, requester_of.id AS requester_id, requester_of.asker
     FROM jsonb_to_recordset(${input}::jsonb) AS requester_row(
       id text, org_id text, user_id text, source text, action text, params jsonb,
       message_id text, agent_employee_id text, conversation_id text, channel_event_id text, created_at timestamp
-    )`);
-  for (const row of result.rows as Array<{ id: string; requester_id: string }>) requesters.set(row.id, row.requester_id);
+    ) CROSS JOIN LATERAL ${bindRequesterSql('requester_of', 'any', 'requester_row')}`);
+  for (const row of result.rows as Array<{ id: string; requester_id: string; asker: string | null }>) requesters.set(row.id, { id: row.requester_id, asker: row.asker });
   return requesters;
 }
 

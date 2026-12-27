@@ -595,3 +595,54 @@ for (const name of ['create', '[id]/developer'] as const) {
     await tab.close();
   });
 }
+
+const RECORDS_BOX = 'Can change records in apps';
+const RECORDS_NOTE = 'Only in apps that are set to Read and write for agents. Its trust level decides what waits for approval.';
+
+test('Connect an agent offers the right to change records in apps, off at first', async () => {
+  const { tab, errors } = await mount(await page('create'), {}, createApi(() => developer(WAITING)));
+  const sent: any[] = [];
+  tab.on('request', (request: any) => { if (request.method() === 'POST') sent.push(request.postDataJSON()); });
+  const box = tab.getByRole('checkbox', { name: RECORDS_BOX });
+  assert.equal(await box.isChecked(), false);
+  await tab.getByText(RECORDS_NOTE).waitFor();
+  await box.check();
+  await tab.getByRole('button', { name: 'Create', exact: true }).click();
+  await tab.getByRole('dialog', { name: 'Start Casey' }).waitFor();
+  assert.deepEqual(sent.map((body) => body.mcp_resource_scopes), [['write:modules']]);
+  assert.deepEqual(errors, []);
+});
+
+test('the Developer page saves that right on the key in use, and a new key says what it kept', async () => {
+  let saved = { document_access: { token: true, read: true, write: false }, change_app_records: false };
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method, path) => {
+    if (method === 'PATCH') { saved = { ...saved, change_app_records: true }; return { body: saved }; }
+    if (path.endsWith('/regenerate-token')) return { body: { api_key: 'deft_new_key', mcp_endpoint_url: 'http://127.0.0.1/api/mcp/v1', mcp_scopes: ['read:modules', 'read:workspace', 'write:modules'] } };
+    return { body: developer(WORKS, saved) };
+  });
+  const sent: Array<[string, any]> = [];
+  tab.on('request', (request: any) => { if (request.method() !== 'GET') sent.push([request.method(), request.postDataJSON()]); });
+  const box = tab.getByRole('checkbox', { name: RECORDS_BOX });
+  assert.equal(await box.isChecked(), false);
+  await tab.getByText(RECORDS_NOTE).waitFor();
+  await tab.getByText(/A new token keeps every right the agent has\./).waitFor();
+  await box.check();
+  await tab.getByRole('button', { name: 'Save access' }).click();
+  await tab.getByText('Access saved.', { exact: true }).waitFor();
+  assert.equal(await box.isChecked(), true);
+  await tab.getByRole('button', { name: /^(Create connection key|Regenerate)$/ }).first().click();
+  const confirm = tab.getByRole('dialog').getByRole('button', { name: 'Make new key' });
+  await Promise.race([confirm.waitFor(), tab.getByText('deft_new_key', { exact: true }).waitFor()]);
+  if (await confirm.isVisible()) await confirm.click();
+  await tab.getByText('deft_new_key', { exact: true }).waitFor();
+  assert.equal(await box.isChecked(), true, 'the new key can still change records');
+  assert.deepEqual(sent, [['PATCH', { read: true, write: false, change_app_records: true }], ['POST', { keep_access: true }]]);
+  assert.deepEqual(errors, []);
+});
+
+test('a member’s own Claude or Codex, which works with no app, is not offered that right', async () => {
+  const data = developer(WORKS, { document_access: { token: true, read: false, write: false }, change_app_records: false });
+  const { tab } = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: { ...data, employee: { ...data.employee, can_have_schedules: false } } }));
+  await tab.getByRole('checkbox', { name: 'Can read workspace documents' }).waitFor();
+  assert.equal(await tab.getByRole('checkbox', { name: RECORDS_BOX }).count(), 0);
+});

@@ -1097,6 +1097,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+/** The values a choice takes, as a refusal names them: 12 at most. */
+export function namedModuleOptions(options: ReadonlyArray<{ value: string }>): string {
+  const more = options.length - 12;
+  return `${options.slice(0, 12).map((option) => option.value).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
 function validationIssue(
   field: string | null,
   code: ModuleRecordValidationIssue['code'],
@@ -1156,7 +1162,7 @@ export function validateModuleFieldValue(
       if (typeof value !== 'string') return validationIssue(field.key, 'invalid_type', 'Must be one option value');
       return field.options.some((option) => option.value === value)
         ? null
-        : validationIssue(field.key, 'invalid_value', 'Must match a declared option value');
+        : validationIssue(field.key, 'invalid_value', `Must match a declared option value: ${namedModuleOptions(field.options)}`);
     }
     case 'multi_select': {
       if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
@@ -1168,7 +1174,7 @@ export function validateModuleFieldValue(
       const options = new Set(field.options.map((option) => option.value));
       return value.every((item) => options.has(item))
         ? null
-        : validationIssue(field.key, 'invalid_value', 'Every item must match a declared option value');
+        : validationIssue(field.key, 'invalid_value', `Every item must match a declared option value: ${namedModuleOptions(field.options)}`);
     }
     case 'member': {
       const values = field.multiple ? value : [value];
@@ -1187,9 +1193,11 @@ export function validateModuleFieldValue(
       if (
         values.length > MODULE_LIMITS.relation_values_per_field
         || new Set(values).size !== values.length
-        || !values.every((item) => OPAQUE_ID_PATTERN.test(item))
       ) {
         return validationIssue(field.key, 'invalid_value', 'Member IDs must be unique valid identifiers within the field limit');
+      }
+      if (!values.every((item) => OPAQUE_ID_PATTERN.test(item))) {
+        return validationIssue(field.key, 'invalid_value', 'Must be a member ID from member_list, not a name');
       }
       return null;
     }
@@ -1215,7 +1223,9 @@ export function validateModuleFieldValue(
       return validationIssue(
         field.key,
         'invalid_value',
-        'Relations must be managed through the relation endpoint, not record data',
+        field.type === 'relation'
+          ? 'Links do not go in data: give them in the input relations, as { field_key: [record_ids] }'
+          : 'A link to a record of another app cannot be set in record data',
       );
   }
 }
@@ -1567,7 +1577,11 @@ export const ModuleRecordFieldValueSchema = z.union([
   z.number().finite(),
   z.boolean(),
   z.array(z.string()).max(MODULE_LIMITS.relation_values_per_field),
-]);
+], {
+  error: (issue) => issue.input === null
+    ? 'null is not a value. Leave the field out, or name it in unset_fields to clear it in an update'
+    : undefined,
+});
 
 export const ModuleRecordDataSchema = z.record(ModuleFieldKeySchema, ModuleRecordFieldValueSchema);
 
@@ -2064,7 +2078,12 @@ export const ModuleCollectionContractSchema = z.strictObject({
 });
 
 export const MODULE_OPERATION_RESULT_SCHEMAS = Object.freeze({
-  module_list: z.strictObject({ modules: z.array(ModuleSummarySchema) }),
+  module_list: z.strictObject({
+    modules: z.array(ModuleSummarySchema),
+    /** The workspace's time zone, and the calendar day it is there now. */
+    time_zone: z.string(),
+    today: z.iso.date(),
+  }),
   module_schema_get: z.strictObject({
     installation_id: OpaqueIdSchema,
     enabled: z.boolean(),
@@ -2083,6 +2102,8 @@ export const MODULE_OPERATION_RESULT_SCHEMAS = Object.freeze({
   module_record_query: z.strictObject({
     items: z.array(ModuleRecordSchema),
     next_cursor: CursorSchema.nullable(),
+    /** Every record that fits the search and the filters, on this page or not. Absent from an answer kept from before. */
+    total: z.number().int().nonnegative().optional(),
   }),
   module_record_get: z.strictObject({ record: ModuleRecordSchema }),
   module_record_incoming: z.strictObject({ items: z.array(ModuleRecordSchema), next_cursor: CursorSchema.nullable() }),

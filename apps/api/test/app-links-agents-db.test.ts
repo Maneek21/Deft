@@ -163,12 +163,12 @@ test('when the other app cannot be asked the links are not available, and the lo
   try { await executeModuleReadOperation(employeeActor(org), 'module_record_get', { record_id: invoice }); assert.equal(quiet.mock.callCount(), 0); } finally { quiet.mock.restore(); }
 });
 
-test('agent access off in the app that holds the link: no record at all, as before', { skip }, async () => {
+test('agent access off in the app that holds the link: no record at all, as for one that does not exist', { skip }, async () => {
   await setApp(org, 'invoices', { agent_access: 'none' });
   await setApp(org, 'contacts', { agent_access: 'read' });
   for (const [name, read] of readers) {
     const text = await read().then((answer) => { assert.equal(answer.links, undefined, name); return answer.text; }, (error) => String(error));
-    assert.match(text, /Agent access is not turned on/, name);
+    assert.match(text, /Record not found/, name);
     assert.doesNotMatch(text, /INV-1|Acme|Globex/, name);
   }
 });

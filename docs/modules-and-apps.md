@@ -42,6 +42,8 @@ Only owners and admins install, update and turn off apps.
 
 A new app gives Defty and agent employees no access until an owner or admin chooses **Read** or **Read and write** under **Defty and agents** on its card, or answers yes to "Let Defty read these records?" when installing it. Defty's changes in chat wait for approval; an agent employee's changes follow its trust level; and a request to archive a record always needs a person's review.
 
+An agent employee also needs a right of its own to change records: **Can change records in apps** (`write:modules`). It is off at first. Switch it on where you connect the agent, or later on its **Developer** page. It only counts in apps that are set to **Read and write** for agents.
+
 Personal MCP clients act as the connected person and need the `read:modules` and `write:modules` scopes. The **Defty and agents** setting doesn't control them.
 
 "AI client" elsewhere in the docs means an external tool such as Claude or Codex connected through MCP. It is separate from an app installed in Deft.

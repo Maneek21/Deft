@@ -341,6 +341,19 @@ export function getApprovalTier(action: string, approvalTierOverride?: ApprovalT
  * content[0].text and is instructed by AGENTS.md to tell the user that the
  * action is pending human review.
  */
+/** What the same call with the same key hears of a proposal that was rejected or expired, instead of a second card. */
+export function endedProposal(actionId: string, status: 'rejected' | 'expired', reason: string | null) {
+  return {
+    error: status === 'rejected'
+      ? `A person rejected this change${reason ? `: ${reason}` : '.'} Nothing was changed. Propose it again only when they ask for it, with a new idempotency_key.`
+      : `Nobody approved this change in time, or it no longer could be made${reason ? `: ${reason}` : '.'} Nothing was changed. To propose it again, read the record first and use a new idempotency_key.`,
+    code: status === 'rejected' ? 'PROPOSAL_REJECTED' : 'PROPOSAL_EXPIRED',
+    status,
+    approval_id: actionId,
+    ...(reason ? { reason } : {}),
+  };
+}
+
 export function asPseudoResult(actionId: string, message: string): ToolResult {
   return textResult({
     status: 'queued_for_approval',

@@ -175,7 +175,7 @@ describe('deft.module.json v1 manifest', () => {
     });
     assert.equal(relationInData.success, false);
     if (!relationInData.success) {
-      assert.match(relationInData.issues[0]?.message ?? '', /relation endpoint/i);
+      assert.match(relationInData.issues[0]?.message ?? '', /input relations/);
     }
   });
 
@@ -484,7 +484,7 @@ describe('deft.module.json v2 resource references', () => {
       contacts: ['contact_1'],
     });
     assert.equal(result.success, false);
-    if (!result.success) assert.match(result.issues[0]?.message ?? '', /relation endpoint/i);
+    if (!result.success) assert.match(result.issues[0]?.message ?? '', /record of another app/);
 
     const searchable = campaignsManifestV2();
     searchable.collections[0]!.search!.fields.push('contacts');

@@ -405,13 +405,11 @@ function terminalModuleActionParams(
         : 'archive',
     params,
   );
-  if (!ctx) return { ...sanitized, input_digest: inputDigest };
-  const actor = employeeModuleActor({
-    orgId: ctx.org_id,
-    employeeId: ctx.employee_id,
-    trustLevel: ctx.trust_level,
-    source: 'mcp',
-  });
+  // The key's digest too, so the employee's same call finds how its proposal ended. The trust level is not part of it.
+  const orgId = ctx?.org_id ?? identity?.orgId;
+  const employeeId = ctx?.employee_id ?? identity?.agentEmployeeId;
+  if (!orgId || !employeeId) return { ...sanitized, input_digest: inputDigest };
+  const actor = employeeModuleActor({ orgId, employeeId, trustLevel: ctx?.trust_level ?? 'conservative', source: 'mcp' });
   return {
     ...sanitized,
     idempotency_digest: moduleIdempotencyDigest(actor, params.idempotency_key),
@@ -2285,7 +2283,8 @@ async function rejectActionOnce(
       [TERMINAL_ATTENTION_RESOLUTION]: 'rejected',
     }
     : isModuleTaskLink
-      ? sanitizeModuleTaskLinkActionParamsForHistory(row.params)
+      // With the digests of its key and content, so the same call hears that it was rejected.
+      ? terminalModuleActionParams(row.action, row.params, null, { orgId: row.org_id, userId: row.user_id, agentEmployeeId: row.agent_employee_id })
       : null;
   const rejectedExternalResult = row.action === EXTERNAL_DECISION_ACTION
     ? (() => {

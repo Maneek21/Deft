@@ -32,7 +32,7 @@ import {
   updateModuleRecord,
 } from '../module-service.js';
 import { isModuleError } from '../module-errors.js';
-import { asPseudoResult, getApprovalTier, shouldAutoExecute } from '../agent-approval.js';
+import { asPseudoResult, endedProposal, getApprovalTier, shouldAutoExecute } from '../agent-approval.js';
 import { generateReceipt } from '../receipts.js';
 import { syncApprovalToAttention } from '../attention.js';
 import {
@@ -277,6 +277,9 @@ function sameInput(
     === JSON.stringify(stableValue(comparableModuleInput(operation, right)));
 }
 
+/** Closes every answer that a proposal waits: the agent hears of its end by asking again. */
+const HOW_IT_ENDED = 'The same call with the same idempotency_key tells how it ended.';
+
 type PriorEmployeeMutation =
   | { kind: 'result'; result: ToolResult }
   | {
@@ -318,7 +321,11 @@ async function priorEmployeeMutation(
     source: 'mcp',
   });
   const idempotencyDigest = moduleIdempotencyDigest(actor, idempotencyKey);
-  const [existing] = await executor
+  const operationKind = operation === 'module_record_create' ? 'create'
+    : operation === 'module_record_update' ? 'update'
+      : 'archive';
+  const expectedInputDigest = moduleMutationInputDigest(operationKind, input);
+  const rows = await executor
     .select({
       id: agentActions.id,
       params: agentActions.params,
@@ -336,25 +343,32 @@ async function priorEmployeeMutation(
       // The employee's own calls only: a plan step bound to the employee is
       // never adopted (or its result answered) by a direct call (DFX3).
       sql`${agentActions.plan_id} IS NULL`,
-      inArray(agentActions.approval_status, ['pending', 'approved']),
+      inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
       or(
         sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
         sql`${agentActions.params}->>'idempotency_digest' = ${idempotencyDigest}`,
       ),
     ))
-    .orderBy(desc(agentActions.created_at))
-    .limit(1);
-  if (!existing) return null;
+    .orderBy(desc(agentActions.created_at));
+  const existing = rows.find((row) => row.approval_status === 'pending' || row.approval_status === 'approved');
+  if (!existing) {
+    // The same change that was refused, or that nobody decided in time, is not proposed again under its old key.
+    // Other content under that key is a new proposal.
+    const ended = rows.find(({ params }) => {
+      const stored = params && typeof params === 'object' ? params as Record<string, unknown> : {};
+      return typeof stored.input_digest === 'string'
+        ? stored.input_digest === expectedInputDigest
+        : typeof stored.idempotency_key === 'string' && sameInput(operation, stored, input);
+    });
+    return ended ? {
+      kind: 'result',
+      result: errorResult(JSON.stringify(endedProposal(ended.id, ended.approval_status as 'rejected' | 'expired', ended.error))),
+    } : null;
+  }
   const storedParams = existing.params && typeof existing.params === 'object'
     ? existing.params as Record<string, unknown>
     : {};
   const isTerminalHistory = storedParams.idempotency_digest === idempotencyDigest;
-  const expectedInputDigest = moduleMutationInputDigest(
-    operation === 'module_record_create' ? 'create'
-      : operation === 'module_record_update' ? 'update'
-        : 'archive',
-    input,
-  );
   if (
     isTerminalHistory
     && typeof storedParams.input_digest === 'string'
@@ -419,7 +433,7 @@ async function priorEmployeeMutation(
     kind: 'result',
     result: asPseudoResult(
       existing.id,
-      'Action already requires human approval. The existing proposal remains pending review.',
+      `Action already requires human approval. The existing proposal remains pending review. ${HOW_IT_ENDED}`,
     ),
   };
 }
@@ -512,7 +526,7 @@ async function queueModuleMutation(
     await syncApprovalToAttention(claimed.action, { deliver: false });
     return asPseudoResult(
       claimed.action.id,
-      'Action requires human approval and will execute asynchronously if approved.',
+      `Action requires human approval and will execute asynchronously if approved. ${HOW_IT_ENDED}`,
     );
   }
   return claimed.result;
@@ -751,7 +765,7 @@ async function executeDirectModuleMutationLocked(
     await syncApprovalToAttention(claim.action, { deliver: false });
     return asPseudoResult(
       claim.action.id,
-      'Action requires human approval and will execute asynchronously if approved.',
+      `Action requires human approval and will execute asynchronously if approved. ${HOW_IT_ENDED}`,
     );
   }
   const actionId = claim.action_id;
@@ -904,6 +918,9 @@ async function executeDirectModuleMutationLocked(
   return textResult(result);
 }
 
+const WHERE_TO_ALLOW_CHANGES = 'An owner or admin can switch on "Can change records in apps" for this agent in Deft: '
+  + 'Settings, Agent employees, the agent, Developer. The app must also be set to Read and write for agents.';
+
 async function employeeModuleOperation(
   operation: ModuleOperationName,
   args: Record<string, unknown>,
@@ -912,7 +929,7 @@ async function employeeModuleOperation(
   try {
     const taskScopes = moduleTaskOperationRequiredScopes(operation);
     if (taskScopes && ctx.scopes !== undefined && !taskScopes.every((scope) => ctx.scopes!.includes(scope))) {
-      return errorResult(`Missing MCP scope: ${taskScopes.join(' and ')}`);
+      return errorResult(`Missing MCP scope: ${taskScopes.join(' and ')}${taskScopes.includes('write:modules') && !ctx.scopes.includes('write:modules') ? `. ${WHERE_TO_ALLOW_CHANGES}` : ''}`);
     }
     // A key with its own token row reads Apps only with read:modules, as it
     // writes them only with write:modules. Every such employee key is issued
@@ -930,7 +947,7 @@ async function employeeModuleOperation(
       && ctx.scopes !== undefined
       && !ctx.scopes.includes('write:modules')
     ) {
-      return errorResult('Missing MCP scope: write:modules');
+      return errorResult(`Missing MCP scope: write:modules. ${WHERE_TO_ALLOW_CHANGES}`);
     }
     // A write may cite the chat message it answers; the citation is not part
     // of the operation input.
@@ -960,7 +977,7 @@ async function employeeModuleOperation(
         agentEmployeeId: ctx.employee_id, source: 'mcp',
         channelEventId: ctx.channel_event_id, runtimeRequestKey: ctx.runtime_request_key, ...messageOption,
       });
-      if (execution.requiresApproval) return asPseudoResult(execution.actionId, 'Action requires human approval. The link has not been changed.');
+      if (execution.requiresApproval) return asPseudoResult(execution.actionId, `Action requires human approval. The link has not been changed. ${HOW_IT_ENDED}`);
       if (!execution.success) return errorResult(execution.error ?? 'Task-link mutation failed');
       return textResult(MODULE_OPERATION_RESULT_SCHEMAS[operation].parse(execution.result));
     }
@@ -972,7 +989,7 @@ async function employeeModuleOperation(
         channelEventId: ctx.channel_event_id, runtimeRequestKey: ctx.runtime_request_key, ...messageOption,
       });
       if (execution.requiresApproval) {
-        return asPseudoResult(execution.actionId, 'Bulk create requires human approval. No records have been created.');
+        return asPseudoResult(execution.actionId, `Bulk create requires human approval. No records have been created. ${HOW_IT_ENDED}`);
       }
       if (!execution.success) return errorResult(execution.error ?? 'Bulk-create proposal failed');
       return textResult(MODULE_OPERATION_RESULT_SCHEMAS.module_record_bulk_create.parse(execution.result));

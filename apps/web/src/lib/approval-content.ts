@@ -66,7 +66,7 @@ const ROUTE_KEYS: Record<string, readonly string[]> = {
   create_document: ['drive_id'], create_note: ['visibility_space_id'],
   // The comment, the document and the words it is on come from the comment preview.
   comment_on_document: ['document_id', 'block_id', 'comment_id', 'thread_id', 'suggestion_id'],
-  module_record_create: ['module_id'], module_record_bulk_create: ['module_id'],
+  module_record_create: ['module_id'], module_record_update: ['record_id'], module_record_archive: ['record_id'], module_record_bulk_create: ['module_id'],
   create_github_issue: ['repo', 'repository'],
 };
 const MESSAGE_ACTIONS = new Set(Object.keys(ROUTE_KEYS).filter((name) => ROUTE_KEYS[name] === MESSAGE_ROUTE));
@@ -212,7 +212,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
 
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
-  const before = isRecord(action.before_state) ? action.before_state : {};
+  const before = isRecord(action.before_state) ? action.before_state : action.record_facts?.before ?? {};
   // An id or a key tells nobody which task it is, so it is said by name. It stands here alone only when the look-up found none.
   const deftTasks = namesDeftTasks(action);
   const ofTask = /(?:^|_)task(?:_|$)/.test(action.action);
@@ -225,7 +225,13 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     return Array.isArray(value) ? value.some(nameable) ? value.map(taskName).join('; ') : null : nameable(value) ? taskName(value) : null;
   };
   const inHeadline = deftTasks ? taskIdsInHeadline({ action: action.action, params }) : [];
+  const recordNames = action.record_facts?.names ?? {};
   const named = (key: string, value: unknown) => {
+    // Only the server knows which fields of an app hold a person or a link, and what this person may be told of them.
+    const listed = [value].flat();
+    if (listed.some((id) => typeof id === 'string' && Object.hasOwn(recordNames, id))) {
+      return [...new Set(listed.map((id) => recordNames[String(id)] ?? notNamed(codes, key, [String(id)])))].join('; ');
+    }
     const task = taskNamed(key, value);
     if (task !== null) return task;
     if (filled(value) && (key === 'assignee_id' || key === 'project_id' || key === 'resolved_project_id')) {
@@ -291,7 +297,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (key === 'module_id' && filled(params.module_name)) continue;
     if (key === 'collection_key' && filled(params.collection_name)) continue;
     if (key === 'row_count' && Array.isArray(params.rows)) continue;
-    if (['patch', 'updates', 'relations'].includes(key) && isRecord(value) && (key !== 'relations' || action.action === 'module_record_update')) {
+    if (['patch', 'updates', 'relations'].includes(key) && isRecord(value) && (key !== 'relations' || action.action === 'module_record_update' || action.action === 'module_record_create')) {
       addChanges(value, action.action.startsWith('module_record') ? (field) => field.replaceAll('_', ' ') : undefined);
       continue;
     }

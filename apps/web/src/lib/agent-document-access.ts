@@ -14,6 +14,11 @@ export const DOCUMENT_ACCESS_LABELS = {
   write: 'Can edit workspace documents',
 } as const;
 
+/** Its own box beside the two for documents: the right to change records in apps (`write:modules`). Off at first. */
+export const CHANGE_RECORDS_LABEL = 'Can change records in apps';
+export const CHANGE_RECORDS_NOTE = 'Only in apps that are set to Read and write for agents. Its trust level decides what waits for approval.';
+export const CHANGE_RECORDS_SCOPE = 'write:modules';
+
 /** The choice after one box changes: ticking edit ticks read; unticking read unticks edit. */
 export function toggleDocumentAccess(access: DocumentAccess, box: keyof DocumentAccess, checked: boolean): DocumentAccess {
   if (box === 'write') return { read: checked || access.read, write: checked };

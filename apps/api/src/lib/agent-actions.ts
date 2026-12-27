@@ -63,7 +63,7 @@ import {
   isAgentToolDisabled,
   stoppedAgentMessage,
 } from './agent-tool-policy.js';
-import { HELD_AS_DESTRUCTIVE, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
+import { HELD_AS_DESTRUCTIVE, endedProposal, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
@@ -546,6 +546,12 @@ function moduleTaskLinkInputDigest(value: Record<string, unknown>): string {
   return `sha256:${createHash('sha256')
     .update(JSON.stringify(stableModuleActionValue(moduleTaskLinkCanonicalInput(value))))
     .digest('hex')}`;
+}
+
+/** The digest of a stored action: the one kept when it ended, or that of the change it still holds. */
+function storedTaskLinkInputDigest(stored: unknown): string {
+  const params = stored && typeof stored === 'object' ? stored as Record<string, unknown> : {};
+  return typeof params.input_digest === 'string' ? params.input_digest : moduleTaskLinkInputDigest(params);
 }
 
 export function normalizeAgentModuleTaskLinkParams(
@@ -1089,29 +1095,26 @@ export async function claimModuleTaskLinkAgentAction(params: {
         eq(agentActions.user_id, params.userId),
         sql`${agentActions.agent_employee_id} IS NULL`,
       );
-    const [existing] = await tx
+    const rows = await tx
       .select()
       .from(agentActions)
       .where(and(
         eq(agentActions.org_id, params.orgId),
         eq(agentActions.action, params.action),
         actorScope,
-        inArray(agentActions.approval_status, ['pending', 'approved']),
+        inArray(agentActions.approval_status, ['pending', 'approved', 'rejected', 'expired']),
         or(
           sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
           sql`${agentActions.params}->>'idempotency_digest' = ${idempotencyDigest}`,
         ),
       ))
-      .orderBy(desc(agentActions.created_at))
-      .limit(1);
+      .orderBy(desc(agentActions.created_at));
+    // An agent employee's own call hears how the same proposal ended; other content under the key is a new one.
+    const existing = rows.find((row) => row.approval_status === 'pending' || row.approval_status === 'approved')
+      ?? (params.agentEmployeeId && params.values.source === 'mcp'
+        ? rows.find((row) => row.plan_id === null && storedTaskLinkInputDigest(row.params) === inputDigest) : undefined);
     if (existing) {
-      const existingParams = existing.params && typeof existing.params === 'object'
-        ? existing.params as Record<string, unknown>
-        : {};
-      const existingInputDigest = typeof existingParams.input_digest === 'string'
-        ? existingParams.input_digest
-        : moduleTaskLinkInputDigest(existingParams);
-      if (existingInputDigest !== inputDigest) {
+      if (storedTaskLinkInputDigest(existing.params) !== inputDigest) {
         throw new Error('Idempotency key was already used for a different task link change');
       }
       return { action: existing, reused: true };
@@ -4230,6 +4233,11 @@ async function executeActionDirectLocked(
       ...(actionRecord.error ? { error: actionRecord.error } : {}),
     };
   }
+  if (reusedModuleTaskLinkAction && (actionRecord.approval_status === 'rejected' || actionRecord.approval_status === 'expired')) {
+    // What was noted when the proposal was queued says nothing about its end.
+    const reason = actionRecord.error?.startsWith('Approval policy changed') ? null : actionRecord.error;
+    return { actionId: actionRecord.id, success: false, result: null, error: endedProposal(actionRecord.id, actionRecord.approval_status, reason).error };
+  }
   if (
     reusedModuleBulkCreateAction
     && (actionRecord.approval_status === 'rejected' || actionRecord.approval_status === 'expired')
@@ -4238,7 +4246,9 @@ async function executeActionDirectLocked(
       actionId: actionRecord.id,
       success: false,
       result: actionRecord.result,
-      error: actionRecord.error ?? `Bulk create was ${actionRecord.approval_status}`,
+      error: options?.agentEmployeeId
+        ? endedProposal(actionRecord.id, actionRecord.approval_status, actionRecord.error).error
+        : actionRecord.error ?? `Bulk create was ${actionRecord.approval_status}`,
     };
   }
 

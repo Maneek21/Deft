@@ -185,3 +185,34 @@ test('a new token keeps the document access held now (keep_document_access): nev
 
   assert.equal((await rotate(MEMBER_ID, 'member', { keep_document_access: true })).status, 403, 'owners and admins only');
 });
+
+test('"Can change records in apps" goes on the live token by itself, and a new key keeps every right the agent has', { skip: !usable && SKIP }, async () => {
+  const { EMPLOYEE_MCP_APP_SCOPES, EMPLOYEE_MCP_RESOURCE_SCOPES } = await import('../src/lib/mcp-token.js');
+  const token = await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, resourceScopes: ['read:workspace', 'write:tasks'], revokeExisting: true });
+  const scopesNow = async () => [...((await resolveMcpPrincipal(token.raw)).scopes ?? [])].sort();
+  const patch = (userId: string, role: 'admin' | 'member', body: unknown) =>
+    appFor(userId, role).request(`/api/agent-employees/${EMPLOYEE_ID}/document-access`, json('PATCH', body));
+  const developer = async () => (await (await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${EMPLOYEE_ID}/developer`)).json()).change_app_records;
+
+  assert.equal(await developer(), false, 'off at first');
+  assert.equal((await patch(MEMBER_ID, 'member', { read: true, write: false, change_app_records: true })).status, 403);
+  const on = await patch(ADMIN_ID, 'admin', { read: true, write: false, change_app_records: true });
+  assert.deepEqual(await on.json(), { document_access: { read: true, write: false, token: true }, change_app_records: true });
+  assert.deepEqual(await scopesNow(), ['read:modules', 'read:workspace', 'write:modules', 'write:tasks']);
+  assert.equal(await developer(), true);
+  await patch(ADMIN_ID, 'admin', { read: false, write: false });
+  assert.deepEqual(await scopesNow(), ['read:modules', 'write:modules', 'write:tasks'], 'left out, it stays as it is');
+  await patch(ADMIN_ID, 'admin', { read: false, write: false, change_app_records: false });
+  assert.deepEqual(await scopesNow(), ['read:modules', 'write:tasks']);
+
+  // Every right there is, and then none: a new key has exactly what the agent has now, whatever else is asked.
+  const rotate = async (body: unknown) => {
+    const response = await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${EMPLOYEE_ID}/regenerate-token`, json('POST', body));
+    assert.equal(response.status, 200, await response.clone().text());
+    return [...((await response.json()).mcp_scopes as string[])].sort();
+  };
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, scopes: EMPLOYEE_MCP_APP_SCOPES, resourceScopes: EMPLOYEE_MCP_RESOURCE_SCOPES, revokeExisting: true });
+  assert.deepEqual(await rotate({ keep_access: true }), ['read:modules', ...EMPLOYEE_MCP_APP_SCOPES, ...EMPLOYEE_MCP_RESOURCE_SCOPES].sort());
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, revokeExisting: true });
+  assert.deepEqual(await rotate({ keep_access: true, mcp_resource_scopes: ['write:modules'], mcp_app_scopes: ['read:apps'] }), ['read:modules'], 'never widened');
+});

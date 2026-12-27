@@ -895,12 +895,12 @@ export function filterAndSortModuleRecords(
   return matching
     .map((record, index) => ({ record, index }))
     .sort((left, right) => {
-      const comparison = compareModuleValues(
-        left.record.data[field.key],
-        right.record.data[field.key],
-        field,
-      );
-      return comparison === 0 ? left.index - right.index : comparison * direction;
+      const leftValue = left.record.data[field.key];
+      const rightValue = right.record.data[field.key];
+      const comparison = compareModuleValues(leftValue, rightValue, field);
+      // Empty values come last in both directions, as the server sorts them.
+      const turned = isEmptyModuleValue(leftValue) || isEmptyModuleValue(rightValue) ? 1 : direction;
+      return comparison === 0 ? left.index - right.index : comparison * turned;
     })
     .map(({ record }) => record);
 }
@@ -1210,9 +1210,11 @@ export function moduleCollectionHref(slug: string, collectionKey: string, viewKe
   return viewKey ? `${base}?view=${encodeURIComponent(viewKey)}` : base;
 }
 
+const isEmptyModuleValue = (value: unknown): boolean => value === null || value === undefined || value === '';
+
 function compareModuleValues(left: unknown, right: unknown, field: ModuleField): number {
-  const emptyLeft = left === null || left === undefined || left === '';
-  const emptyRight = right === null || right === undefined || right === '';
+  const emptyLeft = isEmptyModuleValue(left);
+  const emptyRight = isEmptyModuleValue(right);
   if (emptyLeft || emptyRight) return emptyLeft === emptyRight ? 0 : emptyLeft ? 1 : -1;
   if (field.type === 'number') return Number(left) - Number(right);
   if (field.type === 'date' || field.type === 'datetime') {
