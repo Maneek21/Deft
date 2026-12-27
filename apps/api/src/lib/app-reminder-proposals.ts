@@ -59,7 +59,7 @@ async function findPerson(orgId: string, named: string): Promise<string> {
 }
 
 /** Checks a proposal as it would be saved, for an agent that may change this app, and adds what the card says. */
-export async function prepareAppReminderProposal(params: Record<string, unknown>, by: { orgId: string; userId: string; agentEmployeeId?: string | null }): Promise<Record<string, unknown>> {
+export async function prepareAppReminderProposal(params: Record<string, unknown>, by: { orgId: string; userId: string; agentEmployeeId?: string | null; replay?: boolean }): Promise<Record<string, unknown>> {
   const proposal = readProposal(params);
   if ((proposal.person_field === undefined) === (proposal.person === undefined)) refuse('Give person_field or person: one of the two.');
   const actor = by.agentEmployeeId
@@ -70,7 +70,7 @@ export async function prepareAppReminderProposal(params: Record<string, unknown>
     ...(proposal.person === undefined ? {} : { person: await findPerson(by.orgId, proposal.person) }) };
   const input = toInput(settled);
   await checkAppDateReminder(db, by.orgId, input, app.manifest);
-  if (await hasSameReminder(db, by.orgId, app.id, input)) refuse(SAME);
+  if (!by.replay && await hasSameReminder(db, by.orgId, app.id, input)) refuse(SAME);
   return { ...settled, ...await cardWords(db, by.orgId, app, input),
     ...Object.fromEntries(REQUEST_KEYS.filter((key) => params[key] !== undefined).map((key) => [key, params[key]])) };
 }

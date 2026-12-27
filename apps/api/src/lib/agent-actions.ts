@@ -1602,6 +1602,9 @@ export async function preflightPlanActionInput(
     // stale. Replay rechecks live installation and actor authority without
     // attempting to validate the already-applied optimistic revision again.
     await db.transaction((tx) => requireModuleInstallationWriteAccessWithExecutor(tx, actor, identifier));
+  } else if (action === APP_REMINDER_ACTION) {
+    // A step that was approved has saved its reminder: read again, it is not a second one.
+    params = await prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId, replay: options?.replay });
   } else {
     params = await preflightAgentModuleAction(
       action,

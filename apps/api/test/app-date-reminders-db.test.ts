@@ -24,7 +24,7 @@ import { moduleRoutes } from '../src/routes/modules.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
 import { appReminderPropose } from '../src/lib/app-reminder-proposals.js';
-import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
 import { cancelLostRoomActions } from '../src/lib/lost-room-action-cancellation.js';
 import { executeModuleReadOperation } from '../src/lib/module-read-operations.js';
 import { employeeModuleActor } from '../src/lib/module-service.js';
@@ -837,6 +837,9 @@ test('approving saves the reminder and the result together, and only what the ca
   assert.equal((await approve(fx.people.admin, first)).status, 200);
   assert.equal((await rows())[0]!.approval_status, 'approved');
   assert.deepEqual((await rows())[0]!.result, { reminder_id: (await saved())[0]!.id });
+  // A plan reads its approved step again: that is no second reminder.
+  assert.equal((await preflightPlanActionInput('app_reminder_propose', params, fx.orgId, fx.people.owner, undefined, { replay: true })).summary, (await rows())[0]!.params.summary);
+  await assert.rejects(preflightPlanActionInput('app_reminder_propose', params, fx.orgId, fx.people.owner), /already has this reminder/);
   // Equal to a saved one: refused when proposed, and when approved.
   assert.match(said(await appReminderPropose(params, ctx)), /already has this reminder/);
   const second = await propose({ days_before: 3 });
