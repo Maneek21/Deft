@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   notifications,
+  orgMembers,
   spaceMembers,
   users,
   type UserNotificationPreferences,
@@ -108,8 +109,11 @@ function spaceLevelAllowsNotification(
   return true;
 }
 
+/** Whoever was removed from the workspace may still be named somewhere, for example on a task: nothing is stored for them. */
+const inWorkspace = (orgIds: string[]) => and(eq(orgMembers.user_id, users.id), inArray(orgMembers.org_id, orgIds), eq(orgMembers.is_active, true));
+
 export async function explainNotificationPolicy(
-  values: Pick<NotificationInsert, 'user_id' | 'type'>,
+  values: Pick<NotificationInsert, 'org_id' | 'user_id' | 'type'>,
   options: NotificationPolicyOptions = {},
   executor: Pick<typeof db, 'select'> = db,
 ): Promise<NotificationPolicyDecision> {
@@ -125,6 +129,7 @@ export async function explainNotificationPolicy(
       status_expires_at: users.status_expires_at,
     })
     .from(users)
+    .innerJoin(orgMembers, inWorkspace([values.org_id]))
     .where(eq(users.id, values.user_id))
     .limit(1);
 
@@ -173,7 +178,7 @@ export async function explainNotificationPolicy(
 }
 
 export async function shouldCreateNotification(
-  values: Pick<NotificationInsert, 'user_id' | 'type'>,
+  values: Pick<NotificationInsert, 'org_id' | 'user_id' | 'type'>,
   options: NotificationPolicyOptions = {},
 ): Promise<boolean> {
   const decision = await explainNotificationPolicy(values, options);
@@ -237,9 +242,11 @@ export async function allowedNotifications(
     ? notificationChannelForType(String(first.type))
     : options.channel;
   const userIds = Array.from(new Set(values.map((value) => value.user_id)));
+  const orgIds = Array.from(new Set(values.map((value) => value.org_id)));
   const recipients = await executor
     .select({
       id: users.id,
+      org_id: orgMembers.org_id,
       notification_preferences: users.notification_preferences,
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
@@ -247,6 +254,7 @@ export async function allowedNotifications(
       notification_level: spaceMembers.notification_level,
     })
     .from(users)
+    .innerJoin(orgMembers, inWorkspace(orgIds))
     .leftJoin(
       spaceMembers,
       options.spaceId
@@ -254,7 +262,7 @@ export async function allowedNotifications(
         : eq(spaceMembers.user_id, sqlNeverMatches()),
     )
     .where(inArray(users.id, userIds));
-  const recipientById = new Map(recipients.map((recipient) => [recipient.id, recipient]));
+  const recipientById = new Map(recipients.map((recipient) => [`${recipient.org_id} ${recipient.id}`, recipient]));
   const evaluatedAt = new Date().toISOString();
 
   // A guest is never told about a task they may not see (task-visibility.ts).
@@ -265,7 +273,7 @@ export async function allowedNotifications(
   }
   return values.flatMap((value) => {
     if (hidesTask.has(value)) return [];
-    const recipient = recipientById.get(value.user_id);
+    const recipient = recipientById.get(`${value.org_id} ${value.user_id}`);
     if (!recipient) return [];
     if (options.respectDnd && isDoNotDisturb(recipient.status_text, recipient.status_expires_at)) return [];
     if (inferredChannel && !options.bypassUserPreferences) {

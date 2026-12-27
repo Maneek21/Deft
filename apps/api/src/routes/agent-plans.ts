@@ -120,6 +120,9 @@ async function withDestructiveMarks<T extends {
   };
 }
 
+type PlanStatus = typeof agentPlans.$inferSelect['status'];
+const isPlanStatus = (value: string): value is PlanStatus => (agentPlans.status.enumValues as readonly string[]).includes(value);
+
 // GET / — list plans (filter by status, employee)
 agentPlanRoutes.get('/', async (c) => {
   try {
@@ -130,7 +133,8 @@ agentPlanRoutes.get('/', async (c) => {
     // Check 13: plans from a room the creator lost leave their list and views.
     const conditions = [eq(agentPlans.org_id, user.org_id), eq(agentPlans.user_id, user.id), planCreatorKeepsRoomsSql()];
     if (status) {
-      conditions.push(eq(agentPlans.status, status as any));
+      if (!isPlanStatus(status)) return c.json({ error: 'There is no such status of a plan', code: 'VALIDATION_ERROR' }, 400);
+      conditions.push(eq(agentPlans.status, status));
     }
     if (employeeId) {
       conditions.push(eq(agentPlans.agent_employee_id, employeeId));

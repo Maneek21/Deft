@@ -228,7 +228,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+    SELECT p.id, p.name, p.prefix, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks
     FROM projects p
     LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
@@ -239,7 +239,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
       AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
       AND (${args.include_archived ? sql`true` : sql`p.is_archived = false`})
       AND (${query ? sql`lower(p.name) LIKE ${`%${query}%`} OR lower(p.prefix) LIKE ${`%${query}%`}` : sql`true`})
-    GROUP BY p.id, p.name, p.prefix, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
+    GROUP BY p.id, p.name, p.prefix, lead.id, lead.name, p.is_archived, p.created_at, p.updated_at
     ORDER BY p.updated_at DESC
     LIMIT ${limit}
   `);
@@ -254,7 +254,7 @@ export async function humanResolveProject(args: { query?: string; limit?: number
   const lookupQuery = query.includes('-') ? (query.split('-')[0] ?? query) : query;
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
+    SELECT p.id, p.name, p.prefix, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
     FROM projects p
     LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
     WHERE p.org_id = ${ctx.org_id}
@@ -293,7 +293,7 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
   if (!(await userCanSeeProject(ctx, args.project_id))) return errorResult('project_get: project not found');
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
-    SELECT p.id, p.name, p.prefix, p.description, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
+    SELECT p.id, p.name, p.prefix, p.description, lead.id AS lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false)::int AS total_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status = 'done')::int AS done_tasks
@@ -305,7 +305,7 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
       AND p.id = ${args.project_id}
       AND p.is_deleted = false
       AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
-    GROUP BY p.id, p.name, p.prefix, p.description, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
+    GROUP BY p.id, p.name, p.prefix, p.description, lead.id, lead.name, p.is_archived, p.created_at, p.updated_at
     LIMIT 1
   `);
   const project = ((rows as any).rows ?? [])[0];

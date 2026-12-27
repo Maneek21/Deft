@@ -13,7 +13,7 @@ import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
-import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
+import { noticeSenderName, peopleViewer, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
 import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
@@ -84,7 +84,7 @@ projectRoutes.get('/', async (c) => {
       color: projects.color,
       lead_id: projects.lead_id,
       can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
-      task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
+      task_counter: projects.task_counter,
       is_archived: projects.is_archived,
       created_at: projects.created_at,
       newest: updates.columns,
@@ -118,12 +118,12 @@ projectRoutes.get('/', async (c) => {
       : [];
     const countsOf = new Map(counts.map((row) => [row.project_id, row]));
 
-    return c.json(result.map(({ newest, ...project }) => ({
+    return c.json(await toldProjects(viewer, result.map(({ newest, ...project }) => ({
       ...project,
       ...updates.of(newest, project),
       total_tasks: countsOf.get(project.id)?.total ?? 0,
       done_tasks: countsOf.get(project.id)?.done ?? 0,
-    })));
+    }))));
   } catch (err) {
     console.error('Failed to fetch projects:');
     return c.json({ error: 'Failed to fetch projects', code: 'INTERNAL_ERROR' }, 500);
@@ -133,6 +133,16 @@ projectRoutes.get('/', async (c) => {
 // GET /api/projects/recently-deleted — soft-deleted projects within the 7-day
 // recovery window. Surfaced in Settings to let users restore before the row
 // is hard-purged (purge is a separate cron, out of scope for task 5.8).
+/**
+ * A project as its reader is told of it. A guest is not shown the task counter, which counts every task ever made there,
+ * including those hidden from them (lib/task-visibility.ts), nor who leads it when they don't share a room with them.
+ */
+async function toldProjects<T extends { lead_id: string | null }>(viewer: PeopleViewer, rows: T[]): Promise<T[]> {
+  if (!viewer.guest) return rows;
+  const seen = rows.some((row) => row.lead_id) ? await visiblePersonIds(viewer) : null;
+  return rows.map((row) => ({ ...row, task_counter: null, lead_id: row.lead_id && (!seen || seen.has(row.lead_id)) ? row.lead_id : null }));
+}
+
 projectRoutes.get('/recently-deleted', async (c) => {
   try {
     const user = c.get('user');
@@ -279,10 +289,8 @@ projectRoutes.get('/:id', async (c) => {
       task_counts[row.status] = row.count;
     }
 
-    // A guest is not shown the project's task counter: it counts every task
-    // ever made there, including those hidden from them (lib/task-visibility.ts).
-    const guest = (await peopleViewer(user.org_id, user.id)).guest;
-    return c.json({ ...project, ...(guest ? { task_counter: null } : {}), task_counts });
+    const [told] = await toldProjects(await peopleViewer(user.org_id, user.id), [project]);
+    return c.json({ ...told, task_counts });
   } catch (err) {
     console.error('Failed to fetch project:');
     return c.json({ error: 'Failed to fetch project', code: 'INTERNAL_ERROR' }, 500);
@@ -393,10 +401,9 @@ projectRoutes.patch('/:id', async (c) => {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // A guest is not shown the project's task counter (see GET /:id).
-    const guestEditor = (await peopleViewer(user.org_id, user.id)).guest;
+    const viewer = await peopleViewer(user.org_id, user.id), guestEditor = viewer.guest;
     if (!hasChanges) {
-      return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
+      return c.json((await toldProjects(viewer, [existing]))[0]);
     }
 
     // Archiving or unarchiving is for an owner, an admin or the current lead,
@@ -431,7 +438,7 @@ projectRoutes.patch('/:id', async (c) => {
       }
     }
     if (Object.keys(updates).length === 0) {
-      return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
+      return c.json((await toldProjects(viewer, [existing]))[0]);
     }
     // A guest who gets here is changing the project's details.
     if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
