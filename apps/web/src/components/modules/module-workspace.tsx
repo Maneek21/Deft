@@ -40,6 +40,7 @@ import { useAuth } from '@/lib/auth-context';
 import {
   getDefaultModuleCollection,
   moduleApiError,
+  moduleRequestError,
   moduleCollectionHref,
   resolveModuleView,
 } from '@/lib/modules';
@@ -185,7 +186,7 @@ export function ModuleWorkspace() {
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
-    if (!response.ok) throw new Error(await moduleApiError(response, `Unable to create ${collection.singularName.toLowerCase()}.`));
+    if (!response.ok) throw await moduleRequestError(response, `Unable to create ${collection.singularName.toLowerCase()}.`, { collection, data });
     await recordsState.mutate();
     await refreshModuleCaches(installedModule.slug);
     setNotice(`${collection.singularName} created.`);

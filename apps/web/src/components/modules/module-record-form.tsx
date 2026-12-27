@@ -12,6 +12,7 @@ import {
   getModuleCreatePrimaryFields,
   initialModuleRecordValues,
   moduleRecordPayload,
+  ModuleRequestError,
   selectableModuleMembers,
   validateModuleRecordValues,
   type ModuleCollection,
@@ -130,6 +131,10 @@ export function ModuleRecordFormDialog({
       await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations);
       onClose();
     } catch (error) {
+      if (error instanceof ModuleRequestError) {
+        setErrors(error.fieldErrors);
+        if (optionalFields.some((field) => field.key in error.fieldErrors)) setOptionalOpen(true);
+      }
       setSubmitError(error instanceof Error ? error.message : 'Unable to save this record.');
     } finally {
       setBusy(false);
@@ -172,7 +177,7 @@ export function ModuleRecordFormDialog({
             ref={submitErrorRef}
             role="alert"
             tabIndex={-1}
-            className="rounded-lg px-3 py-2 text-[0.8125rem]"
+            className="whitespace-pre-line break-words rounded-lg px-3 py-2 text-[0.8125rem]"
             style={{ color: 'var(--on-surface)', background: 'var(--danger-subtle)' }}
           >
             {submitError}
@@ -278,6 +283,8 @@ function ModuleFieldInput({
           type="checkbox"
           checked={Boolean(value)}
           onChange={(event) => onChange(event.target.checked)}
+          aria-invalid={Boolean(error)}
+          aria-describedby={field.description || error ? helpId : undefined}
           className="h-4 w-4 accent-[var(--primary-container)]"
         />
       </label>
@@ -303,7 +310,7 @@ function ModuleFieldInput({
       ? members.map((member) => ({ value: member.id, label: member.name }))
       : field.options;
     control = (
-      <div className={`grid max-h-64 gap-2 overflow-y-auto rounded-lg p-2 sm:grid-cols-2 ${boxClass}`}>
+      <div role="group" aria-label={field.label} aria-describedby={field.description || error ? helpId : undefined} className={`grid max-h-64 gap-2 overflow-y-auto rounded-lg p-2 sm:grid-cols-2 ${boxClass}`}>
         {options.length === 0 ? (
           <p className="px-2 py-1 text-[0.75rem] sm:col-span-2" style={{ color: 'var(--on-surface-variant)' }}>
             {field.type === 'member' ? 'No workspace members are available.' : 'No options are configured.'}

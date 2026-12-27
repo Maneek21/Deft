@@ -18,6 +18,7 @@ import {
   moduleCollectionHref,
   moduleOwningAppHref,
   moduleApiError,
+  moduleRequestError,
   moduleRecordHref,
   moduleRecordPayload,
   normalizeBundledModulesResponse,
@@ -594,4 +595,27 @@ test('saved-view name conflicts suggest renaming while stale records suggest ref
   const response = (code: string) => new Response(JSON.stringify({ error: 'Conflict', code }), { status: 409, headers: { 'Content-Type': 'application/json' } });
   assert.equal(await moduleApiError(response('MODULE_SAVED_VIEW_CONFLICT'), 'Failed'), 'Conflict. Choose a different name.');
   assert.equal(await moduleApiError(response('MODULE_RECORD_CONFLICT'), 'Failed'), 'Conflict Refresh and try again.');
+});
+
+test('a refused record says which field is wrong, by its label, and keeps the reason for that field', async () => {
+  const collection = {
+    key: 'people', name: 'People', singularName: 'Person', description: null, titleField: 'name', subtitleFields: [], views: [],
+    fields: [['name', 'Name', 'text'], ['mail', 'Work email', 'email'], ['company', 'Company', 'relation'], ['owner', 'Owner', 'member']].map(([key, label, type]) => ({
+      key: key!, label: label!, type: type as 'text', required: false, description: null, options: [], multiple: false, targetCollection: null, targetModuleId: null, targetResourceType: null })),
+  };
+  const refused = (body: object) => moduleRequestError(new Response(JSON.stringify(body), { status: 400 }), 'Failed', { collection, data: { name: 'x'.repeat(10_001), mail: 'ola@nowhere' } });
+  const wrong = await refused({ error: 'The record data is invalid', code: 'MODULE_VALIDATION_ERROR', details: { issues: [
+    { field: 'mail', code: 'invalid_value', message: 'Must be a valid email address' },
+    { field: 'name', code: 'invalid_value', message: 'Must be at most 10000 characters' }] } });
+  assert.deepEqual(wrong.fieldErrors, {
+    mail: 'Work email must be a full email address, like name@example.com. Found "ola@nowhere".',
+    name: 'Name is too long: 10,001 characters, and 10,000 is the most.',
+  });
+  assert.equal(wrong.message, `${wrong.fieldErrors.mail}\n${wrong.fieldErrors.name}`);
+  assert.equal((await refused({ error: 'x', details: { issues: [{ field: null, code: 'record_too_large', message: 'Record exceeds 262144 bytes' }] } })).message, 'This record is too large. Shorten its longest texts.');
+  assert.deepEqual((await refused({ error: 'Links must point to active records of the declared record type', details: { invalid_relation_field: 'company' } })).fieldErrors,
+    { company: 'Company links to a record that is no longer available. Choose another one.' });
+  const people = await refused({ error: 'The "Owner" field names Mia, who is a guest. Clear or replace them to save.', details: { invalid_member_fields: ['owner'] } });
+  assert.deepEqual(people.fieldErrors, { owner: people.message });
+  assert.equal((await refused({ error: 'Something plain.' })).message, 'Something plain.');
 });

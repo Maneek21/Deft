@@ -28,6 +28,7 @@ import {
   getModuleRecordTitle,
   getModuleRecordSubtitle,
   moduleApiError,
+  moduleRequestError,
   type ModuleField,
   type ModuleMember,
   type ModuleRecord,
@@ -85,7 +86,7 @@ export default function ModuleRecordDetailPage() {
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
-    if (!response.ok) throw new Error(await moduleApiError(response, `Unable to update ${collection.singularName.toLowerCase()}.`));
+    if (!response.ok) throw await moduleRequestError(response, `Unable to update ${collection.singularName.toLowerCase()}.`, { collection, data: { ...editingRecord.data, ...patch } });
     await recordState.mutate();
     await refreshModuleCaches(installedModule.slug);
     setNotice('Changes saved.');

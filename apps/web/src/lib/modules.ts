@@ -9,6 +9,7 @@ import {
 import { askForAccess } from './agent-access';
 import {
   cleanIssueText,
+  describeRecordIssue,
   formatManifestError,
   limitIssueLines,
   type ReadableIssueReport,
@@ -1052,19 +1053,71 @@ export function diffModuleRecordUpdate(
   return { patch, unsetFields };
 }
 
-export async function moduleApiError(response: Response, fallback: string): Promise<string> {
-  const raw = await response.json().catch(() => null) as unknown;
-  const body = (raw && typeof raw === 'object' ? raw : {}) as { error?: unknown; code?: unknown };
+/** A refused request: what to say, and what the server said about it. */
+export class ModuleRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: string | null,
+    readonly status: number,
+    /** Why a field was refused, by field key. */
+    readonly fieldErrors: Record<string, string> = {},
+  ) {
+    super(message);
+    this.name = 'ModuleRequestError';
+  }
+}
+
+function moduleErrorMessage(status: number, body: { code?: unknown }, fallback: string): string {
   const lines = readableErrorLines(body);
   if (lines) return lines;
   const detail = readableErrorText(body) ?? fallback;
-  if (response.status === 409 && body.code === 'MODULE_SAVED_VIEW_CONFLICT') return `${detail.replace(/[.!?]$/, '')}. Choose a different name.`;
+  if (status === 409 && body.code === 'MODULE_SAVED_VIEW_CONFLICT') return `${detail.replace(/[.!?]$/, '')}. Choose a different name.`;
   // A reserved name never clears on refresh: the message says what to change.
-  if (response.status === 409 && body.code === 'MODULE_IDENTITY_RESERVED') return detail;
+  if (status === 409 && body.code === 'MODULE_IDENTITY_RESERVED') return detail;
   // Nor does a version that is not higher: the message names the version to use.
-  if (response.status === 409 && body.code === 'MODULE_UPDATE_NOT_AVAILABLE') return detail;
-  if (response.status === 409) return /\brefresh\b/i.test(detail) ? detail : `${detail} Refresh and try again.`;
+  if (status === 409 && body.code === 'MODULE_UPDATE_NOT_AVAILABLE') return detail;
+  if (status === 409) return /\brefresh\b/i.test(detail) ? detail : `${detail} Refresh and try again.`;
   return detail;
+}
+
+/** The server's reasons for refusing a record, by the field each is about ('' for the record as a whole). */
+function recordIssueMessages(body: unknown, collection: ModuleCollection, sent: Record<string, unknown>): Map<string, string> {
+  const details = asRecord(asRecord(body).details);
+  const reasons = new Map<string, string>();
+  for (const entry of Array.isArray(details.issues) ? details.issues : []) {
+    const issue = asRecord(entry);
+    // The record check names the field; the request check gives the way to it (data or patch, then the field).
+    const path = Array.isArray(issue.path) ? issue.path : [];
+    const key = asString(issue.field) ?? asString(path[1]) ?? '';
+    const field = collection.fields.find((candidate) => candidate.key === key);
+    if (!key && issue.code !== 'record_too_large') continue;
+    if (!reasons.has(key)) reasons.set(key, describeRecordIssue(field, { ...issue, field: key }, sent[key]));
+  }
+  const linked = collection.fields.find((field) => field.key === details.invalid_relation_field);
+  if (linked) reasons.set(linked.key, `${linked.label} links to a record that is no longer available. Choose another one.`);
+  return reasons;
+}
+
+export async function moduleRequestError(
+  response: Response,
+  fallback: string,
+  /** The record that was sent, to say which of its fields was refused. */
+  record?: { collection: ModuleCollection; data: Record<string, unknown> },
+): Promise<ModuleRequestError> {
+  const raw = await response.json().catch(() => null) as unknown;
+  const body = asRecord(raw);
+  const message = moduleErrorMessage(response.status, body, fallback);
+  const reasons = record ? recordIssueMessages(body, record.collection, record.data) : new Map<string, string>();
+  const people = asRecord(body.details).invalid_member_fields;
+  const fieldErrors = Object.fromEntries([
+    ...(Array.isArray(people) ? people.map((key) => [String(key), people.length === 1 ? message : 'Clear or replace the people named here.']) : []),
+    ...[...reasons].filter(([key]) => key),
+  ]) as Record<string, string>;
+  return new ModuleRequestError(reasons.size > 0 ? [...reasons.values()].join('\n') : message, asString(body.code), response.status, fieldErrors);
+}
+
+export async function moduleApiError(response: Response, fallback: string): Promise<string> {
+  return (await moduleRequestError(response, fallback)).message;
 }
 
 export function moduleRecordHref(slug: string, collectionKey: string, recordId: string): string {

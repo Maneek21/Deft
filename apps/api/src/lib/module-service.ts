@@ -1262,7 +1262,7 @@ async function prepareRelationReplacements(
         'Links must point to active records of the declared record type',
         'MODULE_VALIDATION_ERROR',
         400,
-        { invalid_record_ids: invalid },
+        { invalid_record_ids: invalid, invalid_relation_field: field.key },
       );
     }
   }
