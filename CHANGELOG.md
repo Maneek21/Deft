@@ -13,6 +13,24 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### Added
 
 - **An app can remind people of a date in its records.** In **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner, and if there is nobody, remind Priya; not when Status is Ended. At 9:00 where they are, that person gets one notice that names the records and links to the list. Up to 10 reminders for each app. An agent can propose one, which always waits for an owner or admin.
+- **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
+- **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
+- A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
+
+### Changed
+
+- **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. It also names the reminders that the update would stop. The app file reference names the rules it left out.
+- **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
+- **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
+
+### Fixed
+
+- **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep. It also stays open, with all that was typed, when the record is archived or the app is turned off meanwhile. An unsaved choice of links stays too.
+- A record of an app that is refused says which field is wrong, and why. The import preview does the same for each row, with the choices a column allows. Comparing duplicates, merging and the archive show people by name. A member who opens an app that is off reads that it is off, not an error.
+- A timeline in an app shows its records in date order, the earliest first and those without a date last, not in the order of the last edit. An order you choose still comes first.
+- **A link from one app to another finds every record.** The list to choose from shows the first 25, up to 100 with **Load more**, and searches all of them by name. Until now it only knew the first hundred.
+- **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
+- A time in a record of an app is shown, typed and saved in the time zone you chose in Deft, as elsewhere, not in that of the browser.
 
 ### Before you upgrade
 

@@ -18,6 +18,8 @@ test('describes the hiring pipeline in plain sentences', () => {
   const description = describeModuleManifest(hiring);
   assert.equal(description.summary, 'Hiring pipeline adds 2 record types: Candidates and Roles.');
   assert.equal(description.access, MODULE_ACCESS_SENTENCE);
+  // True to assertInstallationAccess in apps/api/src/lib/module-access-policy.ts.
+  assert.equal(MODULE_ACCESS_SENTENCE, 'Everyone in the workspace except guests can see and change these records.');
   const [candidates, roles] = description.collections;
   assert.equal(candidates!.summary, 'Candidates: 8 fields, 1 link and 5 views.');
   assert.deepEqual(candidates!.relations, ['Each Candidate links to one Role']);

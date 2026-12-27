@@ -8,11 +8,11 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { moduleSessionReadCacheKey, moduleSessionRequestPath } from '@/lib/module-session-cache';
-import { formatModuleFieldValue, moduleApiError, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
+import { formatModuleFieldValue, moduleApiError, moduleMemberNames, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
 
 type Candidate = { id: string; label: string; subtitle: string | null; revision: number; data: Record<string, unknown> };
 type Group = { value: string; count: number; records: Candidate[]; record_offset: number; next_record_offset: number | null };
-type Result = { groups: Group[]; next_offset: number | null };
+type Result = { groups: Group[]; members?: { id: string; label: string }[]; next_offset: number | null };
 
 export function ModuleDuplicateReview({ installedModule, collection }: { installedModule: ModuleInstallation; collection: ModuleCollection }) {
   const { sessionCacheScope } = useAuth();
@@ -37,6 +37,7 @@ export function ModuleDuplicateReview({ installedModule, collection }: { install
       if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to load duplicate candidates.'));
       return response.json();
     });
+  const names = moduleMemberNames(result.data?.members);
   const reset = () => { setOffset(0); setSelected(null); setRecordOffset(0); };
   if (!fields.length) return null;
   return <>
@@ -58,7 +59,7 @@ export function ModuleDuplicateReview({ installedModule, collection }: { install
             <Link className="break-words text-sm font-semibold underline" href={moduleRecordHref(installedModule.slug, collection.key, record.id)}>{record.label}</Link>
             <div className="mt-2 flex flex-wrap gap-2 text-xs"><button type="button" className="min-h-11 underline" onClick={() => setPrimary({ record, group: group.value })}>{primary?.record.id === record.id ? 'Selected primary' : 'Keep as primary'}</button>{primary && primary.group === group.value && primary.record.id !== record.id && <button type="button" className="min-h-11 underline" onClick={() => setPair({ source: record, target: primary.record })}>Review merge into primary</button>}</div>
             {record.subtitle && <p className="mt-1 break-words text-xs">{record.subtitle}</p>}
-            <details className="mt-2 text-xs"><summary className="min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! cursor-pointer">Compare field values</summary><dl className="space-y-2">{Object.entries(record.data).map(([key, value]) => { const field = collection.fields.find((item) => item.key === key); return <div key={key}><dt className="font-medium">{field?.label ?? key}</dt><dd className="whitespace-pre-wrap break-words" style={{ color: 'var(--on-surface-variant)' }}>{field ? formatModuleFieldValue(value, field) : JSON.stringify(value)}</dd></div>; })}</dl><p className="mt-3 break-all" style={{ color: 'var(--on-surface-variant)' }}>Record {record.id}</p></details>
+            <details className="mt-2 text-xs"><summary className="min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! cursor-pointer">Compare field values</summary><dl className="space-y-2">{Object.entries(record.data).map(([key, value]) => { const field = collection.fields.find((item) => item.key === key); return <div key={key}><dt className="font-medium">{field?.label ?? key}</dt><dd className="whitespace-pre-wrap break-words" style={{ color: 'var(--on-surface-variant)' }}>{field ? formatModuleFieldValue(value, field, names) : JSON.stringify(value)}</dd></div>; })}</dl><p className="mt-3 break-all" style={{ color: 'var(--on-surface-variant)' }}>Record {record.id}</p></details>
           </article>)}</div>
           <div className="mt-3 flex justify-between gap-3 text-sm">
             {group.record_offset > 0 ? <button className="min-h-11 underline" onClick={() => setRecordOffset(Math.max(0, group.record_offset - 10))}>Previous records</button> : <span />}

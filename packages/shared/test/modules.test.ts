@@ -246,6 +246,7 @@ describe('deft.module.json v1 manifest', () => {
       { field: 'due_on', operator: 'lt', value: '2026-09-30' },
       { field: 'active', operator: 'is_empty', value: true },
       { field: 'due_on', operator: 'date_relative', value: 'next_7_days' },
+      { field: 'due_on', operator: 'date_relative', value: 'next_30_days' },
       { field: 'watchers', operator: 'contains', value: 'user_1' },
       { field: 'labels', operator: 'in', value: ['priority', 'review'] },
     ] as const;

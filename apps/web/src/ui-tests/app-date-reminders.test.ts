@@ -51,4 +51,6 @@ test('an update that stopped reminders names them', () => {
   assert.equal(stoppedRemindersText(null), '');
   assert.equal(stoppedRemindersText({ stopped_reminders: ['Vendors: 7 days before renews_on'] }), ' A reminder stopped, because the app no longer has what it needs: Vendors: 7 days before renews_on.');
   assert.match(stoppedRemindersText({ stopped_reminders: ['A', 'B'] }), /^ 2 reminders stopped, .* they need: A; B\.$/);
+  assert.equal(stoppedRemindersText({ ok: true, stopped_reminders: ['A'] }, true), ' A reminder will stop, because the app will no longer have what it needs: A.');
+  assert.equal(stoppedRemindersText({ ok: true, version: '1.0.1' }, true), '');
 });

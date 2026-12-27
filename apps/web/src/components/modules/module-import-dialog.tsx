@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { refreshModuleCaches } from '@/hooks/use-modules';
-import { parseModuleCsv, mapModuleImportRows } from '@/lib/module-import';
-import { moduleApiError, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
+import { parseModuleCsv, mapModuleImportRows, readOwnModuleExport } from '@/lib/module-import';
+import { moduleApiError, moduleRecordHref, moduleRequestError, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
 
 type Preview = { preview_digest: string; new_count: number; skipped_count: number; invalid_count: number;
   rows: { index: number; state: string; issues: string[]; matches: { id: string; label: string; archived: boolean }[] }[] };
@@ -27,13 +27,13 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
     <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setOpen(true)}>Import CSV</button>
     <AppDialog open={open} onClose={() => { if (!busy) setOpen(false); }} width={900} title={`Import ${collection.name.toLowerCase()}`} footer={<button type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={() => setOpen(false)}>Close import</button>}>
       <div className="space-y-4">
-        <p className="text-sm">Preview up to 100 rows. Existing matches, including archived records, are skipped; their data and relationships stay unchanged. Separate tags and multiple choices with semicolons. Link related records and assign owners after import.</p>
+        <p className="text-sm">The import reads up to 100 rows at a time, so split a bigger exported file first, with the header row in each part. Existing matches, including archived records, are skipped; their data and relationships stay unchanged. Separate tags and multiple choices with semicolons. People and links are in an exported file but are not read back: link related records and assign owners after import.</p>
         <label className="block text-sm font-medium">CSV file<input type="file" accept=".csv,text/csv" disabled={busy} className="mt-2 block w-full text-sm" onChange={async (event) => {
           const file = event.target.files?.[0]; if (!file) return;
           invalidate(); setHeaders([]); setRows([]);
           try {
             if (file.size > 2_000_000) throw new Error('Choose a CSV file smaller than 2 MB.');
-            const parsed = parseModuleCsv(await file.text()); setHeaders(parsed.headers); setRows(parsed.rows);
+            const parsed = readOwnModuleExport(collection, parseModuleCsv(await file.text())); setHeaders(parsed.headers); setRows(parsed.rows);
             setMapping(parsed.headers.map((header) => fields.find((field) => field.key.toLowerCase() === header.trim().toLowerCase() || field.label.toLowerCase() === header.trim().toLowerCase())?.key ?? ''));
           } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to read CSV.'); }
         }} /></label>
@@ -52,15 +52,15 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
             try {
               const next = { collection_key: collection.key, match_field: matchField, expected_manifest_digest: installedModule.manifestDigest, rows: mapModuleImportRows(collection, mapping, rows) };
               const response = await api.post(`/api/modules/${encodeURIComponent(installedModule.slug)}/import/preview`, next);
-              if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to preview import.'));
+              if (!response.ok) throw await moduleRequestError(response, 'Unable to preview import.', { collection, data: {} });
               setPreview(await response.json()); setInput(next); if (!intent) setIntent(crypto.randomUUID());
             } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to preview import.'); } finally { setBusy(false); }
           }}>{busy ? 'Working…' : 'Preview import'}</button>
         </>}
-        {error && <p role="alert" className="rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
+        {error && <p role="alert" className="whitespace-pre-line break-words rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
         {preview && !result && <div className="space-y-3">
           <p role="status" className="font-medium">{preview.new_count} new · {preview.skipped_count} skipped · {preview.invalid_count} invalid</p>
-          <ul className="max-h-48 overflow-auto space-y-2 text-xs">{preview.rows.map((row) => <li key={row.index}><strong>Row {row.index + 1}: {row.state.replaceAll('_', ' ')}</strong>{row.issues.map((issue) => <p key={issue}>{issue}</p>)}{row.matches.map((match) => <p key={match.id}>{match.archived ? `${match.label} (archived; skipped)` : <Link className="underline" href={moduleRecordHref(installedModule.slug, collection.key, match.id)}>{match.label}</Link>}</p>)}</li>)}</ul>
+          <ul className="max-h-48 overflow-auto space-y-2 text-xs">{preview.rows.map((row) => <li key={row.index}><strong>Row {row.index + 1}: {row.state.replaceAll('_', ' ')}</strong>{row.issues.map((issue) => <p key={issue} className="break-words">{issue}</p>)}{row.matches.map((match) => <p key={match.id}>{match.archived ? `${match.label} (archived; skipped)` : <Link className="underline" href={moduleRecordHref(installedModule.slug, collection.key, match.id)}>{match.label}</Link>}</p>)}</li>)}</ul>
           <button type="button" className="deft-btn deft-btn-primary" disabled={busy || preview.invalid_count > 0 || preview.new_count === 0} onClick={async () => {
             if (!input) return; setBusy(true); setError(null);
             try {

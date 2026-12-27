@@ -3,6 +3,7 @@
 import { Activity, Loader2, RefreshCw } from 'lucide-react';
 import { useModuleRecordActivity } from '@/hooks/use-modules';
 import { humanizeIdentifier, type ModuleField } from '@/lib/modules';
+import { getUserTimezone } from '@/lib/time';
 
 export function ModuleRecordActivity({ resourceId, fields }: { resourceId: string; fields: ModuleField[] }) {
   const state = useModuleRecordActivity(resourceId);
@@ -48,7 +49,7 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
                   </p>
                 )}
                 <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                  {event.createdAt ? new Date(event.createdAt).toLocaleString() : 'Time unavailable'}
+                  {event.createdAt ? new Date(event.createdAt).toLocaleString(undefined, { timeZone: getUserTimezone() }) : 'Time unavailable'}
                   {event.actorName
                     ? ` · ${event.actorName}${event.actorType === 'agent_employee' ? ' (AI)' : ''}`
                     : event.actorType
