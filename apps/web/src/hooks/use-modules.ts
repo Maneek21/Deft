@@ -19,6 +19,7 @@ import { onSessionEnd } from '@/lib/session-local-data';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
 import {
   normalizeBundledModulesResponse,
+  normalizeIncomingLinksPage,
   normalizeInstalledModulesResponse,
   normalizeModuleInstallation,
   normalizeModuleActivityResponse,
@@ -222,6 +223,29 @@ export function useIncomingModuleRecords(slug: string, recordId: string, collect
   return {
     ...swr,
     records,
+    nextCursor: pages.at(-1)?.nextCursor ?? null,
+    loadMore: () => swr.setSize((size) => size + 1),
+    isLoadingMore: swr.isValidating && (swr.data?.length ?? 0) < swr.size,
+  };
+}
+
+/** What links to this record from other apps, a page at a time. */
+export function useIncomingModuleLinks(slug: string, recordId: string) {
+  const { sessionCacheScope } = useAuth();
+  const swr = useSWRInfinite<unknown>((pageIndex, previous) => {
+    if (!slug || !recordId) return null;
+    const cursor = pageIndex > 0 ? normalizeIncomingLinksPage(previous).nextCursor : null;
+    if (pageIndex > 0 && !cursor) return null;
+    return sessionSWRKey(sessionCacheScope, `/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}/incoming-links${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+  }, fetchModuleJson, { revalidateOnFocus: true, revalidateOnReconnect: true });
+  useEffect(
+    () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
+    [sessionCacheScope, slug, swr.mutate],
+  );
+  const pages = (swr.data ?? []).map(normalizeIncomingLinksPage);
+  return {
+    ...swr,
+    links: [...new Map(pages.flatMap((page) => page.links).map((link) => [link.id, link])).values()],
     nextCursor: pages.at(-1)?.nextCursor ?? null,
     loadMore: () => swr.setSize((size) => size + 1),
     isLoadingMore: swr.isValidating && (swr.data?.length ?? 0) < swr.size,

@@ -53,6 +53,7 @@ import {
   listModuleInstallations,
   listModuleNavigation,
   listModuleRecords,
+  listIncomingModuleLinks,
   listIncomingModuleRecords,
   listModuleRecordReferences,
   listModuleSavedViews,
@@ -468,6 +469,20 @@ moduleRoutes.get('/:slug/records/:recordId/incoming-relations', async (c) => {
       ...query,
       expectedInstallationId: installation.id,
     }));
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+moduleRoutes.get('/:slug/records/:recordId/incoming-links', async (c) => {
+  try {
+    const actor = actorFromContext(c);
+    const installation = await getModuleInstallation(actor, { slug: ModuleSlugSchema.parse(c.req.param('slug')) });
+    const query = z.strictObject({
+      limit: z.coerce.number().int().min(1).max(100).default(25),
+      cursor: z.string().max(200).optional(),
+    }).parse(c.req.query());
+    return c.json(await listIncomingModuleLinks(actor, c.req.param('recordId'), { ...query, expectedInstallationId: installation.id }));
   } catch (error) {
     return moduleFailure(c, error);
   }

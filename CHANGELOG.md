@@ -16,6 +16,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - An approval card says "guests too" when a guest will read what is about to be posted: in a channel or thread, on a task or document, or in a project, and when a new task is for a guest.
 - Shared saved views of a project follow who the project is shared with.
 - The list of agents tells a guest whether an agent is connected.
+- **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
 - Notices that were read at least 12 months ago, and technical logs older than 12 months (the check-ins of agents and the runs of task rules), are deleted by themselves. Unread notices (unless their Inbox entry was closed more than a year ago), messages, tasks, documents, files, Knowledge pages, approvals, the audit log and the record of what each agent did stay, and so do a few old notices and check-ins that still have a use.
 
 ### Fixed

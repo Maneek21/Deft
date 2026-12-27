@@ -6,6 +6,7 @@ import { launch, openPage, pageScript, type Sent } from './real-page';
 // The real component in Chromium; the API answers as routes/modules.ts does.
 let browser: any;
 let picker = '';
+let company = '';
 before(async () => {
   browser = await launch();
   picker = await pageScript(`import { ModuleResourceRelations } from '@/components/modules/module-resource-relations';
@@ -16,6 +17,12 @@ const manifest = normalizeModuleManifest({ schema_version: '2', id: 'org.example
     { key: 'number', label: 'Number', type: 'text', required: true },
     { key: 'company', label: 'Billed to', type: 'resource_ref', target, multiple: location.search.includes('many') }] }] });`,
   '<ModuleResourceRelations slug="invoices" collection={manifest.collections[0]} recordId="inv-1" canWrite />');
+  company = await pageScript(`import { ModuleIncomingRecords } from '@/components/modules/module-incoming-records';
+import { normalizeModuleManifest, normalizeModuleRecordResponse } from '@/lib/modules';
+const manifest = normalizeModuleManifest({ schema_version: '1', id: 'com.deft.contacts', slug: 'contacts', version: '1.0.0', name: 'Contacts',
+  collections: [{ key: 'companies', name: 'Companies', singular_name: 'Company', fields: [{ key: 'name', label: 'Name', type: 'text', required: true }] }] });
+const record = normalizeModuleRecordResponse({ record: { id: 'c1', collection_key: 'companies', revision: 1, data: { name: 'Acme' } } });`,
+  '<main><p>Acme</p><ModuleIncomingRecords installedModule={{ slug: "contacts", manifest }} collection={manifest.collections[0]} record={record} canWrite /></main>');
 });
 after(async () => { await browser?.close(); });
 
@@ -78,4 +85,36 @@ test('what cannot be opened is one "Not available", with no name and no number, 
   await tab.getByRole('button', { name: 'Save' }).click();
   await tab.getByRole('button', { name: 'Edit' }).waitFor();
   assert.deepEqual(saved[0]!.body.refs, [ref('c1')]);
+});
+
+const incoming = (n: number) => ({ id: `e${n}`, title: `INV-${n}`, app_name: 'Invoice desk', record_type: 'Invoice', field_label: 'Billed to', href: `/modules/invoices/invoices/i${n}` });
+const LINKS = '/api/modules/contacts/records/c1/incoming-links';
+
+test('the page of a company lists what links to it from other apps, as links, a page at a time', async () => {
+  let pages = 0;
+  const { tab } = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path !== LINKS ? null
+    : { body: (pages += 1) === 1 ? { links: [incoming(1), incoming(2)], next_cursor: 'more' } : { links: [incoming(1), incoming(2), incoming(3)].slice(pages > 2 ? 2 : 0), next_cursor: pages > 2 ? null : 'more' } });
+  const section = tab.getByRole('region', { name: 'Linked from other apps' });
+  const first = section.getByRole('link', { name: /INV-1/ });
+  await first.waitFor();
+  assert.equal(await first.getAttribute('href'), '/modules/invoices/invoices/i1');
+  assert.match(await first.innerText(), /Invoice desk · Invoice · Billed to/);
+  await section.getByRole('button', { name: 'Load more links' }).click();
+  await section.getByRole('link', { name: /INV-3/ }).waitFor();
+});
+
+test('with nothing to show the page says nothing; a failure can be tried again', async () => {
+  const { tab, sent } = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path === LINKS ? { body: { links: [], next_cursor: null } } : null);
+  await tab.getByText('Acme').waitFor();
+  while (!sent.some((one) => one.path === LINKS)) await tab.waitForTimeout(20);
+  await tab.waitForTimeout(100);
+  assert.equal(await tab.getByText('Linked from').count(), 0);
+
+  let broken = true;
+  const second = await openPage(browser, company, '/modules/contacts/companies/c1', ({ path }) => path !== LINKS ? null
+    : broken ? { status: 500, body: { error: 'App request failed', code: 'INTERNAL_ERROR' } } : { body: { links: [incoming(1)], next_cursor: null } });
+  await second.tab.getByRole('alert').getByText('Links from other apps could not be loaded.').waitFor();
+  broken = false;
+  await second.tab.getByRole('button', { name: 'Try again' }).click();
+  await second.tab.getByRole('link', { name: /INV-1/ }).waitFor();
 });

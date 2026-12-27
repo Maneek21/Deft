@@ -3,7 +3,7 @@
 import { useId, useState } from 'react';
 import Link from 'next/link';
 import { ChevronRight, Clock3, Loader2, Plus } from 'lucide-react';
-import { useIncomingModuleRecords, refreshModuleCaches } from '@/hooks/use-modules';
+import { useIncomingModuleLinks, useIncomingModuleRecords, refreshModuleCaches } from '@/hooks/use-modules';
 import { incomingCreateRelations, incomingModuleFields } from '@/lib/module-form-relations';
 import { api } from '@/lib/api';
 import { formatModuleFieldValue, getModuleRecordTitle, getModuleRecordSubtitle, moduleRecordHref, moduleApiError, type ModuleCollection, type ModuleField, type ModuleInstallation, type ModuleRecord } from '@/lib/modules';
@@ -22,7 +22,8 @@ export function ModuleIncomingRecords({ installedModule, collection, record, can
     .sort((left, right) => Number(Boolean(incomingTimelineDateField(right.collection))) - Number(Boolean(incomingTimelineDateField(left.collection))));
   const [selected, setSelected] = useState<string | null>(null);
   const active = sources.find(({ collection: source, field }) => `${source.key}:${field.key}` === selected) ?? sources[0];
-  if (!active) return null;
+  const links = <IncomingLinks slug={installedModule.slug} recordId={record.id} />;
+  if (!active) return links;
   return <div className="min-w-0 space-y-3">
     {sources.length > 1 && <SegmentedTabs
       label="Related work"
@@ -37,7 +38,25 @@ export function ModuleIncomingRecords({ installedModule, collection, record, can
     <div id={panelId} role={sources.length > 1 ? 'tabpanel' : undefined} aria-labelledby={sources.length > 1 ? segmentedTabId(panelId, `${active.collection.key}:${active.field.key}`) : undefined}>
       <IncomingCollection key={`${record.id}:${active.collection.key}:${active.field.key}`} installedModule={installedModule} collection={active.collection} field={active.field} target={record} targetLabel={getModuleRecordTitle(record, collection)} canWrite={canWrite} />
     </div>
+    {links}
   </div>;
+}
+
+/** Records that link here through a field of another app. Nothing is drawn while there are none. */
+function IncomingLinks({ slug, recordId }: { slug: string; recordId: string }) {
+  const state = useIncomingModuleLinks(slug, recordId);
+  const headingId = useId();
+  if (!state.error && state.links.length === 0 && !state.nextCursor) return null;
+  return <section aria-labelledby={headingId} className="deft-soft-card min-w-0 overflow-hidden">
+    <h2 id={headingId} className="border-b px-4 py-3 text-sm font-semibold" style={{ borderColor: 'var(--ghost-border)' }}>Linked from other apps</h2>
+    {state.error && <div role="alert" className="px-4 py-3 text-sm"><p>Links from other apps could not be loaded.</p><button type="button" className="min-h-11 underline" onClick={() => void state.mutate()}>Try again</button></div>}
+    <ul className="divide-y divide-[var(--ghost-border)]">{state.links.map((link) => <li key={link.id}>
+      <Link href={link.href} className="flex min-h-14 items-center justify-between gap-3 px-4 py-3 hover:bg-[var(--surface-container-high)]">
+        <span className="min-w-0"><span className="block break-words text-sm font-medium">{link.title}</span><span className="mt-0.5 block break-words text-xs" style={{ color: 'var(--on-surface-variant)' }}>{link.appName} · {link.recordType} · {link.fieldLabel}</span></span><ChevronRight size={16} className="shrink-0" aria-hidden="true" />
+      </Link>
+    </li>)}</ul>
+    {state.nextCursor && <button type="button" disabled={state.isLoadingMore} onClick={() => void state.loadMore()} className="min-h-11 w-full border-t px-4 text-xs underline" style={{ borderColor: 'var(--ghost-border)' }}>{state.isLoadingMore ? 'Loading…' : 'Load more links'}</button>}
+  </section>;
 }
 
 function IncomingCollection({ installedModule, collection, field, target, targetLabel, canWrite }: {

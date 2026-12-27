@@ -629,6 +629,22 @@ export function normalizeResourceRelationResponse(value: unknown): ResourceRelat
   return { revision, items };
 }
 
+/** A record of an app that links to the record on the page. */
+export type IncomingModuleLink = { id: string; title: string; appName: string; recordType: string; fieldLabel: string; href: string };
+
+export function normalizeIncomingLinksPage(value: unknown): { links: IncomingModuleLink[]; nextCursor: string | null } {
+  const body = asRecord(value);
+  const links = Array.isArray(body.links) ? body.links.flatMap((entry) => {
+    const row = asRecord(entry);
+    const id = asString(row.id);
+    const title = asString(row.title);
+    const href = asString(row.href);
+    if (!id || !title || !href) return [];
+    return [{ id, title, href, appName: asString(row.app_name) ?? '', recordType: asString(row.record_type) ?? '', fieldLabel: asString(row.field_label) ?? '' }];
+  }) : [];
+  return { links, nextCursor: asString(body.next_cursor) };
+}
+
 export function normalizeResourceOptionsResponse(value: unknown): ResourceProjection[] {
   const body = asRecord(value);
   const options = Array.isArray(body.options) ? body.options : [];

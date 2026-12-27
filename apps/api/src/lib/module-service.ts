@@ -9,6 +9,7 @@ import {
   eq,
   gt,
   inArray,
+  ne,
   or,
   sql,
   type SQL,
@@ -4938,6 +4939,92 @@ export async function listIncomingModuleRecords(
     toRecord(row.record, installation.installation, row.version)
   )), manifest);
   return { records, next_cursor: rows.length > limit ? encodeCursor(offset + limit) : null };
+}
+
+export type IncomingModuleLink = {
+  id: string;
+  title: string;
+  app_name: string;
+  record_type: string;
+  field_label: string;
+  href: string;
+};
+
+/**
+ * What links to this record through a `resource_ref` field of another app the
+ * actor may read. An app that is turned off, removed or closed to the actor is
+ * left out in the query itself, so neither a page nor its cursor counts it.
+ */
+export async function listIncomingModuleLinks(
+  actorValue: ModuleActor,
+  recordId: string,
+  input: { expectedInstallationId: string; limit?: number; cursor?: string },
+): Promise<{ links: IncomingModuleLink[]; next_cursor: string | null }> {
+  const actor = validatedActor(actorValue);
+  const target = await moduleRecordForRelation(db, actor, recordId, input.expectedInstallationId);
+  const { installation: targetInstallation } = await findInstallation(db, actor, { installationId: target.installation_id }, 'read');
+  const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
+  const offset = decodeCursor(input.cursor);
+  const rows = await db
+    .select({ id: resourceRelationEdges.id, fieldKey: resourceRelationSets.relation_key, record: moduleRecords, installation: moduleInstallations, version: moduleVersions })
+    .from(resourceRelationEdges)
+    .innerJoin(resourceRelationSets, and(
+      eq(resourceRelationSets.id, resourceRelationEdges.relation_set_id),
+      eq(resourceRelationSets.org_id, resourceRelationEdges.org_id),
+      eq(resourceRelationSets.source_provider_kind, 'module'),
+    ))
+    .innerJoin(moduleRecords, and(
+      eq(moduleRecords.id, resourceRelationSets.source_resource_id),
+      eq(moduleRecords.org_id, resourceRelationSets.org_id),
+      eq(moduleRecords.installation_id, resourceRelationSets.source_provider_instance_id),
+      eq(moduleRecords.collection_key, resourceRelationSets.source_resource_type),
+      ne(moduleRecords.installation_id, target.installation_id),
+      eq(moduleRecords.is_deleted, false),
+    ))
+    .innerJoin(moduleInstallations, and(
+      eq(moduleInstallations.id, moduleRecords.installation_id),
+      eq(moduleInstallations.org_id, moduleRecords.org_id),
+      eq(moduleInstallations.is_deleted, false),
+      eq(moduleInstallations.is_enabled, true),
+    ))
+    .innerJoin(moduleVersions, installationJoinCondition())
+    .where(and(
+      eq(resourceRelationEdges.org_id, actor.org_id),
+      eq(resourceRelationEdges.target_provider_kind, 'module'),
+      eq(resourceRelationEdges.target_provider_instance_id, target.installation_id),
+      eq(resourceRelationEdges.target_resource_type, target.collection_key),
+      eq(resourceRelationEdges.target_resource_id, target.id),
+      eq(resourceRelationEdges.is_deleted, false),
+      ...(actor.kind === 'defty' || actor.kind === 'agent_employee' ? [inArray(moduleInstallations.agent_access, ['read', 'write'])] : []),
+    ))
+    .orderBy(asc(moduleInstallations.slug), asc(moduleRecords.search_title), asc(moduleRecords.id), asc(resourceRelationSets.relation_key), asc(resourceRelationEdges.id))
+    .limit(limit + 1)
+    .offset(offset);
+
+  // As in the search over all apps: one app whose stored file cannot be used is left out, and never fails the others.
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
+  const links: IncomingModuleLink[] = [];
+  for (const row of rows.slice(0, limit)) {
+    assertInstallationAccess(actor, row.installation, 'read');
+    if (!manifests.has(row.version.id)) {
+      const manifest = await verifyManifest(row.version).catch(() => null);
+      if (!manifest) reportUnreadableAppFile(row.installation.id);
+      manifests.set(row.version.id, manifest);
+    }
+    const manifest = manifests.get(row.version.id);
+    const collection = manifest?.collections.find((candidate) => candidate.key === row.record.collection_key);
+    const field = (collection?.fields as ModuleField[] | undefined)?.find((candidate) => candidate.key === row.fieldKey);
+    if (!manifest || !collection || field?.type !== 'resource_ref' || field.target.module_id !== targetInstallation.module_id) continue;
+    links.push({
+      id: row.id,
+      title: referenceFor(row.record, manifest).label,
+      app_name: manifest.name,
+      record_type: collection.singular_name ?? collection.name,
+      field_label: field.label,
+      href: `/modules/${encodeURIComponent(row.installation.slug)}/${encodeURIComponent(collection.key)}/${encodeURIComponent(row.record.id)}`,
+    });
+  }
+  return { links, next_cursor: rows.length > limit ? encodeCursor(offset + limit) : null };
 }
 
 export async function replaceModuleRecordRelations(
