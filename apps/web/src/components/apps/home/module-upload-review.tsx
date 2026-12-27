@@ -4,6 +4,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Download, FileCheck2, Loader2, RefreshCw, X } from 'lucide-react';
 import { describeVersionNotHigher } from '@deft/shared/modules';
 import type { ModuleManifestPreview, ModuleManifestUploadDecision } from '@/lib/modules';
+import { MODULE_ACCESS_SENTENCE } from '@/lib/module-describe';
 import { compareVersions } from '@/lib/module-version-bump';
 
 function plural(count: number, one: string, many = `${one}s`) {
@@ -89,7 +90,7 @@ export function ModuleUploadReview({
           <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
             {upgrade
               ? 'Every record is kept. If a change would break a record that already exists, Deft refuses the update and tells you which field.'
-              : `${summary ? '' : 'Owners, admins and members can use it. Guests can’t. '}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
+              : `${summary ? '' : `${MODULE_ACCESS_SENTENCE} `}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
           </p>
         )}
         <details className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>

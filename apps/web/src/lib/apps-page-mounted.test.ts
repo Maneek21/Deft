@@ -242,7 +242,10 @@ test('Apps page: templates install with no file, the Defty question sets access,
     await tab.reload();
 
     // A template installs under its new name, with no file anywhere.
-    await tab.getByRole('button', { name: 'Use the Vendor tracker template' }).click();
+    // Looking at it first sends nothing.
+    await tab.getByRole('button', { name: 'Preview the Vendor tracker template' }).click();
+    await tab.getByRole('region', { name: 'Status: Active' }).getByText('Acme Hosting', { exact: true }).waitFor();
+    assert.equal(calls.length, 0);
     await tab.getByLabel('Name', { exact: true }).fill('Suppliers');
     await tab.getByRole('button', { name: 'Install Suppliers' }).click();
     await tab.getByText(/^Suppliers( is installed|: The app is installed)/).waitFor();

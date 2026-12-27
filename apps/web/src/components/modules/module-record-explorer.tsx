@@ -721,7 +721,7 @@ function ViewFallback({ message, children }: { message: string; children: React.
   );
 }
 
-function ViewIcon({ type }: { type: ModuleView['type'] }) {
+export function ViewIcon({ type }: { type: ModuleView['type'] }) {
   if (type === 'board') return <Columns3 size={13} />;
   if (type === 'timeline') return <CalendarRange size={13} />;
   return <Table2 size={13} />;
@@ -742,7 +742,8 @@ function formatCompactDate(value: Date): string {
   return value.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function groupColor(value: string): string {
+/** The dot of a board column; the starter preview uses it too. */
+export function groupColor(value: string): string {
   if (!value) return 'var(--outline-variant)';
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;

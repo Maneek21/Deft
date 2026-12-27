@@ -30,8 +30,12 @@ export type AppTemplateSample = {
   links?: Record<string, string | string[]>;
 };
 
+/** Where a starter stands on the Apps page: at most six on the first shelf, the rest under "More starters". */
+export type AppTemplateShelf = 'first' | 'more';
+
 export type AppTemplate = {
   key: string;
+  shelf: AppTemplateShelf;
   name: string;
   description: string;
   icon: string;
@@ -40,10 +44,11 @@ export type AppTemplate = {
   samples: AppTemplateSample[];
 };
 
-function template(source: unknown, samples: unknown): AppTemplate {
+function template(source: unknown, samples: unknown, shelf: AppTemplateShelf): AppTemplate {
   const manifest = parseSupportedDeftModuleManifest(source);
   return {
     key: manifest.slug,
+    shelf,
     name: manifest.name,
     description: manifest.description ?? '',
     icon: manifest.icon ?? 'database',
@@ -53,10 +58,10 @@ function template(source: unknown, samples: unknown): AppTemplate {
 }
 
 export const APP_TEMPLATES: readonly AppTemplate[] = Object.freeze([
-  template(hiringPipeline, hiringPipelineSamples),
-  template(vendorTracker, vendorTrackerSamples),
-  template(lightCrm, lightCrmSamples),
-  template(contentCalendar, contentCalendarSamples),
+  template(hiringPipeline, hiringPipelineSamples, 'first'),
+  template(vendorTracker, vendorTrackerSamples, 'first'),
+  template(lightCrm, lightCrmSamples, 'first'),
+  template(contentCalendar, contentCalendarSamples, 'first'),
 ]);
 
 export function getAppTemplate(key: string): AppTemplate | null {

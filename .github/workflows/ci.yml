@@ -277,6 +277,7 @@ jobs:
           src/lib/app-owner-connection.test.ts
           src/lib/app-email-connect-journey-mounted.test.ts
           src/lib/apps-page-mounted.test.ts
+          src/components/apps/home/template-gallery-mounted.test.ts
           src/components/apps/experience-settings-clarity.test.mjs
           src/components/apps/experience-settings-presentation.test.tsx
           src/components/apps/integrations/source-task-presentation.test.mjs
@@ -451,6 +452,8 @@ jobs:
           src/lib/app-upload-routing.test.ts
           src/lib/tool-display.test.ts
           src/components/apps/home/apps-home.test.tsx
+          src/components/apps/home/template-gallery.test.tsx
+          src/lib/app-templates/questions.test.ts
           src/components/broadcast-display-probes.test.tsx
           src/components/broadcast-differential.test.tsx
           src/lib/settings-navigation.test.ts

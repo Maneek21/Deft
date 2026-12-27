@@ -33,6 +33,12 @@ test('there are four starters, each a valid app file on its own with a board', (
   }
 });
 
+test('a starter says on which shelf it stands, and at most six stand on the first', () => {
+  for (const template of APP_TEMPLATES) assert.ok(template.shelf === 'first' || template.shelf === 'more', template.key);
+  const first = APP_TEMPLATES.filter((template) => template.shelf === 'first').length;
+  assert.ok(first >= 1 && first <= 6, `${first} starters on the first shelf`);
+});
+
 test('every sample record is valid, and links only point at earlier samples of the linked record type', () => {
   for (const template of APP_TEMPLATES) {
     assert.ok(template.samples.length >= 3, template.key);
