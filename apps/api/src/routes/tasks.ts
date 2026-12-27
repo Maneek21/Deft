@@ -70,9 +70,10 @@ import {
 } from '../lib/task-table-query.js';
 import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, tableOrderKeys, type TableDays, type TableOrderKey } from '../lib/task-table-sql.js';
 import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
-import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
+import { bulkUpdateTasks, BulkTaskUpdateError, orderedBulkTaskUpdateSchema } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
-import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, unexpectedTaskValues } from '../lib/task-expected.js';
+import { changeOrderSchema, orderedThings, taskChangeOrder, withoutThings } from '../lib/task-change-order.js';
+import { alreadyHeldFields, expectedFitsChange, expectedTaskValuesSchema, heldThings, unexpectedTaskValues } from '../lib/task-expected.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded, type SpawnNextRecurringTaskResult } from '../lib/task-recurrence-service.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
@@ -123,6 +124,8 @@ const updateTaskSchema = z.object({
   expected_updated_at: z.string().min(1).optional(),
   /** The change is written only while each of these fields holds one of its values, or the new one (lib/task-expected.ts). */
   expected: expectedTaskValuesSchema.optional(),
+  /** Of two changes of a field made in one browser the later one counts, in whatever order they arrive (lib/task-change-order.ts). */
+  order: changeOrderSchema.optional(),
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   status: z.string().optional(),
@@ -578,11 +581,11 @@ taskRoutes.post('/labels', async (c) => {
 taskRoutes.patch('/bulk', async (c) => {
   try {
     const user = c.get('user');
-    const parsed = bulkTaskUpdateSchema.safeParse(await c.req.json());
+    const parsed = orderedBulkTaskUpdateSchema.safeParse(await c.req.json());
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk update', code: 'VALIDATION_ERROR' }, 400);
     }
-    return c.json(await bulkUpdateTasks(parsed.data, { orgId: user.org_id, userId: user.id }));
+    return c.json(await bulkUpdateTasks(parsed.data, { orgId: user.org_id, userId: user.id }, parsed.data.order));
   } catch (err) {
     if (err instanceof BulkTaskUpdateError) {
       return c.json({ error: err.message, code: err.code, ...(err.reason ? { reason: err.reason } : {}) }, err.status);
@@ -2296,7 +2299,7 @@ taskRoutes.post('/project/:projectId', async (c) => {
 /** How long a saved description waits before the people tagged in it are told. */
 export const TASK_DESCRIPTION_PUBLISH_DELAY_MS = 8_000;
 
-taskRoutes.patch('/:id', async (c) => {
+taskRoutes.patch('/:id', async function changeTask(c): Promise<Response> {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
@@ -2334,6 +2337,16 @@ taskRoutes.patch('/:id', async (c) => {
         },
         400,
       );
+    }
+
+    const order = parsed.data.order;
+    const who = { orgId: user.org_id, userId: user.id };
+    const outdated = order ? taskChangeOrder.later(who, order, taskId, orderedThings(parsed.data)) : new Set<string>();
+    if (outdated.size > 0) {
+      // The rest of the change is still wanted.
+      withoutThings(parsed.data, outdated);
+      const { expected_updated_at: _version, expected: _expected, order: _order, ...rest } = parsed.data;
+      if (Object.keys(rest).length === 0) return c.json({ error: 'You changed this again later', code: 'CHANGED_LATER' }, 409);
     }
 
     let expectedUpdatedAt: Date | null = null;
@@ -2404,9 +2417,11 @@ taskRoutes.patch('/:id', async (c) => {
     const unexpected = expected && unexpectedTaskValues(existingTask, expected, parsed.data);
     if (unexpected) return fieldChanged(unexpected);
 
-    // A field that names its values is compared under the row lock: it may have been changed since it was read here.
+    // A field that names its values, or its place in the order, is compared under the row lock: it may have been changed
+    // since it was read here.
+    const compared: Record<string, unknown> = { ...(order && Object.fromEntries(orderedThings(parsed.data).map((thing) => [thing, true]))), ...expected };
     const changes = (field: 'title' | 'status' | 'priority') => parsed.data[field] !== undefined
-      && (Boolean(expected && Object.hasOwn(expected, field)) || parsed.data[field] !== existingTask[field]);
+      && (Object.hasOwn(compared, field) || parsed.data[field] !== existingTask[field]);
     const updateData: Record<string, any> = {};
     const activityEntries: { action: string; field: string; old_value: string | null; new_value: string | null }[] = [];
 
@@ -2445,7 +2460,7 @@ taskRoutes.patch('/:id', async (c) => {
     // again: an edit by a guest who cannot see that person still saves.
     const keepsAssignee = typeof parsed.data.assignee_id === 'string'
       && parsed.data.assignee_id.trim() === existingTask.assignee_id;
-    const namesAssignee = Boolean(expected?.assignee_id);
+    const namesAssignee = Object.hasOwn(compared, 'assignee_id');
     /** Why that person cannot be given the task again, should somebody else have it by then. */
     let keptOnly: Awaited<ReturnType<typeof assigneeRefusal>> | null = null;
     if (parsed.data.assignee_id !== undefined && (!keepsAssignee || namesAssignee)) {
@@ -2554,6 +2569,10 @@ taskRoutes.patch('/:id', async (c) => {
     let unexpectedNow: Record<string, unknown> | null = null;
     let assigneeRefused = false;
     let noChange = false;
+    let overtaken = false;
+    /** What was sent and not written: something later was chosen, or the task held it already. */
+    let unchangedFields = [...outdated];
+    let endTurn: (() => void) | undefined;
     let movedOn: PlacedTask[] = [];
     let movedOnSeen: PlacedTask[] = [];
     let nextTask: SpawnNextRecurringTaskResult | undefined;
@@ -2619,6 +2638,11 @@ taskRoutes.patch('/:id', async (c) => {
         taskDeleted = true;
         return null;
       }
+      if (order) {
+        endTurn = await taskChangeOrder.turn([taskId]);
+        overtaken = taskChangeOrder.later(who, order, taskId, orderedThings(parsed.data)).size > 0;
+        if (overtaken) return null;
+      }
       if (await audienceRefusedFor(lockedTask.metadata, tx)) {
         audienceRefused = true;
         return null;
@@ -2629,15 +2653,18 @@ taskRoutes.patch('/:id', async (c) => {
       if (expected) {
         unexpectedNow = unexpectedTaskValues(lockedTask, expected, parsed.data);
         if (unexpectedNow) return null;
+      }
+      if (expected || order) {
+        unchangedFields = [...outdated, ...heldThings(lockedTask, orderedThings(parsed.data), parsed.data)];
         // Of the same change sent twice at once, one is written.
-        for (const field of alreadyHeldFields(lockedTask, expected, parsed.data)) {
+        for (const field of alreadyHeldFields(lockedTask, compared, parsed.data)) {
           if (field === 'status' || field === 'assignee_id') continue; // Below.
           delete updateData[field];
           const at = activityEntries.findIndex((entry) => entry.field === field);
           if (at >= 0) activityEntries.splice(at, 1);
         }
         for (const entry of activityEntries) {
-          const held = Object.hasOwn(expected, entry.field) ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
+          const held = Object.hasOwn(compared, entry.field) ? (lockedTask as Record<string, unknown>)[entry.field] : undefined;
           if (held !== undefined) entry.old_value = held instanceof Date ? held.toISOString() : held as string | null;
         }
       }
@@ -2689,7 +2716,7 @@ taskRoutes.patch('/:id', async (c) => {
       }
       if (Object.keys(updateData).length === 0 && !labelsChanged) {
         // The current assignee sent again is answered with the task, as above.
-        noChange = Boolean(expected) && !keepsAssignee;
+        noChange = Boolean(expected || order) && !keepsAssignee;
         return lockedTask;
       }
       const [updated] = await tx.update(tasks)
@@ -2743,7 +2770,13 @@ taskRoutes.patch('/:id', async (c) => {
       const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
       if (hold) heldRuleJobIds = ruleJobIds;
       return updated;
-    });
+    }).then((changed) => {
+      // Nothing is noted of a change that was refused.
+      if (order && changed) taskChangeOrder.note(who, order, taskId, orderedThings(parsed.data));
+      return changed;
+    }).finally(() => endTurn?.());
+    // Once more, without what is outdated by now.
+    if (overtaken) return changeTask(c);
 
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
@@ -2908,6 +2941,7 @@ taskRoutes.patch('/:id', async (c) => {
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
       ...(movedOnSeen.length > 0 ? { moved: movedOnSeen } : {}),
+      ...(unchangedFields.length > 0 ? { unchanged_fields: unchangedFields } : {}),
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {

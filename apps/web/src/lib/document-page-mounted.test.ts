@@ -68,7 +68,7 @@ async function bundle(): Promise<{ js: string; css: string }> {
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const result = await build({
     stdin: {
-      contents: `import { createElement } from 'react';
+      contents: `import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import DocumentRoute from ${JSON.stringify(page)};
 import { AuthProvider } from ${JSON.stringify(auth)};
@@ -76,11 +76,15 @@ import { usePathname } from 'next/navigation';
 import { Toasts } from ${JSON.stringify(path.join(web, 'src/components/toast.tsx'))};
 import { LostChangesNotice } from ${JSON.stringify(path.join(web, 'src/components/documents/lost-changes-notice.tsx'))};
 import { CopyByHand } from ${JSON.stringify(path.join(web, 'src/components/copy-by-hand.tsx'))};
+import { Sidebar } from ${JSON.stringify(path.join(web, 'src/components/sidebar.tsx'))};
+import { useAuth } from ${JSON.stringify(auth)};
 window.__deftTestParams = { documentId: 'doc1' };
 // Any other address is another page of the app: the document's page closes, the tab stays.
+const Menu = () => { const [mobileOpen, setMobileOpen] = useState(false); window.__deftOpenMenu = () => setMobileOpen(true); return useAuth().user && window.__deftSideMenu ? createElement(Sidebar, { spaces: [], activeSpaceId: null, onSelectSpace() {}, presence: new Map(), mobileOpen, setMobileOpen }) : null; };
+const Who = () => { const { user, login } = useAuth(); return window.__deftSideMenu ? createElement('button', { onClick: () => login('next@deft.test', 'x').catch(() => {}) }, user ? 'Here: ' + user.name : 'Nobody') : null; };
 const Screen = () => (usePathname().startsWith('/d/') ? createElement(DocumentRoute) : createElement('p', null, 'Another page'));
 // The app's messages, as its layout shows them around every page.
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice)), createElement(CopyByHand)));`,
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Menu), createElement(Who), createElement(Screen), createElement('div', { style: { position: 'fixed', bottom: 0, right: 0, width: 360, zIndex: 50 } }, createElement(Toasts), createElement(LostChangesNotice)), createElement(CopyByHand)));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -109,7 +113,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   // The app styles (U1): globals.css (tokens, .deft-btn, .deft-control, .sr-only) and the
   // Tailwind utilities for the document page's own files, the controls and the overlay primitives.
   // U13: the presence avatars (person-avatar.tsx) and the page's states (empty-state.tsx) too.
-  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/person-avatar.tsx', 'src/components/empty-state.tsx',
+  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/person-avatar.tsx', 'src/components/empty-state.tsx', 'src/components/sidebar.tsx', 'src/components/overlay-primitives.tsx', 'src/components/confirm-dialog.tsx',
     'src/components/record-key.tsx', 'src/components/status-mark.tsx', 'test/mounted/paper-169.ts']);
   bundled = { js: result.outputFiles[0].text as string, css };
   return bundled;
@@ -320,6 +324,8 @@ type Options = {
   viewerRole?: 'member' | 'guest';
   /** POST /api/task-views/rows's rows; not answered when not given. */
   taskRows?: unknown[];
+  /** The app's side menu, and a button that says who is here and signs the next person in. */
+  sideMenu?: boolean;
   /** GET /api/documents/capabilities; not answered when not given. */
   capabilities?: unknown;
 };
@@ -448,6 +454,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  if (options.sideMenu) await tab.evaluate(() => { (window as any).__deftSideMenu = true; });
   await tab.addScriptTag({ content: js });
   if (options.ready !== null) await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
   return { tab, errors, restores, sockets, requests, versionReads, versionPaths };
@@ -2679,6 +2686,130 @@ for (const kind of ['document', 'spreadsheet'] as const) {
     }
   });
 }
+
+/** Typed offline in a page of the app with its side menu. `left`: the person went on to another page by a link. */
+async function typedOffline(browser: any, kind: 'document' | 'spreadsheet', { width = 1280, left = true, typed = 'Typed offline' } = {}) {
+  const doc = kind === 'document' ? serverDoc('Ship the checkout redesign.').doc : sheetToYDoc(createEmptySnapshot());
+  const times = () => JSON.stringify(kind === 'document' ? yDocToJson(doc) : yDocToSnapshot(doc)).split('Typed offline').length - 1;
+  const state = { down: false };
+  const opened = await open(browser, width, {
+    document: { live: true, content_json: undefined, kind }, collab: { mode: 'sync', doc, down: () => state.down }, ready: null, sideMenu: true,
+  });
+  const { tab, sockets } = opened;
+  await tab.route('**/api/auth/{login,me}', (route: any) => {
+    const next = token({ id: 'next', org_id: 'org', sid: 'next-session', jti: 'n1' });
+    const person = (id: string, name: string) => ({ user: { id, name, email: `${id}@example.test`, timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Acme', slug: 'acme' } });
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(route.request().url().endsWith('/login') ? { accessToken: next, refreshToken: next }
+      : route.request().headers().authorization?.endsWith(next) ? person('next', 'Next') : person('viewer', 'Viewer')) });
+  });
+  const place = kind === 'document' ? tab.locator('.ProseMirror').getByText('Ship the checkout redesign.') : tab.getByRole('gridcell').first();
+  await place.waitFor();
+  state.down = true;
+  await sockets.at(-1).close({ code: 1011 });
+  await tab.getByText(/You’re offline\./).waitFor();
+  if (typed) {
+    await place.click();
+    if (kind === 'document') await tab.keyboard.press('End');
+    await tab.keyboard.type(typed);
+  }
+  if (left) {
+    await LEAVE.link!(tab);
+    await tab.getByText('Another page').waitFor();
+  }
+  return { ...opened, state, times, logOut: async () => {
+    if (width < 768) await tab.evaluate(() => (window as any).__deftOpenMenu());
+    await tab.locator('aside').getByRole('button', { name: 'More options', exact: true }).click();
+    await tab.getByRole('menuitem', { name: 'Log out' }).click();
+  } };
+}
+const logOutQuestion = (tab: any) => tab.getByRole('dialog', { name: 'Log out without saving?' });
+const nobody = (tab: any) => tab.getByRole('button', { name: 'Nobody', exact: true });
+
+for (const kind of ['document', 'spreadsheet'] as const) {
+  test(`Log out with a line of a ${kind} that waits asks first; Stay, or Escape, keeps the line, and it is saved once`, async () => {
+    const browser = await launch();
+    try {
+      for (const left of [true, false]) {
+        const { tab, errors, state, times, logOut, requests } = await typedOffline(browser, kind, { left });
+        await logOut();
+        const question = logOutQuestion(tab);
+        await question.getByText('The change in “Launch spec” is not saved yet. If you log out now, you may lose what is not saved.').waitFor();
+        assert.ok(!(await question.textContent()).includes('Typed offline'));
+        await tab.waitForFunction(() => document.activeElement?.textContent === 'Stay');
+        await tab.keyboard.press('Enter');
+        await question.waitFor({ state: 'detached' });
+        await logOut();
+        await question.waitFor();
+        await tab.keyboard.press('Escape');
+        await question.waitFor({ state: 'detached' });
+        assert.equal(await tab.getByRole('button', { name: 'Here: Viewer' }).count(), 1);
+        assert.equal(requests.filter((one) => one.path === '/api/auth/logout').length, 0);
+        // Asked again, and saved while the question is open: it says so, and then Log out asks nothing more.
+        await logOut();
+        await question.waitFor();
+        state.down = false;
+        await eventually(() => times() === 1, 'the server has it', 40_000);
+        await question.getByText('Everything is saved now.').waitFor();
+        await question.getByRole('button', { name: 'Log out anyway' }).click();
+        await nobody(tab).waitFor();
+        assert.equal(times(), 1);
+        assert.deepEqual(errors, []);
+        await tab.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`Log out without the line of a ${kind} that waits ends the session, and the next person gets nothing of it`, async () => {
+    const browser = await launch();
+    try {
+      const { tab, errors, state, times, logOut, sockets } = await typedOffline(browser, kind, { width: kind === 'document' ? 390 : 1280 });
+      await logOut();
+      const question = logOutQuestion(tab);
+      for (const name of ['Stay', 'Log out anyway']) assert.ok(await inside(tab, question.getByRole('button', { name })), name);
+      if (process.env.DEFT_TEST_SHOTS) await tab.screenshot({ path: path.join(process.env.DEFT_TEST_SHOTS, `log-out-${kind}.png`) });
+      await question.getByRole('button', { name: 'Log out anyway' }).click();
+      await nobody(tab).waitFor();
+      assert.equal(await asksBeforeClosing(tab), false);
+      state.down = false;
+      await nobody(tab).click();
+      await tab.getByRole('button', { name: 'Here: Next' }).waitFor();
+      const before = sockets.length;
+      await tab.waitForTimeout(3_000);
+      assert.deepEqual([times(), sockets.length], [0, before]);
+      assert.equal(await tab.getByText(/Typed offline|Launch spec/).count(), 0);
+      await logOut();
+      await nobody(tab).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+test('Log out with nothing that waits asks nothing, and neither does a session that ends in another tab', async () => {
+  const browser = await launch();
+  try {
+    const plain = await typedOffline(browser, 'document', { typed: '' });
+    await plain.logOut();
+    await nobody(plain.tab).waitFor();
+    assert.equal(await logOutQuestion(plain.tab).count(), 0);
+    await plain.tab.close();
+
+    const { tab, times, state } = await typedOffline(browser, 'document');
+    assert.equal(await asksBeforeClosing(tab), true);
+    // To this page a frame of the same address is another tab: it hears what that one does to the stored session.
+    await tab.evaluate(() => { const other = document.body.appendChild(document.createElement('iframe')); other.contentWindow!.localStorage.clear(); });
+    await nobody(tab).waitFor();
+    assert.deepEqual([await logOutQuestion(tab).count(), await asksBeforeClosing(tab)], [0, false]);
+    state.down = false;
+    await tab.waitForTimeout(2_000);
+    assert.equal(times(), 0);
+  } finally {
+    await browser.close();
+  }
+});
 
 test('a document that is offline does not say that it was edited just now', async () => {
   const browser = await launch();
