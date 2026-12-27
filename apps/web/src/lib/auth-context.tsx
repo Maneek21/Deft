@@ -238,9 +238,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // passes through here. When a session was signed in, it drops every cached answer too, without fetching again: the
   // keys that aren't session-scoped (the Drive screens' /api/drives…, among others) would otherwise show the person
   // who signs in next, in the same tab, what was cached for the one before (DOCS-UI final review I6, rule C4).
-  // The phone app forgets its keys here as well; Sign out does more than that (forgetAppDevice) and says so.
-  const clearSessionCacheScope = useCallback((signingOut = false) => {
-    if (!signingOut) void endAppSession();
+  // The phone app forgets its keys here as well, except at Sign out, which does more than that (forgetAppDevice), and
+  // where the sign-in is not over.
+  const clearSessionCacheScope = useCallback((keepAppKeys = false) => {
+    if (!keepAppKeys) void endAppSession();
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
     // A 401/403 from /me (removed from the workspace) ends the session without clearTokens. A sign-out, here or in
@@ -336,7 +337,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (!authGeneration.current.isCurrent(generation) || replaced()) return;
           // The refused sign-in is still stored.
           if (over) void endBrowserPush(null, { next: readStoredAccessToken() ?? readStoredRefreshToken() });
-          clearSessionCacheScope();
+          clearSessionCacheScope(!over);
           setUser(null);
           setOrg(null);
           setPaused(null);
