@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNoteInChat, NOTE_CARD_NOTICE, NOTE_CARD_TEXT, NOTE_NOT_POSTED, runThreadSlashCommand } from './quick-actions';
+import { api as signedIn } from './api';
+import { createDocumentAndOpen, createNoteInChat, NOTE_CARD_NOTICE, NOTE_CARD_TEXT, NOTE_NOT_POSTED, runThreadSlashCommand } from './quick-actions';
 
 // `/note` stays linked to where it was typed (CONN-A4): it makes the document
 // in My drive, then posts its card back into the thread or the chat. It never
@@ -202,4 +203,42 @@ test('a thread composer leaves every other command alone: no request, no prompt'
   }
   assert.deepEqual(api.calls, []);
   assert.deepEqual(posted, []);
+});
+
+test('nothing more is sent, and no page opens, once somebody else is signed in; a renewed sign-in goes on', async (t) => {
+  const stored = new Map<string, string>();
+  const had = ['window', 'localStorage'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/chat', href: '/chat' } } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
+  } });
+  t.after(() => {
+    signedIn.useStoredTokens(null, null);
+    for (const [name, own] of had) if (own) Object.defineProperty(globalThis, name, own); else Reflect.deleteProperty(globalThis, name);
+  });
+  const signIn = (id: string, turn = 0) => {
+    const token = `head.${btoa(JSON.stringify({ id, org_id: 'northwind', sid: `sid-${id}`, turn }))}.sign`;
+    signedIn.setTokens(token, token);
+  };
+  const steps = ['/api/drives/mine', '/api/documents', '/api/messages/s1'];
+  /** Who is signed in once the answer to this step is there. */
+  const during = (step: number, next: () => void) => {
+    signIn('ana');
+    const answers = created('doc-3', 'msg-3') as Record<string, () => Response>;
+    const answer = answers[steps[step]!]!;
+    return fakeApi({ ...answers, [steps[step]!]: () => { next(); return answer(); } });
+  };
+  for (const [who, next, goesOn] of [['somebody else', () => signIn('bo'), false], ['the same person', () => signIn('ana', 1), true]] as const) {
+    for (const step of [0, 1]) {
+      const note = during(step, next);
+      const outcome = await createNoteInChat({ api: note as never }, { spaceId: 's1' });
+      assert.equal(outcome.ok, goesOn, `${who}, note, step ${step}`);
+      assert.deepEqual(note.calls.map((call) => call.path), goesOn ? steps : steps.slice(0, step + 1), `${who}, note, step ${step}`);
+      const page = during(step, next);
+      const r = router();
+      await createDocumentAndOpen(page as never, r as never);
+      assert.deepEqual(page.calls.map((call) => call.path), goesOn ? steps.slice(0, 2) : steps.slice(0, step + 1), `${who}, document, step ${step}`);
+      assert.deepEqual(r.pushed, goesOn ? ['/d/doc-3'] : [], `${who}, document, step ${step}`);
+    }
+  }
 });

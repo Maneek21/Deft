@@ -11,6 +11,7 @@
 import type { api as ApiClient } from './api';
 import type { useRouter } from 'next/navigation';
 import { driveWrite } from './drive-actions';
+import { forThisSession, sessionHeld } from './session-writer';
 
 type Api = typeof ApiClient;
 type Router = ReturnType<typeof useRouter>;
@@ -82,15 +83,18 @@ function createFailure(outcome: { status: number | null; message: string }): Cre
   return { ok: false, message: outcome.message };
 }
 
-/** Makes a document in the caller's My drive and goes nowhere: what createDocumentAndOpen and createNoteInChat share. */
-async function createInMyDrive(api: Pick<Api, 'post'>, title?: string): Promise<CreateDocumentOutcome> {
+/**
+ * Makes a document in the caller's My drive and goes nowhere: what createDocumentAndOpen and createNoteInChat share.
+ * Each step is for the one who asked: once their session has ended (`held`), none is sent for the next person.
+ */
+async function createInMyDrive(api: Pick<Api, 'post'>, title: string | undefined, held: () => boolean): Promise<CreateDocumentOutcome> {
   const mine = await driveWrite<{ drive?: { id?: string } }>(() => api.post('/api/drives/mine'), 'Could not open your drive');
   if (!mine.ok) return createFailure(mine);
   const driveId = mine.body.drive?.id;
   if (!driveId) return { ok: false, message: 'Could not open your drive' };
   const trimmed = title?.trim();
   const created = await driveWrite<{ document?: { id?: string } }>(
-    () => api.post('/api/documents', { drive_id: driveId, ...(trimmed ? { title: trimmed } : {}) }),
+    forThisSession(() => api.post('/api/documents', { drive_id: driveId, ...(trimmed ? { title: trimmed } : {}) }), held),
     'Could not create the document',
   );
   if (!created.ok) return createFailure(created);
@@ -100,8 +104,10 @@ async function createInMyDrive(api: Pick<Api, 'post'>, title?: string): Promise<
 }
 
 async function createDocument(api: Pick<Api, 'post'>, router: Pick<Router, 'push'>, title?: string): Promise<CreateDocumentOutcome> {
-  const outcome = await createInMyDrive(api, title);
-  if (outcome.ok) router.push(`/d/${outcome.id}`);
+  const held = sessionHeld();
+  const outcome = await createInMyDrive(api, title, held);
+  // The page of the next person stays where it is.
+  if (outcome.ok && held()) router.push(`/d/${outcome.id}`);
   return outcome;
 }
 
@@ -141,7 +147,8 @@ export type NoteInChatOutcome<M extends { id: string } = PostedMessage> =
 const notesInFlight = new Map<string, Promise<NoteInChatOutcome>>();
 
 async function postNoteInChat(api: Pick<Api, 'post'>, target: { spaceId: string; parentId?: string }, title?: string): Promise<NoteInChatOutcome> {
-  const created = await createInMyDrive(api, title);
+  const held = sessionHeld();
+  const created = await createInMyDrive(api, title, held);
   if (!created.ok) return { ok: false, message: created.message };
   const documentId = created.id;
   const body = {
@@ -152,7 +159,7 @@ async function postNoteInChat(api: Pick<Api, 'post'>, target: { spaceId: string;
   };
   // One document, one card: a retry of this post replays it rather than posting the card twice.
   const posted = await driveWrite<Record<string, unknown>>(
-    () => api.post(`/api/messages/${encodeURIComponent(target.spaceId)}`, body, { headers: { 'Idempotency-Key': `note-card:${documentId}` } }),
+    forThisSession(() => api.post(`/api/messages/${encodeURIComponent(target.spaceId)}`, body, { headers: { 'Idempotency-Key': `note-card:${documentId}` } }), held),
     NOTE_NOT_POSTED,
   );
   const message = posted.ok ? posted.body : null;
