@@ -161,7 +161,7 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   module_record_task_unlink: 'quick',
 
   // A reminder of an app: always decided by an owner or admin (OWNER_DECIDED_TOOLS below).
-  [APP_REMINDER_ACTION]: 'full',
+  app_reminder_propose: 'full',
 
   // Declarative modules — the shared operation contract is authoritative.
   // Keeping these references (instead of repeating literals) prevents the

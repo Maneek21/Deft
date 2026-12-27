@@ -210,6 +210,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   if (action.content_withheld) return { blocks: withheldBlocks(params, codes), unnamed, withheld: true, part: null, codes };
   if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null, codes };
 
+  // The server checked it and wrote it as one sentence, with every field and person by name (apps/api lib/app-reminder-proposals.ts).
+  if (action.action === 'app_reminder_propose' && filled(params.summary)) {
+    return { blocks: [{ kind: 'text', name: 'summary', text: params.summary }], unnamed, withheld: false, part: null, codes };
+  }
+
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
   const before = isRecord(action.before_state) ? action.before_state : {};

@@ -15,7 +15,8 @@ import { AppInstallationStatus } from '@/components/apps/app-management-summary'
 import { PublicCancellationOwnerPanel } from '@/components/apps/public-cancellation-owner-panel';
 import { AppsHomeLists, AppsSearch, BuildYourOwnPanel } from '@/components/apps/home/apps-home';
 import { ModuleUploadReview } from '@/components/apps/home/module-upload-review';
-import { AgentAccessPicker, type AgentAccess } from '@/components/apps/home/app-tiles';
+import { datedCollections } from '@/lib/app-date-reminders';
+import { AgentAccessPicker, RemindersLink, type AgentAccess } from '@/components/apps/home/app-tiles';
 import { TemplateGallery } from '@/components/apps/home/template-gallery';
 import { AppFileEditor, appFileReadOnlyReason, downloadAppFile } from '@/components/apps/home/app-file-editor';
 import { ManifestSummary } from '@/components/apps/manifest-summary';
@@ -334,6 +335,11 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               <h2 id="package-parts-title" className="text-sm font-semibold">Defty and agents</h2>
               <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Choose what Defty and agent employees may do in each app this package added.</p>
               <div className="mt-3 space-y-1.5">{selectedParts.map((part) => <AgentAccessPicker key={part.id} module={part} label={part.manifest.name || part.slug} disabled={busy !== null} onChange={(value) => void updateModule(part, { agent_access: value })} />)}</div>
+            </section>}
+            {canManage && selectedParts.some((part) => datedCollections(part.manifest).length > 0) && <section aria-labelledby="package-reminders-title" className="deft-soft-card p-4">
+              <h2 id="package-reminders-title" className="text-sm font-semibold">Reminders</h2>
+              <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Tell people when a date in a record is near.</p>
+              <div className="mt-1 flex flex-col">{selectedParts.map((part) => <RemindersLink key={part.id} module={part} label={part.manifest.name || part.slug} />)}</div>
             </section>}
             {selectedApp.manifest.schema_version === '6' && <PublicCancellationOwnerPanel installationId={selectedApp.id} />}
           </>

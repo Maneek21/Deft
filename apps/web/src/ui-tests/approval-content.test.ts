@@ -232,6 +232,7 @@ const SAMPLES: Record<string, Sample> = {
   write_canvas: { target: room, params: { space_name: 'marker room', title: M('title'), content: M('content') } },
   link_decision_to_tasks: { params: { decision_id: 'marker-decision', task_ids: ['marker-task-1', 'marker-task-2'], context: M('context') } },
   mark_decision_implemented: { params: { decision_id: 'marker-decision' } },
+  app_reminder_propose: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { summary: M('the reminder in one sentence, by name'), module_name: 'marker app', module_id: 'com.marker', collection_key: 'list', date_field: 'due', days_before: 7, person_field: 'owner', stand_in: 'user-1' }, elsewhere: ['com.marker', 'list', 'due', '7', 'owner', 'user-1'] },
   module_record_task_link: { params: { resource_id: 'module_record:marker', task_identifier: 'WEB-101' } },
   module_record_task_unlink: { params: { resource_id: 'module_record:marker', task_identifier: 'WEB-101' } },
   module_record_create: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { module_id: 'com.marker', collection_key: 'marker_list', data: { name: M('name'), score: 41, vip: true }, relations: { owner: ['marker-owner'] } }, elsewhere: ['com.marker'] },

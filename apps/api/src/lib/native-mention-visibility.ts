@@ -278,7 +278,7 @@ export function leadsWorkspaceSql(userId: string | SQL, orgId: SQL): SQL {
  * while that app is on and the reader is in the workspace and not a guest, as
  * its records are (module-access-policy.ts). Never null.
  */
-function readsAppSql(userId: string | SQL, appId: SQL, orgId: SQL): SQL {
+export function readsAppSql(userId: string | SQL, appId: SQL, orgId: SQL): SQL {
   return sql`(${fullWorkspaceViewSql(userId, orgId)} AND COALESCE((SELECT named_app.is_enabled AND NOT named_app.is_deleted
     FROM module_installations named_app WHERE named_app.id = ${appId} AND named_app.org_id = ${orgId}), false))`;
 }

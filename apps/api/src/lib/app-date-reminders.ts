@@ -365,7 +365,10 @@ export async function listAppDateReminders(actor: ModuleActor, slug: string, now
     for (const row of rows) views.push(await toView(tx, row, app.manifest, now));
     return views;
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
-  return { reminders, max: MAX_REMINDERS_PER_APP };
+  // Whom a reminder can name.
+  const people = await db.select({ id: users.id, name: users.name }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(eq(orgMembers.org_id, actor.org_id), canBeTold)).orderBy(sql`lower(${users.name})`, asc(users.id));
+  return { reminders, people, max: MAX_REMINDERS_PER_APP };
 }
 
 /** What a reminder that is not saved yet would name now. */
