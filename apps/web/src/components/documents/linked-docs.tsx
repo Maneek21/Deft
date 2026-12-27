@@ -175,7 +175,7 @@ const PICKER_COPY: Record<LinkedDocumentTarget, DocumentPickerCopy> = {
   },
 };
 
-/** Links them one after the other. Answers what went wrong last; undefined when the session ended first, and the rest is not linked. */
+/** Links them one after the other. Answers what went wrong last; undefined when the session ended meanwhile: the rest is not linked. */
 export async function linkInTurn(path: string, picked: Array<{ id: string }>): Promise<string | null | undefined> {
   let failure: string | null = null;
   const held = sessionHeld();
@@ -188,7 +188,7 @@ export async function linkInTurn(path: string, picked: Array<{ id: string }>): P
       failure = 'Could not link the document';
     }
   }
-  return failure;
+  return held() ? failure : undefined;
 }
 
 /** The linked documents of a project or a task, with linking and removing where the viewer may (`canLink`). */

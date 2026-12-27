@@ -137,7 +137,10 @@ test('documents picked together are linked one after the other, and only while t
   const pick = (...ids: string[]) => linkInTurn('/api/tasks/t1/documents', ids.map((id) => ({ id })));
   assert.equal(await pick('a', 'b'), null);
   assert.equal(await pick('refused', 'c'), 'You cannot open it.');
-  next = () => { for (const key of stored.keys()) stored.set(key, 'leo'); };
+  const signIn = (who: string) => { for (const key of stored.keys()) stored.set(key, who); };
+  next = () => signIn('leo');
   assert.equal(await pick('d', 'e'), undefined);
-  assert.deepEqual(linked, ['a', 'b', 'refused', 'c', 'd']);
+  signIn('priya');
+  assert.equal(await pick('last'), undefined, 'the list is not read again either');
+  assert.deepEqual(linked, ['a', 'b', 'refused', 'c', 'd', 'last']);
 });
