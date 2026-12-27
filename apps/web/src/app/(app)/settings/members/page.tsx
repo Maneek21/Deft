@@ -211,8 +211,20 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean; 
   ].filter(Boolean).join(' ');
 }
 
-function becomingGuestText({ leaves_as_guest: room }: OffboardingPreview): string {
-  return room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.';
+/** Which projects or teams nobody leads afterwards: up to three names, and how many more. */
+function leadlessText(kind: 'project' | 'team', led: Array<{ name: string }>, total: number): string {
+  if (led.length === 0) return '';
+  const names = led.slice(0, 3).map(({ name }) => name), more = total - names.length;
+  const list = new Intl.ListFormat('en', { type: 'conjunction' }).format(more > 0 ? [...names, `${more} more`] : names);
+  return `The ${kind}${total === 1 ? '' : 's'} ${list} will have no lead.`;
+}
+
+function becomingGuestText({ leaves_as_guest: room, needs_reassignment: { led_projects, led_teams }, counts }: OffboardingPreview): string {
+  return [
+    room ? `They leave #${room} and see only the rooms they are in.` : 'They see only the rooms they are in.',
+    leadlessText('project', led_projects, counts.led_projects),
+    leadlessText('team', led_teams, counts.led_teams),
+  ].filter(Boolean).join(' ');
 }
 
 function counted(count: number, label: string) {

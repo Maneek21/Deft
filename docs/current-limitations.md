@@ -72,7 +72,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - A guest can open a company Knowledge page only when it came from one of their rooms and Deft added no text to it from a room they are not in. Deft can't tell where pasted text came from. Pages that left a room before 171.5 stay as they are; if you invite guests, check which of those they can open.
 - Guests see Deft's built-in skills, not the skills your team wrote.
 - Guests cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
-- Somebody who leads a project and becomes a guest stays its lead and still sees the project. Choose another lead if they should not.
+- Somebody who is made a guest no longer leads their projects and teams. Someone who became a guest before preview.174 may still lead a project and see it. Choose another lead if they should not.
 - A mention in a project update does not show in Notifications yet.
 - While Deft restarts behind a proxy, a change in the task panel can go back to its old value without a message.
 - Guests see only the built-in task templates, not the workspace's own. A label a template needs is left out when a guest applies it and the workspace lacks it, or uses it only where the guest can't see it. Descriptions in a template are plain text.

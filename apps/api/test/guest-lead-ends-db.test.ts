@@ -1,0 +1,188 @@
+/**
+ * Somebody who is made a guest leads nothing any more: their projects and teams
+ * have no lead from that moment, in the same transaction. Tasks that name them
+ * stay theirs, other people's leads stay, and an owner or admin can still name
+ * a guest as lead afterwards. A member made an admin, and back, keeps the lead.
+ *
+ * Run: DEFT_TEST_DATABASE_URL=<disposable test db> pnpm --filter @deft/api test test/guest-lead-ends-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import pg from 'pg';
+import { closeDb } from '../src/lib/db.js';
+import { memberRoutes } from '../src/routes/members.js';
+import { projectRoutes } from '../src/routes/projects.js';
+import { taskRoutes } from '../src/routes/tasks.js';
+import { teamRoutes } from '../src/routes/teams.js';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const url = safeTestDatabaseUrl();
+const skip = url ? false : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
+let fx: DrivesFixture;
+
+before(async () => {
+  if (!url) return;
+  fx = await setupDrivesFixture('guest-lead-ends', { routes: [
+    { path: '/api/members', app: memberRoutes }, { path: '/api/projects', app: projectRoutes },
+    { path: '/api/tasks', app: taskRoutes }, { path: '/api/teams', app: teamRoutes },
+  ] });
+});
+after(async () => {
+  try {
+    if (fx) {
+      const orgs = [fx.orgId, fx.otherOrgId];
+      for (const table of ['task_activity', 'tasks', 'projects', 'team_members', 'teams']) {
+        await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
+      }
+      await fx.teardown();
+    }
+  } finally {
+    await closeDb();
+  }
+});
+
+let numbers = 0;
+async function project(leadId: string | null, set: { archived?: boolean; deleted?: boolean; org?: string } = {}) {
+  const id = randomUUID();
+  await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id, is_archived, is_deleted, task_counter) VALUES ($1, $2, $3, $4, $5, $6, $7, 10)`,
+    [id, set.org ?? fx.orgId, `Project ${numbers += 1}`, `P${id.slice(0, 6).toUpperCase()}`, leadId, Boolean(set.archived), Boolean(set.deleted)]);
+  return id;
+}
+async function task(projectId: string, assigneeId: string | null) {
+  const id = randomUUID();
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, status, assignee_id) VALUES ($1, $2, $3, $4, 'A task', $5, 'todo', $6)`,
+    [id, fx.orgId, projectId, numbers += 1, fx.people.owner, assigneeId]);
+  return id;
+}
+async function team(leadId: string | null, members: Array<[string, 'lead' | 'member']> = [], org = fx.orgId) {
+  const id = randomUUID();
+  await fx.client.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id) VALUES ($1, $2, 'Team', $3, 'private', $4)`, [id, org, `t-${id.slice(0, 8)}`, leadId]);
+  for (const [userId, role] of members) {
+    await fx.client.query('INSERT INTO team_members (id, org_id, team_id, user_id, role) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), org, id, userId, role]);
+  }
+  return id;
+}
+const leadOf = async (id: string) => (await fx.client.query('SELECT lead_id FROM projects WHERE id = $1', [id])).rows[0].lead_id as string | null;
+const teamLeadOf = async (id: string) => (await fx.client.query('SELECT lead_user_id FROM teams WHERE id = $1', [id])).rows[0].lead_user_id as string | null;
+const teamRoles = async (id: string) => Object.fromEntries((await fx.client.query('SELECT user_id, role FROM team_members WHERE team_id = $1', [id])).rows.map((row) => [row.user_id, row.role]));
+const roleOf = async (id: string) => (await fx.client.query('SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2', [fx.orgId, id])).rows[0].role as string;
+const makeRole = (id: string, role: string, by = fx.people.owner) => fx.request(by, 'PATCH', `/api/members/${id}`, { role });
+const status = async (id: string, path: string) => (await fx.request(id, 'GET', path)).status;
+
+test('a lead who is made a guest leads no project any more, and sees one only through what still names them', { skip }, async () => {
+  const lead = await fx.addPerson(), other = await fx.addPerson();
+  const quiet = await project(lead), named = await project(lead), kept = await project(other);
+  const unseen = await task(quiet, null), theirs = await task(named, lead), beside = await task(named, null);
+  assert.deepEqual([await status(lead, `/api/projects/${quiet}`), await status(lead, `/api/tasks/${unseen}`)], [200, 200]);
+
+  assert.equal((await makeRole(lead, 'guest')).status, 200);
+  assert.deepEqual([await leadOf(quiet), await leadOf(named), await leadOf(kept)], [null, null, other]);
+  assert.deepEqual([await status(lead, `/api/projects/${quiet}`), await status(lead, `/api/tasks/${unseen}`)], [404, 404], 'nothing shows it to them now');
+  assert.deepEqual([await status(lead, `/api/tasks/${theirs}`), await status(lead, `/api/tasks/${beside}`)], [200, 404], 'the task that names them stays theirs');
+  assert.equal((await fx.client.query('SELECT assignee_id FROM tasks WHERE id = $1', [theirs])).rows[0].assignee_id, lead);
+});
+
+test('the lead of an archived or deleted project ends too, so that bringing it back brings no lead back', { skip }, async () => {
+  const lead = await fx.addPerson({ role: 'admin' });
+  const archived = await project(lead, { archived: true }), deleted = await project(lead, { deleted: true });
+  assert.equal((await makeRole(lead, 'guest')).status, 200);
+  assert.deepEqual([await leadOf(archived), await leadOf(deleted)], [null, null]);
+});
+
+test('a team lead who is made a guest stays in the team as a member and cannot change it', { skip }, async () => {
+  const lead = await fx.addPerson(), second = await fx.addPerson();
+  const both = await team(lead, [[lead, 'lead'], [second, 'lead']]);
+  const byRole = await team(second, [[lead, 'lead'], [second, 'lead']]);
+  const byName = await team(lead);
+  assert.equal((await fx.request(lead, 'PATCH', `/api/teams/${byRole}`, { description: 'before' })).status, 200);
+
+  assert.equal((await makeRole(lead, 'guest')).status, 200);
+  assert.deepEqual([await teamLeadOf(both), await teamLeadOf(byRole), await teamLeadOf(byName)], [null, second, null]);
+  for (const id of [both, byRole]) assert.deepEqual(await teamRoles(id), { [lead]: 'member', [second]: 'lead' });
+  for (const id of [both, byRole]) assert.equal((await fx.request(lead, 'PATCH', `/api/teams/${id}`, { description: 'after' })).status, 403);
+  assert.equal(await status(lead, `/api/teams/${byName}`), 404, 'only the lead showed them this one');
+});
+
+test('a lead in another workspace stays', { skip }, async () => {
+  const lead = await fx.addPerson();
+  const here = await project(lead), there = await project(lead, { org: fx.otherOrgId });
+  const teamThere = await team(lead, [[lead, 'lead']], fx.otherOrgId);
+  assert.equal((await makeRole(lead, 'guest')).status, 200);
+  assert.deepEqual([await leadOf(here), await leadOf(there), await teamLeadOf(teamThere)], [null, lead, lead]);
+  assert.deepEqual(await teamRoles(teamThere), { [lead]: 'lead' });
+});
+
+test('any other role change, and one that is refused, ends no lead', { skip }, async () => {
+  const lead = await fx.addPerson(), ordinary = await fx.addPerson();
+  const led = await project(lead), ledTeam = await team(lead, [[lead, 'lead']]);
+  const still = async (why: string) => {
+    assert.deepEqual([await leadOf(led), await teamLeadOf(ledTeam)], [lead, lead], why);
+    assert.deepEqual(await teamRoles(ledTeam), { [lead]: 'lead' }, why);
+  };
+  assert.equal((await makeRole(lead, 'admin')).status, 200);
+  await still('made an admin');
+  assert.equal((await makeRole(lead, 'member')).status, 200);
+  await still('made a member again');
+  assert.equal((await makeRole(lead, 'guest', ordinary)).status, 403);
+  assert.equal((await makeRole(lead, 'visitor')).status, 400);
+  assert.equal(await roleOf(lead), 'member');
+  await still('refused');
+});
+
+test('a change that fails later in the same step ends no lead', { skip }, async () => {
+  const lead = await fx.addPerson();
+  const led = await project(lead);
+  await fx.client.query('BEGIN');
+  try {
+    // Somebody holds the project: the change waits for it, then loses its connection.
+    await fx.client.query('SELECT 1 FROM projects WHERE id = $1 FOR UPDATE', [led]);
+    const answer = makeRole(lead, 'guest');
+    await waitForBlocked();
+    await fx.client.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+    assert.equal((await answer).status, 500);
+  } finally {
+    await fx.client.query('ROLLBACK');
+  }
+  assert.deepEqual([await roleOf(lead), await leadOf(led)], ['member', lead]);
+});
+
+test('a guest an owner names as lead on purpose stays it when saved as a guest again, and until somebody else is named', { skip }, async () => {
+  const guest = await fx.addPerson({ role: 'guest' });
+  const led = await project(null);
+  assert.equal((await fx.request(fx.people.owner, 'PATCH', `/api/projects/${led}`, { lead_id: guest })).status, 200);
+  assert.equal((await makeRole(guest, 'guest')).status, 200);
+  assert.equal(await leadOf(led), guest);
+  assert.equal(await status(guest, `/api/projects/${led}`), 200);
+});
+
+test('a lead change saved at the same moment is kept, whichever comes first', { skip }, async () => {
+  const lead = await fx.addPerson(), next = await fx.addPerson();
+  const changed = await project(lead), untouched = await project(lead);
+  await fx.client.query('BEGIN');
+  // Somebody else is being named; the role change waits for that and then leaves them alone.
+  await fx.client.query('UPDATE projects SET lead_id = $2 WHERE id = $1', [changed, next]);
+  const answer = makeRole(lead, 'guest');
+  await waitForBlocked();
+  await fx.client.query('COMMIT');
+  assert.equal((await answer).status, 200);
+  assert.deepEqual([await leadOf(changed), await leadOf(untouched)], [next, null]);
+});
+
+/** Until another connection waits for this one, for ten seconds at most. */
+async function waitForBlocked() {
+  const watcher = new pg.Client({ connectionString: url! });
+  await watcher.connect();
+  try {
+    const { rows: [own] } = await fx.client.query('SELECT pg_backend_pid() AS pid');
+    for (let tries = 0; tries < 200; tries += 1) {
+      const { rows } = await watcher.query('SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))', [own.pid]);
+      if (rows.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('the role change never waited');
+  } finally {
+    await watcher.end();
+  }
+}

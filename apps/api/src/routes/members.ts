@@ -314,13 +314,15 @@ async function endNotificationsHereInTx(tx: Tx, orgId: string, userId: string): 
 }
 
 /**
- * Someone invited back leads no project or team until they are named again: a
- * lead sees everything in it. It keeps their name while they are away.
+ * Someone made a guest or invited back leads no project or team until they are
+ * named again: a lead sees everything in it. In a team they stay a member. It
+ * keeps the name of whoever left while they are away.
  */
 async function endLeadsInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
   const updated_at = new Date();
   await tx.update(projects).set({ lead_id: null, updated_at }).where(and(eq(projects.org_id, orgId), eq(projects.lead_id, userId)));
   await tx.update(teams).set({ lead_user_id: null, updated_at }).where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, userId)));
+  await tx.update(teamMembers).set({ role: 'member', updated_at }).where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, userId), eq(teamMembers.role, 'lead')));
 }
 
 async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
@@ -2147,8 +2149,9 @@ memberRoutes.patch('/:id', async (c) => {
       const { pausedAccounts, pausedEmployeeIds, stoppedSchedules } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
         : { pausedAccounts: [], pausedEmployeeIds: [], stoppedSchedules: [] };
+      if (becomingGuest) await endLeadsInTx(tx, currentUser.org_id, memberId);
       // A guest joins no default room, so the general one goes with the role.
-      // What they had through it ends below with everything else.
+      // What they had through it, or as a lead, ends below with everything else.
       const leftRoomId = becomingGuest ? (await generalRoomOf(tx, currentUser.org_id, memberId))?.id : undefined;
       if (leftRoomId) await takeSeatInTx(tx, { orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId });
       // As on removal, lock agents before requests, then proposals. A guest
