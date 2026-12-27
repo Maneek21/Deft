@@ -33,6 +33,8 @@ import {
 import { db } from './db.js';
 import { getIO } from '../socket.js';
 import {
+  announceExpiredModuleActions,
+  expirePendingModuleActions,
   assertCurrentModuleManagerWithExecutor,
   installModuleFromManifestWithExecutor,
   invalidateModuleCatalogCaches,
@@ -715,8 +717,10 @@ export async function disableAppInstallation(
       eq(appModuleBindings.app_version_id, installation.active_version_id),
     ));
     const now = new Date();
-    for (const binding of bindings) {
-      await tx.update(moduleInstallations).set({
+    const expiredActions: Awaited<ReturnType<typeof expirePendingModuleActions>> = [];
+    // In the order in which proposals hold several apps.
+    for (const binding of bindings.sort((a, b) => a.module_id.localeCompare(b.module_id))) {
+      const [off] = await tx.update(moduleInstallations).set({
         is_enabled: false,
         disabled_at: now,
         updated_by_actor_type: actor.kind,
@@ -724,7 +728,8 @@ export async function disableAppInstallation(
       }).where(and(
         eq(moduleInstallations.org_id, actor.org_id),
         eq(moduleInstallations.id, binding.module_installation_id),
-      ));
+      )).returning();
+      if (off) expiredActions.push(...await expirePendingModuleActions(tx, actor.org_id, off, 'app_disabled'));
     }
     if (version.protocol_version === '6') await tx.update(appNativeBindings).set({ state: 'revoked' }).where(and(
       eq(appNativeBindings.org_id, actor.org_id), eq(appNativeBindings.app_installation_id, installation.id),
@@ -749,7 +754,7 @@ export async function disableAppInstallation(
       grant_revoked: version.protocol_version !== '0',
       data_preserved: true,
     });
-    return { installation: updated, version, bindings };
+    return { installation: updated, version, bindings, expiredActions };
   });
   for (const binding of disabled.bindings) {
     getIO()?.to(`org-members:${actor.org_id}`).emit('module:changed', {
@@ -760,6 +765,7 @@ export async function disableAppInstallation(
     });
   }
   await invalidateModuleCatalogCaches(actor.org_id);
+  await announceExpiredModuleActions(actor, disabled.expiredActions);
   emitAppChange(actor.org_id, { change: 'disabled', installation_id: disabled.installation.id });
   return view(disabled.installation, disabled.version);
 }
@@ -796,6 +802,7 @@ export async function enableAppInstallation(
       eq(appModuleBindings.app_version_id, installation.active_version_id),
     ));
     for (const binding of bindings) {
+      await restartReminders(tx, actor.org_id, binding.module_installation_id);
       await tx.update(moduleInstallations).set({
         is_enabled: true,
         disabled_at: null,
@@ -805,7 +812,6 @@ export async function enableAppInstallation(
         eq(moduleInstallations.org_id, actor.org_id),
         eq(moduleInstallations.id, binding.module_installation_id),
       ));
-      await restartReminders(tx, actor.org_id, binding.module_installation_id);
     }
     const [updated] = await tx.update(appInstallations).set({
       state: 'active',

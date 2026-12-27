@@ -58,14 +58,23 @@ async function findPerson(orgId: string, named: string): Promise<string> {
   return person?.id ?? refuse(found.length > 1 ? `Several people are called ${named}. Give the person’s email address.` : `${named} is not somebody in this workspace who can be reminded.`);
 }
 
+/**
+ * The app of a proposal, held, for an agent that may change it. Asked again in
+ * the transaction that stores the proposal: an app that is switched off comes
+ * before it, and nothing is stored, or after it, and closes what waits.
+ */
+export async function holdReminderApp(tx: CoreDatabaseTransaction, moduleId: string, by: { orgId: string; userId: string; agentEmployeeId?: string | null }): Promise<ModuleInstallationView> {
+  const actor = by.agentEmployeeId
+    ? employeeModuleActor({ orgId: by.orgId, employeeId: by.agentEmployeeId, trustLevel: 'conservative', source: 'mcp' })
+    : deftyModuleActor({ orgId: by.orgId, userId: by.userId, role: await roleOf(tx, by.orgId, by.userId) ?? 'guest' });
+  return requireModuleInstallationWriteAccessWithExecutor(tx, actor, { moduleId });
+}
+
 /** Checks a proposal as it would be saved, for an agent that may change this app, and adds what the card says. */
 export async function prepareAppReminderProposal(params: Record<string, unknown>, by: { orgId: string; userId: string; agentEmployeeId?: string | null; replay?: boolean }): Promise<Record<string, unknown>> {
   const proposal = readProposal(params);
   if ((proposal.person_field === undefined) === (proposal.person === undefined)) refuse('Give person_field or person: one of the two.');
-  const actor = by.agentEmployeeId
-    ? employeeModuleActor({ orgId: by.orgId, employeeId: by.agentEmployeeId, trustLevel: 'conservative', source: 'mcp' })
-    : deftyModuleActor({ orgId: by.orgId, userId: by.userId, role: await roleOf(by.orgId, by.userId) ?? 'guest' });
-  const app = await db.transaction((tx) => requireModuleInstallationWriteAccessWithExecutor(tx, actor, { moduleId: proposal.module_id }));
+  const app = await db.transaction((tx) => holdReminderApp(tx, proposal.module_id, by));
   const settled: Proposal = { ...proposal, stand_in: await findPerson(by.orgId, proposal.stand_in),
     ...(proposal.person === undefined ? {} : { person: await findPerson(by.orgId, proposal.person) }) };
   const input = toInput(settled);
@@ -82,12 +91,14 @@ async function cardWords(reader: Pick<typeof db, 'select'>, orgId: string, app: 
   return { module_name: app.manifest.name, summary: reminderSentence(input, app.manifest, await reminderNames(reader, orgId)) };
 }
 
-/** The same proposal waits already: `params` as prepared, whatever request it came with. */
-export const sameProposalSql = (params: Record<string, unknown>) => {
-  const words = Object.fromEntries(Object.entries(params).filter(([key]) => !REQUEST_KEYS.includes(key)));
-  return and(eq(agentActions.action, APP_REMINDER_ACTION), eq(agentActions.approval_status, 'pending'),
-    sql`(${agentActions.params} - ${sql.param(REQUEST_KEYS)}::text[]) = ${JSON.stringify(words)}::jsonb`)!;
-};
+/** What makes two prepared proposals the same, whatever request they came with. */
+export const proposalWords = (params: Record<string, unknown>): string =>
+  JSON.stringify(Object.fromEntries(Object.entries(params).filter(([key]) => !REQUEST_KEYS.includes(key)).sort(([a], [b]) => a < b ? -1 : 1)));
+
+/** The same proposal waits already: `params` as prepared. */
+export const sameProposalSql = (params: Record<string, unknown>) =>
+  and(eq(agentActions.action, APP_REMINDER_ACTION), eq(agentActions.approval_status, 'pending'),
+    sql`(${agentActions.params} - ${sql.param(REQUEST_KEYS)}::text[]) = ${proposalWords(params)}::jsonb`)!;
 
 /** Why a proposal was not made, for the agent and for the person who asked. Null for a failure that says nothing to them. */
 export function reminderRefusal(error: unknown): string | null {
@@ -95,8 +106,8 @@ export function reminderRefusal(error: unknown): string | null {
   return error instanceof ModuleError ? error.message : null;
 }
 
-async function roleOf(orgId: string, userId: string) {
-  const [member] = await db.select({ role: orgMembers.role }).from(orgMembers)
+async function roleOf(reader: Pick<typeof db, 'select'>, orgId: string, userId: string) {
+  const [member] = await reader.select({ role: orgMembers.role }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).limit(1);
   return member?.role;
 }
@@ -113,7 +124,7 @@ const CHANGED = 'The app or a person’s name changed since this was proposed, s
 export async function saveApprovedAppReminder(actionId: string, params: Record<string, unknown>, orgId: string, approvedBy: string | null | undefined):
 Promise<{ success: true; result: { reminder_id: string } } | { success: false; result: typeof TERMINAL_REFUSAL_RESULT; error: string }> {
   const proposal = readProposal(params), input = toInput(proposal);
-  const role = approvedBy ? await roleOf(orgId, approvedBy) : undefined;
+  const role = approvedBy ? await roleOf(db, orgId, approvedBy) : undefined;
   if (!approvedBy || (role !== 'owner' && role !== 'admin')) throw new ModuleError('An owner or admin has to approve this reminder.', 'MODULE_ACCESS_DENIED', 403);
   const actor = humanModuleActor({ orgId, userId: approvedBy, role, source: 'rest' });
   const end = (error: string) => ({ success: false as const, result: TERMINAL_REFUSAL_RESULT, error });
@@ -147,6 +158,7 @@ export async function appReminderPropose(args: Record<string, unknown>, ctx: Too
     const params = await prepareAppReminderProposal(args, { orgId: ctx.org_id, userId: employee.user_id, agentEmployeeId: ctx.employee_id });
     const id = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${APP_REMINDER_ACTION}:${ctx.org_id}:${ctx.employee_id}`}, 0))`);
+      await holdReminderApp(tx, String(params.module_id), { orgId: ctx.org_id, userId: employee.user_id, agentEmployeeId: ctx.employee_id });
       const [waiting] = await tx.select({ id: agentActions.id }).from(agentActions).where(and(eq(agentActions.org_id, ctx.org_id),
         eq(agentActions.agent_employee_id, ctx.employee_id), sameProposalSql(params))).limit(1);
       if (waiting) return waiting.id;

@@ -1409,7 +1409,8 @@ export function sanitizeModuleActionParamsForHistory(
   return scrubbed;
 }
 
-async function expirePendingModuleActions(
+/** Closes the proposals that wait for an app. After the commit: `announceExpiredModuleActions`. */
+export async function expirePendingModuleActions(
   executor: DbExecutor,
   orgId: string,
   installation: InstallationRow,
@@ -2457,6 +2458,7 @@ export async function upgradeAppOwnedModuleAdditivelyWithExecutor(
     eq(moduleVersions.id, version.id),
     eq(moduleVersions.is_active, false),
   )).returning();
+  await restartReminders(executor, actor.org_id, current.installation.id);
   const [installation] = await executor.update(moduleInstallations).set({
     is_enabled: true,
     disabled_at: null,
@@ -2901,6 +2903,43 @@ export async function updateBundledModule(
   return upgradeModuleInstallationToManifest(actorValue, slug, manifest, { source: 'bundled' });
 }
 
+/** After the commit: the closed proposals leave the Inbox, each with its receipt. */
+export async function announceExpiredModuleActions(
+  actor: ModuleActor,
+  expiredActions: Awaited<ReturnType<typeof expirePendingModuleActions>>,
+): Promise<void> {
+  if (expiredActions.length === 0) return;
+  const { resolveAttentionBySource } = await import('./attention.js');
+  const { generateReceipt } = await import('./receipts.js');
+  const lifecycleActorUserId = actor.kind === 'human' ? actor.actor_id : undefined;
+  await Promise.all(expiredActions.flatMap((expired) => [
+    resolveAttentionBySource({
+      orgId: actor.org_id,
+      sourceType: 'agent_action',
+      sourceId: expired.id,
+      resolution: 'module_access_revoked',
+      actorUserId: lifecycleActorUserId,
+    }),
+    generateReceipt({
+      actionId: expired.id,
+      orgId: actor.org_id,
+      employeeId: expired.employeeId,
+      proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
+      proposerId: expired.employeeId ?? expired.userId,
+      approverId: expired.decision === 'approved'
+        ? expired.approverId
+        : expired.decision === 'auto_executed'
+          ? null
+          : lifecycleActorUserId ?? null,
+      decision: expired.decision,
+      decisionReason: expired.reason,
+      actionName: expired.action,
+      actionParams: expired.params,
+      resultJson: expired.result,
+    }),
+  ]));
+}
+
 export async function updateModuleInstallation(
   actorValue: ModuleActor,
   slug: string,
@@ -2931,6 +2970,7 @@ export async function updateModuleInstallation(
     }
     const nextEnabled = changes.enabled ?? row.installation.is_enabled;
     const nextAgentAccess = changes.agent_access ?? row.installation.agent_access;
+    if (nextEnabled) await restartReminders(tx, actor.org_id, row.installation.id);
     const [installation] = await tx
       .update(moduleInstallations)
       .set({
@@ -2958,7 +2998,6 @@ export async function updateModuleInstallation(
       after: { enabled: nextEnabled, agent_access: nextAgentAccess },
       metadata: { changed_fields: Object.keys(changes).sort() },
     });
-    if (nextEnabled && !row.installation.is_enabled) await restartReminders(tx, actor.org_id, installation.id);
     const disabledNow = row.installation.is_enabled && !nextEnabled;
     const agentWriteAccessRevoked = row.installation.agent_access === 'write'
       && nextAgentAccess !== 'write';
@@ -2991,37 +3030,7 @@ export async function updateModuleInstallation(
     manifest_digest: updated.version.manifest_digest,
   });
   await invalidateModuleCatalogCaches(actor.org_id);
-  if (updated.expiredActions.length > 0) {
-    const { resolveAttentionBySource } = await import('./attention.js');
-    const { generateReceipt } = await import('./receipts.js');
-    const lifecycleActorUserId = actor.kind === 'human' ? actor.actor_id : undefined;
-    await Promise.all(updated.expiredActions.flatMap((expired) => [
-      resolveAttentionBySource({
-        orgId: actor.org_id,
-        sourceType: 'agent_action',
-        sourceId: expired.id,
-        resolution: 'module_access_revoked',
-        actorUserId: lifecycleActorUserId,
-      }),
-      generateReceipt({
-        actionId: expired.id,
-        orgId: actor.org_id,
-        employeeId: expired.employeeId,
-        proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
-        proposerId: expired.employeeId ?? expired.userId,
-        approverId: expired.decision === 'approved'
-          ? expired.approverId
-          : expired.decision === 'auto_executed'
-            ? null
-            : lifecycleActorUserId ?? null,
-        decision: expired.decision,
-        decisionReason: expired.reason,
-        actionName: expired.action,
-        actionParams: expired.params,
-        resultJson: expired.result,
-      }),
-    ]));
-  }
+  await announceExpiredModuleActions(actor, updated.expiredActions);
   return toInstallationView(updated, manifest, updated.owningAppInstallationId);
 }
 

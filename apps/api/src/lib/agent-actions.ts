@@ -1,5 +1,5 @@
 import { APP_REMINDER_ACTION } from './app-reminder-action.js';
-import { prepareAppReminderProposal, saveApprovedAppReminder } from './app-reminder-proposals.js';
+import { holdReminderApp, prepareAppReminderProposal, saveApprovedAppReminder } from './app-reminder-proposals.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
@@ -3893,6 +3893,9 @@ async function executeActionDirectLocked(
   params = normalizeAgentModuleBulkCreateParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleTaskLinkParams(action, params) as Record<string, any>;
   if (humanPrincipal) params = { ...params, [HUMAN_MCP_PRINCIPAL_KEY]: humanPrincipal };
+  // Whoever calls, and with whatever words: stored without the sentence of the
+  // card and the app's name, its approval could never be carried out.
+  if (action === APP_REMINDER_ACTION) params = await prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId: options?.agentEmployeeId });
 
   const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, options?.agentEmployeeId);
   if (referenceError) throw new Error(referenceError);
@@ -4025,6 +4028,13 @@ async function executeActionDirectLocked(
       const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
       if (!inserted) throw new Error('Failed to create action log');
       if (comment) await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      return inserted;
+    });
+  } else if (action === APP_REMINDER_ACTION) {
+    actionRecord = await db.transaction(async (tx) => {
+      await holdReminderApp(tx, String(params.module_id), { orgId, userId, agentEmployeeId: options?.agentEmployeeId });
+      const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
+      if (!inserted) throw new Error('Failed to create action log');
       return inserted;
     });
   } else {

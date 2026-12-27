@@ -140,11 +140,6 @@ const dayIn = (timezone: string, at: Date): string => new Date(wallClock(at.getT
 
 /** 9:00 on a day in a time zone. */
 const nineOn = (timezone: string, day: string): number => instantOf(Date.parse(day) + HOUR * 3_600_000, timezone);
-/** The day of the last 9:00 in a time zone that is not after `at`. */
-function lastMorning(timezone: string, at: Date): string {
-  const day = dayIn(timezone, at);
-  return nineOn(timezone, day) <= at.getTime() ? day : plusDays(day, -1);
-}
 /** Today's 9:00 in a time zone, or 0 while it is still to come: nobody is told in the night, also not late. */
 function thisMorning(timezone: string, now: Date): number {
   const nine = nineOn(timezone, dayIn(timezone, now));
@@ -182,7 +177,8 @@ type Told = { userId: string; /** Today where they are. */ day: string; records:
  * The records in reach of the reminder now, under who is to be told about each,
  * by the day it is where they are. `atNine`: only for people whose 9:00 came
  * since the reminder's last look. A date that had passed before the reminder
- * was switched on, or before the last 9:00 it has looked at, is not in reach.
+ * was switched on, or more than two days ago, is not in reach. The last look
+ * does not count here: it may have been for the 9:00 of another time zone.
  */
 async function reachedByPerson(reader: Reader, rule: Rule, now: Date, atNine: boolean): Promise<Told[]> {
   // Wide enough for every time zone; each person's own day decides below.
@@ -209,7 +205,7 @@ async function reachedByPerson(reader: Reader, rule: Rule, now: Date, atNine: bo
     if (!timezone) continue;
     if (atNine && thisMorning(timezone, now) <= since(rule)) continue;
     const day = dayIn(timezone, now);
-    const from = [plusDays(day, -DAYS_LATE), dayIn(timezone, rule.starts_at), ...(rule.looked_at ? [lastMorning(timezone, rule.looked_at)] : [])].sort().at(-1)!;
+    const from = [plusDays(day, -DAYS_LATE), dayIn(timezone, rule.starts_at)].sort().at(-1)!;
     const to = plusDays(day, rule.days_before);
     const inReach = all.filter(({ date }) => date >= from && date <= to);
     if (inReach.length > 0) told.push({ userId, day, records: inReach });

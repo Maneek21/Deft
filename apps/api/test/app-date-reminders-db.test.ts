@@ -25,6 +25,7 @@ import { agentRoutes } from '../src/routes/agent.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
 import { appReminderPropose } from '../src/lib/app-reminder-proposals.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
+import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
 import { cancelLostRoomActions } from '../src/lib/lost-room-action-cancellation.js';
 import { executeModuleReadOperation } from '../src/lib/module-read-operations.js';
 import { employeeModuleActor } from '../src/lib/module-service.js';
@@ -105,7 +106,7 @@ beforeEach(async () => {
 after(async () => {
   if (fx) {
     await q('DELETE FROM app_date_reminders WHERE org_id = ANY($1::text[])', [[fx.orgId, fx.otherOrgId]]);
-    for (const table of ['module_record_merges', 'module_mutation_receipts', 'module_records', 'module_versions', 'module_installations', 'attention_events', 'attention_items', 'notifications', 'job_queue', 'audit_log', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'messages']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[fx.orgId, fx.otherOrgId]]);
+    for (const table of ['module_record_merges', 'module_mutation_receipts', 'module_records', 'module_versions', 'module_installations', 'attention_events', 'attention_items', 'notifications', 'job_queue', 'audit_log', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_plans', 'messages']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[fx.orgId, fx.otherOrgId]]);
     await fx.teardown();
   }
   await closeDb();
@@ -570,6 +571,26 @@ test('after an outage of one day the notice comes late, once; after three days o
   assert.deepEqual((await notices()).slice(2).map((n) => n.body), ['On 14: Fri, Mar 14']);
 });
 
+test('after two mornings without a server, a look for one time zone takes nothing from another', opts, async () => {
+  const zones = [['admin', 'Asia/Tokyo'], ['member', 'Asia/Kolkata'], ['member2', 'America/New_York']] as const;
+  await q(`UPDATE orgs SET timezone = 'America/New_York' WHERE id = $1`, [fx.orgId]);
+  for (const [person, zone] of zones) await q('UPDATE users SET timezone = $2 WHERE id = $1', [fx.people[person], zone]);
+  const made = await remind({ days_before: 0 });
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id <> ALL($2::text[])', [fx.orgId, zones.map(([person]) => fx.people[person])]);
+  await startsAt(made.id, at('2031-03-08T00:00:00Z'));
+  await sendDueAppReminders(at('2031-03-10T03:30:00Z')); // 9:00 in Kolkata, the last look before the outage
+  for (const [person] of zones) for (const day of [9, 10, 11, 12]) await record(`${person} ${day}`, { renews_on: march(day), owner: fx.people[person] });
+  // The server is back when it is 14:00 in Tokyo, 10:30 in Kolkata and 1:00 in New York.
+  const bodies = async () => Object.fromEntries((await notices()).map((n) => [n.user_id, n.body]));
+  await sendDueAppReminders(at('2031-03-12T05:00:00Z'));
+  assert.deepEqual(await bodies(), {
+    [fx.people.admin]: 'admin 10 (was 2 days ago), admin 11 (was yesterday), admin 12 (today)', [fx.people.member]: 'member 10 (was 2 days ago), member 11 (was yesterday), member 12 (today)' });
+  await sendDueAppReminders(at('2031-03-12T13:00:00Z'));
+  assert.equal((await bodies())[fx.people.member2], 'member2 10 (was 2 days ago), member2 11 (was yesterday), member2 12 (today)');
+  for (const moment of ['2031-03-12T13:15:00Z', '2031-03-13T00:00:00Z', '2031-03-13T03:30:00Z', '2031-03-13T13:00:00Z']) await sendDueAppReminders(at(moment));
+  assert.equal((await notices()).length, 3, 'nobody is told twice');
+});
+
 test('a look that failed is made again and does not count', opts, async () => {
   await record('Acme', { renews_on: march(10), owner: fx.people.member });
   await remind({ days_before: 0 });
@@ -742,6 +763,8 @@ async function proposals() {
     approve: async (person: string, id: string) => (await fx.request(person, 'POST', `/api/agent/actions/${id}/approve`, {})),
     ask: (person: string, changes: Record<string, unknown> = {}, spaceId = fx.spaces.team) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId, userId: person, agentUserId: String(defty!.id), content: 'I prepared it.', metadata: {},
       pendingActions: [{ action: 'app_reminder_propose', params: { ...params, ...changes }, approval_tier: 'quick', source: 'agent_chat' }] }),
+    askAll: (all: Array<Record<string, unknown>>) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team, userId: fx.people.owner, agentUserId: String(defty!.id), content: 'I prepared it.', metadata: {},
+      pendingActions: all.map((one) => ({ action: 'app_reminder_propose', params: one, approval_tier: 'quick' as const, source: 'agent_chat' })) }),
   };
 }
 const said = (result: { content: Array<{ text?: string }> }) => result.content.map(({ text }) => text).join('\n');
@@ -902,11 +925,102 @@ test('a proposal keeps what names its request, and asking twice makes one card',
 });
 
 test('no direct call writes an approved row, also without an agent', opts, async () => {
-  const { params, rows, saved } = await proposals();
+  const { params, rows, saved, approve } = await proposals();
   const direct = await executeActionDirect('app_reminder_propose', params, fx.orgId, fx.people.owner, null, 'auto');
   assert.deepEqual([direct.success, direct.requiresApproval, direct.approvalTier], [false, true, 'full']);
   assert.deepEqual((await rows()).map((row) => [row.approval_status, row.approval_tier]), [['pending', 'full']]);
   assert.equal((await saved()).length, 0);
+  // Given in the caller's own words, it is stored as every proposal is, so it can be approved.
+  assert.match(String((await rows())[0]!.params.summary), /^Vendors: 7 days before Renews on, remind /);
+  assert.equal((await approve(fx.people.owner, direct.actionId)).status, 200);
+  assert.equal((await saved()).length, 1);
+});
+
+/** A plan of an owner, approved, with a reminder as its last step or with a step after it. */
+async function plan(params: Record<string, unknown>, last: boolean) {
+  const { plan_id } = await createPlanRow({ org_id: fx.orgId, user_id: fx.people.owner, title: 'Reminders', fail_fast: true, steps: [
+    { id: 'remind', description: 'Set the reminder', tool: 'app_reminder_propose', params },
+    ...(last ? [] : [{ id: 'look', description: 'List the projects', tool: 'list_projects', params: {}, depends_on: ['remind'] }])] });
+  await q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [plan_id]);
+  return { run: () => executePlan(plan_id, fx.orgId, fx.people.owner), state: async () => (await q('SELECT status, error FROM agent_plans WHERE id = $1', [plan_id]))[0]!,
+    resume: () => q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1 AND status = 'paused'`, [plan_id]) };
+}
+
+test('every way to propose a reminder leads to a card that can be approved: Defty, an agent’s tool, a step of a plan', opts, async () => {
+  const { params, ctx, rows, saved, approve, ask } = await proposals();
+  const plans = [await plan({ ...params, days_before: 3 }, true), await plan({ ...params, days_before: 4 }, false)];
+  const ways: Array<[string, () => Promise<unknown>]> = [
+    ['Defty', () => ask(fx.people.owner, { days_before: 1 })],
+    ['an agent’s tool', () => appReminderPropose({ ...params, days_before: 2 }, ctx)],
+    ['the last step of a plan', plans[0]!.run],
+    ['a step of a plan that others wait for', plans[1]!.run],
+  ];
+  for (const [index, [way, propose]] of ways.entries()) {
+    await propose();
+    const card = (await rows()).find(({ params: stored }) => stored.days_before === index + 1);
+    assert.equal(card?.approval_status, 'pending', way);
+    assert.match(String(card!.params.summary), new RegExp(`^Vendors: ${index + 1} days? before Renews on, remind `), way);
+    assert.equal(card!.params.module_name, 'Vendors app', way);
+    const answer = await approve(fx.people.owner, card!.id);
+    assert.equal(answer.status, 200, `${way}: ${await answer.clone().text()}`);
+    assert.deepEqual((await saved()).map(({ days_before }) => days_before).sort(), Array.from({ length: index + 1 }, (_, n) => n + 1), way);
+  }
+  for (const one of plans) {
+    await one.resume();
+    await one.run();
+    assert.deepEqual(await one.state(), { status: 'completed', error: null });
+  }
+  assert.equal((await saved()).length, ways.length, 'a plan that goes on sets no second one');
+});
+
+test('two apps with the same words are two proposals in one reply; the same one twice is one', opts, async () => {
+  const twin = await installModuleFromManifest(actor(), { ...manifest('1.0.0', (f) => f, 'twin') as object, name: 'Twin app' }, { source: 'sideloaded' });
+  const { params, rows, askAll } = await proposals();
+  await q(`UPDATE module_installations SET agent_access = 'write' WHERE id = $1`, [twin.id]);
+  const reply = await askAll([params, { ...params, module_id: twin.module_id }, { ...params, idempotency_key: 'again' }]);
+  assert.equal(reply.actions.length, 2);
+  assert.deepEqual((await rows()).map((row) => row.params.module_name).sort(), ['Twin app', 'Vendors app']);
+  assert.equal(new Set((await rows()).map((row) => row.params.summary)).size, 1);
+});
+
+test('a reply with a reminder that waits already still says why another one was refused', opts, async () => {
+  const { params, ask, askAll } = await proposals();
+  await ask(fx.people.owner);
+  const reply = await askAll([params, { ...params, person: 'Nobody Here' }]);
+  assert.deepEqual([reply.actions.length, reply.duplicates.length], [0, 1]);
+  assert.match(reply.message.content, /already drafted this request/);
+  assert.match(reply.message.content, /Nobody Here is not somebody in this workspace who can be reminded\./);
+});
+
+test('an app that is switched off between the check and the saving of a proposal leaves no card', opts, async () => {
+  const { params, ctx, rows, ask } = await proposals();
+  /** Switches the app off after its right was looked at: when the first person is looked up. */
+  const offMeanwhile = async <T>(run: () => Promise<T>): Promise<T> => {
+    const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown }, real = proto.query;
+    let done = false;
+    proto.query = function waits(this: unknown, ...args: unknown[]) {
+      const first = args[0] as string | { text?: string };
+      if (done || !/lower\("users"\."name"\)/.test(typeof first === 'string' ? first : first?.text ?? '')) return real.apply(this, args);
+      done = true;
+      return updateModuleInstallation(actor(), 'vendors', { enabled: false }).then(() => real.apply(this, args));
+    };
+    try { return await run(); } finally { proto.query = real; assert.equal(done, true); }
+  };
+  const ways: Array<[string, () => Promise<void>]> = [
+    ['Defty', async () => {
+      const reply = await ask(fx.people.owner);
+      assert.equal(reply.actions.length, 0);
+      assert.match(reply.message.content, /^I could not prepare any approval proposals\.\n\n.*app/i);
+      assert.doesNotMatch(reply.message.content, /manifest/);
+    }],
+    ['an agent’s tool', async () => { assert.equal((await appReminderPropose(params, ctx)).isError, true); }],
+    ['a step of a plan', async () => { await assert.rejects(executeActionDirect('app_reminder_propose', params, fx.orgId, fx.people.owner, null, 'full', { source: 'plan' })); }],
+  ];
+  for (const [way, propose] of ways) {
+    await wake();
+    await offMeanwhile(propose);
+    assert.equal((await rows()).length, 0, way);
+  }
 });
 
 test('an agent that may read the app sees its saved reminders, without the records', opts, async () => {

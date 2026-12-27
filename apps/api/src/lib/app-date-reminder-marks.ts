@@ -24,8 +24,15 @@ export async function carryReminderMarks(tx: Executor, of: { orgId: string; inst
     ON CONFLICT DO NOTHING`);
 }
 
-/** An app that is switched on again starts its reminders anew: with the next 9:00, and with no date that passed meanwhile. */
+/**
+ * An app that is switched on again starts its reminders anew: with the next
+ * 9:00, and with no date that passed meanwhile. Call it before the app is
+ * switched on: the reminders of an app that is on already go on as they are.
+ */
 export async function restartReminders(tx: Executor, orgId: string, installationId: string): Promise<void> {
+  // The app is held first, as every change of its reminders does.
+  const { rows } = await tx.execute(sql`SELECT 1 FROM module_installations WHERE org_id = ${orgId} AND id = ${installationId} AND NOT is_enabled FOR UPDATE`);
+  if (rows.length === 0) return;
   await tx.execute(sql`UPDATE app_date_reminders SET starts_at = ${new Date().toISOString()}::timestamp WHERE org_id = ${orgId} AND installation_id = ${installationId}`);
 }
 
