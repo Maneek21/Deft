@@ -414,7 +414,7 @@ export function ModuleWorkspace() {
                 >{preset.name}</button>)}
                 </div>
               </div> : null}
-              {filters.some((filter) => filter.operator === 'date_relative') && <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Calendar day: {today} · Your local date. Next 7 days includes today.</p>}
+              {filters.some((filter) => filter.operator === 'date_relative') && <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Calendar day: {today} · Your local date. Next 7 days and next 30 days include today.</p>}
               {!recordsState.isLoading && !recordsState.error && recordsState.records.length === 0 && !hasActiveQuery ? (
                 <EmptyState
                   icon={<TableProperties size={20} style={{ color: 'var(--primary)' }} />}

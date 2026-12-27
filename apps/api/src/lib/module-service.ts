@@ -60,6 +60,7 @@ import {
   describeVersionNotHigher,
   getModuleOperationInputJsonSchema,
   isFirstPartyReservedId,
+  isModuleRelativeDatePeriod,
   digestSupportedModuleManifest as digestModuleManifest,
   formatModuleRecordResourceId,
   parseSupportedDeftModuleManifest as parseDeftModuleManifest,
@@ -4061,7 +4062,7 @@ function assertModuleFilterCompatibility(
   }
   if (filter.operator === 'date_relative') {
     if (field.type !== 'date') moduleValidationError('date_relative requires a date field');
-    if (typeof filter.value !== 'string' || !['past', 'today', 'next_7_days'].includes(filter.value)) moduleValidationError('Invalid relative date period');
+    if (!isModuleRelativeDatePeriod(filter.value)) moduleValidationError('Invalid relative date period');
     return;
   }
   if (filter.operator === 'is_empty') {
@@ -4216,7 +4217,7 @@ function moduleFilterCondition(
     const anchor = sql`${today}::date`;
     if (filter.value === 'past') return sql`${date} < ${anchor}`;
     if (filter.value === 'today') return sql`${date} = ${anchor}`;
-    return sql`(${date} >= ${anchor} AND ${date} < ${anchor} + 7)`;
+    return sql`(${date} >= ${anchor} AND ${date} < ${anchor} + ${filter.value === 'next_30_days' ? 30 : 7}::integer)`;
   }
   if (filter.operator === 'is_empty') {
     const empty = sql`(${valueExpression} IS NULL OR ${valueExpression} IN ('null'::jsonb, '""'::jsonb, '[]'::jsonb))`;

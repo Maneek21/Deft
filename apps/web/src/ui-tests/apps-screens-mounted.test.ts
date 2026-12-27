@@ -429,3 +429,21 @@ for (const width of [1440, 390]) test(`${width} px, an open App: the search word
   assert.equal(await edge(), await token(page, '--primary-container'));
   assert.deepEqual(errors, []);
 });
+
+const listCalls = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__deftApiCalls.map((call: any) => call.path).filter((path: string) => path.endsWith('/records/query')));
+for (const width of [1440, 390]) test(`${width} px: a date can be narrowed to the next 30 days, and the page says that they count today`, async (t) => {
+  const { page, errors } = await open(t, 'workspace', { width, touch: width < 700 });
+  await page.locator('button:visible', { hasText: /^\s*Filter\s*$/ }).click();
+  await page.getByRole('combobox', { name: 'Filter field' }).selectOption('due_on');
+  const value = page.getByRole('combobox', { name: 'Filter value' });
+  assert.deepEqual(await value.locator('option').allTextContents(), ['Any value', 'Is empty', 'Has a value', 'Past', 'Today', 'Next 7 days', 'Next 30 days']);
+  const before = (await listCalls(page)).length;
+  await value.selectOption('next_30_days');
+  // Next follows history.replaceState by itself; the stand-in for its router hears of it this way.
+  await page.evaluate(() => window.dispatchEvent(new PopStateEvent('popstate')));
+  await page.getByText('Next 7 days and next 30 days include today.').waitFor();
+  assert.deepEqual(JSON.parse(new URL(page.url()).searchParams.get('filters')!), [{ field: 'due_on', operator: 'date_relative', value: 'next_30_days' }]);
+  assert.equal(await value.inputValue(), 'next_30_days', 'the choice stays shown');
+  assert.ok((await listCalls(page)).length > before, 'and the list is asked again');
+  assert.deepEqual(errors, []);
+});

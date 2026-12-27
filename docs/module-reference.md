@@ -117,7 +117,9 @@ A view can declare up to 8 `quick_filters`, each with a unique `key`, a `name` a
 | `contains` | String for `text`, `long_text`, `email` or `url`. For `multi_select`, `tags` or a multiple `member`, supply one valid element. |
 | `in` | Array of up to 100 strings for any eligible field except `number` and `boolean`. Use valid individual values. Tags and multiple members retain their array limits and uniqueness rules. |
 | `is_empty` | Any eligible field. Supply `true` for empty or `false` for nonempty. |
-| `date_relative` | `date` only. Use `"past"`, `"today"` or `"next_7_days"`. |
+| `date_relative` | `date` only. Use `"past"`, `"today"`, `"next_7_days"` or `"next_30_days"`. The last two count today: today and the 6 days after, or today and the 29 days after. |
+
+`next_30_days` is newer than the other three. A Deft server from before it refuses the whole file, so leave it out of an app that older servers should install. The starters and Contacts do not use it for that reason. Anyone can still pick **Next 30 days** in the filter of a list and keep it in a saved view.
 
 ## Latest related records
 

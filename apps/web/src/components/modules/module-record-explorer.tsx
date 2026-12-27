@@ -31,7 +31,7 @@ import {
   type ResourceRef,
 } from '@/lib/modules';
 import type { ModuleAppRunOutcome } from '@/lib/app-actions';
-import { moduleSortLabels, resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
+import { MODULE_RELATIVE_DATE_CHOICES, moduleSortLabels, resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
 import type { ModuleBoardMove } from '@/lib/module-board';
 import { formatModuleRecordCount } from '@/lib/module-list-context';
 import { ModuleBoardMoveDialog } from './module-board-move-dialog';
@@ -287,7 +287,7 @@ function FilterPanel({
   const field = fields.find((candidate) => candidate.key === selectedField) ?? fields[0] ?? null;
   const values = field?.type === 'boolean'
     ? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]
-    : field?.type === 'single_select' ? field.options : [];
+    : field?.type === 'single_select' ? field.options : field?.type === 'date' ? MODULE_RELATIVE_DATE_CHOICES : [];
 
   return (
     <div
