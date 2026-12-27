@@ -430,3 +430,31 @@ test('an invite can be revoked if its member is missing or has since left', asyn
     await browser.close();
   }
 });
+
+test('a page from before the person was in says why their invite is not revoked, and what to do', async () => {
+  const page = await bundle('src/app/(app)/settings/members/page.tsx');
+  const browser = await launch();
+  try {
+    const person = { id: 'back', name: 'Lena', email: 'back@example.test', kind: 'human', role: 'member', is_active: true,
+      lifecycle_status: 'pending', expertise_tags: [], stats: { spaces: 0, assigned_tasks_open: 0, led_projects: 0 }, agent: null };
+    const error = 'This person is in the workspace already. To take them out, open them in People and remove them.';
+    const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at, method }) => {
+      if (at === '/api/members/directory') return {
+        members: [person], invites: [{ id: 'invite', user_id: person.id, email: person.email, status: 'pending', role: 'member' }],
+        summary: { active: 0, pending: 1, inactive: 0, agents: 0 },
+      };
+      if (at === '/api/members/seats') return { hosted: false };
+      if (at === '/api/members/back/detail') return { member: person, spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] };
+      if (at.endsWith('/offboarding-preview')) return [404, { error: 'Member not found' }];
+      if (at === '/api/members/invites/invite' && method === 'DELETE') return [409, { error, code: 'INVITE_ACCEPTED' }];
+      return undefined;
+    });
+    await tab.getByRole('button', { name: 'Revoke', exact: true }).click();
+    await tab.getByText(error).waitFor();
+    assert.deepEqual(calls.map(call => [call.method, call.path]), [['DELETE', '/api/members/invites/invite']]);
+    await tab.getByRole('button', { name: /Lena/ }).first().click();
+    await tab.locator('aside').getByRole('button', { name: 'Remove', exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});

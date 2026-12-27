@@ -71,6 +71,7 @@ import { jsonBody } from '../lib/request-body.js';
 import { AssigneeRefusedError, assertStillAssignable } from '../lib/resolve-assignee.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
+  type LockedMembership,
 } from '../lib/membership-guard.js';
 
 const INVITE_TTL = '7d';
@@ -158,8 +159,9 @@ function decodeInviteClaims(token: string): InviteClaims | null {
   return decoded as InviteClaims;
 }
 
-function inviteStatus(row: { accepted_at: Date | string | null; expires_at: Date | string | null }) {
-  if (row.accepted_at) return 'accepted';
+function inviteStatus(row: { accepted_at: Date | string | null; expires_at: Date | string | null; is_in: boolean }) {
+  // Someone invited back who still has a password is in at once and only signs in.
+  if (row.accepted_at || row.is_in) return 'accepted';
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return 'expired';
   return 'pending';
 }
@@ -781,6 +783,32 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
   };
 }
 
+/** Whether somebody is in already, from the rows a change has locked: they can sign in here, so their invitation is not withdrawn. */
+const isIn = (locked: LockedMembership | null) => Boolean(locked?.membership?.is_active && locked.account?.password_hash && locked.account.email_verified);
+
+/**
+ * Whether isIn holds for the account an open invitation is for: the one its link names; without one, as when an address
+ * is looked up (lib/account-sign-in.ts), the account with exactly this address, or the only one with it in other capital letters.
+ */
+async function invitedAreIn(orgId: string, open: Array<{ email: string | null }>): Promise<(email: string | null, userId: string | undefined) => boolean> {
+  const addresses = [...new Set(open.flatMap((row) => row.email?.toLowerCase() ?? []))];
+  if (addresses.length === 0) return () => false;
+  const address = sql<string>`lower(${users.email})`;
+  const people = await db.select({
+    id: users.id, email: users.email, address,
+    is_in: sql<boolean>`(${orgMembers.is_active} AND ${users.password_hash} IS NOT NULL AND ${users.email_verified})`,
+  }).from(orgMembers).innerJoin(users, eq(orgMembers.user_id, users.id))
+    .where(and(eq(orgMembers.org_id, orgId), inArray(address, addresses)));
+  const byAddress = new Map<string, typeof people>();
+  for (const person of people) byAddress.set(person.address, [...byAddress.get(person.address) ?? [], person]);
+  return (email, userId) => {
+    const accounts = byAddress.get(email?.toLowerCase() ?? '') ?? [];
+    const account = userId ? accounts.find((person) => person.id === userId)
+      : accounts.find((person) => person.email === email) ?? (accounts.length === 1 ? accounts[0] : undefined);
+    return Boolean(account?.is_in);
+  };
+}
+
 async function listOrgInvites(orgId: string) {
   const rows = await db.select({
     id: invites.id,
@@ -798,6 +826,7 @@ async function listOrgInvites(orgId: string) {
     .leftJoin(users, eq(invites.invited_by, users.id))
     .where(eq(invites.org_id, orgId))
     .orderBy(desc(invites.created_at));
+  const areIn = await invitedAreIn(orgId, rows.filter((row) => !row.accepted_at));
 
   return rows.map((row) => {
     const claims = decodeInviteClaims(row.token);
@@ -813,7 +842,7 @@ async function listOrgInvites(orgId: string) {
       expires_at: compactDate(row.expires_at),
       created_at: compactDate(row.created_at),
       updated_at: compactDate(row.updated_at),
-      status: inviteStatus(row),
+      status: inviteStatus({ ...row, is_in: !row.accepted_at && areIn(row.email, claims?.user_id) }),
     };
   });
 }
@@ -1835,6 +1864,8 @@ memberRoutes.delete('/invites/:id', async (c) => {
         const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId });
         if (refusal) return { failure: 'GUARD' as const, error: refusal };
       }
+      // A very old invitation has no address, so the list does not say its person is in: it can be taken off.
+      if (invite.email && isIn(locked)) return { failure: 'IS_IN' as const };
 
       const revokedSessionIds: string[] = [];
       const closedActions: string[] = [];
@@ -1844,7 +1875,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       if (userId && locked) {
         const user = locked.account;
         const membership = locked.membership;
-        if (user && membership?.is_active && !user.password_hash && membership.role !== 'owner') {
+        if (user && membership?.is_active && !isIn(locked) && membership.role !== 'owner') {
           await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: userId, locked, change: { isActive: false } });
           await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, membership.id));
           // Every access ends here, under the same locks: nothing runs later
@@ -1859,7 +1890,10 @@ memberRoutes.delete('/invites/:id', async (c) => {
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
       if (result.failure === 'GUARD') return c.json({ error: result.error, code: 'FORBIDDEN' }, 403);
-      return c.json({ error: 'Accepted invites cannot be revoked here', code: 'INVITE_ACCEPTED' }, 409);
+      return c.json({
+        error: result.failure === 'IS_IN' ? 'This person is in the workspace already. To take them out, open them in People and remove them.' : 'Accepted invites cannot be revoked here',
+        code: 'INVITE_ACCEPTED',
+      }, 409);
     }
     if (result.deactivatedUserId) {
       await afterWorkspaceAccessEnded(
