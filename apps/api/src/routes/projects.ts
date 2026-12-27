@@ -19,7 +19,7 @@ import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
 import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
-import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
+import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
@@ -172,6 +172,8 @@ async function isActiveProjectLead(orgId: string, userId: string): Promise<boole
   return !!newLead;
 }
 
+const PROJECT_LEAD_REFUSAL = { error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' } as const;
+
 const createProjectSchema = projectNamingSchema.extend({
   description: z.string().optional(),
   icon: z.string().optional(),
@@ -200,21 +202,28 @@ projectRoutes.post('/', async (c) => {
       return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     }
 
-    if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
-      return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
-    }
+    if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) return c.json(PROJECT_LEAD_REFUSAL, 400);
     const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
     if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
-    const project = await insertProject(db, {
-      org_id: user.org_id,
-      name,
-      prefix,
-      description: description || null,
-      icon: icon || null,
-      color: color || null,
-      lead_id: lead_id || null,
+    const project = await db.transaction(async (tx) => {
+      if (lead_id) {
+        if (!(await holdNamedPeopleInTx(tx, user.org_id, [lead_id]))) return 'gone' as const;
+        // Somebody who is made a guest at this moment does not start one and lead it.
+        if ((await peopleViewer(user.org_id, user.id, tx)).guest) return 'refused' as const;
+      }
+      return insertProject(tx, {
+        org_id: user.org_id,
+        name,
+        prefix,
+        description: description || null,
+        icon: icon || null,
+        color: color || null,
+        lead_id: lead_id || null,
+      });
     });
+    if (project === 'gone') return c.json(PROJECT_LEAD_REFUSAL, 400);
+    if (project === 'refused') return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     if (!project) return c.json(PROJECT_PREFIX_TAKEN, 409);
 
     return c.json(project, 201);
@@ -425,7 +434,7 @@ projectRoutes.patch('/:id', async (c) => {
       if (refusal) return c.json(refusal, 403);
       // The new lead is an active member of this workspace, and a personal agent only by its owner's choice.
       if (updates.lead_id) {
-        if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
+        if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json(PROJECT_LEAD_REFUSAL, 400);
         const personal = await personalAccountRefusal(db, user.org_id, [updates.lead_id], user.id, 'project');
         if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
       }
@@ -439,22 +448,28 @@ projectRoutes.patch('/:id', async (c) => {
     const fieldChanged = (current: ProjectTexts) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
     const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
     let held: ProjectTexts = existing;
-    const write = () => db.update(projects)
-      .set(updates)
-      .where(and(
-        eq(projects.id, projectId),
-        // Written only while these fields hold what was compared just now.
-        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
-        leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
-        archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
-      ))
-      .returning();
+    const write = () => db.transaction(async (tx) => {
+      if (updates.lead_id && !(await holdNamedPeopleInTx(tx, user.org_id, [updates.lead_id]))) return 'gone' as const;
+      const [row] = await tx.update(projects)
+        .set(updates)
+        .where(and(
+          eq(projects.id, projectId),
+          // Written only while these fields hold what was compared just now.
+          ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
+          leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
+          archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
+        ))
+        .returning();
+      return row;
+    });
     let updated: typeof projects.$inferSelect | undefined;
     for (let attempt = 0; !updated; attempt += 1) {
       const changed = changedMeanwhile(held, expected, updates);
       if (changed) return fieldChanged(changed);
       if (attempt === 3) break;
-      [updated] = await write();
+      const written = await write();
+      if (written === 'gone') return c.json(PROJECT_LEAD_REFUSAL, 400);
+      updated = written;
       if (updated || compared.length === 0) break;
       const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
         .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));

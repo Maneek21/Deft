@@ -37,7 +37,7 @@ import { allowedNextStatuses, isValidTransition } from '../../../task-status-mac
 import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { emitVisibleNotification } from '../../../notification-delivery.js';
 import { createNotificationIfAllowed } from '../../../notification-policy.js';
-import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
+import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { personalAccountRefusal } from '../../../agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
@@ -998,17 +998,27 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     // without a lead. A new one is connected to nothing they can see
     // (lib/project-visibility.ts), and the prefix check would tell them which
     // prefixes other projects use.
-    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
-      return textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
-    }
+    const refused = () => textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
+    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) return refused();
     const leadResult = await resolveActiveMember(ctx, { user_id: args.lead_id, label: 'project_create lead' });
     if (leadResult.error) return leadResult.error;
     const personal = await personalLeadRefusal(ctx, 'project_create', leadResult.user?.id);
     if (personal) return personal;
     const [duplicate] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.org_id, ctx.org_id), eq(projects.prefix, prefix))).limit(1);
     if (duplicate) return errorResult(`Project prefix ${prefix} is already in use`);
-    const [created] = await db.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id: leadResult.user?.id ?? null }).returning();
-    return textResult({ created: true, project: created, url: `/tasks?project=${created!.id}` });
+    const lead_id = leadResult.user?.id ?? null;
+    const created = await db.transaction(async (tx) => {
+      if (lead_id) {
+        if (!(await holdNamedPeopleInTx(tx, ctx.org_id, [lead_id]))) return 'gone' as const;
+        // Somebody who is made a guest at this moment does not start one and lead it.
+        if ((await peopleViewer(ctx.org_id, ctx.user_id, tx)).guest) return 'refused' as const;
+      }
+      const [project] = await tx.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id }).returning();
+      return project!;
+    });
+    if (created === 'gone') return errorResult('project_create: the lead must be an active member of this workspace');
+    if (created === 'refused') return refused();
+    return textResult({ created: true, project: created, url: `/tasks?project=${created.id}` });
   });
 }
 
@@ -1062,8 +1072,13 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
       }
       return errorResult('At least one editable project field is required');
     }
-    const [updated] = await db.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
-      expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
+    const updated = await db.transaction(async (tx) => {
+      if (typeof updates.lead_id === 'string' && !(await holdNamedPeopleInTx(tx, ctx.org_id, [updates.lead_id]))) return 'gone' as const;
+      const [row] = await tx.update(projects).set(updates).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id),
+        expectedLead !== undefined ? leadChangeWriteCondition(ctx.org_id, ctx.user_id, expectedLead) : undefined)).returning();
+      return row;
+    });
+    if (updated === 'gone') return errorResult('project_update: the lead must be an active member of this workspace');
     if (!updated) {
       const refusal = expectedLead !== undefined ? await projectLeadChangeRefusal(ctx.org_id, ctx.user_id, expectedLead) : null;
       if (refusal) return textResult({ error: `project_update: ${refusal.error}`, code: refusal.code }, true);

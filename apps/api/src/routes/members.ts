@@ -3,7 +3,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -48,6 +48,7 @@ import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-r
 import { startTaskRules } from '../lib/task-rules.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
+import { holdNamedPeopleInTx } from '../lib/project-lead.js';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
@@ -314,13 +315,15 @@ async function endNotificationsHereInTx(tx: Tx, orgId: string, userId: string): 
 }
 
 /**
- * Someone invited back leads no project or team until they are named again: a
- * lead sees everything in it. It keeps their name while they are away.
+ * Someone made a guest or invited back leads no project or team until they are
+ * named again: a lead sees everything in it. In a team they stay a member. It
+ * keeps the name of whoever left while they are away.
  */
 async function endLeadsInTx(tx: Tx, orgId: string, userId: string): Promise<void> {
   const updated_at = new Date();
   await tx.update(projects).set({ lead_id: null, updated_at }).where(and(eq(projects.org_id, orgId), eq(projects.lead_id, userId)));
   await tx.update(teams).set({ lead_user_id: null, updated_at }).where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, userId)));
+  await tx.update(teamMembers).set({ role: 'member', updated_at }).where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, userId), eq(teamMembers.role, 'lead')));
 }
 
 async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
@@ -462,8 +465,9 @@ type PersonalDriveHandOff = { actorId: string; handOver: boolean; handovers: Dri
  * with PrincipalCannotHoldAccessError.
  *
  * Lock order, after the caller's room-access lock and the member's users and
- * org_members rows (FOR UPDATE): the member's unfrozen personal drive FOR
- * UPDATE, then the replacement's org_members and employee rows FOR SHARE.
+ * org_members rows (FOR UPDATE): the replacement's users row, the member's
+ * unfrozen personal drive FOR UPDATE, then the replacement's org_members and
+ * employee rows FOR SHARE.
  * The owner's handover route takes the holder's rows FOR SHARE before a
  * frozen drive FOR UPDATE; the two never lock the same drive (see
  * routes/drives.ts, POST /:id/handover).
@@ -473,6 +477,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     throw new ReassignmentError('Replacement cannot be the member being removed');
   }
 
+  await holdNamedPeopleInTx(tx, orgId, [replacementUserId]);
   const personalDrive = drive.handOver ? await personalDriveToHandOverInTx(tx, orgId, memberId) : null;
   if (personalDrive && !(await canHoldDocumentAccessLocked(tx, orgId, replacementUserId))) {
     throw new PrincipalCannotHoldAccessError();
@@ -485,20 +490,15 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
   if (!replacement) {
     throw new ReassignmentError('Replacement must be an active member of this organization');
   }
+  // Their membership is held now. Whoever takes the work and the leads over themselves still manages members at this moment.
+  if (replacementUserId === drive.actorId && replacement.role !== 'owner' && replacement.role !== 'admin') {
+    throw new MembershipGuardError('Only the owner or an admin can manage members');
+  }
   // It takes over the person's work, and only its owner gives someone's personal agent any.
   await assertStillAssignable(tx, orgId, [replacementUserId], { visibleTo: drive.actorId },
     'Only the owner of this personal agent can give it the work of someone who leaves. Choose someone else.');
 
   const reassignedAt = new Date();
-  const ledTeamRows = await tx
-    .select({ id: teams.id })
-    .from(teams)
-    .where(and(
-      eq(teams.org_id, orgId),
-      eq(teams.lead_user_id, memberId),
-      eq(teams.is_archived, false),
-    ));
-
   const reassignedTasks = await tx
     .update(tasks)
     .set({
@@ -537,7 +537,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     ))
     .returning({ id: teams.id });
 
-  for (const team of ledTeamRows) {
+  for (const team of reassignedTeams) {
     await tx
       .insert(teamMembers)
       .values({
@@ -621,6 +621,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     linksThatStay,
     linksOn,
     generalRoom,
+    stopsLeading,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -750,6 +751,13 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     stayingLinks(db, orgId, memberId),
     fileLinksEnabled(db, orgId),
     generalRoomOf(db, orgId, memberId),
+    // Led by name or by their role in it, as endLeadsInTx ends them.
+    db.select({ name: teams.name, count: sql<number>`count(*) OVER ()::int` })
+      .from(teams)
+      .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, memberId), eq(teamMembers.role, 'lead')))
+      .where(and(eq(teams.org_id, orgId), eq(teams.is_archived, false), or(eq(teams.lead_user_id, memberId), isNotNull(teamMembers.id))))
+      .orderBy(nameOrderSql(teams.name), teams.id)
+      .limit(3),
   ]);
   const hiddenSpaces: Record<string, number> = {};
   for (const row of hiddenSpaceRows) hiddenSpaces[row.type] = Number(row.count ?? 0);
@@ -762,8 +770,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     // or doc is out of the trash, or no longer blocked, and whether links are on for the workspace now.
     links_outside: { kept: linksThatStay.filter((link) => link.ready).length, waiting: linksThatStay.filter((link) => link.ready === false).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
-    // For a change to guest, not for a removal: the room they leave with their role.
+    // For a change to guest, not for a removal: the room they leave with their role, and the teams they stop leading.
     leaves_as_guest: generalRoom?.name ?? null,
+    stops_leading_teams: { names: stopsLeading.map((team) => team.name), count: Number(stopsLeading[0]?.count ?? 0) },
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
       spaces: spaceRows,
@@ -2144,11 +2153,13 @@ memberRoutes.patch('/:id', async (c) => {
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
       const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
+      // Projects and teams before agents, as when one of them is archived.
+      if (becomingGuest) await endLeadsInTx(tx, currentUser.org_id, memberId);
       const { pausedAccounts, pausedEmployeeIds, stoppedSchedules } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
         : { pausedAccounts: [], pausedEmployeeIds: [], stoppedSchedules: [] };
       // A guest joins no default room, so the general one goes with the role.
-      // What they had through it ends below with everything else.
+      // What they had through it, or as a lead, ends below with everything else.
       const leftRoomId = becomingGuest ? (await generalRoomOf(tx, currentUser.org_id, memberId))?.id : undefined;
       if (leftRoomId) await takeSeatInTx(tx, { orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId });
       // As on removal, lock agents before requests, then proposals. A guest
