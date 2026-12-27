@@ -4599,7 +4599,7 @@ const documentAccessSchema = z.strictObject({ read: z.boolean().optional(), writ
 
 // PATCH /api/agent-employees/:id/document-access { read?, write?, change_app_records? }
 // (VID-Q5): sets what the agent's live MCP tokens let it do with workspace
-// documents (read:workspace, write:workspace; sent together, edit implies read)
+// documents (read:workspace, write:workspace; edit implies read, no read means no edit)
 // and whether they change records in apps. At least one is sent; what is not sent
 // stays exactly as the tokens hold it, read under the same lock. Owners and admins
 // only, through the management choke point; the tokens keep working.

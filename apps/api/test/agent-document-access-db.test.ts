@@ -91,8 +91,10 @@ test('the choices: edit implies read; every other scope is kept', () => {
   assert.deepEqual(withAccessChange(['read:modules', 'read:workspace', 'write:tasks', 'write:workspace'], { read: true, write: false }),
     ['read:modules', 'write:tasks', 'read:workspace']);
   assert.deepEqual(withAccessChange(['read:modules', 'write:tasks'], { read: false, write: false }), ['read:modules', 'write:tasks']);
-  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { read: false }), ['write:workspace'], 'what is left out stays exactly as it is');
-  assert.deepEqual(withAccessChange(['write:tasks'], { write: true }), ['write:tasks', 'write:workspace']);
+  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { read: true }), ['write:workspace', 'read:workspace'], 'what is left out stays exactly as it is');
+  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { read: false }), [], 'taking read away takes edit away');
+  assert.deepEqual(withAccessChange(['write:tasks'], { write: true }), ['write:tasks', 'read:workspace', 'write:workspace'], 'giving edit gives read');
+  assert.deepEqual(withAccessChange(['read:workspace', 'write:workspace'], { write: false }), ['read:workspace']);
 });
 
 test('an agent created in Settings has no document access unless asked; asking gives exactly the chosen scopes', { skip: !usable && SKIP }, async () => {

@@ -39,10 +39,14 @@ export function documentAccessOf(scopes: readonly string[]): DocumentAccess {
 /** What to change of an agent's access. What is left out stays exactly as each of its keys holds it. */
 export type AccessChange = Partial<DocumentAccess> & { change_app_records?: boolean };
 
-/** Each scope that a change names, and whether it is given. Edit implies read only where both are named. */
+/**
+ * Each scope that a change names, and whether it is given. Giving edit gives read, and taking read away takes edit
+ * away, also when the change names only the one: nobody is left with edit alone.
+ */
 function namedScopes({ read, write, change_app_records: changeRecords }: AccessChange): Map<string, boolean> {
-  const documents = read === undefined || write === undefined ? { read, write } : normalizeDocumentAccess({ read, write });
-  const named: Array<[string, boolean | undefined]> = [[READ, documents.read], [WRITE, documents.write], [CHANGE_RECORDS, changeRecords]];
+  const named: Array<[string, boolean | undefined]> = [
+    [READ, write ? true : read], [WRITE, read === false ? write ?? false : write], [CHANGE_RECORDS, changeRecords],
+  ];
   return new Map(named.filter((entry): entry is [string, boolean] => entry[1] !== undefined));
 }
 
