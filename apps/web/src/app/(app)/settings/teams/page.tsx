@@ -71,6 +71,7 @@ type SimpleMember = {
   email: string | null;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  role?: string;
 };
 
 type TeamResource = {
@@ -269,6 +270,16 @@ function Pill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?
     <span className="deft-chip" style={styles}>
       {children}
     </span>
+  );
+}
+
+/** Under a picker that names a lead: what a guest gets with it. */
+function GuestLeadNote({ person }: { person: SimpleMember | undefined }) {
+  if (person?.role !== 'guest') return null;
+  return (
+    <p role="status" className="col-span-full text-[12px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+      {person.name} is a guest. As lead they can change this team and who is in it.
+    </p>
   );
 }
 
@@ -735,6 +746,7 @@ export default function TeamsSettingsPage() {
                   ))}
                   {members.length === 0 && membersLookup === 'loading' && <option disabled value="loading">Loading people...</option>}
                 </select>
+                <GuestLeadNote person={members.find((member) => member.id === form.lead_user_id)} />
                 <button
                   type="submit"
                   disabled={creating}
@@ -1041,6 +1053,7 @@ export default function TeamsSettingsPage() {
                             <UserPlus size={12} />
                             Add
                           </button>
+                          {memberForm.role === 'lead' && <GuestLeadNote person={members.find((member) => member.id === memberForm.user_id)} />}
                         </form>
                       )}
                       <div className="space-y-2">
