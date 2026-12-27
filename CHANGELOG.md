@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Added
+
+- **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
+
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
 Repairs after 172. Saved work, notifications and chats behave as you expect in many small places, and guests see less of what is not theirs. No new settings.
