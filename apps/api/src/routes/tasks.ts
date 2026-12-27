@@ -25,6 +25,7 @@ import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '..
 import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
 import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
 import { labelNamedSql, labelToAddSql } from '../lib/guest-names.js';
+import { agentForGuest } from '../lib/agent-diagnostics.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { nameOrderSql } from '../lib/name-order.js';
@@ -1243,10 +1244,10 @@ taskRoutes.post('/:id/agent-handoff', async (c) => {
 
     return c.json({
       queued: true,
-      employee: {
+      employee: agentForGuest({
         ...employee,
         pending_action_count: pending.get(employee.id) ?? 0,
-      },
+      }, await peopleViewer(user.org_id, user.id)),
     });
   } catch (err) {
     console.error('Failed to queue task agent handoff:');

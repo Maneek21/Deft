@@ -472,7 +472,8 @@ export default function AgentSettingsPage() {
           <>
           <div className="space-y-2">
             {employees.map((emp) => {
-              const triggers = emp.trigger_subscriptions ?? [];
+              // Not told to a guest.
+              const triggers = emp.trigger_subscriptions === undefined ? null : emp.trigger_subscriptions ?? [];
               const pendingCount = emp.pending_action_count ?? 0;
               return (
                 <div
@@ -510,7 +511,7 @@ export default function AgentSettingsPage() {
                     </div>
                     <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="pointer-events-auto mt-2" />
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                      {triggers.length === 0 ? (
+                      {triggers === null ? null : triggers.length === 0 ? (
                         <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                           No triggers
                         </span>
@@ -526,7 +527,7 @@ export default function AgentSettingsPage() {
                         ))
                       )}
                     </div>
-                    {triggers.length > 0 && setupCodeNote(emp) && (
+                    {triggers !== null && triggers.length > 0 && setupCodeNote(emp) && (
                       <p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{setupCodeNote(emp)}</p>
                     )}
                   </div>
@@ -536,7 +537,7 @@ export default function AgentSettingsPage() {
                     style={{ color: 'var(--muted)' }}
                   >
                     {emp.recent_turn_count_24h !== undefined && <span>{emp.recent_turn_count_24h} turns / 24h</span>}
-                    <span>heartbeat {formatRelative(emp.last_heartbeat_at)}</span>
+                    {emp.last_heartbeat_at !== undefined && <span>heartbeat {formatRelative(emp.last_heartbeat_at)}</span>}
                   </div>
                   {pendingCount > 0 && (
                     <Link
@@ -816,9 +817,9 @@ export default function AgentSettingsPage() {
                     {PROPOSER_STYLE.employee.label}
                   </span>
                   <AgentStateNote state={agentStateLabel(drawerEmp)} />
-                  <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                  {drawerEmp.trust_level && <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                     trust: {drawerEmp.trust_level}
-                  </span>
+                  </span>}
                 </div>
               </div>
               <button
@@ -834,14 +835,14 @@ export default function AgentSettingsPage() {
             <div className="p-5">
               {/* Phase 10 — destructive action gates */}
               <div className="flex items-start gap-2 mb-4">
-                <EmployeeTrustActions
+                {drawerEmp.trust_level && <EmployeeTrustActions
                   trustLevel={drawerEmp.trust_level}
                   canEdit={canEditTrust && !!drawerEmp.management?.can_manage && !drawerPersonalNote}
                   readOnlyNote={drawerPersonalNote ?? undefined}
                   busy={employeeTrustBusy}
                   onUpgrade={drawerEmp.owner_left ? undefined : () => setConfirmAutonomous(true)}
                   onLower={lowerEmployeeTrust}
-                />
+                />}
                 {!drawerPersonalNote && (
                   <button
                     onClick={() => setConfirmDelete(true)}
