@@ -4594,13 +4594,15 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
   }
 });
 
-const documentAccessSchema = z.strictObject({ read: z.boolean(), write: z.boolean(), change_app_records: z.boolean().optional() });
+const documentAccessSchema = z.strictObject({ read: z.boolean().optional(), write: z.boolean().optional(), change_app_records: z.boolean().optional() })
+  .refine((change) => Object.values(change).some((value) => value !== undefined), 'Send read, write or change_app_records');
 
-// PATCH /api/agent-employees/:id/document-access { read, write } (VID-Q5): sets
-// what the agent's live MCP tokens let it do with workspace documents
-// (read:workspace, write:workspace; edit implies read) and, with
-// change_app_records, whether they change records in apps. Owners and admins only,
-// through the management choke point; the tokens keep working.
+// PATCH /api/agent-employees/:id/document-access { read?, write?, change_app_records? }
+// (VID-Q5): sets what the agent's live MCP tokens let it do with workspace
+// documents (read:workspace, write:workspace; sent together, edit implies read)
+// and whether they change records in apps. At least one is sent; what is not sent
+// stays exactly as the tokens hold it, read under the same lock. Owners and admins
+// only, through the management choke point; the tokens keep working.
 agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -4618,7 +4620,7 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
         .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
       if (!employee || employee.removed) return null;
       return {
-        document_access: await setDocumentAccessInTx(tx, user.org_id, id, parsed.data, agent, parsed.data.change_app_records),
+        document_access: await setDocumentAccessInTx(tx, user.org_id, id, parsed.data, agent),
         change_app_records: await readRecordChangeAccess(tx, user.org_id, id),
       };
     });

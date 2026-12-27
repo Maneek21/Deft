@@ -37,6 +37,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
 - A time in a record of an app is shown, typed and saved in the time zone you chose in Deft, as elsewhere, not in that of the browser.
 - Records with an empty value come last in both directions when you sort an app's list by a field. A list sorted by date, newest first, began with the records that have no date.
+- **Save access on an agent's Developer page changes only the boxes you changed.** A right to documents that somebody else took away meanwhile stays away.
 - **An agent that filters app records by a person's name is told that it needs their id.** It used to get "none", which looks like a finished answer.
 - An agent that reads the records of an app page by page no longer misses one that somebody edits meanwhile.
 - A filter for one of several people or choices in a field that holds more than one works. It failed with an error.

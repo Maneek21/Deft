@@ -636,7 +636,35 @@ test('the Developer page saves that right on the key in use, and a new key says 
   if (await confirm.isVisible()) await confirm.click();
   await tab.getByText('deft_new_key', { exact: true }).waitFor();
   assert.equal(await box.isChecked(), true, 'the new key can still change records');
-  assert.deepEqual(sent, [['PATCH', { read: true, write: false, change_app_records: true }], ['POST', { keep_access: true }]]);
+  assert.deepEqual(sent, [['PATCH', { change_app_records: true }], ['POST', { keep_access: true }]]);
+  assert.deepEqual(errors, []);
+});
+
+test('the Developer page sends only the boxes that the person changed, also when somebody else changed another meanwhile', async () => {
+  let saved = { document_access: { token: true, read: true, write: true }, change_app_records: false };
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method) => {
+    if (method === 'PATCH') { saved = { document_access: { token: true, read: false, write: false }, change_app_records: true }; return { body: saved }; }
+    return { body: developer(WORKS, saved) };
+  });
+  const sent: any[] = [];
+  tab.on('request', (request: any) => { if (request.method() === 'PATCH') sent.push(request.postDataJSON()); });
+  const box = (name: string) => tab.getByRole('checkbox', { name });
+  const save = tab.getByRole('button', { name: 'Save access' });
+  const [read, write] = [box('Can read workspace documents'), box('Can edit workspace documents')];
+  // Changed and changed back is not changed.
+  await write.uncheck();
+  await write.check();
+  assert.equal(await save.isDisabled(), true);
+  await box(RECORDS_BOX).check();
+  await save.click();
+  await tab.getByText('Access saved.', { exact: true }).waitFor();
+  // The answer says what the keys hold now: the documents that were taken away stay away.
+  assert.deepEqual([await read.isChecked(), await write.isChecked(), await box(RECORDS_BOX).isChecked()], [false, false, true]);
+  // Edit ticks read with it: both boxes changed.
+  await write.check();
+  await save.click();
+  await tab.getByText('Document access saved.', { exact: true }).waitFor();
+  assert.deepEqual(sent, [{ change_app_records: true }, { read: true, write: true }]);
   assert.deepEqual(errors, []);
 });
 

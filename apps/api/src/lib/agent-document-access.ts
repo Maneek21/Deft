@@ -36,9 +36,20 @@ export function documentAccessOf(scopes: readonly string[]): DocumentAccess {
   return { read: scopes.includes(READ), write: scopes.includes(WRITE) };
 }
 
-/** `scopes` with its document scopes replaced by the choice's; every other scope is kept as it is. */
-export function withDocumentAccess(scopes: readonly string[], access: DocumentAccess): string[] {
-  return [...scopes.filter((scope) => scope !== READ && scope !== WRITE), ...documentAccessScopes(access)];
+/** What to change of an agent's access. What is left out stays exactly as each of its keys holds it. */
+export type AccessChange = Partial<DocumentAccess> & { change_app_records?: boolean };
+
+/** Each scope that a change names, and whether it is given. Edit implies read only where both are named. */
+function namedScopes({ read, write, change_app_records: changeRecords }: AccessChange): Map<string, boolean> {
+  const documents = read === undefined || write === undefined ? { read, write } : normalizeDocumentAccess({ read, write });
+  const named: Array<[string, boolean | undefined]> = [[READ, documents.read], [WRITE, documents.write], [CHANGE_RECORDS, changeRecords]];
+  return new Map(named.filter((entry): entry is [string, boolean] => entry[1] !== undefined));
+}
+
+/** `scopes` with those that the change names given or taken away; every other scope is kept as it is. */
+export function withAccessChange(scopes: readonly string[], change: AccessChange): string[] {
+  const named = namedScopes(change);
+  return [...scopes.filter((scope) => !named.has(scope)), ...[...named].filter(([, given]) => given).map(([scope]) => scope)];
 }
 
 const activeAgentTokens = (orgId: string, employeeId: string) => and(
@@ -95,29 +106,27 @@ export function isDocumentScope(scope: string): boolean {
 }
 
 /**
- * Sets the document scopes of every live MCP token of the agent to the
- * choice, in the caller's transaction (the management choke point's), keeping
- * every other scope. The tokens keep working: nothing is rotated. Returns the
- * access the tokens now give.
+ * Gives or takes away what the change names on every live MCP token of the
+ * agent, in the caller's transaction (the management choke point's), keeping
+ * every other scope as the token holds it under the lock. The tokens keep
+ * working: nothing is rotated. Returns the document access they now give.
  */
-export async function setDocumentAccessInTx(tx: DbExecutor, orgId: string, employeeId: string, access: DocumentAccess, agent?: ManagedAgent,
-  /** Also gives or takes away "Can change records in apps"; left out, that stays as it is. */
-  changeRecords?: boolean): Promise<DocumentAccess & { token: boolean }> {
+export async function setDocumentAccessInTx(tx: DbExecutor, orgId: string, employeeId: string, change: AccessChange, agent?: ManagedAgent): Promise<DocumentAccess & { token: boolean }> {
   // The employee, then its tokens: the order token issue and private-resource readers use (mcp-token.ts).
   await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).for('update');
   const rows = await tx.select({ id: mcpTokens.id, scopes: mcpTokens.scopes }).from(mcpTokens)
     .where(activeAgentTokens(orgId, employeeId)).for('update');
   // Check each token. A scope on one does not permit adding it to another.
-  if (agent?.ownerLeft && [...documentAccessScopes(access), ...(changeRecords ? [CHANGE_RECORDS] : [])].some(scope =>
+  if (agent?.ownerLeft && withAccessChange([], change).some(scope =>
     !rows.length || rows.some(row => !row.scopes.includes(scope)))) requireCurrentOwner(agent);
   const now = new Date();
+  const held: string[] = [];
   for (const row of rows) {
-    const scopes = withDocumentAccess(row.scopes, access);
-    const next = changeRecords === undefined ? scopes
-      : [...scopes.filter((scope) => scope !== CHANGE_RECORDS), ...(changeRecords ? [CHANGE_RECORDS] : [])];
+    const next = withAccessChange(row.scopes, change);
+    held.push(...next);
     await tx.update(mcpTokens).set({ scopes: next, updated_at: now })
       .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.id, row.id)));
   }
-  return { ...(rows.length > 0 ? normalizeDocumentAccess(access) : { read: false, write: false }), token: rows.length > 0 };
+  return { ...documentAccessOf(held), token: rows.length > 0 };
 }

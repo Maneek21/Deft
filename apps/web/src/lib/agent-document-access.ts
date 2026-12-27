@@ -19,6 +19,17 @@ export const CHANGE_RECORDS_LABEL = 'Can change records in apps';
 export const CHANGE_RECORDS_NOTE = 'Only in apps that are set to Read and write for agents. Its trust level decides what waits for approval.';
 export const CHANGE_RECORDS_SCOPE = 'write:modules';
 
+/** The three boxes of the Developer page, named as the server names them. */
+export type AccessBoxes = DocumentAccess & { change_app_records: boolean };
+
+/**
+ * Of the boxes that the person has touched, those that differ from what is saved: only these are sent, so that saving
+ * one never puts back or takes away what somebody else changed meanwhile.
+ */
+export function changedBoxes(touched: Partial<AccessBoxes>, saved: AccessBoxes): Partial<AccessBoxes> {
+  return Object.fromEntries(Object.entries(touched).filter(([box, checked]) => checked !== saved[box as keyof AccessBoxes]));
+}
+
 /** The choice after one box changes: ticking edit ticks read; unticking read unticks edit. */
 export function toggleDocumentAccess(access: DocumentAccess, box: keyof DocumentAccess, checked: boolean): DocumentAccess {
   if (box === 'write') return { read: checked || access.read, write: checked };

@@ -15,7 +15,7 @@ import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView } from '@/lib/settings-request';
-import { CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
+import { CHANGE_RECORDS_LABEL, CHANGE_RECORDS_NOTE, CHANGE_RECORDS_SCOPE, changedBoxes, DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type AccessBoxes, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
@@ -259,9 +259,8 @@ export default function DeveloperPage() {
   const [certResult, setCertResult] = useState<string | null>(null);
   const [channelTestBusy, setChannelTestBusy] = useState(false);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
-  // Workspace documents (VID-Q5): the boxes as ticked, saved with "Save access".
-  const [documentDraft, setDocumentDraft] = useState<DocumentAccess | null>(null);
-  const [recordsDraft, setRecordsDraft] = useState<boolean | null>(null);
+  // Documents and apps (VID-Q5): only the boxes that the person touched, saved with "Save access".
+  const [accessDraft, setAccessDraft] = useState<Partial<AccessBoxes>>({});
   const [documentBusy, setDocumentBusy] = useState(false);
   // A key the agent has used is replaced only after the person says so: the one it has stops working at once.
   const [confirmKey, setConfirmKey] = useState<AgentKey | null>(null);
@@ -302,8 +301,7 @@ export default function DeveloperPage() {
         setNewTokenId(null);
         setNewChannelToken(null);
         setConfirmKey(null);
-        setDocumentDraft(null);
-        setRecordsDraft(null);
+        setAccessDraft({});
         setIssued(new Set());
       }
       setData(next);
@@ -342,8 +340,7 @@ export default function DeveloperPage() {
           change_app_records: (payload.mcp_scopes ?? []).includes(CHANGE_RECORDS_SCOPE),
         }
         : current);
-      setDocumentDraft(null);
-      setRecordsDraft(null);
+      setAccessDraft({});
       setCopyHint('New token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
       return true;
@@ -355,15 +352,12 @@ export default function DeveloperPage() {
     }
   };
 
-  const saveDocumentAccess = async () => {
-    if (!data?.document_access || (!documentDraft && recordsDraft === null)) return;
+  const saveDocumentAccess = async (changed: Partial<AccessBoxes>) => {
+    if (Object.keys(changed).length === 0) return;
     setDocumentBusy(true);
     setError(null);
     try {
-      const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, {
-        ...(documentDraft ?? { read: data.document_access.read, write: data.document_access.write }),
-        ...(recordsDraft === null ? {} : { change_app_records: recordsDraft }),
-      });
+      const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, changed);
       if (!res.ok) {
         if (res.status === 404) setRemoved(true);
         else setError(await refusal(res));
@@ -371,9 +365,8 @@ export default function DeveloperPage() {
       }
       const body = (await res.json()) as Pick<DeveloperPayload, 'document_access' | 'change_app_records'>;
       setData((current) => (current && body.document_access ? { ...current, ...body } : current));
-      setDocumentDraft(null);
-      setRecordsDraft(null);
-      setCopyHint(recordsDraft === null ? 'Document access saved.' : 'Access saved.');
+      setAccessDraft({});
+      setCopyHint(changed.change_app_records === undefined ? 'Document access saved.' : 'Access saved.');
       setTimeout(() => setCopyHint(null), 2500);
     } catch (e) {
       setError((e as Error).message);
@@ -754,13 +747,11 @@ export default function DeveloperPage() {
         />
         {newTokenId && <Field label="MCP credential ID (not its secret)" value={newTokenId} onCopy={() => copy('credential ID', newTokenId)} mono />}
         {data.document_access && (() => {
-          const saved: DocumentAccess = { read: data.document_access.read, write: data.document_access.write };
-          const shown = documentDraft ?? saved;
-          const savedRecords = data.change_app_records === true;
-          const shownRecords = recordsDraft ?? savedRecords;
+          const saved: AccessBoxes = { read: data.document_access.read, write: data.document_access.write, change_app_records: data.change_app_records === true };
+          const shown = { ...saved, ...accessDraft };
+          const changed = changedBoxes(accessDraft, saved);
           // A member's own Claude or Codex works with no app.
           const offersRecords = data.change_app_records !== undefined && data.employee.can_have_schedules !== false;
-          const changed = shown.read !== saved.read || shown.write !== saved.write || shownRecords !== savedRecords;
           const disabled = locked || personalNote !== null || documentBusy || !data.document_access.token;
           return (
             <fieldset className="rounded-xl border border-[var(--ghost-border)] px-3 py-2">
@@ -771,7 +762,7 @@ export default function DeveloperPage() {
                     type="checkbox"
                     checked={shown[box]}
                     disabled={disabled || (needsOwner && !saved[box])}
-                    onChange={(e) => setDocumentDraft(toggleDocumentAccess(shown, box, e.target.checked))}
+                    onChange={(e) => setAccessDraft({ ...accessDraft, ...changedBoxes(toggleDocumentAccess(shown, box, e.target.checked), shown) })}
                   />
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
@@ -781,9 +772,9 @@ export default function DeveloperPage() {
                   <label className="deft-control deft-control-sm flex items-center gap-2 py-1 text-sm">
                     <input
                       type="checkbox"
-                      checked={shownRecords}
-                      disabled={disabled || (needsOwner && !savedRecords)}
-                      onChange={(e) => setRecordsDraft(e.target.checked)}
+                      checked={shown.change_app_records}
+                      disabled={disabled || (needsOwner && !saved.change_app_records)}
+                      onChange={(e) => setAccessDraft({ ...accessDraft, change_app_records: e.target.checked })}
                       aria-describedby="agent-change-records-note"
                     />
                     {CHANGE_RECORDS_LABEL}
@@ -795,8 +786,8 @@ export default function DeveloperPage() {
                 <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
                   <button
                     type="button"
-                    onClick={() => { void saveDocumentAccess(); }}
-                    disabled={disabled || !changed}
+                    onClick={() => { void saveDocumentAccess(changed); }}
+                    disabled={disabled || Object.keys(changed).length === 0}
                     className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
                   >
                     {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
