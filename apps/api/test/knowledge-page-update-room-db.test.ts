@@ -229,7 +229,7 @@ test('a decision about something outside, which names no place, has the place of
         VALUES ($1, $2, $3, $4, $5, 'external_decision', 'external_decision', '{}', 'full', $6)`, [id, fx.orgId, fx.people.agentUser, employee.id, event, status]);
       const answer = (id: string, about: string, idempotencyKey: string, open: boolean) => q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, payload, idempotency_key, status, completed_at, claim_owner, claim_token, claimed_at, lease_expires_at)
         VALUES ($1, $2, $3, 'approval.resolved', 'external_decision', $4, $5, '{}', $6, ${open ? "'delivered', NULL, 'worker', 'worker', now(), now() + interval '5 minutes'" : "'replied', now(), NULL, NULL, NULL, NULL"})`,
-      [id, fx.orgId, employee.id, about, fx.people.member, idempotencyKey.replace('%', about)]);
+      [id, fx.orgId, employee.id, about, fx.people.member, idempotencyKey.replaceAll('%', about)]);
       if (before) { await propose(first, request, 'approved'); await answer(between, first, 'approval.resolved:%:approved', false); }
       await propose(action, before ? between : request, state);
       await answer(decision, action, key, true);
