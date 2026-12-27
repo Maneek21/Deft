@@ -4,7 +4,7 @@ import type {
   ModuleRecordSort,
   ModuleView,
 } from '@/lib/modules';
-import { moduleCollectionHref } from './modules';
+import { getModuleTimelineFields, moduleCollectionHref } from './modules';
 
 export type ModuleQueryFilter = {
   field: string;
@@ -304,6 +304,15 @@ export function usableModuleSort(collection: ModuleCollection | null, sort: Modu
   if (!collection || !sort || sort.field === 'created_at' || sort.field === 'updated_at') return sort;
   const field = collection.fields.find((candidate) => candidate.key === sort.field);
   return field && !refusesSort(field) ? sort : undefined;
+}
+
+/**
+ * The order of a list whose person chose none: a timeline stands by its start date, the earliest first, and the server
+ * puts records without a date last. Any other layout keeps the usual order.
+ */
+export function moduleViewOwnSort(collection: ModuleCollection | null, view: ModuleView | null): ModuleQuerySort | undefined {
+  const start = collection && view?.type === 'timeline' ? getModuleTimelineFields(collection, view).start : null;
+  return start && moduleSortLabels(start) ? { field: start.key, direction: 'asc' } : undefined;
 }
 
 export function moduleSavedViewSortToRecordSort(
