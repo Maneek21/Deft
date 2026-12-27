@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { APP_TEMPLATES, getAppTemplate } from '../app-templates';
 import { APP_TEMPLATE_QUESTIONS, appTemplateQuestions } from './questions';
 
-test('the questions belong to starters, at most three each, and the first ones have theirs', () => {
+test('every starter has its questions, at most three each', () => {
   for (const [key, questions] of Object.entries(APP_TEMPLATE_QUESTIONS)) {
     assert.ok(getAppTemplate(key), key);
     assert.ok(questions.length >= 1 && questions.length <= 3, key);
     assert.equal(new Set(questions.map(({ label }) => label)).size, questions.length, key);
   }
-  for (const key of ['hiring-pipeline', 'vendor-tracker', 'content-calendar']) assert.equal(APP_TEMPLATE_QUESTIONS[key]?.length, 3, key);
+  for (const { key } of APP_TEMPLATES) assert.ok(APP_TEMPLATE_QUESTIONS[key], key);
 });
 
 test('each question says which day today is, and asks only for a list or a draft', () => {
@@ -36,6 +37,15 @@ test('every name in quotes is a record type, a field or an option of that starte
       assert.ok(quoted.length > 0, `${key}: ${text}`);
       for (const name of quoted) assert.ok(known.has(name), `${key}: ${name}`);
     }
+  }
+});
+
+// The API tests run these against the samples (apps/api/test/fixtures/app-starter-questions).
+test('the questions of the newer starters are ones the samples are known to answer', () => {
+  for (const key of ['client-work', 'customer-feedback', 'equipment', 'shoot-planner', 'event-planner', 'user-interviews']) {
+    const file = JSON.parse(readFileSync(new URL(`../../../../api/test/fixtures/app-starter-questions/${key}.json`, import.meta.url), 'utf8'));
+    const answered = (Array.isArray(file) ? file : file.questions).map(({ question }: { question: string }) => question);
+    for (const { label } of APP_TEMPLATE_QUESTIONS[key]!) assert.ok(answered.includes(label), `${key}: ${label}`);
   }
 });
 

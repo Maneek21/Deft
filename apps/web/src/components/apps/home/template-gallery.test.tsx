@@ -25,8 +25,10 @@ test('sample records read as records, and a link reads as the title of the recor
   const records = sampleModuleRecords(hiring, normalizeModuleManifest(hiring.manifest));
   assert.equal(records.length, hiring.samples.length);
   assert.equal(new Set(records.map(({ id }) => id)).size, records.length);
-  const dana = records.find(({ data }) => data.name === 'Dana Example')!;
+  const dana = records.find(({ data }) => data.name === 'Dana Whitlock')!;
   assert.deepEqual(dana.relations, [{ fieldKey: 'role_id', records: [{ id: records[0]!.id, collectionKey: 'roles', label: 'Product designer' }] }]);
+  // "today-3" is a real day in the preview, as it is after an install.
+  assert.match(String(dana.data.next_step_on), /^\d{4}-\d{2}-\d{2}$/);
 });
 
 test('every starter previews what it is for, its record types and its own samples on the board', () => {

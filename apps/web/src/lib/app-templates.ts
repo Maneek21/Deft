@@ -4,27 +4,41 @@ import {
   type DeftModuleManifest,
 } from '@deft/shared/modules';
 import { formatManifestError } from '@deft/shared/module-issues';
+import clientWork from './app-templates/client-work.json';
+import clientWorkSamples from './app-templates/client-work.samples.json';
+import customerFeedback from './app-templates/customer-feedback.json';
+import customerFeedbackSamples from './app-templates/customer-feedback.samples.json';
+import equipment from './app-templates/equipment.json';
+import equipmentSamples from './app-templates/equipment.samples.json';
 import hiringPipeline from './app-templates/hiring-pipeline.json';
 import hiringPipelineSamples from './app-templates/hiring-pipeline.samples.json';
 import vendorTracker from './app-templates/vendor-tracker.json';
 import vendorTrackerSamples from './app-templates/vendor-tracker.samples.json';
-import lightCrm from './app-templates/light-crm.json';
-import lightCrmSamples from './app-templates/light-crm.samples.json';
 import contentCalendar from './app-templates/content-calendar.json';
 import contentCalendarSamples from './app-templates/content-calendar.samples.json';
+import shootPlanner from './app-templates/shoot-planner.json';
+import shootPlannerSamples from './app-templates/shoot-planner.samples.json';
+import eventPlanner from './app-templates/event-planner.json';
+import eventPlannerSamples from './app-templates/event-planner.samples.json';
+import userInterviews from './app-templates/user-interviews.json';
+import userInterviewsSamples from './app-templates/user-interviews.samples.json';
+import { resolveSampleData } from './sample-dates';
+import { dateKeyInUserTimezone } from './time';
 import { moduleApiError, type ModuleInstallation } from './modules';
 
 /**
  * Starter apps. Each is an ordinary module manifest that installs as a
  * sideloaded module under the name the person gives it, so it stays editable
  * and upgradable like any uploaded app. The same JSON files are the
- * downloadable starters on the website.
+ * downloadable starters on the website. Light CRM is offered there only: in
+ * Deft, Contacts is the customer list.
  */
 
 export type AppTemplateSample = {
   /** A name later samples use in `links` to point at this record. */
   ref?: string;
   collection: string;
+  /** Dates are written against the day of the install: "today", "today-5", "today+12T15:00". */
   data: Record<string, unknown>;
   /** Relation field key → the `ref` (or refs) of earlier samples. */
   links?: Record<string, string | string[]>;
@@ -58,10 +72,15 @@ function template(source: unknown, samples: unknown, shelf: AppTemplateShelf): A
 }
 
 export const APP_TEMPLATES: readonly AppTemplate[] = Object.freeze([
-  template(hiringPipeline, hiringPipelineSamples, 'first'),
-  template(vendorTracker, vendorTrackerSamples, 'first'),
-  template(lightCrm, lightCrmSamples, 'first'),
+  template(clientWork, clientWorkSamples, 'first'),
+  template(customerFeedback, customerFeedbackSamples, 'first'),
   template(contentCalendar, contentCalendarSamples, 'first'),
+  template(vendorTracker, vendorTrackerSamples, 'first'),
+  template(equipment, equipmentSamples, 'first'),
+  template(hiringPipeline, hiringPipelineSamples, 'first'),
+  template(shootPlanner, shootPlannerSamples, 'more'),
+  template(eventPlanner, eventPlannerSamples, 'more'),
+  template(userInterviews, userInterviewsSamples, 'more'),
 ]);
 
 export function getAppTemplate(key: string): AppTemplate | null {
@@ -167,6 +186,8 @@ async function seedSamples(
 ): Promise<{ seeded: number; seedError?: string }> {
   const ids = new Map<string, string>();
   const runKey = randomKey();
+  // One day for the whole run, also when it crosses midnight.
+  const today = dateKeyInUserTimezone(new Date());
   let seeded = 0;
   for (const [index, sample] of template.samples.entries()) {
     const relations: Record<string, string[]> = {};
@@ -183,7 +204,7 @@ async function seedSamples(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           collection_key: sample.collection,
-          data: sample.data,
+          data: resolveSampleData(template.manifest, sample.collection, sample.data, today),
           relations,
           expected_manifest_digest: manifestDigest,
           idempotency_key: `template:${runKey}:${index}`,

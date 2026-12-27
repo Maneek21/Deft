@@ -14,7 +14,7 @@ function readJson(url: URL): Record<string, unknown> {
 
 describe('the published app file JSON Schema', () => {
   test('accepts every starter app as written (defaulted properties are optional)', () => {
-    assert.equal(starterFiles.length, 4);
+    assert.ok(starterFiles.length >= 7);
     for (const name of starterFiles) {
       const value = readJson(new URL(name, templates));
       assert.deepEqual(validateJsonSchema(published, value), [], name);

@@ -19,8 +19,8 @@ import { createRoot } from 'react-dom/client';
 import { APP_TEMPLATES } from '@/lib/app-templates';
 import { TemplateGallery } from '@/components/apps/home/template-gallery';
 window.installs = [];
-const [first, second] = APP_TEMPLATES;
-const templates = [{ ...first, shelf: 'first' }, { ...second, shelf: 'more' }];
+const starter = (key, shelf) => ({ ...APP_TEMPLATES.find((item) => item.key === key), shelf });
+const templates = [starter('hiring-pipeline', 'first'), starter('vendor-tracker', 'more')];
 createRoot(document.getElementById('root')).render(createElement(TemplateGallery, { templates, busy: false, onInstall: async (template, name, withSamples) => { window.installs.push([template.key, name, withSamples]); return true; } }));`,
       resolveDir: web, loader: 'tsx',
     },
@@ -49,24 +49,24 @@ test('look, copy, close, open the second shelf and install, with the keyboard al
       return route.fulfill({ status: 404, body: '' });
     });
     await page.goto(`${ORIGIN}/`);
-    await page.evaluate(() => { document.execCommand = ((command: string) => { if (command === 'copy') (window as any).copied = (document.activeElement as HTMLTextAreaElement).value; return true; }) as any; });
+    await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text; } } })`);
     const focused = () => page.evaluate(() => document.activeElement?.id);
     const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
     // Opening a starter puts the focus on its name, not in the name field.
     await page.getByRole('button', { name: 'Preview the Hiring pipeline template' }).focus();
     await page.keyboard.press('Enter');
-    await page.getByRole('region', { name: 'Stage: Interview' }).getByText('Dana Example', { exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Stage: Interview' }).getByText('Dana Whitlock', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Hiring pipeline');
 
     // The other record type and the table are one arrow away.
     await page.getByRole('tab', { name: 'Pipeline' }).focus();
     await page.keyboard.press('ArrowRight');
-    await page.getByRole('tabpanel').getByText('Sam Sample', { exact: true }).first().waitFor();
+    await page.getByRole('tabpanel').getByText('Sam Okafor', { exact: true }).first().waitFor();
     assert.equal(await page.getByRole('region', { name: 'Stage: Interview' }).count(), 0);
     await page.getByRole('tab', { name: 'Candidates', exact: true }).focus();
     await page.keyboard.press('ArrowRight');
-    await page.getByRole('region', { name: 'Status: Open' }).getByText('Backend engineer', { exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Status: Open' }).getByText('Project manager', { exact: true }).waitFor();
 
     // A copied question names the app as typed.
     await page.getByLabel('Name', { exact: true }).fill('Our hiring');

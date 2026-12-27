@@ -1,0 +1,67 @@
+{
+  "starter": "hiring-pipeline",
+  "questions": [
+    {
+      "question": "Who waits for a next step that is late?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "candidates",
+          "filters": [
+            { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+            { "field": "next_step_on", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      },
+      "expected": ["Dana Whitlock"]
+    },
+    {
+      "question": "Who do we talk to in the next 7 days, in order?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "candidates",
+          "filters": [
+            { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+            { "field": "next_step_on", "operator": "date_relative", "value": "next_7_days" }
+          ],
+          "sort": { "field": "next_step_on", "direction": "asc" }
+        }
+      },
+      "expected": ["Sam Okafor", "Riley Chen"]
+    },
+    {
+      "question": "Who has no next step at all?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "candidates",
+          "filters": [
+            { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+            { "field": "next_step_on", "operator": "is_empty", "value": true }
+          ]
+        }
+      },
+      "expected": ["Jo Lindqvist"]
+    },
+    {
+      "question": "Who came through a referral and is still in the running?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "candidates",
+          "filters": [
+            { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+            { "field": "source", "operator": "eq", "value": "referral" }
+          ]
+        }
+      },
+      "expected": ["Dana Whitlock"]
+    },
+    {
+      "question": "Who applied for the product designer role?",
+      "read": { "operation": "module_record_incoming", "record": "Product designer", "input": { "collection_key": "candidates", "field_key": "role_id" } },
+      "expected": ["Dana Whitlock", "Sam Okafor", "Alex Petrov"]
+    }
+  ]
+}

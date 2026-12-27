@@ -1,5 +1,12 @@
 [
-  { "ref": "acme", "collection": "vendors", "data": { "name": "Acme Hosting", "status": "active", "category": "software", "annual_cost": 4800, "renews_on": "2027-03-01", "website": "https://example.com", "contact_email": "billing@example.com" } },
-  { "ref": "tidy", "collection": "vendors", "data": { "name": "Tidy Office Cleaning", "status": "evaluating", "category": "facilities", "annual_cost": 2400 } },
-  { "collection": "contracts", "data": { "title": "Acme Hosting annual plan", "status": "signed", "starts_on": "2026-03-01", "ends_on": "2027-03-01", "value": 4800 }, "links": { "vendor_id": "acme" } }
+  { "ref": "acme", "collection": "vendors", "data": { "name": "Acme Hosting", "status": "active", "annual_cost": 4800, "currency": "gbp", "billing_period": "yearly", "renews_on": "today+24", "cancel_by": "today+3", "category": "software", "contact_email": "billing@example.com" } },
+  { "collection": "vendors", "data": { "name": "Pixelbench design tools", "status": "active", "annual_cost": 5760, "currency": "usd", "billing_period": "monthly", "renews_on": "today+6", "cancel_by": "today+5", "seats": 8, "category": "software" } },
+  { "ref": "mail", "collection": "vendors", "data": { "name": "Mailhopper newsletters", "status": "active", "annual_cost": 900, "currency": "usd", "billing_period": "yearly", "renews_on": "today-11", "seats": 3, "category": "software", "notes": "Did this renew? Check the card statement." } },
+  { "ref": "bright", "collection": "vendors", "data": { "name": "Brightwire Broadband", "status": "on_hold", "annual_cost": 1080, "currency": "gbp", "billing_period": "monthly", "renews_on": "today+60", "category": "services", "contact_email": "support@example.com", "notes": "They charge for an installation that never took place. We pay the rest until this is settled." } },
+  { "collection": "vendors", "data": { "name": "Northgate Insurance", "status": "active", "annual_cost": 2100, "currency": "gbp", "billing_period": "yearly", "category": "other" } },
+  { "ref": "tidy", "collection": "vendors", "data": { "name": "Tidy Office Cleaning", "status": "evaluating", "annual_cost": 2400, "currency": "gbp", "billing_period": "monthly", "category": "facilities" } },
+  { "collection": "contracts", "data": { "title": "Acme Hosting annual plan", "status": "signed", "starts_on": "today-341", "ends_on": "today+24", "document_url": "https://example.com/acme-plan" }, "links": { "vendor_id": "acme" } },
+  { "collection": "contracts", "data": { "title": "Mailhopper plan", "status": "signed", "starts_on": "today-376", "ends_on": "today-11", "document_url": "https://example.com/mailhopper-plan" }, "links": { "vendor_id": "mail" } },
+  { "collection": "contracts", "data": { "title": "Brightwire office line", "status": "signed", "starts_on": "today-305", "ends_on": "today+60" }, "links": { "vendor_id": "bright" } },
+  { "collection": "contracts", "data": { "title": "Tidy cleaning offer", "status": "draft", "starts_on": "today+14", "document_url": "https://example.com/tidy-offer" }, "links": { "vendor_id": "tidy" } }
 ]

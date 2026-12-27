@@ -1,0 +1,66 @@
+{
+  "starter": "content-calendar",
+  "mine": [{ "record": "How we redesigned a bakery menu", "field": "author" }, { "record": "Studio newsletter", "field": "author" }],
+  "questions": [
+    {
+      "question": "What should be out by now but is not?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "pieces",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+            { "field": "publish_on", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      },
+      "expected": ["How we redesigned a bakery menu"]
+    },
+    {
+      "question": "What goes out in the next 7 days, in order?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "pieces",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+            { "field": "publish_on", "operator": "date_relative", "value": "next_7_days" }
+          ],
+          "sort": { "field": "publish_on", "direction": "asc" }
+        }
+      },
+      "expected": ["Studio newsletter", "What a new website costs"]
+    },
+    {
+      "question": "What waits for a yes or for changes?",
+      "read": {
+        "operation": "module_record_query",
+        "input": { "collection_key": "pieces", "filters": [{ "field": "status", "operator": "in", "value": ["review", "changes"] }] }
+      },
+      "expected": ["What a new website costs", "Two-minute studio tour"]
+    },
+    {
+      "question": "What does nobody write yet?",
+      "read": {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "pieces",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["idea", "drafting", "review", "changes", "scheduled"] },
+            { "field": "author", "operator": "is_empty", "value": true }
+          ]
+        }
+      },
+      "expected": ["Two-minute studio tour", "What a new website costs", "Workshop invitation"]
+    },
+    {
+      "question": "What belongs to the workshop campaign?",
+      "read": {
+        "operation": "module_record_incoming",
+        "record": "Free workshop for shops",
+        "input": { "collection_key": "pieces", "field_key": "campaign_id" }
+      },
+      "expected": ["Workshop invitation"]
+    }
+  ]
+}

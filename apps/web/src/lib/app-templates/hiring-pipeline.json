@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "com.example.hiring-pipeline",
   "slug": "hiring-pipeline",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Hiring pipeline",
   "description": "Track open roles and move candidates from application to offer on a board.",
   "icon": "briefcase",
@@ -13,7 +13,6 @@
       "singular_name": "Candidate",
       "fields": [
         { "key": "name", "label": "Name", "type": "text", "required": true },
-        { "key": "email", "label": "Email", "type": "email" },
         { "key": "role_id", "label": "Role", "type": "relation", "target_collection": "roles" },
         {
           "key": "stage",
@@ -30,6 +29,10 @@
             { "value": "declined", "label": "Declined" }
           ]
         },
+        { "key": "owner", "label": "Owner", "type": "member" },
+        { "key": "next_step_on", "label": "Next step on", "type": "date" },
+        { "key": "email", "label": "Email", "type": "email" },
+        { "key": "profile_url", "label": "Profile or CV link", "type": "url" },
         {
           "key": "source",
           "label": "Source",
@@ -42,18 +45,162 @@
             { "value": "other", "label": "Other" }
           ]
         },
-        { "key": "owner", "label": "Owner", "type": "member" },
-        { "key": "next_step_on", "label": "Next step on", "type": "date" },
-        { "key": "profile_url", "label": "Profile or CV link", "type": "url" },
         { "key": "notes", "label": "Notes", "type": "long_text" }
       ],
       "search": { "title_field": "name", "subtitle_fields": ["email"], "fields": ["name", "email", "notes"] },
       "views": [
-        { "key": "pipeline", "name": "Pipeline", "type": "board", "group_by": "stage", "fields": ["name", "role_id", "owner", "next_step_on"] },
-        { "key": "all", "name": "All candidates", "type": "table", "fields": ["name", "role_id", "stage", "source", "owner", "next_step_on"] },
-        { "key": "next_steps", "name": "Next steps", "type": "timeline", "start_field": "next_step_on", "fields": ["name", "stage", "owner"] },
-        { "key": "form", "name": "Add a candidate", "type": "form", "fields": ["name", "email", "role_id", "stage", "source", "owner", "next_step_on", "profile_url", "notes"] },
-        { "key": "detail", "name": "Candidate", "type": "detail", "fields": ["name", "email", "role_id", "stage", "source", "owner", "next_step_on", "profile_url", "notes"] }
+        {
+          "key": "pipeline",
+          "name": "Pipeline",
+          "type": "board",
+          "group_by": "stage",
+          "fields": ["name", "role_id", "owner", "next_step_on"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "In the running",
+              "filters": [{ "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] }]
+            },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "offers", "name": "Offer out", "filters": [{ "field": "stage", "operator": "eq", "value": "offer" }] }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All candidates",
+          "type": "table",
+          "fields": ["name", "role_id", "stage", "source", "owner", "next_step_on", "profile_url"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "In the running",
+              "filters": [{ "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] }]
+            },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "offers", "name": "Offer out", "filters": [{ "field": "stage", "operator": "eq", "value": "offer" }] }
+          ]
+        },
+        {
+          "key": "next_steps",
+          "name": "Next steps",
+          "type": "timeline",
+          "start_field": "next_step_on",
+          "fields": ["name", "stage", "owner"],
+          "quick_filters": [
+            {
+              "key": "open",
+              "name": "In the running",
+              "filters": [{ "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] }]
+            },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Next 7 days",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [
+                { "field": "stage", "operator": "in", "value": ["applied", "phone_screen", "interview", "offer"] },
+                { "field": "next_step_on", "operator": "is_empty", "value": true }
+              ]
+            },
+            { "key": "offers", "name": "Offer out", "filters": [{ "field": "stage", "operator": "eq", "value": "offer" }] }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a candidate",
+          "type": "form",
+          "fields": ["name", "role_id", "stage", "owner", "next_step_on", "email", "profile_url", "source", "notes"]
+        },
+        {
+          "key": "detail",
+          "name": "Candidate",
+          "type": "detail",
+          "fields": ["name", "role_id", "stage", "owner", "next_step_on", "email", "profile_url", "source", "notes"]
+        }
       ]
     },
     {
@@ -80,11 +227,7 @@
           "type": "single_select",
           "required": true,
           "default": "open",
-          "options": [
-            { "value": "open", "label": "Open" },
-            { "value": "paused", "label": "Paused" },
-            { "value": "filled", "label": "Filled" }
-          ]
+          "options": [{ "value": "open", "label": "Open" }, { "value": "paused", "label": "Paused" }, { "value": "filled", "label": "Filled" }]
         },
         { "key": "hiring_manager", "label": "Hiring manager", "type": "member" },
         { "key": "openings", "label": "Openings", "type": "number", "default": 1 },
@@ -92,8 +235,35 @@
       ],
       "search": { "title_field": "title", "fields": ["title", "description"] },
       "views": [
-        { "key": "board", "name": "By status", "type": "board", "group_by": "status", "fields": ["title", "team", "hiring_manager", "openings"] },
-        { "key": "all", "name": "All roles", "type": "table", "fields": ["title", "team", "status", "hiring_manager", "openings"] },
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "status",
+          "fields": ["title", "team", "hiring_manager", "openings"],
+          "quick_filters": [
+            { "key": "open", "name": "Open", "filters": [{ "field": "status", "operator": "eq", "value": "open" }] },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "eq", "value": "open" }, { "field": "hiring_manager", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All roles",
+          "type": "table",
+          "fields": ["title", "team", "status", "hiring_manager", "openings"],
+          "quick_filters": [
+            { "key": "open", "name": "Open", "filters": [{ "field": "status", "operator": "eq", "value": "open" }] },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "status", "operator": "eq", "value": "open" }, { "field": "hiring_manager", "operator": "is_empty", "value": true }]
+            }
+          ]
+        },
         { "key": "form", "name": "Add a role", "type": "form", "fields": ["title", "team", "status", "hiring_manager", "openings", "description"] },
         { "key": "detail", "name": "Role", "type": "detail", "fields": ["title", "team", "status", "hiring_manager", "openings", "description"] }
       ]
