@@ -111,6 +111,18 @@ test('a stale digest and records that do not fit come back as readable text', as
 const MISFIT_TEXT = (count: number, who: string, line: string) => `The file is fine, but ${count} ${who} not fit it:\n${line}\n`
   + 'Nothing was saved. Fix that in the app first, in archived records too, or change the file so that it fits.';
 
+test('Check and Save both name the reminders that the update stops', async () => {
+  const answer = async () => new Response(JSON.stringify({ module: {}, stopped_reminders: ['Candidates: 1 day before Interview'] }));
+  const edit = { slug: 'hiring', source: source('1.0.0'), activeDigest: DIGEST, activeVersion: '1.0.0' };
+  const checked = await tryModuleManifestEdit({ ...edit, fetch: answer });
+  assert.equal(checked.ok && checked.stopped, ' A reminder will stop, because the app will no longer have what it needs: Candidates: 1 day before Interview.');
+  assert.equal((await saveModuleManifestEdit({ ...edit, fetch: answer })).stopped, ' A reminder stopped, because the app no longer has what it needs: Candidates: 1 day before Interview.');
+  const quiet = async () => new Response('{"ok":true}');
+  const silent = await tryModuleManifestEdit({ ...edit, fetch: quiet });
+  assert.equal(silent.ok && silent.stopped, '');
+  assert.equal((await saveModuleManifestEdit({ ...edit, fetch: quiet })).stopped, '');
+});
+
 test('Check asks the server for the same update as Save, and answers in the same words', async () => {
   const calls: Array<{ path: string; init: RequestInit }> = [];
   let answer = () => new Response('{"ok":true}');

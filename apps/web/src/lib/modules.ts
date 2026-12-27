@@ -163,6 +163,8 @@ export type ModuleInstallation = {
   activeVersionId: string | null;
   manifestDigest: string | null;
   owningAppInstallationId: string | null;
+  /** It has reminders for a date field, on or off; said to owners and admins in the list of apps. */
+  hasDateReminders?: boolean;
   manifest: ModuleManifest;
 };
 
@@ -402,6 +404,7 @@ export function normalizeModuleInstallation(value: unknown): ModuleInstallation 
     activeVersionId: asString(row.active_version_id),
     manifestDigest: asString(row.manifest_digest),
     owningAppInstallationId: asString(row.owning_app_installation_id),
+    ...(row.has_date_reminders === true ? { hasDateReminders: true } : {}),
     manifest,
   };
 }

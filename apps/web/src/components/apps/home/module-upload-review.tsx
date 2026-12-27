@@ -16,6 +16,7 @@ export function ModuleUploadReview({
   preview,
   decision,
   refusal = null,
+  stopped = '',
   busy,
   locked = false,
   onCancel,
@@ -26,6 +27,8 @@ export function ModuleUploadReview({
   decision: ModuleManifestUploadDecision;
   /** Why the server would refuse this update now, or null. */
   refusal?: string | null;
+  /** The reminders that this update would stop, as a sentence with a space before it, or nothing. */
+  stopped?: string;
   busy: boolean;
   /** True while any other action on the page runs: confirming waits. */
   locked?: boolean;
@@ -95,7 +98,7 @@ export function ModuleUploadReview({
         ) : (
           <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
             {upgrade
-              ? 'Every record is kept. Deft tried this update, and everything in the app fits it.'
+              ? `Every record is kept. Deft tried this update, and everything in the app fits it.${stopped}`
               : `${summary ? '' : `${MODULE_ACCESS_SENTENCE} `}Deft stores only this file: it runs no code and fetches nothing. You can turn an app off later, but not delete it.`}
           </p>
         )}

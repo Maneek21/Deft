@@ -108,6 +108,8 @@ import { cleanIssueLabel, describeRecordIssue, limitIssueLines } from '@deft/sha
 import { isModuleError, ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, assertRecordNotClosedToAgent, isAdmin, isAgentCaller } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
+import { carryReminderMarks, restartReminders } from './app-date-reminder-marks.js';
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isGuestRole } from './people-visibility-sql.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
@@ -322,7 +324,7 @@ function installationJoinCondition() {
   );
 }
 
-async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1> {
+export async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1> {
   const manifest = parseDeftModuleManifest(version.manifest);
   const computed = await digestModuleManifest(manifest);
   if (computed !== version.manifest_digest) {
@@ -672,7 +674,7 @@ export function toModuleMutationResult(
   };
 }
 
-async function insertAudit(
+export async function insertAudit(
   executor: DbExecutor,
   actor: ModuleActor,
   values: {
@@ -1420,7 +1422,8 @@ export function sanitizeModuleActionParamsForHistory(
   return scrubbed;
 }
 
-async function expirePendingModuleActions(
+/** Closes the proposals that wait for an app. After the commit: `announceExpiredModuleActions`. */
+export async function expirePendingModuleActions(
   executor: DbExecutor,
   orgId: string,
   installation: InstallationRow,
@@ -1465,6 +1468,7 @@ async function expirePendingModuleActions(
         'module_record_bulk_create',
         'module_record_update',
         'module_record_archive',
+        APP_REMINDER_ACTION,
       ]),
     ));
   if (pending.length === 0) return [];
@@ -1506,13 +1510,16 @@ async function expirePendingModuleActions(
     const params = action.params as Record<string, unknown>;
     const belongsToInstallation = action.action === 'module_record_create'
       || action.action === 'module_record_bulk_create'
+      || action.action === APP_REMINDER_ACTION
       ? params.module_id === installation.module_id
       : typeof params.record_id === 'string' && ownedRecordIds.has(params.record_id);
     if (!belongsToInstallation) continue;
     const proposedByPerson = hasHumanMcpBulkProvenance(action);
     if (cause === 'agent_writes_revoked' && proposedByPerson) continue;
 
-    const terminalParams = action.action === 'module_record_bulk_create'
+    // A reminder's proposal holds no record values: it stays as it was shown.
+    const terminalParams: Record<string, unknown> = action.action === APP_REMINDER_ACTION ? { ...params }
+      : action.action === 'module_record_bulk_create'
       ? {
         module_id: params.module_id,
         module_name: params.module_name,
@@ -1541,7 +1548,7 @@ async function expirePendingModuleActions(
       const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
       terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
     }
-    if (action.action !== 'module_record_bulk_create' && typeof params.idempotency_key === 'string') {
+    if (action.action !== 'module_record_bulk_create' && action.action !== APP_REMINDER_ACTION && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({
           orgId,
@@ -2464,6 +2471,7 @@ export async function upgradeAppOwnedModuleAdditivelyWithExecutor(
     eq(moduleVersions.id, version.id),
     eq(moduleVersions.is_active, false),
   )).returning();
+  await restartReminders(executor, actor.org_id, current.installation.id);
   const [installation] = await executor.update(moduleInstallations).set({
     is_enabled: true,
     disabled_at: null,
@@ -2958,6 +2966,43 @@ export async function updateBundledModule(
   return upgradeModuleInstallationToManifest(actorValue, slug, manifest, { source: 'bundled' });
 }
 
+/** After the commit: the closed proposals leave the Inbox, each with its receipt. */
+export async function announceExpiredModuleActions(
+  actor: ModuleActor,
+  expiredActions: Awaited<ReturnType<typeof expirePendingModuleActions>>,
+): Promise<void> {
+  if (expiredActions.length === 0) return;
+  const { resolveAttentionBySource } = await import('./attention.js');
+  const { generateReceipt } = await import('./receipts.js');
+  const lifecycleActorUserId = actor.kind === 'human' ? actor.actor_id : undefined;
+  await Promise.all(expiredActions.flatMap((expired) => [
+    resolveAttentionBySource({
+      orgId: actor.org_id,
+      sourceType: 'agent_action',
+      sourceId: expired.id,
+      resolution: 'module_access_revoked',
+      actorUserId: lifecycleActorUserId,
+    }),
+    generateReceipt({
+      actionId: expired.id,
+      orgId: actor.org_id,
+      employeeId: expired.employeeId,
+      proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
+      proposerId: expired.employeeId ?? expired.userId,
+      approverId: expired.decision === 'approved'
+        ? expired.approverId
+        : expired.decision === 'auto_executed'
+          ? null
+          : lifecycleActorUserId ?? null,
+      decision: expired.decision,
+      decisionReason: expired.reason,
+      actionName: expired.action,
+      actionParams: expired.params,
+      resultJson: expired.result,
+    }),
+  ]));
+}
+
 export async function updateModuleInstallation(
   actorValue: ModuleActor,
   slug: string,
@@ -2988,6 +3033,7 @@ export async function updateModuleInstallation(
     }
     const nextEnabled = changes.enabled ?? row.installation.is_enabled;
     const nextAgentAccess = changes.agent_access ?? row.installation.agent_access;
+    if (nextEnabled) await restartReminders(tx, actor.org_id, row.installation.id);
     const [installation] = await tx
       .update(moduleInstallations)
       .set({
@@ -3047,37 +3093,7 @@ export async function updateModuleInstallation(
     manifest_digest: updated.version.manifest_digest,
   });
   await invalidateModuleCatalogCaches(actor.org_id);
-  if (updated.expiredActions.length > 0) {
-    const { resolveAttentionBySource } = await import('./attention.js');
-    const { generateReceipt } = await import('./receipts.js');
-    const lifecycleActorUserId = actor.kind === 'human' ? actor.actor_id : undefined;
-    await Promise.all(updated.expiredActions.flatMap((expired) => [
-      resolveAttentionBySource({
-        orgId: actor.org_id,
-        sourceType: 'agent_action',
-        sourceId: expired.id,
-        resolution: 'module_access_revoked',
-        actorUserId: lifecycleActorUserId,
-      }),
-      generateReceipt({
-        actionId: expired.id,
-        orgId: actor.org_id,
-        employeeId: expired.employeeId,
-        proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
-        proposerId: expired.employeeId ?? expired.userId,
-        approverId: expired.decision === 'approved'
-          ? expired.approverId
-          : expired.decision === 'auto_executed'
-            ? null
-            : lifecycleActorUserId ?? null,
-        decision: expired.decision,
-        decisionReason: expired.reason,
-        actionName: expired.action,
-        actionParams: expired.params,
-        resultJson: expired.result,
-      }),
-    ]));
-  }
+  await announceExpiredModuleActions(actor, updated.expiredActions);
   return toInstallationView(updated, manifest, updated.owningAppInstallationId);
 }
 
@@ -5766,6 +5782,8 @@ export async function commitModuleMerge(actorValue: ModuleActor, installationId:
     const [absorbed] = await tx.update(moduleRecords).set({ is_deleted: true, deleted_at: now, deleted_by_actor_type: identity.type,
       deleted_by_actor_id: identity.id, revision: sql`${moduleRecords.revision} + 1`, updated_by_actor_type: identity.type, updated_by_actor_id: identity.id })
       .where(and(eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installationId), eq(moduleRecords.id, source.id))).returning();
+    // Whoever was told about the absorbed record's date is not told again about the kept one.
+    await carryReminderMarks(tx, { orgId: actor.org_id, installationId, from: source.id, to: target.id });
     const incomingIds = plan.affected_record_ids.filter((id) => id !== target.id && id !== source.id);
     const incoming = incomingIds.length ? await tx.update(moduleRecords).set({ revision: sql`${moduleRecords.revision} + 1`, updated_by_actor_type: identity.type, updated_by_actor_id: identity.id })
       .where(and(eq(moduleRecords.org_id, actor.org_id), eq(moduleRecords.installation_id, installationId), inArray(moduleRecords.id, incomingIds))).returning() : [];

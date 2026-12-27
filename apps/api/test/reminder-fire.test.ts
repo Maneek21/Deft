@@ -172,6 +172,12 @@ test('concurrent reminder rehydration leaves one deduplicated queue row', async 
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.orgId, ORG_ID);
     assert.equal(rows[0]?.status, 'pending');
+
+    // One whose job had failed for good gets its tries again.
+    await db.update(jobQueue).set({ status: 'failed', attempts: 3 }).where(eq(jobQueue.dedupe_key, dedupeKey));
+    await rehydratePendingReminders();
+    assert.deepEqual(await db.select({ status: jobQueue.status, attempts: jobQueue.attempts }).from(jobQueue).where(eq(jobQueue.dedupe_key, dedupeKey)),
+      [{ status: 'pending', attempts: 0 }]);
   } finally {
     await db.delete(jobQueue).where(eq(jobQueue.dedupe_key, dedupeKey));
     await db.delete(reminders).where(eq(reminders.id, inserted.id));

@@ -13,9 +13,11 @@
  *
  * An action's reviewers are its requester when the requester is an active
  * human owner, admin or member of the action's workspace, and otherwise the workspace's
- * active owners and admins. An approver assignment
+ * active owners and admins. A reminder of an app (app-reminder-proposals.ts) is
+ * never a member's to review, also not when they asked for it. An approver assignment
  * (`agent_action_approvers`) counts only when it names one of them.
  */
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { agentOwnership } from './agent-personal-program.js';
@@ -398,6 +400,8 @@ export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = 
         AND requester_m.is_active = true AND requester_m.role IN ('owner', 'admin', 'member')
         AND requester_u.is_agent = false
         AND requester_u.kind = 'human'
+        -- A reminder of an app is an owner's or admin's to decide, whoever asked for it.
+        AND (${c.action} <> ${sql.raw(`'${APP_REMINDER_ACTION}'`)} OR requester_m.role IN ('owner', 'admin'))
     ) THEN ${userId} = action_requester.id
     -- A document suggestion requires its own asker, including on reject.
     ELSE ${c.action} <> 'edit_document' AND EXISTS (
@@ -425,11 +429,11 @@ export function actionReviewerCandidateSql(userId: string, orgId: string, reques
     OR (EXISTS (SELECT 1 FROM ${orgMembers} candidate_admin
           WHERE candidate_admin.org_id = ${orgId} AND candidate_admin.user_id = ${userId}
             AND candidate_admin.is_active = true AND candidate_admin.role IN ('owner', 'admin'))
-      AND COALESCE(candidate_requester.id NOT IN (SELECT candidate_human.id FROM users candidate_human
+      AND (${agentActions.action} = ${sql.raw(`'${APP_REMINDER_ACTION}'`)} OR COALESCE(candidate_requester.id NOT IN (SELECT candidate_human.id FROM users candidate_human
           INNER JOIN ${orgMembers} candidate_member ON candidate_member.user_id = candidate_human.id
           WHERE candidate_member.org_id = ${orgId} AND candidate_member.is_active = true
             AND candidate_member.role IN ('owner', 'admin', 'member')
-            AND candidate_human.is_agent = false AND candidate_human.kind = 'human'), true))
+            AND candidate_human.is_agent = false AND candidate_human.kind = 'human'), true)))
     FROM (SELECT ${requester} AS id OFFSET 0) candidate_requester)`;
 }
 
@@ -474,8 +478,8 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
   const requesterId = (action: RequesterActionRow) => requesterOf.get(action.id) ?? action.user_id;
   const orgIds = [...new Set(actions.map((action) => action.org_id))];
   const requesterIds = [...new Set(actions.map(requesterId))];
-  const activeHumans = new Set((await db
-    .select({ user_id: users.id, org_id: orgMembers.org_id })
+  const activeHumans = new Map((await db
+    .select({ user_id: users.id, org_id: orgMembers.org_id, role: orgMembers.role })
     .from(users)
     .innerJoin(orgMembers, eq(orgMembers.user_id, users.id))
     .where(and(
@@ -485,9 +489,14 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
       inArray(orgMembers.role, ['owner', 'admin', 'member']),
       eq(users.is_agent, false),
       eq(users.kind, 'human'),
-    ))).map((row) => `${row.org_id}\u0000${row.user_id}`));
+    ))).map((row) => [`${row.org_id}\u0000${row.user_id}`, row.role]));
+  // As actionReviewerSql has it, for a reminder of an app too.
+  const requesterReviews = (action: RequesterActionRow): boolean => {
+    const role = activeHumans.get(`${action.org_id}\u0000${requesterId(action)}`);
+    return role !== undefined && (action.action !== APP_REMINDER_ACTION || role !== 'member');
+  };
   const fallbackOrgIds = [...new Set(actions
-    .filter((action) => !activeHumans.has(`${action.org_id}\u0000${requesterId(action)}`))
+    .filter((action) => !requesterReviews(action))
     .map((action) => action.org_id))];
   const adminsByOrg = new Map<string, string[]>();
   if (fallbackOrgIds.length > 0) {
@@ -509,9 +518,8 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
   const personalAgents = new Set(agentIds.length === 0 ? [] : (await db.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(inArray(agentEmployees.org_id, fallbackOrgIds), inArray(agentEmployees.id, agentIds), personalAgentRowSql))).map((row) => row.id));
   for (const action of actions) {
-    const requester = requesterId(action);
-    reviewers.set(action.id, activeHumans.has(`${action.org_id}\u0000${requester}`)
-      ? [requester]
+    reviewers.set(action.id, requesterReviews(action)
+      ? [requesterId(action)]
       : action.action === 'edit_document' || (action.agent_employee_id && personalAgents.has(action.agent_employee_id)) ? [] : [...(adminsByOrg.get(action.org_id) ?? [])]);
   }
   return reviewers;

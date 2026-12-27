@@ -589,7 +589,7 @@ function actionKind(actionName: string): ApprovalCardPresentation['kind'] {
     ].includes(actionName)
   ) return 'knowledge';
   if (['create_note'].includes(actionName)) return 'note';
-  if (['create_reminder', 'schedule_meeting', 'calendar_create', 'calendar_update'].includes(actionName)) return 'calendar';
+  if (['create_reminder', 'app_reminder_propose', 'schedule_meeting', 'calendar_create', 'calendar_update'].includes(actionName)) return 'calendar';
   if (['write_canvas'].includes(actionName)) return 'canvas';
   if (
     ['module_record_create', 'module_record_bulk_create', 'module_record_update', 'module_record_archive'].includes(actionName)
@@ -794,6 +794,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'write_sheet_cells': return ['change a sheet', 'Change sheet'];
     case 'write_canvas': return [`change the canvas${place ? ` of #${place}` : ''}`, 'Update canvas'];
     case 'create_reminder': return [`set a reminder${into('for')}`, 'Set reminder'];
+    case 'app_reminder_propose': return [`set a reminder${into('in', getNestedStringParam(params, ['module_name']))}`, 'Set reminder'];
     case 'module_record_create': return [`add a record${into('to', getNestedStringParam(params, ['module_name']))}`, 'Add record'];
     case 'module_record_bulk_create': {
       const count = Math.max(Array.isArray(params.rows) ? params.rows.length : 0, typeof params.row_count === 'number' ? params.row_count : 0);

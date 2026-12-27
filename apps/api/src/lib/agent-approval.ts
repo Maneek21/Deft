@@ -19,6 +19,7 @@
  *   - admin tool set: manage_agent_employee, manage_mcp_connection, remove_member
  *   - module operations classed destructive (unlink, archive) + bulk create
  *   - remove_dependency
+ *   - app_reminder_propose, which only an owner or admin decides
  *   - tool name starts with "delete_" (future-proof for delete_task, delete_project, etc.)
  *   - params.mode or params.action matches /^(delete|pause|revoke)$/i (only when params are passed)
  *   - connected tool annotations.destructiveHint === true (only when annotations are passed)
@@ -43,6 +44,7 @@
  *   full  - high-risk external/visible actions (post message, MCP writes)
  */
 
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import type { ToolResult } from './mcp-tools/types.js';
 import { textResult } from './mcp-tools/types.js';
 import {
@@ -158,6 +160,9 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   module_record_task_link: 'quick',
   module_record_task_unlink: 'quick',
 
+  // A reminder of an app: always decided by an owner or admin (OWNER_DECIDED_TOOLS below).
+  app_reminder_propose: 'full',
+
   // Declarative modules — the shared operation contract is authoritative.
   // Keeping these references (instead of repeating literals) prevents the
   // Defty and MCP adapters from drifting on policy.
@@ -213,6 +218,13 @@ const DESTRUCTIVE_NATIVE_TOOLS: ReadonlySet<string> = new Set(['remove_dependenc
 const WORKSPACE_PUBLISHING_TOOLS: ReadonlySet<string> = new Set(['note_to_wiki']);
 
 /**
+ * Native tools whose outcome tells other people things later on their own: an
+ * owner or admin decides each one, at every trust level and as any step of a
+ * plan (who may review it: actionReviewerSql in agent-action-requester.ts).
+ */
+const OWNER_DECIDED_TOOLS: ReadonlySet<string> = new Set([APP_REMINDER_ACTION]);
+
+/**
  * Parameter keys whose value selects a destructive operation. `mode` is the
  * historical key; `action` is the operation selector used by the native
  * manage_* tools (manage_triggers, manage_agent_employee).
@@ -229,8 +241,9 @@ export type ToolAnnotations = { destructiveHint?: unknown } | null | undefined;
  * Any one condition is sufficient. Names are compared case-insensitively,
  * with and without the mcp__<connection>__ prefix:
  *   1. Tool name is in the hardcoded admin set.
- *   2. Tool name is a destructive module operation, remove_dependency, or a
- *      tool that publishes to the whole workspace (note_to_wiki).
+ *   2. Tool name is a destructive module operation, remove_dependency, a
+ *      tool that publishes to the whole workspace (note_to_wiki), or one an
+ *      owner or admin always decides (app_reminder_propose).
  *   3. Tool name starts with "delete_" (future-proof for delete_task, delete_project, etc.).
  *   4. params is an object whose `mode` or `action` string matches delete|pause|revoke.
  *   5. The connected tool declares annotations.destructiveHint === true. Deft
@@ -260,6 +273,7 @@ export function isDestructiveAction(
     if (DESTRUCTIVE_MODULE_TOOLS.has(name)) return true;
     if (DESTRUCTIVE_NATIVE_TOOLS.has(name)) return true;
     if (WORKSPACE_PUBLISHING_TOOLS.has(name)) return true;
+    if (OWNER_DECIDED_TOOLS.has(name)) return true;
     if (name.startsWith('delete_')) return true;
   }
   if (params !== null && typeof params === 'object' && !Array.isArray(params)) {

@@ -9,6 +9,7 @@ import { useAuth } from '@/lib/auth-context';
 import { refreshModuleCaches } from '@/hooks/use-modules';
 import { sessionSWRKey, sessionSWRPath } from '@/lib/session-cache';
 import { moduleApiError, moduleMemberNames, moduleRecordHref, formatModuleFieldValue, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
+import { getUserTimezone } from '@/lib/time';
 
 type ArchiveRow = { id: string; label: string; subtitle: string | null; revision: number; archived_at: string | null; data: Record<string, unknown> };
 type ArchivePage = { records: ArchiveRow[]; members?: { id: string; label: string }[]; next_offset: number | null };
@@ -53,7 +54,7 @@ export function ModuleArchiveDialog({ installedModule, collection }: { installed
         {(error || archive.error) && <p role="alert" className="rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error ?? (archive.error instanceof Error ? archive.error.message : 'Unable to load archive.')}</p>}
         {restored && <p role="status" className="text-sm">Restored <Link className="underline" href={moduleRecordHref(installedModule.slug, collection.key, restored.id)}>{restored.label}</Link>.</p>}
         {archive.isLoading ? <p role="status">Loading archive…</p> : !archive.error && archive.data?.records.length === 0 ? <p className="py-6 text-sm">No archived records match this search.</p> : <ul className="space-y-3">{archive.data?.records.map((row) => <li key={row.id} className="rounded-lg border border-[var(--ghost-border)] p-3">
-          <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words text-sm font-semibold">{row.label}</h3>{row.subtitle && <p className="mt-1 break-words text-xs" style={{ color: 'var(--on-surface-variant)' }}>{row.subtitle}</p>}{row.archived_at && <p className="mt-1 text-xs">Archived {new Date(row.archived_at).toLocaleString()}</p>}</div>
+          <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words text-sm font-semibold">{row.label}</h3>{row.subtitle && <p className="mt-1 break-words text-xs" style={{ color: 'var(--on-surface-variant)' }}>{row.subtitle}</p>}{row.archived_at && <p className="mt-1 text-xs">Archived {new Date(row.archived_at).toLocaleString(undefined, { timeZone: getUserTimezone() })}</p>}</div>
             <button type="button" className="deft-btn deft-btn-primary shrink-0" disabled={Boolean(busy)} onClick={() => void restore(row)}>{busy === row.id ? 'Restoring…' : 'Restore'}</button></div>
           <details className="mt-3 text-xs"><summary className="min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! cursor-pointer">Review retained data</summary><dl className="space-y-2">{Object.entries(row.data).map(([key, value]) => { const field = collection.fields.find((item) => item.key === key); return <div key={key}><dt className="font-medium">{field?.label ?? key}</dt><dd className="whitespace-pre-wrap break-words" style={{ color: 'var(--on-surface-variant)' }}>{field ? formatModuleFieldValue(value, field, names) : JSON.stringify(value)}</dd></div>; })}</dl></details>
         </li>)}</ul>}

@@ -1,3 +1,5 @@
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
+import { holdReminderApp, prepareAppReminderProposal, saveApprovedAppReminder } from './app-reminder-proposals.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
 import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
@@ -631,6 +633,7 @@ export async function preflightAgentModuleAction(
   if (isModuleRecordBulkCreateAction(action)) {
     return preflightAgentModuleBulkCreateAction(action, params, orgId, userId, agentEmployeeId, options);
   }
+  if (action === APP_REMINDER_ACTION) return prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId });
   if (!isModuleWriteAction(action)) {
     return params;
   }
@@ -1602,6 +1605,9 @@ export async function preflightPlanActionInput(
     // stale. Replay rechecks live installation and actor authority without
     // attempting to validate the already-applied optimistic revision again.
     await db.transaction((tx) => requireModuleInstallationWriteAccessWithExecutor(tx, actor, identifier));
+  } else if (action === APP_REMINDER_ACTION) {
+    // A step that was approved has saved its reminder: read again, it is not a second one.
+    params = await prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId, replay: options?.replay });
   } else {
     params = await preflightAgentModuleAction(
       action,
@@ -3258,6 +3264,10 @@ export async function executeAction(
         };
       }
 
+      case APP_REMINDER_ACTION: {
+        return await saveApprovedAppReminder(actionId, params, orgId, options?.approvedByUserId);
+      }
+
       case 'link_decision_to_tasks': {
         // Block 2.6 — create cross-reference edges decision→task.
         const decisionId = typeof params.decision_id === 'string' ? params.decision_id : '';
@@ -3886,6 +3896,9 @@ async function executeActionDirectLocked(
   params = normalizeAgentModuleBulkCreateParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleTaskLinkParams(action, params) as Record<string, any>;
   if (humanPrincipal) params = { ...params, [HUMAN_MCP_PRINCIPAL_KEY]: humanPrincipal };
+  // Whoever calls, and with whatever words: stored without the sentence of the
+  // card and the app's name, its approval could never be carried out.
+  if (action === APP_REMINDER_ACTION) params = await prepareAppReminderProposal(params, { orgId, userId, agentEmployeeId: options?.agentEmployeeId });
 
   const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, options?.agentEmployeeId);
   if (referenceError) throw new Error(referenceError);
@@ -3941,7 +3954,8 @@ async function executeActionDirectLocked(
   // whoever calls and whatever they decided: it is stored as a full-review
   // card for its requester and nothing is published (always-ask,
   // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
-  if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
+  // The same for a reminder of an app, which only an owner or admin decides.
+  if (action === NOTE_TO_WIKI_ACTION || action === APP_REMINDER_ACTION) requiresFreshApproval = true;
   // An agent's comment that a guest would read waits for a person, as its edit
   // there does (document-edit-landing.ts, rule 4a). publishAgentComment asks again.
   if (pendingComment && await guestCanOpenDocument(orgId, pendingComment.documentId)) requiresFreshApproval = true;
@@ -4017,6 +4031,13 @@ async function executeActionDirectLocked(
       const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
       if (!inserted) throw new Error('Failed to create action log');
       if (comment) await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      return inserted;
+    });
+  } else if (action === APP_REMINDER_ACTION) {
+    actionRecord = await db.transaction(async (tx) => {
+      await holdReminderApp(tx, String(params.module_id), { orgId, userId, agentEmployeeId: options?.agentEmployeeId });
+      const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
+      if (!inserted) throw new Error('Failed to create action log');
       return inserted;
     });
   } else {

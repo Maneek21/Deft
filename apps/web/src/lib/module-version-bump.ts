@@ -1,4 +1,5 @@
 import { nextPatchVersion } from '@deft/shared/modules';
+import { stoppedRemindersText } from './app-date-reminders';
 import {
   ModuleManifestError,
   formatModuleManifestError,
@@ -205,6 +206,8 @@ export type ModuleManifestSaveResult = {
   /** The text that was saved (bumped when needed), to keep in the editor. */
   source: string;
   module: unknown;
+  /** The reminders that the update stopped, as a sentence with a space before it, or nothing. */
+  stopped: string;
 };
 
 type ModuleManifestEdit = {
@@ -237,8 +240,10 @@ async function sendModuleManifestEdit(options: ModuleManifestEdit, path: 'upgrad
 }
 
 /** Whether Save would work now: the server tries the same update and takes it back. Nothing is saved. */
-export async function tryModuleManifestEdit(options: ModuleManifestEdit): Promise<ModuleManifestEditCheck> {
-  return sendModuleManifestEdit(options, 'upgrade/check');
+export async function tryModuleManifestEdit(options: ModuleManifestEdit): Promise<{ ok: true; preview: ModuleManifestPreview; stopped: string } | { ok: false; lines: string[] }> {
+  const check = await sendModuleManifestEdit(options, 'upgrade/check');
+  if (!check.ok) return check;
+  return { ok: true, preview: check.preview, stopped: stoppedRemindersText(await check.response.json().catch(() => null), true) };
 }
 
 /**
@@ -251,5 +256,5 @@ export async function saveModuleManifestEdit(options: ModuleManifestEdit): Promi
   const check = await sendModuleManifestEdit(options, 'upgrade');
   if (!check.ok) throw new Error(check.lines.join('\n'));
   const body = await check.response.json().catch(() => ({})) as { module?: unknown };
-  return { version: check.preview.version, source: check.source, module: body.module ?? null };
+  return { version: check.preview.version, source: check.source, module: body.module ?? null, stopped: stoppedRemindersText(body) };
 }

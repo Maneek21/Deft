@@ -31,6 +31,7 @@ import {
 } from '../../../attention.js';
 import {
   redactActionContent,
+  visibleAppNoticeScopeSql,
   visibleModuleActionScopeSql,
   visibleModuleAttentionScopeSql,
 } from '../../../module-action-visibility.js';
@@ -449,12 +450,17 @@ export function humanAttentionResolve(args: Record<string, unknown>, ctx: HumanT
   return transitionHumanAttention(args, ctx, 'resolve');
 }
 
+/** The person may read the notice now, and their key what it names. */
+const readableNoticeSql = (ctx: HumanToolContext) => and(
+  nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
+  visibleAppNoticeScopeSql(ctx.scopes, notifications.metadata))!;
+
 export async function humanInboxList(args: { unread_only?: boolean; type?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
   const rows = await db.select().from(notifications).where(and(
     eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
-    nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
+    readableNoticeSql(ctx),
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
@@ -465,7 +471,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
   if (!args.notification_id) return errorResult('notification_id is required');
   const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
-    nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
+    readableNoticeSql(ctx))).limit(1);
   return row ? textResult(withoutUnverifiableReplyText((await withMentionNames(await withoutUnreadablePreps(await withoutHiddenRequesters([row]))))[0]!)) : errorResult('Notification not found');
 }
 
@@ -474,14 +480,14 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
   if (typeof args.notification_id !== 'string') return errorResult('notification_id is required');
   const result = await withIdempotency('inbox_mark_read', args, ctx, async () => {
     const [row] = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.id, args.notification_id as string), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
-      nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning();
+      readableNoticeSql(ctx))).returning();
     return row ? textResult({ marked_read: true }) : errorResult('Notification not found');
   }, { bind: args.notification_id });
   if (result.isError) return result;
   // A replay records the write outcome, never authority to read an old snapshot.
   const [row] = await db.select().from(notifications).where(and(
     eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
-    nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
+    readableNoticeSql(ctx),
   )).limit(1);
   return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withMentionNames(await withoutUnreadablePreps(await withoutHiddenRequesters([row]))))[0]!) }) : errorResult('Notification not found');
 }
@@ -490,7 +496,7 @@ export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: 
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   return withIdempotency('inbox_mark_all_read', args, ctx, async () => {
     const rows = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), eq(notifications.is_read, false),
-      nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning({ id: notifications.id });
+      readableNoticeSql(ctx))).returning({ id: notifications.id });
     return textResult({ marked_read: rows.length });
   });
 }

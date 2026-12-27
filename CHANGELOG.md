@@ -12,6 +12,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ### Added
 
+- **An app can remind people of a date in its records.** In **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner, and if there is nobody, remind Priya; not when Status is Ended. At 9:00 where they are, that person gets one notice that names the records and links to the list. Up to 10 reminders for each app. An agent can propose one, which always waits for an owner or admin.
 - **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
 - **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
 - A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
@@ -19,7 +20,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ### Changed
 
-- **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. The app file reference names the rules it left out.
+- **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. It also names the reminders that the update would stop. The app file reference names the rules it left out.
 - **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
 - **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
 - **The card for a change to an app record says what it is about**: the app, the title of the record, people and linked records by name, and the old value beside the new one. It says "asked by" only when somebody really asked.
@@ -41,6 +42,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - A filter for one of several people or choices in a field that holds more than one works. It failed with an error.
 - An agent gets better refusals for app records: the values a choice allows, how to clear a field, and where links go.
 - An AI app whose key may not read apps no longer sees ids of app records in your activity, and an agent without access to an app cannot find out which of its records exist.
+
+### Before you upgrade
+
+- **Run `pnpm db:upgrade`.** One database upgrade, `0.3.0-preview.174.2`, adds the two tables for these reminders. It only adds.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 

@@ -67,6 +67,8 @@ import {
   updateModuleRecord,
   updateModuleSavedView,
 } from '../lib/module-service.js';
+import { createAppDateReminder, deleteAppDateReminder, listAppDateReminders, previewAppDateReminder, stoppedReminders, updateAppDateReminder } from '../lib/app-date-reminders.js';
+import { appsWithReminders } from '../lib/app-date-reminder-marks.js';
 import { isModuleError, ModuleError } from '../lib/module-errors.js';
 import { exportModuleListCsv } from '../lib/module-csv-export.js';
 import { csvFileResponse, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
@@ -209,7 +211,11 @@ moduleRoutes.get('/', async (c) => {
   try {
     const actor = actorFromContext(c);
     const includeDisabled = actor.kind === 'human' && (actor.role === 'owner' || actor.role === 'admin');
-    return c.json({ modules: await listModuleInstallations(actor, { includeDisabled }) });
+    const modules = await listModuleInstallations(actor, { includeDisabled });
+    if (!includeDisabled) return c.json({ modules });
+    // The way to an app's reminders stays while it has any, also without a date field.
+    const reminding = await appsWithReminders(actor.org_id);
+    return c.json({ modules: modules.map((module) => reminding.has(module.id) ? { ...module, has_date_reminders: true } : module) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -250,12 +256,11 @@ moduleRoutes.post('/:slug/upgrade', async (c) => {
     const actor = moduleManagerFromContext(c);
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     const upload = await parseModuleManifestUpload(c.req.raw, { requireExpectedActiveDigest: true });
-    return c.json({
-      module: await upgradeModuleInstallationToManifest(actor, slug, upload.manifest, {
-        source: 'sideloaded',
-        expected_active_manifest_digest: upload.expected_active_digest,
-      }),
+    const module = await upgradeModuleInstallationToManifest(actor, slug, upload.manifest, {
+      source: 'sideloaded',
+      expected_active_manifest_digest: upload.expected_active_digest,
     });
+    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -271,7 +276,10 @@ moduleRoutes.post('/:slug/upgrade/check', async (c) => {
       source: 'sideloaded',
       expected_active_manifest_digest: upload.expected_active_digest,
     });
-    return c.json({ ok: true, version: upload.manifest.version });
+    // The update would be saved, and would say which reminders it stops. So does this.
+    const { id } = await getModuleInstallation(actor, { slug }, { allowDisabledForAdmin: true });
+    const stopped = await stoppedReminders(actor.org_id, { id, manifest: upload.manifest });
+    return c.json({ ok: true, version: upload.manifest.version, ...(stopped.length > 0 ? { stopped_reminders: stopped } : {}) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -290,7 +298,8 @@ moduleRoutes.post('/bundled/:slug/install', async (c) => {
 moduleRoutes.post('/bundled/:slug/update', async (c) => {
   try {
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
-    return c.json({ module: await updateBundledModule(actorFromContext(c), slug) });
+    const actor = actorFromContext(c), module = await updateBundledModule(actor, slug);
+    return c.json({ module, stopped_reminders: await stoppedReminders(actor.org_id, module) });
   } catch (error) {
     return moduleFailure(c, error);
   }
@@ -342,6 +351,37 @@ moduleRoutes.delete('/:slug/saved-views/:viewId', async (c) => {
   } catch (error) {
     return moduleFailure(c, error);
   }
+});
+
+// Reminders for a date field (lib/app-date-reminders.ts). Owners and admins only.
+moduleRoutes.get('/:slug/date-reminders', async (c) => {
+  try {
+    return c.json(await listAppDateReminders(moduleManagerFromContext(c), ModuleSlugSchema.parse(c.req.param('slug'))));
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.post('/:slug/date-reminders', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({ reminder: await createAppDateReminder(moduleManagerFromContext(c), { slug }, await c.req.json().catch(() => null)) }, 201);
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.post('/:slug/date-reminders/preview', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({ names_now: await previewAppDateReminder(moduleManagerFromContext(c), slug, await c.req.json().catch(() => null)) });
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.patch('/:slug/date-reminders/:reminderId', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({ reminder: await updateAppDateReminder(moduleManagerFromContext(c), slug, c.req.param('reminderId'), await c.req.json().catch(() => null)) });
+  } catch (error) { return moduleFailure(c, error); }
+});
+moduleRoutes.delete('/:slug/date-reminders/:reminderId', async (c) => {
+  try {
+    await deleteAppDateReminder(moduleManagerFromContext(c), ModuleSlugSchema.parse(c.req.param('slug')), c.req.param('reminderId'));
+    return c.body(null, 204);
+  } catch (error) { return moduleFailure(c, error); }
 });
 
 moduleRoutes.get('/:slug/references', async (c) => {
