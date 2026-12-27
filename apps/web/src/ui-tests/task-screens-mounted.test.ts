@@ -4725,7 +4725,10 @@ test('a comment counts as not sent while it is on its way, and after it failed a
   await write();
   await press();
   await untilUnsaved(page, ['comment']);
-  await words.fill('');
+  // With the keys: fill('') selects and deletes in two steps, and a slow machine loses the selection between them.
+  await words.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Delete');
   await untilUnsaved(page, []);
   // On its way when the task closes, and then lost with the box.
   await write();
@@ -5470,6 +5473,9 @@ test('the width of a column is used when its number is finished, in the table an
     await field('Assignee').fill(typed);
     await leave();
     await field('Assignee').waitFor({ state: 'detached' });
+    // The menu is gone a moment before the width is used.
+    for (let i = 0; i < 40 && await wide('Assignee') !== used; i += 1) await page.waitForTimeout(50);
+    await page.waitForTimeout(100);
     assert.equal(await wide('Assignee'), used, 'a click outside uses it, Escape does not');
     await page.getByRole('button', { name: /^Views/ }).click();
   }
