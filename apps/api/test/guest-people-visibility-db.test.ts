@@ -574,7 +574,7 @@ test('a guest cannot assign a hidden person, or start a conversation with a hidd
 });
 
 test('a guest gets an agent without where else it works and for whom, and no template saved from one', async () => {
-  const elsewhere = [privateRoom, strangerRoom, project, stranger, team, 'gpv secret'];
+  const elsewhere = [privateRoom, strangerRoom, project, stranger, team, owner, 'gpv secret'];
   await c.query(`UPDATE agent_employees SET space_ids = $2, project_ids = $3, mcp_connection_ids = $4, trigger_subscriptions = $4, connection_notes = 'gpv secret',
     heartbeat_config = '{"note":"gpv secret"}', heartbeat_overrides = $5 WHERE id = $1`,
   [agentEmployee, [sharedRoom, privateRoom], [project], ['gpv secret'], JSON.stringify({
@@ -616,11 +616,72 @@ test('a guest gets an agent without where else it works and for whom, and no tem
   }
 });
 
+test('a guest is told who an agent is and whether it works, and nothing of how it is set up or what was written about it', async () => {
+  const words = 'gpv own words';
+  await c.query(`UPDATE agent_employees SET expertise_description = $2, starter_prompts = ARRAY[$2], byoa_model_info = $2, unhealthy = true, unhealthy_reason = $2,
+    certification_status = 'verified', heartbeat_enabled = true, last_mcp_call_at = '2026-01-02T10:00:00Z', last_heartbeat_at = '2026-01-02T11:00:00Z',
+    last_verified_at = '2026-01-01T10:00:00Z' WHERE id = $1`, [agentEmployee, words]);
+  await c.query(`INSERT INTO team_members (id, org_id, team_id, user_id) VALUES (gen_random_uuid()::text, $1, $2, $3)`, [org, team, agentUser]);
+  await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, created_by) VALUES (gen_random_uuid()::text, $1, $2, 'agent_employee', $3, $4)`, [org, team, agentEmployee, owner]);
+  const names = ['id', 'org_id', 'user_id', 'name', 'slug', 'avatar_url', 'role', 'job_title', 'runtime_kind', 'is_active', 'is_deleted', 'created_at', 'url',
+    'personal_agent', 'management', 'access_profile', 'disabled_tools', 'pending_action_count'];
+  const health = ['unhealthy', 'certification_status', 'channel_status', 'channel_has_error', 'last_mcp_call_at'];
+  const others = (row: object, known: string[]) => Object.keys(row).filter((field) => !known.includes(field));
+  try {
+    const listed = (rows: any) => (Array.isArray(rows) ? rows.find((row: any) => row.id === agentEmployee) : rows);
+    const inList = async (viewer: string) => [
+      ...await Promise.all(['', '?expand=stats', '?expand=sidebar', `/${agentEmployee}`].map(async (path) => listed((await get(viewer, `/api/agent-employees${path}`)).body))),
+      listed(parse(await humanAgentEmployeeList({ include_paused: true }, mcp(viewer)))), parse(await humanAgentEmployeeGet({ employee_id: agentEmployee }, mcp(viewer))),
+    ];
+    for (const [i, row] of (await inList(guest)).entries()) {
+      assert.deepEqual(others(row, [...names, ...health]), [], `place ${i}`);
+      assert.deepEqual(others(row.access_profile ?? {}, ['preset', 'owner_name']), [], `place ${i}`);
+      assert.equal(JSON.stringify(row).includes(words), false, `place ${i}`);
+      assert.deepEqual([row.name, row.unhealthy, row.certification_status], ['Agatha Agent', true, 'verified'], `place ${i}`);
+    }
+    // One time for all contact, the latest, where the row had more than one.
+    for (const row of (await inList(guest)).slice(0, 4)) assert.equal(row.last_mcp_call_at, '2026-01-02T11:00:00.000Z');
+    for (const row of await inList(sharer)) assert.equal(row.unhealthy_reason, words);
+    // Whom to name in a message: whether it is there now, not how it is woken.
+    const toName = async (viewer: string) => (await get(viewer, '/api/members')).body.find((row: any) => row.id === agentUser);
+    const [forGuest, forMember] = [await toName(guest), await toName(sharer)];
+    assert.deepEqual([forGuest.agent_is_active, forGuest.agent_channel_connected, 'agent_wake_mode' in forGuest], [true, false, false]);
+    assert.equal(typeof forMember.agent_wake_mode, 'string');
+
+    // Beside people and in a team: who it is. How it is doing stands in the agent list.
+    const besidePeople = async (viewer: string) => {
+      const inTeam = parse(await humanTeamGet({ team_id: team }, mcp(viewer)));
+      return [(await get(viewer, '/api/members/directory')).body.members.find((row: any) => row.id === agentUser)?.agent, (await get(viewer, `/api/members/${agentUser}/detail`)).body.member?.agent,
+        inTeam.members.find((row: any) => row.user_id === agentUser)?.agent, inTeam.resources.find((row: any) => row.resource_id === agentEmployee)?.metadata];
+    };
+    for (const [i, agent] of (await besidePeople(guest)).entries()) {
+      assert.ok(agent, `place ${i}`);
+      assert.deepEqual(others(agent, names), [], `place ${i}`);
+      assert.equal(agent.is_active, true, `place ${i}`);
+    }
+    for (const agent of await besidePeople(sharer)) assert.deepEqual([agent.trust_level, agent.unhealthy], ['standard', true]);
+
+    // The answer to handing it a task.
+    await c.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [agentEmployee]);
+    await c.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [task, agentUser]);
+    const handed = await call(guest, `/api/tasks/${task}/agent-handoff`, { method: 'POST' });
+    assert.equal(handed.status, 200, JSON.stringify(handed.body));
+    assert.deepEqual(others(handed.body.employee, [...names, ...health]), []);
+  } finally {
+    await c.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [task, sharer]);
+    await c.query('DELETE FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2', [org, agentEmployee]);
+    await c.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2', [team, agentUser]);
+    await c.query('DELETE FROM team_resources WHERE team_id = $1 AND resource_id = $2', [team, agentEmployee]);
+    await c.query(`UPDATE agent_employees SET expertise_description = NULL, starter_prompts = NULL, byoa_model_info = NULL, unhealthy = false, unhealthy_reason = NULL,
+      certification_status = 'draft', heartbeat_enabled = false, last_mcp_call_at = NULL, last_heartbeat_at = NULL, last_verified_at = NULL WHERE id = $1`, [agentEmployee]);
+  }
+});
+
 test('whether an agent has a key is not for a guest; a deleted agent is answered to a guest like an unknown id', async () => {
   const row = async (viewer: string) => (await get(viewer, '/api/agent-employees?expand=stats')).body.find((one: any) => one.id === agentEmployee);
   const [forGuest, forMember] = [await row(guest), await row(sharer)];
   assert.equal(forMember.has_key, false);
-  assert.ok('trust_level' in forGuest, 'the guest may use this agent');
+  assert.ok('certification_status' in forGuest, 'the guest may use this agent');
   assert.equal('has_key' in forGuest, false);
 
   const unknown = await get(guest, `/api/agent-employees/${randomUUID()}`);
@@ -683,7 +744,7 @@ test('MCP task_update, agent_employee_list/get and idempotent replays follow the
   assert.equal((await humanAgentEmployeeGet({ employee_id: hiddenAgentEmployee }, mcp(guest))).isError, true);
   assert.ok(parse(await humanAgentEmployeeList({ include_paused: true }, mcp(sharer))).some((row: any) => row.id === hiddenAgentEmployee));
 
-  // How much an agent did today, and when, is for others than a guest of a room it is in; what it may do stays.
+  // How much an agent did today and may do, and when it worked, is for others than a guest of a room it is in.
   await c.query('UPDATE agent_employees SET daily_action_count = 7, max_daily_actions = 50, daily_action_reset_at = now(), last_work_outcome_at = now() WHERE id = $1', [agentEmployee]);
   const agentTold = async (viewer: string) => {
     const listed = parse(await humanAgentEmployeeList({ include_paused: true }, mcp(viewer))).find((row: any) => row.id === agentEmployee);
@@ -691,7 +752,7 @@ test('MCP task_update, agent_employee_list/get and idempotent replays follow the
     return { count: one.daily_action_count, limit: one.max_daily_actions, worked: [listed, one].map((row) => typeof row.last_work_outcome_at), names: [listed.name, one.name] };
   };
   const names = ['Agatha Agent', 'Agatha Agent'];
-  assert.deepEqual(await agentTold(guest), { count: undefined, limit: 50, worked: ['undefined', 'undefined'], names });
+  assert.deepEqual(await agentTold(guest), { count: undefined, limit: undefined, worked: ['undefined', 'undefined'], names });
   for (const viewer of [sharer, admin, owner]) assert.deepEqual(await agentTold(viewer), { count: 7, limit: 50, worked: ['string', 'string'], names });
 
   // A result stored while Stella Friend was a member is not repeated to her as a guest.

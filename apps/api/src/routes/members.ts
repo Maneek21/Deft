@@ -46,6 +46,7 @@ import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { startTaskRules } from '../lib/task-rules.js';
+import { agentBesidePeople } from '../lib/agent-diagnostics.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { holdNamedPeopleInTx } from '../lib/project-lead.js';
@@ -1097,6 +1098,8 @@ memberRoutes.get('/', async (c) => {
       });
       const m = {
         ...member,
+        // How an agent is woken is part of its setup (lib/agent-diagnostics.ts agentForGuest). Whether it is there now is not.
+        ...(viewer.guest && agent_creator !== user.id && { agent_wake_mode: undefined }),
         email: emailFor(viewer, member.id, member.email),
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
@@ -1238,7 +1241,7 @@ memberRoutes.get('/directory', async (c) => {
             active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
           }),
         },
-        agent: row.agent_employee_id ? {
+        agent: row.agent_employee_id ? agentBesidePeople({
           id: row.agent_employee_id,
           name: row.agent_name,
           role: row.agent_role,
@@ -1249,7 +1252,7 @@ memberRoutes.get('/directory', async (c) => {
           unhealthy: row.unhealthy,
           last_mcp_call_at: compactDate(row.last_mcp_call_at),
           last_heartbeat_at: compactDate(row.last_heartbeat_at),
-        } : null,
+        }, viewer) : null,
       };
     });
 
@@ -1551,7 +1554,7 @@ memberRoutes.get('/:id/detail', async (c) => {
             active_oauth_grants: stats.oauth.get(memberId) ?? 0,
           }),
         },
-        agent: member.agent_employee_id ? {
+        agent: member.agent_employee_id ? agentBesidePeople({
           id: member.agent_employee_id,
           name: member.agent_name,
           role: member.agent_role,
@@ -1562,7 +1565,7 @@ memberRoutes.get('/:id/detail', async (c) => {
           unhealthy: member.unhealthy,
           last_mcp_call_at: compactDate(member.last_mcp_call_at),
           last_heartbeat_at: compactDate(member.last_heartbeat_at),
-        } : null,
+        }, viewer) : null,
       },
       spaces: memberSpaces.map((space) => ({ ...space, joined_at: compactDate(space.joined_at) })),
       open_tasks: openTasks.map((task) => ({

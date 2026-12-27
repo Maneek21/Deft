@@ -297,6 +297,9 @@ test('mounted MentionAutocomplete preserves agent_channel_connected through /api
     { id: 'agent-unknown', kind: 'agent', name: 'Runner New', agent_slug: 'runner-new', agent_wake_mode: 'polling', agent_is_active: true },
     { id: 'agent-manual', kind: 'agent', name: 'Runner Manual', agent_slug: 'runner-manual', agent_wake_mode: 'manual', agent_is_active: true, agent_channel_connected: false },
     { id: 'agent-paused', kind: 'agent', name: 'Runner Paused', agent_slug: 'runner-paused', agent_wake_mode: 'polling', agent_is_active: false, agent_channel_connected: true },
+    // As a guest is told of them.
+    { id: 'agent-here', kind: 'agent', name: 'Runner Here', agent_slug: 'runner-here', agent_is_active: true, agent_channel_connected: true },
+    { id: 'agent-away', kind: 'agent', name: 'Runner Away', agent_slug: 'runner-away', agent_is_active: true, agent_channel_connected: false },
   ];
 
   const requestedUrls: string[] = [];
@@ -334,6 +337,8 @@ test('mounted MentionAutocomplete preserves agent_channel_connected through /api
     assert.match(rowFor('Runner New'), /Not connected/, 'unknown connection status must show Not connected');
     assert.match(rowFor('Runner Manual'), /Manual pickup/, 'manual wake mode must show Manual pickup');
     assert.match(rowFor('Runner Paused'), /Paused/, 'inactive agent must show Paused');
+    assert.match(rowFor('Runner Here'), /Listener/);
+    assert.match(rowFor('Runner Away'), /Offline/);
   } finally {
     await act(async () => {
       root.unmount();
