@@ -1,0 +1,272 @@
+{
+  "schema_version": "1",
+  "id": "com.example.customer-feedback",
+  "slug": "customer-feedback",
+  "version": "1.0.0",
+  "name": "Customer feedback",
+  "description": "What customers say, and the themes many of them share. Each theme links to the Deft task that does the work.",
+  "icon": "users",
+  "collections": [
+    {
+      "key": "feedback",
+      "name": "Feedback",
+      "singular_name": "Feedback note",
+      "description": "One record for each thing somebody said. Link it to a theme when you know what it is about.",
+      "fields": [
+        { "key": "title", "label": "What they said", "type": "text", "required": true },
+        { "key": "said_by", "label": "From whom", "type": "text" },
+        { "key": "said_on", "label": "Said on", "type": "date" },
+        {
+          "key": "source",
+          "label": "Source",
+          "type": "single_select",
+          "options": [
+            { "value": "call", "label": "Call" },
+            { "value": "email", "label": "Email" },
+            { "value": "meeting", "label": "Meeting" },
+            { "value": "chat", "label": "Chat" },
+            { "value": "survey", "label": "Survey" },
+            { "value": "other", "label": "Other" }
+          ]
+        },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "type": "single_select",
+          "options": [
+            { "value": "problem", "label": "Problem" },
+            { "value": "wish", "label": "Wish" },
+            { "value": "question", "label": "Question" },
+            { "value": "praise", "label": "Praise" }
+          ]
+        },
+        { "key": "theme_id", "label": "Theme", "type": "relation", "target_collection": "themes" },
+        {
+          "key": "state",
+          "label": "State",
+          "type": "single_select",
+          "required": true,
+          "default": "new",
+          "options": [{ "value": "new", "label": "New" }, { "value": "sorted", "label": "Sorted" }, { "value": "answered", "label": "Answered" }]
+        },
+        { "key": "answer_by", "label": "Answer by", "type": "date" },
+        { "key": "owner", "label": "Who answers", "type": "member" },
+        { "key": "words", "label": "In their words", "type": "long_text" }
+      ],
+      "search": { "title_field": "title", "subtitle_fields": ["said_by"], "fields": ["title", "said_by", "words"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By state",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["title", "said_by", "kind", "theme_id", "answer_by"],
+          "quick_filters": [
+            { "key": "new", "name": "Not sorted yet", "filters": [{ "field": "state", "operator": "eq", "value": "new" }] },
+            {
+              "key": "late",
+              "name": "Answer is late",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["new", "sorted"] },
+                { "field": "answer_by", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Answer in next 7 days",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["new", "sorted"] },
+                { "field": "answer_by", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "problems",
+              "name": "Open problems",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "kind", "operator": "eq", "value": "problem" }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All feedback",
+          "type": "table",
+          "fields": ["title", "said_by", "theme_id", "kind", "source", "owner", "said_on"],
+          "quick_filters": [
+            { "key": "new", "name": "Not sorted yet", "filters": [{ "field": "state", "operator": "eq", "value": "new" }] },
+            {
+              "key": "late",
+              "name": "Answer is late",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["new", "sorted"] },
+                { "field": "answer_by", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Answer in next 7 days",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["new", "sorted"] },
+                { "field": "answer_by", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "problems",
+              "name": "Open problems",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "kind", "operator": "eq", "value": "problem" }]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "By date",
+          "type": "timeline",
+          "start_field": "said_on",
+          "fields": ["title", "said_by", "kind"],
+          "quick_filters": [
+            { "key": "new", "name": "Not sorted yet", "filters": [{ "field": "state", "operator": "eq", "value": "new" }] },
+            {
+              "key": "late",
+              "name": "Answer is late",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["new", "sorted"] },
+                { "field": "answer_by", "operator": "date_relative", "value": "past" }
+              ]
+            },
+            {
+              "key": "due_week",
+              "name": "Answer in next 7 days",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["new", "sorted"] },
+                { "field": "answer_by", "operator": "date_relative", "value": "next_7_days" }
+              ]
+            },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "owner", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "no_date",
+              "name": "No date",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "answer_by", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "problems",
+              "name": "Open problems",
+              "filters": [{ "field": "state", "operator": "in", "value": ["new", "sorted"] }, { "field": "kind", "operator": "eq", "value": "problem" }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a feedback note",
+          "type": "form",
+          "fields": ["title", "said_by", "said_on", "source", "kind", "theme_id", "state", "answer_by", "owner", "words"]
+        },
+        {
+          "key": "detail",
+          "name": "Feedback note",
+          "type": "detail",
+          "fields": ["title", "said_by", "said_on", "source", "kind", "theme_id", "state", "answer_by", "owner", "words"]
+        }
+      ]
+    },
+    {
+      "key": "themes",
+      "name": "Themes",
+      "singular_name": "Theme",
+      "description": "Open a theme to see every voice behind it. Link the Deft task that does the work.",
+      "fields": [
+        { "key": "name", "label": "Name", "type": "text", "required": true },
+        {
+          "key": "state",
+          "label": "State",
+          "type": "single_select",
+          "required": true,
+          "default": "listening",
+          "options": [
+            { "value": "listening", "label": "Listening" },
+            { "value": "planned", "label": "Planned" },
+            { "value": "in_work", "label": "In work" },
+            { "value": "done", "label": "Done" },
+            { "value": "not_doing", "label": "Not doing" }
+          ]
+        },
+        { "key": "owner", "label": "Who has it", "type": "member" },
+        { "key": "why", "label": "Why it matters", "type": "long_text" }
+      ],
+      "search": { "title_field": "name", "fields": ["name", "why"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By state",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["name", "owner", "why"],
+          "quick_filters": [
+            { "key": "open", "name": "Open", "filters": [{ "field": "state", "operator": "in", "value": ["listening", "planned", "in_work"] }] },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["listening", "planned", "in_work"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All themes",
+          "type": "table",
+          "fields": ["name", "state", "owner", "why"],
+          "quick_filters": [
+            { "key": "open", "name": "Open", "filters": [{ "field": "state", "operator": "in", "value": ["listening", "planned", "in_work"] }] },
+            {
+              "key": "nobody",
+              "name": "Nobody has it",
+              "filters": [
+                { "field": "state", "operator": "in", "value": ["listening", "planned", "in_work"] },
+                { "field": "owner", "operator": "is_empty", "value": true }
+              ]
+            }
+          ]
+        },
+        { "key": "form", "name": "Add a theme", "type": "form", "fields": ["name", "state", "owner", "why"] },
+        { "key": "detail", "name": "Theme", "type": "detail", "fields": ["name", "state", "owner", "why"] }
+      ],
+      "latest_related": [
+        { "key": "last_voice", "label": "Last voice", "source_collection": "feedback", "relation_field": "theme_id", "date_field": "said_on" },
+        {
+          "key": "last_unanswered",
+          "label": "Last voice without an answer",
+          "source_collection": "feedback",
+          "relation_field": "theme_id",
+          "date_field": "said_on",
+          "where": [{ "field": "state", "values": ["new", "sorted"] }]
+        }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "feedback", "default_view": "board" }
+}

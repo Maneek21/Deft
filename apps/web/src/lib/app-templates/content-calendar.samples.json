@@ -1,6 +1,10 @@
 [
-  { "ref": "launch", "collection": "campaigns", "data": { "name": "Spring launch", "status": "running", "starts_on": "2027-03-01", "ends_on": "2027-04-15", "goal": "Tell existing customers about the new plan." } },
-  { "collection": "pieces", "data": { "title": "What is new this spring", "status": "drafting", "channel": "blog", "publish_on": "2027-03-04", "tags": ["launch"] }, "links": { "campaign_id": "launch" } },
-  { "collection": "pieces", "data": { "title": "March newsletter", "status": "idea", "channel": "newsletter", "publish_on": "2027-03-10" }, "links": { "campaign_id": "launch" } },
-  { "collection": "pieces", "data": { "title": "Two-minute product tour", "status": "review", "channel": "video" } }
+  { "ref": "studio", "collection": "campaigns", "data": { "name": "Meet the studio", "status": "running", "starts_on": "today-14", "ends_on": "today+30", "goal": "Show small shops who we are and what we make." } },
+  { "ref": "workshop", "collection": "campaigns", "data": { "name": "Free workshop for shops", "status": "planned", "starts_on": "today+7", "ends_on": "today+28", "goal": "Twelve shop owners in the room." } },
+  { "collection": "pieces", "data": { "title": "How we redesigned a bakery menu", "status": "drafting", "channel": "blog", "publish_on": "today-2", "brief": "Before and after, with the photos from the shoot." }, "links": { "campaign_id": "studio" } },
+  { "collection": "pieces", "data": { "title": "Studio newsletter", "status": "scheduled", "channel": "newsletter", "publish_on": "today+3" }, "links": { "campaign_id": "studio" } },
+  { "collection": "pieces", "data": { "title": "What a new website costs", "status": "changes", "channel": "blog", "publish_on": "today+5", "brief": "Fernhill Cycles wants its numbers taken out. We have a yes by email. Settle this before it goes out." }, "links": { "campaign_id": "studio" } },
+  { "collection": "pieces", "data": { "title": "Two-minute studio tour", "status": "review", "channel": "video" }, "links": { "campaign_id": "studio" } },
+  { "collection": "pieces", "data": { "title": "Five photos from the bakery", "status": "published", "channel": "social", "publish_on": "today-8" }, "links": { "campaign_id": "studio" } },
+  { "collection": "pieces", "data": { "title": "Workshop invitation", "status": "idea", "channel": "newsletter", "publish_on": "today+9" }, "links": { "campaign_id": "workshop" } }
 ]

@@ -1,0 +1,11 @@
+[
+  { "ref": "reports", "collection": "themes", "data": { "name": "Reports are hard to read", "state": "in_work", "why": "Three clients said it in one month." } },
+  { "ref": "replies", "collection": "themes", "data": { "name": "Slow replies", "state": "planned", "why": "We promise an answer the same day." } },
+  { "ref": "files", "collection": "themes", "data": { "name": "One place for files", "state": "done", "why": "Clients lost track of versions in email." } },
+  { "collection": "feedback", "data": { "title": "The monthly report is too long", "said_by": "Ines Moreau, Bluebird Bakery", "said_on": "today-9", "source": "meeting", "kind": "problem", "state": "sorted", "answer_by": "today-2", "words": "I read the first page and then I stop." }, "links": { "theme_id": "reports" } },
+  { "collection": "feedback", "data": { "title": "I cannot see what changed this month", "said_by": "Karl Brandt, Fernhill Cycles", "said_on": "today-6", "source": "call", "kind": "problem", "state": "sorted", "answer_by": "today+4" }, "links": { "theme_id": "reports" } },
+  { "collection": "feedback", "data": { "title": "Send one page, not twelve", "said_by": "Amara Cole, Oakline Dental", "said_on": "today-1", "source": "email", "kind": "wish", "state": "new" }, "links": { "theme_id": "reports" } },
+  { "collection": "feedback", "data": { "title": "Waited three days for a reply", "said_by": "Karl Brandt, Fernhill Cycles", "said_on": "today-18", "source": "email", "kind": "problem", "state": "sorted", "answer_by": "today+6", "words": "Karl says nobody answered for three days. Our inbox shows a reply the next morning. Ask which address he looked at." }, "links": { "theme_id": "replies" } },
+  { "collection": "feedback", "data": { "title": "The shared folder is a relief", "said_by": "Ines Moreau, Bluebird Bakery", "said_on": "today-20", "source": "call", "kind": "praise", "state": "answered" }, "links": { "theme_id": "files" } },
+  { "collection": "feedback", "data": { "title": "Could you run our ads too?", "said_by": "Ines Moreau, Bluebird Bakery", "said_on": "today-3", "source": "chat", "kind": "question", "state": "new", "answer_by": "today+2" } }
+]
