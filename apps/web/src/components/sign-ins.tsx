@@ -30,10 +30,10 @@ const muted = 'text-[var(--on-surface-variant)]';
 /** With more than this many other sign-ins the button for all of them stands above the list. */
 const MANY = 5;
 
-/** What happens to the notifications of one browser that is signed out: they are kept in the workspace it was signed in to. */
+/** What happens to the notifications of one browser that is signed out: it ends them itself, once Deft is open there. */
 const pushStays = (workspace: string | null) => (workspace
-  ? `Notifications of ${workspace} in that browser go on until you remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”.`
-  : 'Notifications there go on until you remove that browser under Availability & notifications.');
+  ? `Notifications of ${workspace} in that browser can go on until Deft is next opened there. To stop them now, remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”.`
+  : 'Notifications there can go on until Deft is next opened in that browser. To stop them now, remove it under Availability & notifications.');
 
 /** Settings -> Profile -> Security: where the person is signed in, and signing out there. */
 export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => void }) {
@@ -74,7 +74,7 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
   const others = otherRows.length;
   const elsewhere = [...new Set(otherRows.flatMap((row) => row.workspace ?? []))];
   const everyPushStays = elsewhere.length
-    ? 'Notifications there go on until you remove those browsers under Availability & notifications in each workspace.'
+    ? 'Notifications there can go on until Deft is next opened in those browsers. To stop them now, remove them under Availability & notifications in each workspace.'
     : pushStays(null);
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
@@ -173,14 +173,14 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
 
       <div className={`mt-4 space-y-2 text-[12px] leading-5 ${muted}`}>
         {others > 0 && <p>
-          Signing out one browser doesn’t stop its notifications, because Deft doesn’t know which are its own.
+          After you sign out one browser, its notifications can go on until Deft is next opened there.
           {otherRows.some((row) => !row.workspace) && <>
-            {' '}Remove it under{' '}
+            {' '}To stop them now, remove it under{' '}
             <button type="button" onClick={onOpenNotifications} className={linkClass}>Availability & notifications</button>.
           </>}
         </p>}
         {elsewhere.map((workspace) => <p key={workspace} className="[overflow-wrap:anywhere]">
-          Notifications of {workspace} go on until you remove that browser under Availability & notifications in that workspace, or choose “Sign out everywhere else”.
+          Notifications of {workspace} can go on until Deft is next opened in that browser. To stop them now, remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”.
         </p>)}
         <p>
           AI connections, API keys and agents stay connected. End them in{' '}
