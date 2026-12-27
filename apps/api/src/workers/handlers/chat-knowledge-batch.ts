@@ -324,10 +324,35 @@ function chooseSourceRow(rows: ClassifiedMessageRow[], page: string): Classified
   return closest.row;
 }
 
+/** What the message states: "Okay for everyone?" at its end is not part of that, and a question alone states nothing. */
+function statedIn(row: ClassifiedMessageRow): string {
+  const text = toPlainText(row.content);
+  let end = text.length;
+  while (text[end - 1] === '?') {
+    end -= 1;
+    while (end > 0 && !'.!?'.includes(text[end - 1]!)) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 /** Whether the message says something to keep, and is not only talk around it. */
 function saysSomethingToKeep(row: ClassifiedMessageRow): boolean {
-  return Boolean(row.decision) || factsFrom(row.memorableFacts).length > 0 || isKnowledgeUpdateRequest(row.content)
-    || (isDurableKnowledge(row.content) && !/\?\s*$/.test(toPlainText(row.content)));
+  return Boolean(row.decision) || factsFrom(row.memorableFacts).length > 0
+    || isKnowledgeUpdateRequest(statedIn(row)) || isDurableKnowledge(statedIn(row));
+}
+
+function durableDecisionOf(rows: ClassifiedMessageRow[]): string | undefined {
+  return rows
+    .map((row) => row.decision?.trim() ?? '')
+    .find((decision) => decision && isSelfContainedDecision(decision) && isDurableKnowledge(`Decision: ${decision}`));
+}
+
+const durableFactOf = (rows: ClassifiedMessageRow[]) => rows.flatMap((row) => factsFrom(row.memorableFacts)).find(isDurableKnowledge);
+
+/** What messages say that are not saved, beside one that is: a decision, a fact in any words, or a rule they state. */
+function newBesideSaved(rows: ClassifiedMessageRow[]): string | undefined {
+  return durableDecisionOf(rows) || durableFactOf(rows) || rows.flatMap((row) => factsFrom(row.memorableFacts))[0]
+    || rows.map(statedIn).find((text) => isKnowledgeUpdateRequest(text) || (isDurableKnowledge(text) && hasSettledKnowledgeSignal(text)));
 }
 
 function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
@@ -337,15 +362,15 @@ function isKnowledgeEvidenceRow(row: ClassifiedMessageRow): boolean {
   return true;
 }
 
-/** `already`: messages that are saved. What the others say is what the page is about. */
+/**
+ * `already`: messages that are saved. What kind of discussion it is, all of them say. The page is about what the others
+ * say; when that is no more than a remark, about the discussion, so that it goes into the page there is.
+ */
 function deterministicEpisodeClassification(episode: KnowledgeEpisode, already: ReadonlySet<string>): EpisodeClassification {
   const transcript = episodeText(episode);
   const unsaved = episode.rows.filter((row) => !already.has(row.messageId));
-  const durableDecision = unsaved
-    .map((row) => row.decision?.trim() ?? '')
-    .find((decision) => decision && isSelfContainedDecision(decision) && isDurableKnowledge(`Decision: ${decision}`));
-  const unsavedFacts = unsaved.flatMap((row) => factsFrom(row.memorableFacts));
-  const durableFact = unsavedFacts.find(isDurableKnowledge);
+  const durableDecision = durableDecisionOf(episode.rows);
+  const durableFact = durableFactOf(episode.rows);
   const socialRows = episode.rows.filter((row) => isSocialOnly(row.content)).length;
   const hasAgentMention = episode.rows.some((row) => row.agentMentioned);
   const hasDomain = hasDomainWorkSignal(transcript);
@@ -400,8 +425,9 @@ function deterministicEpisodeClassification(episode: KnowledgeEpisode, already: 
     };
   }
 
-  const source = durableDecision || durableFact || (already.size > 0 && unsavedFacts[0]) || truncatePlainText(transcript, 220);
-  const wikiType = durableDecision ? 'decision' : 'fact';
+  const added = already.size > 0 ? newBesideSaved(unsaved) : undefined;
+  const source = added || durableDecision || durableFact || truncatePlainText(transcript, 220);
+  const wikiType = (added ? durableDecisionOf(unsaved) : durableDecision) ? 'decision' : 'fact';
   const title = truncatePlainText(source.replace(/^[.!?\s]+|[.!?\s]+$/g, ''), 100) ||
     (wikiType === 'decision' ? 'Decision from discussion' : 'Fact from discussion');
   const content = [

@@ -383,14 +383,24 @@ test('a reply is no reason for a second page when the message that counts was sa
   await runBatch(spaceId);
   assert.deepEqual(await intentsForMessages([first, reply]), []);
 });
-for (const [name, second, kept] of [
-  ['a second decision', ['Decision: the seaside client pays by bank transfer only, no cards.', { decision: 'the seaside client pays by bank transfer only, no cards.' }], /bank transfer only/],
-  ['a fact in everyday words', ['Always lock the side door after ten in the evening.', { facts: ['Always lock the side door after ten in the evening.'] }], /side door/],
-  ['a question about it', ['Do we tell the seaside client about the new invoice day of every month?', {}], null],
+const DECIDED = `Decision: ${BY_HAND.decision}`;
+// In everyday words, and with a word that is also said about work still to do.
+const IN_PASSING = 'From this month we invoice the seaside client on the last Friday. We should tell the office today.';
+const DOOR = 'Always lock the side door after ten in the evening.';
+const NO_CARDS = 'The seaside client pays by bank transfer from now on, no cards.';
+for (const [name, saved, second, kept] of [
+  ['a second decision', DECIDED, ['Decision: the seaside client pays by bank transfer only, no cards.', { decision: 'the seaside client pays by bank transfer only, no cards.' }], /bank transfer only/],
+  ['a fact in everyday words', DECIDED, [DOOR, { facts: [DOOR] }], /side door/],
+  ['a fact in everyday words, in a talk about work to do,', IN_PASSING, [DOOR, { facts: [DOOR] }], /side door/],
+  // Neither of the two is stored as a decision or a fact: a rule is what the page is about, a remark leaves it about the discussion.
+  ['a rule', DECIDED, ['Our policy is bank transfer only for the seaside client, no cards.', {}], /bank transfer only/],
+  ['a statement in a talk about work to do', IN_PASSING, [NO_CARDS, {}], /seaside client/],
+  ['a statement that ends with a question', DECIDED, ['Every client pays by bank transfer from now on, that is our standard process. Okay for everyone?', {}], /standard process$/],
+  ['a question about it', DECIDED, ['Do we tell the seaside client about the new invoice day of every month?', {}], null],
 ] as const) {
   test(`${name} beside a decision that was saved by hand is ${kept ? 'kept' : 'no reason for a second page'}`, async () => {
-    const spaceId = await createSpace(`batch-beside-${kept ? name.split(' ').at(-1) : 'question'}`);
-    const first = await seedMessage(spaceId, `Decision: ${BY_HAND.decision}`, 0, USER_ID, { confidence: 0.95, ...BY_HAND });
+    const spaceId = await createSpace(`batch-beside-${crypto.randomUUID().slice(0, 8)}`);
+    const first = await seedMessage(spaceId, saved, 0, USER_ID, { confidence: 0.95, ...BY_HAND });
     const other = await seedMessage(spaceId, second[0], 180, USER_TWO_ID, { confidence: 0.95, ...second[1], ...('facts' in second[1] ? { facts: [...second[1].facts] } : {}) } as any);
     const pageId = `chat-batch-wiki-${crypto.randomUUID()}`;
     await db.insert(wikiPages).values({
@@ -427,6 +437,18 @@ test('a decision that comes after the first run goes into the page the first run
   await seedMessage(spaceId, 'Thanks, that works for me.', 240, USER_ID);
   await runBatch(spaceId);
   assert.equal((await intentsForMessages([first, second])).length, 2);
+});
+
+test('a remark after a decision that has its page makes no second page about that decision', async () => {
+  const spaceId = await createSpace('batch-remark');
+  const first = await seedMessage(spaceId, 'Decision: the riverside client orders are invoiced on the last Friday of the month.', 0, USER_ID,
+    { confidence: 0.95, decision: 'the riverside client orders are invoiced on the last Friday of the month.' });
+  await runBatch(spaceId);
+  const remark = await seedMessage(spaceId, 'Great, I will let the client know this afternoon.', 120, USER_TWO_ID, { confidence: 0.7 });
+  await runBatch(spaceId);
+  assert.deepEqual((await intentsForMessages([remark])).map((intent) => intent.proposed_action), ['wiki_update']);
+  const pages = await db.selectDistinct({ id: wikiPages.id }).from(wikiPages).innerJoin(wikiCitations, eq(wikiCitations.page_id, wikiPages.id)).where(inArray(wikiCitations.source_id, [first, remark]));
+  assert.equal(pages.length, 1);
 });
 
 test('chat-knowledge-batch never captures an incoming webhook post; the same words from a person are captured', async () => {
