@@ -52,7 +52,7 @@ import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
 import { DESCRIPTION_DRAFT, onUnsavedAsked } from '@/lib/unsaved-changes';
-import { chosenNow, hasSaved, onItsWay, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, valueOf, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
+import { chosenNow, hasSaved, isRefusedForGood, noticeOfRefusal, onItsWay, onTaskSaved, savedNotice, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, unsavedNotice, valueOf, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
 import { useToast, withdrawToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
@@ -1823,31 +1823,31 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   /**
    * Says that a change was not saved, with one button. "Try again" sends it in place of what the page knew when the
    * message came. When somebody else changed the field meanwhile, the message says what it holds now (`changed`), and
-   * "Use mine" sends the change in place of that value and no other.
+   * "Use mine" sends the change in place of that value and no other. One refused for good has no button.
    */
-  const sayUnsaved = (id: string, change: Record<string, unknown>, message: string, changed: (value: unknown) => string, { current, expected }: Pick<Refusal, 'current' | 'expected'>, names?: (answer: any) => Partial<Task>) => {
+  const sayUnsaved = (id: string, change: Record<string, unknown>, message: (refusal: { reason: string; code?: string }) => string, changed: (value: unknown) => string, { reason, code, current, expected }: Pick<Refusal, 'reason' | 'current' | 'expected'> & { code?: string }, names?: (answer: any) => Partial<Task>) => {
     const thing = thingsOf(change)[0]!;
     const now = current && valueOf(current, thing);
     const replaces = !current ? expected : thing in change ? { [thing]: [now] } : { metadata: { [Object.keys(change.metadata as object)[0]!]: [now] } };
     toastRef.current({
-      message: current ? changed(now) : message,
+      message: current ? changed(now) : message({ reason, code }),
       tone: 'error',
-      once: unsavedNotice(id, thing),
-      action: {
+      once: noticeOfRefusal(id, thing, code),
+      ...(!isRefusedForGood(code) && { action: {
         label: current ? 'Use mine' : 'Try again',
         run: tryChangeAgain(id, thing, async () => {
           const { refusal } = await changeTask(id, change, { names, tryAgain: true, replaces });
-          if (!refusal?.current) return refusal;
+          if (!refusal || !(refusal.current || isRefusedForGood(refusal.code))) return refusal;
           // Another message in the place of this one, once this one has let the keyboard go.
           setTimeout(() => sayUnsaved(id, change, message, changed, refusal, names));
           return null;
         }),
-      },
+      } }),
     });
   };
 
-  const sayTitleUnsaved = (id: string, words: string, { reason, current, expected }: Pick<Refusal, 'reason' | 'current' | 'expected'>) => sayUnsaved(id, { title: words }, `The title “${words}” was not saved. ${reason}`,
-    (title) => `The title was changed to “${title}” meanwhile, so “${words}” was not saved.`, { current, expected });
+  const sayTitleUnsaved = (id: string, words: string, refusal: Pick<Refusal, 'reason' | 'current' | 'expected'> & { code?: string }) => sayUnsaved(id, { title: words }, ({ reason }) => `The title “${words}” was not saved. ${reason}`,
+    (title) => `The title was changed to “${title}” meanwhile, so “${words}” was not saved.`, refusal);
 
   const title = useTaskTitle({
     taskId,
@@ -1857,9 +1857,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       withdrawToast(unsavedNotice(id, 'title'));
       const again = (replaces: ExpectedValues) => void changeTask(id, { title: words }, { replaces, again, session }).then(({ refusal }) => refusal && sayTitleUnsaved(id, words, refusal));
       const { refusal } = await changeTask(id, { title: words }, { now: leaving, shown: { title: from }, replaces, again, session });
-      return refusal && { reason: refusal.reason, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
+      return refusal && { reason: refusal.reason, code: refusal.code, unsure: refusal.status === 0 || refusal.status >= 500, expected: refusal.expected, ...(refusal.current && { newer: String(refusal.current.title ?? '') }) };
     },
-    onLeftUnsaved: (id, words, { reason, newer, expected }) => sayTitleUnsaved(id, words, { reason, expected, ...(newer !== undefined && { current: { title: newer } }) }),
+    onLeftUnsaved: (id, words, { reason, code, newer, expected }) => sayTitleUnsaved(id, words, { reason, code, expected, ...(newer !== undefined && { current: { title: newer } }) }),
   });
 
   /**
@@ -1881,9 +1881,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (took) say(`${name} saved.`, { once: savedNotice(id, thing) });
     if (!refusal) return;
     withdrawToast(savedNotice(id, thing));
-    if (refusal.code === 'PROJECT_DELETED') return say(refusal.reason, { tone: 'error' });
     const unsaved = value === null ? 'was not cleared' : `“${words(value)}” was not saved`;
-    sayUnsaved(id, change, `${name} ${unsaved}. ${refusal.reason}`,
+    sayUnsaved(id, change, ({ reason, code }) => (isRefusedForGood(code) ? reason : `${name} ${unsaved}. ${reason}`),
       (now) => changedMeanwhileText(name, now === null ? null : words(now), value === null ? null : words(value)), refusal, names);
   };
 

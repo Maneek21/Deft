@@ -193,6 +193,8 @@ for (const [how, reply] of [['never answers', 'silent'], ['cannot be reached', '
   test(`a log out while the server ${how}: the page is signed out at once, and the browser’s subscription ends all the same`, async (t) => {
     const f = await open(t, { answer: (path) => (path === '/api/auth/logout' ? reply : undefined) });
     await f.signedIn('ana');
+    // The page's own first read of the notification state is done.
+    await f.page.getByText('Enabled').waitFor();
     f.log.length = 0;
     const { shown, gone, over } = await f.page.evaluate(async () => {
       const from = performance.now();

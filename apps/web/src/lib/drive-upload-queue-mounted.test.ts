@@ -11,6 +11,7 @@ import path from 'node:path';
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
+const launch = () => chromium.launch(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {});
 const { build } = require('esbuild');
 
 const ORIGIN = 'http://127.0.0.1';
@@ -63,7 +64,7 @@ const itemsOf = (tab: any): Promise<Item[]> => tab.$$eval('li', (rows: Element[]
 })));
 
 test('mounted: files switched off while uploads wait, nothing more is sent; what waited fails and what was sending is cancelled', async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(15_000);
@@ -109,7 +110,7 @@ test('mounted: files switched off while uploads wait, nothing more is sent; what
 });
 
 test('mounted: files off and straight back on: what was cancelled still says files were off, nothing old restarts, and a new upload is sent', async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(15_000);
@@ -172,7 +173,7 @@ function Harness() {
     createElement('div', { id: 'chat' }, createElement(UploadProgress, { progress: chat.progress, uploading: chat.uploading, error: chat.error, onDismissError: () => chat.setError(null) })));
 }
 createRoot(document.getElementById('root')).render(createElement(Harness));`);
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(15_000);
@@ -201,6 +202,53 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`);
     assert.deepEqual(refused, ['/api/drive-files', '/api/upload'], 'each file is sent once: a full storage is not tried again');
     assert.equal(await tab.evaluate(() => (window as any).__saved ?? false), false, 'nothing is shown as saved');
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: files sent from chat one after the other stop when the session ends', async () => {
+  const script = await bundleOf(`import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { useFileUpload } from ${JSON.stringify(path.join(web, 'src/components/file-upload.tsx'))};
+function Harness() {
+  const chat = useFileUpload();
+  window.__send = (names) => { window.__done = null; void chat.uploadFiles(names.map((name) => new File(['notes'], name, { type: 'text/plain' }))).then((files) => { window.__done = files.length; }); };
+  return createElement('p', null, 'ready');
+}
+createRoot(document.getElementById('root')).render(createElement(Harness));`);
+  const browser = await launch();
+  try {
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(15_000);
+    const sent: string[] = [];
+    let answer: () => Promise<void> = async () => {};
+    await tab.route('**/*', async (route: any) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== ORIGIN) return route.abort();
+      if (url.pathname === '/uploads') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
+      if (url.pathname !== '/api/upload') return route.abort();
+      const name = /filename="([^"]+)"/.exec(route.request().postData() ?? '')?.[1] ?? '';
+      sent.push(name);
+      const reply = () => route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: name, url: `/${name}`, name, type: 'text/plain', size: 5 }) });
+      if (name === 'first.txt') answer = reply; else await reply();
+    });
+    await tab.goto(`${ORIGIN}/uploads`);
+    const signIn = (who: string) => tab.evaluate((token: string) => { for (const key of ['deft-access-token', 'deft-refresh-token']) localStorage.setItem(key, token); }, who);
+    await signIn('priya');
+    await tab.addScriptTag({ content: script });
+    await tab.getByText('ready').waitFor();
+
+    for (const [switched, all] of [[false, ['first.txt', 'second.txt']], [true, ['first.txt']]] as const) {
+      sent.length = 0;
+      await tab.evaluate(() => (window as any).__send(['first.txt', 'second.txt']));
+      for (const end = Date.now() + 5_000; sent.length < 1 && Date.now() < end;) await tab.waitForTimeout(20);
+      if (switched) await signIn('leo');
+      await answer();
+      await tab.waitForFunction(() => (window as any).__done !== null);
+      assert.deepEqual(sent, all);
+      assert.equal(await tab.evaluate(() => (window as any).__done), all.length);
+    }
   } finally {
     await browser.close();
   }
