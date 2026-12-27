@@ -226,11 +226,12 @@ export async function humanProjectList(args: { query?: string; include_archived?
   if (scopeError) return scopeError;
   const query = (args.query ?? '').trim().toLowerCase();
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
+  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
     SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks
     FROM projects p
-    LEFT JOIN users lead ON lead.id = p.lead_id
+    LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
     LEFT JOIN tasks t ON t.project_id = p.id AND t.org_id = p.org_id
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
@@ -251,10 +252,11 @@ export async function humanResolveProject(args: { query?: string; limit?: number
   const query = args.query?.trim();
   if (!query) return errorResult('resolve_project requires query');
   const lookupQuery = query.includes('-') ? (query.split('-')[0] ?? query) : query;
+  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
     SELECT p.id, p.name, p.prefix, p.lead_id, lead.name AS lead_name, p.is_archived, p.updated_at
     FROM projects p
-    LEFT JOIN users lead ON lead.id = p.lead_id
+    LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
       AND p.is_archived = false
@@ -289,13 +291,14 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
   if (scopeError) return scopeError;
   if (!args.project_id) return errorResult('project_get requires project_id');
   if (!(await userCanSeeProject(ctx, args.project_id))) return errorResult('project_get: project not found');
+  const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
   const rows = await db.execute(sql`
     SELECT p.id, p.name, p.prefix, p.description, p.lead_id, lead.name AS lead_name, p.is_archived, p.created_at, p.updated_at,
            count(t.id) FILTER (WHERE t.is_deleted = false)::int AS total_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status NOT IN ('done', 'cancelled'))::int AS open_tasks,
            count(t.id) FILTER (WHERE t.is_deleted = false AND t.status = 'done')::int AS done_tasks
     FROM projects p
-    LEFT JOIN users lead ON lead.id = p.lead_id
+    LEFT JOIN users lead ON lead.id = p.lead_id AND ${personVisibleSql(viewer, sql`p.lead_id`)}
     LEFT JOIN tasks t ON t.project_id = p.id AND t.org_id = p.org_id
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
     WHERE p.org_id = ${ctx.org_id}

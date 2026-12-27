@@ -110,7 +110,20 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 const FRAME_LISTS = { use: [readByTheFrame] };
 
+/**
+ * The frame holds a lot of whoever is signed in: rooms, an open thread, counts, who is online, a call and what rings, all
+ * heard over their connection. Another tab can sign in the next one while this frame stands, so a frame goes with the
+ * session it was for, also for a late answer. The next one waits for its session as the first did, already connected; a
+ * renewal is no new session.
+ */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  const { sessionCacheScope } = useAuth();
+  const [frame, setFrame] = useState({ of: sessionCacheScope, turn: 0 });
+  if (sessionCacheScope !== frame.of) setFrame({ of: sessionCacheScope, turn: frame.of ? frame.turn + 1 : frame.turn });
+  return <AppFrame key={frame.turn}>{children}</AppFrame>;
+}
+
+function AppFrame({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
   useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
@@ -295,8 +308,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
     const session = draftSession();
-    /** No newer load, and still the same session: another tab can end it while the answer is on its way. */
-    const current = () => loadGeneration === spacesLoadGeneration.current && session === draftSession();
+    // Another tab can end the session while an answer is on its way. The list is nobody's then.
+    const over = () => session !== draftSession();
+    const current = () => loadGeneration === spacesLoadGeneration.current && !over();
     const acceptLevels = notificationLevels.beginRead();
     const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
@@ -304,8 +318,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const ownRoom = ownRoomKey();
     const res = await api.get('/api/spaces');
     if (!res.ok || !current()) return null;
-    const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
+    const rows = await res.json();
     if (!current()) return null;
+    const loadedSpaces = lostSpaces.current.filterRead<Space>(rows, lossMark);
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
@@ -327,7 +342,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const unreadRes = await api.get('/api/spaces/unread');
     if (unreadRes.ok && current()) {
       const counts: { space_id: string; unread: number }[] = await unreadRes.json();
-      if (!current()) return loadedSpaces;
+      if (!current()) return over() ? null : loadedSpaces;
       const serverCounts = new Map(counts.map((count) => [count.space_id, count.unread]));
       setUnreadCounts((previous) => {
         const next = new Map<string, number>();
@@ -348,7 +363,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       });
       setUnreadCountsLoaded(true);
     }
-    return loadedSpaces;
+    return over() ? null : loadedSpaces;
   }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {
