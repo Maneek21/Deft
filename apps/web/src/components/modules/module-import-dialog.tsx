@@ -6,7 +6,7 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { refreshModuleCaches } from '@/hooks/use-modules';
 import { parseModuleCsv, mapModuleImportRows } from '@/lib/module-import';
-import { moduleApiError, moduleRecordHref, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
+import { moduleApiError, moduleRecordHref, moduleRequestError, type ModuleCollection, type ModuleInstallation } from '@/lib/modules';
 
 type Preview = { preview_digest: string; new_count: number; skipped_count: number; invalid_count: number;
   rows: { index: number; state: string; issues: string[]; matches: { id: string; label: string; archived: boolean }[] }[] };
@@ -52,15 +52,15 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
             try {
               const next = { collection_key: collection.key, match_field: matchField, expected_manifest_digest: installedModule.manifestDigest, rows: mapModuleImportRows(collection, mapping, rows) };
               const response = await api.post(`/api/modules/${encodeURIComponent(installedModule.slug)}/import/preview`, next);
-              if (!response.ok) throw new Error(await moduleApiError(response, 'Unable to preview import.'));
+              if (!response.ok) throw await moduleRequestError(response, 'Unable to preview import.', { collection, data: {} });
               setPreview(await response.json()); setInput(next); if (!intent) setIntent(crypto.randomUUID());
             } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to preview import.'); } finally { setBusy(false); }
           }}>{busy ? 'Working…' : 'Preview import'}</button>
         </>}
-        {error && <p role="alert" className="rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
+        {error && <p role="alert" className="whitespace-pre-line break-words rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
         {preview && !result && <div className="space-y-3">
           <p role="status" className="font-medium">{preview.new_count} new · {preview.skipped_count} skipped · {preview.invalid_count} invalid</p>
-          <ul className="max-h-48 overflow-auto space-y-2 text-xs">{preview.rows.map((row) => <li key={row.index}><strong>Row {row.index + 1}: {row.state.replaceAll('_', ' ')}</strong>{row.issues.map((issue) => <p key={issue}>{issue}</p>)}{row.matches.map((match) => <p key={match.id}>{match.archived ? `${match.label} (archived; skipped)` : <Link className="underline" href={moduleRecordHref(installedModule.slug, collection.key, match.id)}>{match.label}</Link>}</p>)}</li>)}</ul>
+          <ul className="max-h-48 overflow-auto space-y-2 text-xs">{preview.rows.map((row) => <li key={row.index}><strong>Row {row.index + 1}: {row.state.replaceAll('_', ' ')}</strong>{row.issues.map((issue) => <p key={issue} className="break-words">{issue}</p>)}{row.matches.map((match) => <p key={match.id}>{match.archived ? `${match.label} (archived; skipped)` : <Link className="underline" href={moduleRecordHref(installedModule.slug, collection.key, match.id)}>{match.label}</Link>}</p>)}</li>)}</ul>
           <button type="button" className="deft-btn deft-btn-primary" disabled={busy || preview.invalid_count > 0 || preview.new_count === 0} onClick={async () => {
             if (!input) return; setBusy(true); setError(null);
             try {

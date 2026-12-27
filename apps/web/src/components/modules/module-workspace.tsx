@@ -21,10 +21,12 @@ import { ModuleRecordFormDialog } from '@/components/modules/module-record-form'
 import { ModuleSavedViews } from '@/components/modules/module-saved-views';
 import { ModuleFollowUpQueue } from '@/components/modules/module-followup-queue';
 import { moduleBoardMovePayload, type ModuleBoardMove } from '@/lib/module-board';
+import { ModulePageHold, useHeldModulePage } from '@/components/modules/module-page-hold';
 import {
   ModuleErrorState,
   ModuleIcon,
   ModuleLoadingState,
+  ModuleOffState,
 } from '@/components/modules/module-primitives';
 import { api } from '@/lib/api';
 import { getAppNavigationItems, getAppNavigationModuleOwner } from '@/lib/app-navigation';
@@ -39,7 +41,9 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import {
   getDefaultModuleCollection,
-  moduleApiError,
+  isModuleOffError,
+  modulePageTrouble,
+  moduleRequestError,
   moduleCollectionHref,
   resolveModuleView,
 } from '@/lib/modules';
@@ -77,7 +81,11 @@ export function ModuleWorkspace() {
     && !appNavigationState.error
     && Boolean(appOwner);
   const moduleState = useModule(slug);
-  const installedModule = moduleState.module;
+  const { kept, value: pageHold } = useHeldModulePage(
+    !moduleState.error && moduleState.module?.enabled ? moduleState.module : null,
+    modulePageTrouble(moduleState.error, moduleState.module?.enabled === false),
+  );
+  const installedModule = kept ?? moduleState.module;
   const compatibilityCollection = searchParams.get('collection');
   const requestedCollection = params?.collectionKey ?? compatibilityCollection;
   const matchedCollection = installedModule
@@ -185,14 +193,15 @@ export function ModuleWorkspace() {
       expected_manifest_digest: installedModule.manifestDigest,
       idempotency_key: idempotencyKey,
     });
-    if (!response.ok) throw new Error(await moduleApiError(response, `Unable to create ${collection.singularName.toLowerCase()}.`));
+    if (!response.ok) throw await moduleRequestError(response, `Unable to create ${collection.singularName.toLowerCase()}.`, { collection, data });
     await recordsState.mutate();
     await refreshModuleCaches(installedModule.slug);
     setNotice(`${collection.singularName} created.`);
   };
 
   const handleBoardMove: ModuleBoardMove = async (record, field, value, manifestDigest, idempotencyKey) => {
-    const response = await api.patch(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(record.id)}`, moduleBoardMovePayload(record, field, value, manifestDigest, idempotencyKey));
+    const change = moduleBoardMovePayload(record, field, value, manifestDigest, idempotencyKey);
+    const response = await api.patch(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(record.id)}`, change);
     if (!response.ok) {
       if (response.status === 409) {
         setActionError('This record or its app changed. Reopen the record to review its latest values.');
@@ -200,7 +209,7 @@ export function ModuleWorkspace() {
         await refreshModuleCaches(slug).catch(() => undefined);
         throw new Error('This record or its app changed. Close this dialog and reopen it to use the latest values.');
       }
-      throw new Error(await moduleApiError(response, 'Unable to change this record.'));
+      throw await moduleRequestError(response, 'Unable to change this record.', collection ? { collection, data: { ...record.data, ...change.patch } } : undefined);
     }
     await recordsState.mutate();
     await refreshModuleCaches(slug);
@@ -268,8 +277,9 @@ export function ModuleWorkspace() {
     }), { scroll: false });
   };
 
+  if (!kept && user?.role !== 'guest' && isModuleOffError(moduleState.error)) return <ModuleOffState canManage={canManage} />;
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
-  if (moduleState.error || !installedModule) {
+  if ((moduleState.error && !kept) || !installedModule) {
     return (
       <ModuleErrorState
         isGuest={user?.role === 'guest'}
@@ -283,6 +293,7 @@ export function ModuleWorkspace() {
   const pageTitle = showFollowUps ? 'Linked tasks' : collection?.name ?? installedModule.manifest.name;
 
   return (
+    <ModulePageHold.Provider value={pageHold}>
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <header
         className="flex flex-shrink-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 md:items-center md:px-6 md:py-4"
@@ -348,12 +359,7 @@ export function ModuleWorkspace() {
           )}
 
           {!installedModule.enabled ? (
-            <EmptyState
-              icon={<Settings2 size={20} style={{ color: 'var(--outline)' }} />}
-              title="This app is off"
-              description="Its records are kept. A workspace owner or admin can turn it back on in Settings → Apps."
-              action={canManage ? { label: 'Open app settings', href: MODULE_SETTINGS_HREF } : undefined}
-            />
+            <ModuleOffState canManage={canManage} />
           ) : showFollowUps ? <ModuleFollowUpQueue key={slug} slug={slug} /> : !collection || !view ? (
             <EmptyState
               icon={<TableProperties size={20} style={{ color: 'var(--outline)' }} />}
@@ -481,5 +487,6 @@ export function ModuleWorkspace() {
         />
       )}
     </div>
+    </ModulePageHold.Provider>
   );
 }
