@@ -25,7 +25,7 @@ function token(claims: Record<string, string>): string {
   return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
 }
 
-type Viewer = 'member' | 'admin' | 'owner';
+type Viewer = 'guest' | 'member' | 'admin' | 'owner';
 const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerOnly, can_manage: viewer === 'owner' || (viewer === 'admin' && !ownerOnly) });
 
 function employee(id: string, name: string, ownerOnly: boolean, viewer: Viewer) {
@@ -267,6 +267,51 @@ test('agent overview limits actions to managers and requires a current owner for
       }
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a guest’s pages of an agent stand without its figures: the server leaves them out', async () => {
+  const pages = await Promise.all(['agent-employees/page.tsx', 'agent/page.tsx', 'agent-employees/[id]/access/page.tsx', 'agent-employees/[id]/heartbeats/page.tsx']
+    .map((page) => bundle(`src/app/(app)/settings/${page}`)));
+  const [fleet, overview, sharing, usage] = pages as [string, string, string, string];
+  const { daily_action_count: _count, last_work_outcome_at: _worked, ...left } = employee('helper', 'Helper', false, 'guest');
+  const told = {
+    ...left, certification_status: 'verified', last_mcp_call_at: new Date().toISOString(), pending_action_count: 0,
+    access_profile: { preset: 'workspace', owner_user_id: 'someone', owner_name: null, allowed_user_ids: [], allowed_team_ids: [], invoke_summary: 'Everyone in the workspace', resource_summary: 'All projects and the chats it has joined' },
+  };
+  const api = (p: string) => (p === '/api/agent-employees' ? [told] : p === '/api/agent-employees/helper' ? told
+    : p === '/api/agent-employees/helper/turns' ? { turns: [], limit: 20 } : p === '/api/agent/actions' ? []
+      : p === '/api/agent-employees/helper/heartbeats' ? new Response(JSON.stringify({ error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' }), { status: 403 }) : undefined);
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const open = async (script: string, params: Record<string, string> = {}) => {
+    const tab = await mount(browser, script, 'guest', params, api);
+    const errors: string[] = [];
+    tab.on('pageerror', (error: Error) => errors.push(error.message));
+    return { tab, done: async () => {
+      assert.doesNotMatch(await tab.locator('body').innerText(), /undefined|NaN|Invalid Date|actions today|turns \/ 24h|No triggers|Working|Daily limit reached/);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    } };
+  };
+  try {
+    const list = await open(fleet);
+    await list.tab.getByRole('link', { name: /Helper/ }).getByText('Online', { exact: true }).first().waitFor();
+    await list.done();
+
+    const all = await open(overview);
+    await all.tab.getByRole('button', { name: 'Open drawer for Helper' }).click();
+    await all.tab.getByTestId('employee-drawer').waitFor();
+    await all.done();
+
+    const who = await open(sharing, { id: 'helper' });
+    await who.tab.getByText('Helper').first().waitFor();
+    await who.done();
+
+    const numbers = await open(usage, { id: 'helper' });
+    await numbers.tab.getByText('Only people who can manage this agent can see its usage.').waitFor();
+    await numbers.done();
   } finally {
     await browser.close();
   }

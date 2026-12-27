@@ -603,6 +603,45 @@ test('MCP task_update, agent_employee_list/get and idempotent replays follow the
   assert.equal((await humanAgentEmployeeGet({ employee_id: hiddenAgentEmployee }, mcp(guest))).isError, true);
   assert.ok(parse(await humanAgentEmployeeList({ include_paused: true }, mcp(sharer))).some((row: any) => row.id === hiddenAgentEmployee));
 
+  // How much an agent did today, and when, is for others than a guest of a room it is in; what it may do stays.
+  await c.query('UPDATE agent_employees SET daily_action_count = 7, max_daily_actions = 50, daily_action_reset_at = now(), last_work_outcome_at = now() WHERE id = $1', [agentEmployee]);
+  const agentTold = async (viewer: string) => {
+    const listed = parse(await humanAgentEmployeeList({ include_paused: true }, mcp(viewer))).find((row: any) => row.id === agentEmployee);
+    const one = parse(await humanAgentEmployeeGet({ employee_id: agentEmployee }, mcp(viewer)));
+    return { count: one.daily_action_count, limit: one.max_daily_actions, worked: [listed, one].map((row) => typeof row.last_work_outcome_at), names: [listed.name, one.name] };
+  };
+  // The same on the web, in the list, with its numbers, and at the address of the agent; and what people wrote about it.
+  const settings = (await c.query('SELECT connection_notes, heartbeat_config, heartbeat_overrides, trigger_subscriptions, daily_cost_cents FROM agent_employees WHERE id = $1', [agentEmployee])).rows[0];
+  await c.query(`UPDATE agent_employees SET connection_notes = 'gpv note', heartbeat_config = '"gpv check"', trigger_subscriptions = '{gpv.trigger}', daily_cost_cents = 12,
+    heartbeat_overrides = coalesce(heartbeat_overrides, '{}') || '{"checklist":["gpv item"]}' WHERE id = $1`, [agentEmployee]);
+  const kept = ['connection_notes', 'daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'heartbeat_config', 'heartbeat_overrides', 'last_work_outcome_at', 'trigger_subscriptions', 'updated_at'];
+  const figures = ['avg_latency_ms_24h', 'last_turn_at', 'recent_turn_count_24h'];
+  const webTold = async (viewer: string) => Promise.all(['/api/agent-employees', '/api/agent-employees?expand=stats', `/api/agent-employees/${agentEmployee}`].map(async (path) => {
+    const { body } = await get(viewer, path);
+    const row = Array.isArray(body) ? body.find((one: any) => one.id === agentEmployee) : body;
+    return { name: row.name, limit: row.max_daily_actions, count: row.daily_action_count, held: [...kept, ...figures].filter((field) => field in row), written: JSON.stringify(row).match(/gpv (?:note|check|item)|gpv\.trigger/g) ?? [] };
+  }));
+  try {
+    for (const told of await webTold(guest)) assert.deepEqual(told, { name: 'Agatha Agent', limit: 50, count: undefined, held: [], written: [] });
+    for (const viewer of [sharer, admin, owner]) {
+      const told = await webTold(viewer);
+      assert.deepEqual(told.map(({ name, limit, count }) => ({ name, limit, count })), told.map(() => ({ name: 'Agatha Agent', limit: 50, count: 7 })));
+      assert.deepEqual(told.map(({ held }) => held), [kept, [...kept, ...figures], kept]);
+      for (const { written } of told) assert.deepEqual([...written].sort(), ['gpv check', 'gpv item', 'gpv note', 'gpv.trigger']);
+    }
+    for (const tool of [await humanAgentEmployeeList({ include_paused: true }, mcp(guest)), await humanAgentEmployeeGet({ employee_id: agentEmployee }, mcp(guest))]) {
+      const text = tool.content[0]!.text;
+      assert.match(text, /Agatha Agent/);
+      for (const field of [...kept, ...figures, 'gpv note', 'gpv check', 'gpv item', 'gpv.trigger']) assert.equal(text.includes(field), false, field);
+    }
+  } finally {
+    await c.query('UPDATE agent_employees SET connection_notes = $2, heartbeat_config = $3, heartbeat_overrides = $4, trigger_subscriptions = $5, daily_cost_cents = $6 WHERE id = $1', [agentEmployee,
+      settings.connection_notes, settings.heartbeat_config && JSON.stringify(settings.heartbeat_config), settings.heartbeat_overrides && JSON.stringify(settings.heartbeat_overrides), settings.trigger_subscriptions, settings.daily_cost_cents]);
+  }
+  const names = ['Agatha Agent', 'Agatha Agent'];
+  assert.deepEqual(await agentTold(guest), { count: undefined, limit: 50, worked: ['undefined', 'undefined'], names });
+  for (const viewer of [sharer, admin, owner]) assert.deepEqual(await agentTold(viewer), { count: 7, limit: 50, worked: ['string', 'string'], names });
+
   // A result stored while Stella Friend was a member is not repeated to her as a guest.
   const key = `gpv-replay-${run}`;
   const first = await humanTaskUpdate({ task_id: task, patch: { priority: 'p1' }, idempotency_key: key }, writer(friend));
