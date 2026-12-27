@@ -18,6 +18,7 @@ import ConfirmDialog from '../confirm-dialog';
 import { AppDialog } from '../overlay-primitives';
 import { Callout } from '../controls/callout';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
+import { useLeaveQuestion } from '@/lib/use-leave-question';
 import { useIsGuest } from '@/hooks/use-is-guest';
 
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
@@ -84,11 +85,14 @@ export function CreateEventModal({
     createIntentRef.current.cancel();
     onClose();
   }, [onClose]);
-  // What the person has put in, as text: closing the window asks before it is lost.
-  const filledIn = JSON.stringify([title.trim(), date, endDate, startTime, endTime, repeat, location.trim(), link, description.trim(), attendees.map((a) => a.id)]);
+  // What the person has put in, as text: nothing drops it without a question. While it is being saved nothing is lost.
+  const filledIn = JSON.stringify([title.trim(), date, endDate, startTime, endTime, repeats ? repeat : null, location.trim(), link, description.trim(), attendees.map((a) => a.id)]);
   const [filledAtFirst] = useState(filledIn);
-  const [leaving, setLeaving] = useState(false);
-  const handleClose = () => { if (filledIn === filledAtFirst) leave(); else setLeaving(true); };
+  const asks = filledIn !== filledAtFirst && !submitting;
+  // What happens after the window is closed: nothing more, or the way out that was taken (a link, Back).
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const letLeave = useLeaveQuestion(asks, useCallback((next: () => void) => setLeaving(() => next), []), 'event');
+  const handleClose = () => { if (asks) setLeaving(() => () => undefined); else leave(); };
 
   useEffect(() => {
     api.get('/api/members').then(async res => {
@@ -419,8 +423,8 @@ export function CreateEventModal({
         confirmLabel="Leave"
         cancelLabel="Keep editing"
         danger
-        onConfirm={leave}
-        onCancel={() => setLeaving(false)}
+        onConfirm={() => { letLeave(); leave(); leaving(); }}
+        onCancel={() => setLeaving(null)}
       />
     )}
   </>);

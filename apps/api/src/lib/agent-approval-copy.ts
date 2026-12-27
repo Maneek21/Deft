@@ -121,6 +121,28 @@ export function normalizeApprovalSurfaceCopy(text: string, byOthers = false): st
   return mentionsInlineCard ? normalized : `${normalized.trim()}\n\n${APPROVAL_CARD_COPY}`;
 }
 
+/**
+ * Whether a word of `then` comes after one of `first` in the same line. In two steps: as one pattern with a gap of any
+ * length, every `first` would read the rest of a long line again.
+ */
+function followedBy(sentence: string, first: RegExp, then: RegExp): boolean {
+  return sentence.split('\n').some((line) => {
+    const found = first.exec(line);
+    return !!found && then.test(line.slice(found.index + found[0].length));
+  });
+}
+const APPROVAL = /\bapproval\b/iu, APPROVAL_OR_APPROVE = /\b(?:approval|approve)\b/iu;
+const DECIDE = /\b(?:approve|dismiss|confirm)\b/iu, CARD = /\b(?:card|proposal|action)\b/iu;
+/** Words that, one after the other, say that something waits for an approval. */
+const NEEDS_APPROVAL: Array<[first: RegExp, then: RegExp]> = [
+  [/\b(?:await(?:s|ing)?|pending|wait(?:s|ing)?|require(?:s|d)?|need(?:s|ed)?|queue(?:s|d)?)\b/iu, APPROVAL],
+  [APPROVAL, /\b(?:pending|required|needed)\b/iu],
+  [/\b(?:before|after|once|when|until)\b/iu, APPROVAL_OR_APPROVE],
+  [APPROVAL_OR_APPROVE, /\b(?:before|to proceed)\b/iu],
+  [DECIDE, CARD],
+  [CARD, DECIDE],
+];
+
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(reply: string, outcome: string): string {
   // The steps that have no card stay as they are: this decision was not about them.
@@ -134,10 +156,7 @@ export function reconcileApprovalReplyText(reply: string, outcome: string): stri
       // Standing authorization rules remain true after this proposal resolves.
       const standingRule = /\b(?:policy|policies|rule|rules)\s+(?:is|are|requires?|needs?)\b|\bapproval\s+(?:for|on)\s+(?:every|all)\b|\b(?:every|all)\s+\w+\s+(?:requires?|needs?)\s+approval\b/iu;
       if (standingRule.test(sentence)) return true;
-      const approvalDependency = /\b(?:await(?:s|ing)?|pending|wait(?:s|ing)?|require(?:s|d)?|need(?:s|ed)?|queue(?:s|d)?)\b[^\n]*\bapproval\b|\bapproval\b[^\n]*\b(?:pending|required|needed)\b/iu;
-      const approvalCondition = /\b(?:before|after|once|when|until)\b[^\n]*\b(?:approval|approve)\b|\b(?:approval|approve)\b[^\n]*\b(?:before|to proceed)\b/iu;
-      const approvalPrompt = /\b(?:approve|dismiss|confirm)\b[^\n]*\b(?:card|proposal|action)\b|\b(?:card|proposal|action)\b[^\n]*\b(?:approve|dismiss|confirm)\b/iu;
-      return !approvalDependency.test(sentence) && !approvalCondition.test(sentence) && !approvalPrompt.test(sentence);
+      return !NEEDS_APPROVAL.some(([first, then]) => followedBy(sentence, first, then));
     })
     .join('')
     .replace(/\n{3,}/gu, '\n\n').trim();

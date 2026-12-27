@@ -279,6 +279,8 @@ test('the window of an event asks before it drops what was typed, and never with
   const question = page.getByRole('dialog', { name: 'Leave without saving?' });
   const cancel = () => form.getByRole('button', { name: 'Cancel' }).click();
   const openForm = () => page.getByRole('button', { name: 'New event' }).click();
+  /** Whether the browser asks before the tab is closed or loaded again. */
+  const tabAsks = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
 
   await openForm();
   await form.waitFor();
@@ -286,8 +288,19 @@ test('the window of an event asks before it drops what was typed, and never with
   await form.waitFor({ state: 'detached' });
   assert.equal(await question.count(), 0, 'nothing was typed');
 
+  // What a choice taken back leaves behind out of sight is no change.
+  await openForm();
+  assert.equal(await tabAsks(), false);
+  for (const [menu, choice] of [[/^Repeats:/, 'Every week'], [/^Ends:/, 'After a number of times'], [/^Repeats:/, 'Does not repeat']] as const) {
+    await form.getByRole('button', { name: menu }).click();
+    await page.getByRole('menuitemradio', { name: choice }).click();
+  }
+  await cancel();
+  await form.waitFor({ state: 'detached' });
+
   await openForm();
   await form.getByLabel('Title').fill('Hall visit');
+  assert.equal(await tabAsks(), true);
   for (const close of [cancel, () => page.keyboard.press('Escape'), () => form.getByRole('button', { name: 'Close' }).click()]) {
     await close();
     await question.getByText('What you filled in for this event will be lost.').waitFor();
@@ -310,6 +323,7 @@ test('the window of an event asks before it drops what was typed, and never with
   await cancel();
   await question.getByRole('button', { name: 'Leave' }).click();
   await form.waitFor({ state: 'detached' });
+  assert.equal(await tabAsks(), false);
   assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method !== 'GET').length), 0);
 
   // Saving closes the window without a question.

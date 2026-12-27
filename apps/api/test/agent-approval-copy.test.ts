@@ -187,3 +187,28 @@ test('a long run of blanks holds nothing up, and the sentence about the list is 
     }
   }
 });
+
+test('a decided proposal: a long text holds nothing up, and which sentences go is what the three patterns said before', () => {
+  for (const part of ['approval ', 'once ', 'approve ', 'card ', 'needs ', 'policy ', 'once\n']) for (const end of ['', 'x', 'approval']) {
+    const from = performance.now();
+    reconcileApprovalReplyText(`${part.repeat(Math.ceil(100_000 / part.length))}${end}`, 'Done.');
+    const took = performance.now() - from;
+    assert.ok(took < 1500, `${JSON.stringify([part, end])}: ${took} ms`);
+  }
+  const before = [
+    /\b(?:await(?:s|ing)?|pending|wait(?:s|ing)?|require(?:s|d)?|need(?:s|ed)?|queue(?:s|d)?)\b[^\n]*\bapproval\b|\bapproval\b[^\n]*\b(?:pending|required|needed)\b/iu,
+    /\b(?:before|after|once|when|until)\b[^\n]*\b(?:approval|approve)\b|\b(?:approval|approve)\b[^\n]*\b(?:before|to proceed)\b/iu,
+    /\b(?:approve|dismiss|confirm)\b[^\n]*\b(?:card|proposal|action)\b|\b(?:card|proposal|action)\b[^\n]*\b(?:approve|dismiss|confirm)\b/iu,
+  ];
+  const words = ['awaits', 'Pending', 'needs', 'queued', 'approval', 'Approval', 'approve', 'approved', 'required', 'before', 'once', 'to proceed', 'dismiss', 'confirm', 'card', 'proposal', 'action', 'actions', 'the', 'task', 'Ana', 'unapproval', 'card-approve', 'wait,', '“approval”', 'é'];
+  let state = 7;
+  const next = (below: number) => { state = (state * 48271) % 2147483647; return state % below; };
+  let gone = 0;
+  for (let i = 0; i < 4000; i += 1) {
+    const sentence = `T ${Array.from({ length: 1 + next(5) }, () => words[next(words.length)]).join(next(9) === 0 ? '\u00a0' : ' ')}`;
+    const goes = before.some((pattern) => pattern.test(sentence));
+    gone += Number(goes);
+    assert.equal(reconcileApprovalReplyText(sentence, 'Done.'), goes ? 'Done.' : `${sentence.trim()}\n\nDone.`, sentence);
+  }
+  assert.ok(gone > 500 && gone < 3500, `${gone} of 4000`);
+});
