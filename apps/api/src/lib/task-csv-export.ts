@@ -397,7 +397,8 @@ function dayInZone(tz: string): (value: Date | null) => string {
 
 /** `fallback` names what has no letters or digits in its name. */
 export function fileNamePart(name: string, fallback = 'project'): string {
-  const part = name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
-  // The invisible sign that follows many an emoji counts as a mark.
+  // The invisible signs in and after an emoji go first: one of them counts as a mark and would stay in the name.
+  const part = name.replace(/[\u{FE0F}\u{200D}]/gu, '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  // A mark alone is not a name.
   return /[\p{L}\p{N}]/u.test(part) ? part : fallback;
 }

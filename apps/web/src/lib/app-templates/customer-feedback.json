@@ -141,7 +141,7 @@
           "name": "By date",
           "type": "timeline",
           "start_field": "said_on",
-          "fields": ["title", "answer_by", "said_by", "kind"],
+          "fields": ["title", "answer_by", "kind", "said_by"],
           "quick_filters": [
             { "key": "new", "name": "Not looked at yet", "filters": [{ "field": "state", "operator": "eq", "value": "new" }] },
             {

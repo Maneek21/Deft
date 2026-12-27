@@ -131,8 +131,11 @@ test('a board, a table or a timeline that is narrowed by a date shows that date'
   for (const template of APP_TEMPLATES) {
     for (const { collection, view, preset } of presetsOf(template)) {
       if (view.type !== 'board' && view.type !== 'table' && view.type !== 'timeline') continue;
-      // A timeline shows its own dates by where a record stands.
-      const shown = view.type === 'timeline' ? [...view.fields, view.start_field, view.end_field] : view.fields;
+      // A timeline shows its own dates by where a record stands, and of the fields only the first two after the title.
+      const title = collection.search?.title_field;
+      const shown = view.type === 'timeline'
+        ? [...view.fields.filter((field) => field !== title).slice(0, 2), view.start_field, view.end_field]
+        : view.fields;
       for (const { field, operator } of preset.filters) {
         if (operator === 'date_relative') assert.ok(shown.includes(field), `${template.key}: ${collection.key}/${view.key}, ${preset.name} shows ${field}`);
       }
