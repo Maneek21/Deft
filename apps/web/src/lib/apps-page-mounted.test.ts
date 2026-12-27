@@ -56,6 +56,7 @@ const installation = (manifest: any, digest: string) => ({ id: `inst-${manifest.
 const MISFIT_LINE = 'Candidates → Name: now required, but empty in "Dana Example"';
 const MISFIT = { error: MISFIT_LINE, code: 'MODULE_VALIDATION_ERROR', details: { lines: [MISFIT_LINE], record_count: 1 } };
 const MISFIT_TEXT = `The file is fine, but 1 record in this app does not fit it: ${MISFIT_LINE} Nothing was saved.`;
+const BUSY = { error: 'Another check is running. Try again in a few seconds.', code: 'MODULE_CHECK_BUSY' };
 const file = (name: string, value: unknown) => ({ name, mimeType: 'application/json', buffer: Buffer.from(typeof value === 'string' ? value : JSON.stringify(value, null, 2)) });
 
 // Failure-only diagnostics for a page that does not finish loading: what the
@@ -89,7 +90,7 @@ function watchPage(tab: any) {
 test('Apps page: one upload button routes every file kind to its existing endpoint', { timeout: 180_000 }, async () => {
   const script = await bundle();
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
-  const state = { modules: [installation(hiring('1.0.0'), 'sha256:active')] as any[], pairing: false, upgradeAnswer: 200, misfit: null as any };
+  const state = { modules: [installation(hiring('1.0.0'), 'sha256:active')] as any[], pairing: false, upgradeAnswer: 200, misfit: null as any, busy: false };
   const calls: Array<{ method: string; path: string; body: string | null; ifMatch?: string }> = [];
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -107,7 +108,7 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
       if (p === '/api/modules/bundled') return reply(200, { modules: [{ slug: 'contacts', module_id: 'com.deft.contacts', name: 'Contacts', description: 'People and companies.', version: '1.0.0', icon: 'users', installed: false }] });
       if (p === '/api/apps' && method === 'GET') return reply(200, { apps: [], developer_pairing: { available: state.pairing } });
       if (p === '/api/modules/sideload') { const manifest = JSON.parse(request.postData()); state.modules.push(installation(manifest, 'sha256:vendors')); return reply(201, { module: state.modules.at(-1) }); }
-      if (p === '/api/modules/hiring/upgrade/check') return state.misfit ? reply(400, state.misfit) : reply(200, { ok: true });
+      if (p === '/api/modules/hiring/upgrade/check') return state.busy ? reply(429, BUSY) : state.misfit ? reply(400, state.misfit) : reply(200, { ok: true });
       if (p === '/api/modules/hiring/upgrade') {
         if (state.upgradeAnswer === 409) return reply(409, { error: 'The active module schema changed before the update started.', code: 'MODULE_CONFLICT' });
         state.modules[0] = installation(JSON.parse(request.postData()), 'sha256:next'); return reply(200, { module: state.modules[0] });
@@ -141,6 +142,10 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
     await input.setInputFiles(file('hiring.json', hiring('1.1.0')));
     await tab.getByRole('button', { name: 'Update to v1.1.0' }).click();
     await tab.getByText(/schema changed before the update started\. Refresh and try again\./).waitFor();
+    // The look before had said yes: the refusal takes the place of that, and of the button.
+    assert.equal(await tab.getByText('everything in the app fits it', { exact: false }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Update to v1.1.0' }).count(), 0);
+    assert.ok(await tab.getByRole('heading', { name: /Hiring pipeline v1\.0\.0/ }).evaluate((el: Element) => el === document.activeElement));
 
     // The same button upgrades an installed app, with its active digest.
     state.upgradeAnswer = 200;
@@ -157,6 +162,13 @@ test('Apps page: one upload button routes every file kind to its existing endpoi
     assert.equal(await tab.getByRole('button', { name: /^Update to/ }).count(), 0);
     await tab.getByRole('button', { name: 'Cancel', exact: true }).click();
     state.misfit = null;
+
+    // Another check runs: that says nothing about the file, so it is the page's message.
+    state.busy = true;
+    await input.setInputFiles(file('hiring.json', hiring('1.2.0')));
+    await tab.getByRole('status').getByText(BUSY.error).waitFor();
+    assert.equal(await tab.getByText('Check the update').count(), 0);
+    state.busy = false;
 
     // An App Kit package goes to inspect.
     await input.setInputFiles(file('app.deftapp.json', fixture.package));
@@ -223,7 +235,7 @@ test('Apps page: templates install with no file, the Defty question sets access,
   const script = await bundle();
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   const contactsManifest = { schema_version: '1', id: 'com.deft.contacts', slug: 'contacts', version: '1.0.0', name: 'Contacts', collections: [{ key: 'people', name: 'People', fields: [{ key: 'name', label: 'Name', type: 'text' }] }] };
-  const state = { modules: [installation(hiring('1.0.0'), 'sha256:active'), { ...installation(contactsManifest, 'sha256:contacts'), source: 'bundled' }] as any[], upgradeAnswer: 200, misfit: null as any };
+  const state = { modules: [installation(hiring('1.0.0'), 'sha256:active'), { ...installation(contactsManifest, 'sha256:contacts'), source: 'bundled' }] as any[], upgradeAnswer: 200, misfit: null as any, checkGate: null as Promise<void> | null, checkStatus: 400 };
   const calls: Array<{ method: string; path: string; body: string | null; ifMatch?: string }> = [];
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
@@ -242,7 +254,7 @@ test('Apps page: templates install with no file, the Defty question sets access,
       if (p === '/api/apps' && method === 'GET') return reply(200, { apps: [], developer_pairing: { available: false } });
       if (p === '/api/modules/sideload') { state.modules.push(installation(JSON.parse(request.postData()), 'sha256:new')); return reply(201, { module: state.modules.at(-1) }); }
       if (method === 'PATCH' && p.startsWith('/api/modules/')) return reply(200, { module: {} });
-      if (p === '/api/modules/hiring/upgrade/check') return state.misfit ? reply(400, state.misfit) : reply(200, { ok: true });
+      if (p === '/api/modules/hiring/upgrade/check') { await state.checkGate; return state.checkStatus === 0 ? route.abort() : state.misfit ? reply(400, state.misfit) : reply(200, { ok: true }); }
       if (p === '/api/modules/hiring/upgrade') {
         if (state.upgradeAnswer === 409) return reply(409, { error: 'The active module schema changed before the update started.', code: 'MODULE_CONFLICT' });
         state.modules[0] = installation(JSON.parse(request.postData()), 'sha256:next'); return reply(200, { module: state.modules[0] });
@@ -295,6 +307,31 @@ test('Apps page: templates install with no file, the Defty question sets access,
     await tab.getByRole('button', { name: 'Check', exact: true }).click();
     await tab.getByRole('alert').getByText(MISFIT_TEXT).waitFor();
     assert.equal(await tab.getByText('Looks good.', { exact: false }).count(), 0);
+    // A failure that comes after the text was changed is about the old text.
+    let answer!: () => void;
+    const holdCheck = () => { state.checkGate = new Promise<void>((done) => { answer = done; }); };
+    const checkButton = tab.getByRole('button', { name: 'Check', exact: true });
+    const checkRuns = () => tab.locator('button:has-text("Check"):disabled').waitFor();
+    holdCheck(); state.checkStatus = 0;
+    await checkButton.click(); await checkRuns();
+    await editor.fill(`${await editor.inputValue()} `);
+    answer();
+    await tab.locator('button:has-text("Check"):enabled').waitFor();
+    assert.equal(await tab.getByRole('alert').count(), 0);
+    // Close works while a Check runs, and its late answer goes nowhere.
+    state.checkStatus = 400;
+    const kept = await editor.inputValue();
+    holdCheck();
+    await checkButton.click(); await checkRuns();
+    await tab.getByRole('button', { name: 'Close the Hiring pipeline file' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await tab.getByRole('button', { name: 'Edit Hiring pipeline' }).click();
+    await editor.waitFor();
+    const answered = tab.waitForResponse((response: any) => response.url().endsWith('/upgrade/check'));
+    answer(); await answered;
+    await editor.fill(kept.trimEnd());
+    assert.equal(await tab.getByText(MISFIT_TEXT).count(), 0);
+    state.checkGate = null;
     state.misfit = null;
     state.upgradeAnswer = 409;
     await tab.getByRole('button', { name: 'Save', exact: true }).click();

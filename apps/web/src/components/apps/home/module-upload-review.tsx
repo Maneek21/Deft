@@ -36,7 +36,8 @@ export function ModuleUploadReview({
 }) {
   const upgrade = decision.mode === 'upgrade';
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { headingRef.current?.focus(); }, []);
+  // Also when a refusal takes the Update button away.
+  useEffect(() => { headingRef.current?.focus(); }, [refusal]);
   const fromVersion = upgrade ? decision.target.manifest.version : null;
   // The server refuses an update that is not a higher version, so say so here and offer no Update.
   const notHigher = fromVersion !== null && (compareVersions(preview.version, fromVersion) ?? 1) <= 0;

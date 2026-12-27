@@ -59,6 +59,8 @@ export function ModuleRecordFormDialog({
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  /** Lines of the error above the form that a choice has settled since. */
+  const [settled, setSettled] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [optionalOpen, setOptionalOpen] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(createIntentKey);
@@ -70,8 +72,8 @@ export function ModuleRecordFormDialog({
   const [relationLabels, setRelationLabels] = useState<Record<string, string>>({});
   const heldReason = useModulePageHold(open);
   // What is in the form at this moment, for an answer that comes back while the person types on.
-  const typedRef = useRef({ values, changedFields });
-  typedRef.current = { values, changedFields };
+  const typedRef = useRef({ values, changedFields, conflicts });
+  typedRef.current = { values, changedFields, conflicts };
   const wasOpenRef = useRef(false);
   const submitErrorRef = useRef<HTMLDivElement>(null);
 
@@ -80,6 +82,7 @@ export function ModuleRecordFormDialog({
       setValues(initialValues);
       setErrors({});
       setSubmitError(null);
+      setSettled([]);
       setChangedFields(new Set());
       setIdempotencyKey(createIntentKey());
       setOptionalOpen(false);
@@ -141,6 +144,8 @@ export function ModuleRecordFormDialog({
       return next;
     });
     // It was about the value that is no longer there.
+    const said = errors[conflict.key];
+    if (said) setSettled((current) => [...current, ...said.split('\n')]);
     setErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== conflict.key)));
   };
 
@@ -153,7 +158,10 @@ export function ModuleRecordFormDialog({
       setSubmitError(`Someone else changed this record, and the newest version could not be loaded. What you typed is still here. ${error instanceof Error ? error.message : ''}`.trim());
       return;
     }
-    const merged = mergeModuleRecordEdit(collection, from, latest, typedRef.current.values, typedRef.current.changedFields);
+    const typed = typedRef.current;
+    const yours = new Set(typed.conflicts.filter((conflict) => conflict.choice === 'mine').map((conflict) => conflict.key));
+    const merged = mergeModuleRecordEdit(collection, from, latest, typed.values, typed.changedFields, yours);
+    const open = merged.conflicts.filter((conflict) => conflict.choice === null);
     const labels = (keys: string[]) => fields.filter((field) => keys.includes(field.key)).map((field) => field.label).join(', ');
     const updated = labels(merged.updated);
     setValues(merged.values);
@@ -166,8 +174,8 @@ export function ModuleRecordFormDialog({
     setMergeNotice([
       'Someone else changed this record while you were editing. What you typed is still here.',
       updated && `New values from them: ${updated}.`,
-      merged.conflicts.length > 0
-        ? `You both changed: ${labels(merged.conflicts.map((conflict) => conflict.key))}. Choose which value to keep, then save.`
+      open.length > 0
+        ? `You both changed: ${labels(open.map((conflict) => conflict.key))}. Choose which value to keep, then save.`
         : 'Look it over, then save again.',
     ].filter(Boolean).join('\n'));
   };
@@ -195,6 +203,7 @@ export function ModuleRecordFormDialog({
 
     setBusy(true);
     setSubmitError(null);
+    setSettled([]);
     setMergeNotice(null);
     try {
       await onSubmit(outgoing, idempotencyKey, update?.unsetFields ?? [], relations, base ?? undefined);
@@ -269,6 +278,7 @@ export function ModuleRecordFormDialog({
     );
   };
 
+  const shownError = submitError?.split('\n').filter((line) => !settled.includes(line)).join('\n');
   const title = record ? `Edit ${collection.singularName}` : `New ${collection.singularName}`;
   return (
     <AppDialog
@@ -301,15 +311,15 @@ export function ModuleRecordFormDialog({
     >
       <form id="module-record-form" className="space-y-4" onSubmit={handleSubmit}>
         {heldReason && <ModuleHeldNotice>{`${heldReason} What you typed is still here.`}</ModuleHeldNotice>}
-        {(submitError || mergeNotice) && (
+        {(shownError || mergeNotice) && (
           <div
             ref={submitErrorRef}
             role="alert"
             tabIndex={-1}
             className="whitespace-pre-line break-words rounded-lg px-3 py-2 text-[0.8125rem]"
-            style={{ color: 'var(--on-surface)', background: submitError ? 'var(--danger-subtle)' : 'var(--surface-container-high)' }}
+            style={{ color: 'var(--on-surface)', background: shownError ? 'var(--danger-subtle)' : 'var(--surface-container-high)' }}
           >
-            {submitError ?? mergeNotice}
+            {shownError || mergeNotice}
           </div>
         )}
         {fields.length === 0 ? (

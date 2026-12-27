@@ -395,6 +395,7 @@ function dayInZone(tz: string): (value: Date | null) => string {
   };
 }
 
-export function fileNamePart(name: string): string {
-  return name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'project';
+/** `fallback` names what has no letters or digits in its name. */
+export function fileNamePart(name: string, fallback = 'project'): string {
+  return name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || fallback;
 }

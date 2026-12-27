@@ -21,7 +21,7 @@ import { AppFileEditor, appFileReadOnlyReason, downloadAppFile } from '@/compone
 import { ManifestSummary } from '@/components/apps/manifest-summary';
 import { agentAccessPatchFor } from '@/lib/module-describe';
 import { APP_TEMPLATES, appTemplateInstallName, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
-import { saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
+import { fetchModuleCheck, saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
@@ -55,6 +55,9 @@ type PendingModule = { source: string; preview: ModuleManifestPreview; decision:
 type Message = { tone: 'error' | 'success'; text: string; href?: string; hrefLabel?: string };
 
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback;
+
+/** The server's no to an update, as opposed to a server that is busy or fails. */
+const isUpdateRefusal = (response: Response) => response.status < 500 && response.status !== 429;
 
 export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const { user } = useAuth();
@@ -121,8 +124,10 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         if (decision.mode === 'upgrade') {
           // The look before the update: the server tries it and takes it back.
           const request = moduleUploadRequest(decision);
-          const response = await api.fetch(`${request.path}/check`, { method: 'POST', headers: request.headers, body: source });
-          if (!response.ok) refusal = await moduleUpdateError(response, `Unable to update ${preview.name}.`);
+          const response = await fetchModuleCheck(`${request.path}/check`, { method: 'POST', headers: request.headers, body: source });
+          if (!response.ok) refusal = await moduleUpdateError(response, `Unable to check ${preview.name}.`);
+          // Not about the file: the server is busy, or failed.
+          if (refusal && !isUpdateRefusal(response)) throw new Error(refusal);
         }
         setPendingModule({ source, preview, decision, refusal });
         return;
@@ -157,7 +162,11 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
       const request = moduleUploadRequest(decision);
       const response = await api.fetch(request.path, { method: 'POST', headers: request.headers, body: source });
       if (!response.ok) {
-        throw new Error(await (decision.mode === 'upgrade' ? moduleUpdateError(response, `Unable to update ${preview.name}.`) : moduleApiError(response, `Unable to install ${preview.name}.`)));
+        const text = await (decision.mode === 'upgrade' ? moduleUpdateError(response, `Unable to update ${preview.name}.`) : moduleApiError(response, `Unable to install ${preview.name}.`));
+        if (decision.mode !== 'upgrade' || !isUpdateRefusal(response)) throw new Error(text);
+        // The look before had said yes: the review now says why not.
+        setPendingModule((current) => current === pendingModule ? { ...current, refusal: text } : current);
+        return;
       }
       const accessPatch = decision.mode === 'install' ? agentAccessPatchFor(agentRead) : null;
       const accessSet = accessPatch ? await api.patch(`/api/modules/${encodeURIComponent(preview.slug)}`, accessPatch).then((r) => r.ok, () => false) : true;

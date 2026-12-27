@@ -5,10 +5,11 @@ import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { DeftModuleManifest } from '@deft/shared/modules';
-import { closeDb } from '../src/lib/db.js';
+import { resourceRelationSets } from '@deft/db/schema';
+import { closeDb, db } from '../src/lib/db.js';
 import { parseCsv } from '../src/lib/module-csv-import.js';
 import { exporting } from '../src/lib/task-csv-export.js';
-import { createModuleRecord, humanModuleActor, installModuleFromManifest, updateModuleInstallation, type ModuleInstallationView } from '../src/lib/module-service.js';
+import { createModuleRecord, humanModuleActor, installModuleFromManifest, readModuleListForExport, updateModuleInstallation, type ModuleInstallationView } from '../src/lib/module-service.js';
 import { replaceResourceRelation } from '../src/lib/resource-relation-service.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
@@ -145,6 +146,38 @@ test('the file names only the people the list names: who left or was never here 
     await ws.run(sql`DELETE FROM module_mutation_receipts WHERE record_id = ${id}`);
     await ws.run(sql`DELETE FROM module_records WHERE id = ${id}`);
   }
+});
+
+test('a list whose name has no letters or digits is called list, and asks nothing about links to other apps', options, async () => {
+  const signs = await installModuleFromManifest(actor(), {
+    schema_version: '1', id: 'workspace.signs', slug: 'signs', version: '1.0.0', name: 'Signs',
+    collections: [{ key: 'signs', name: '★ & ★', fields: [{ key: 'name', label: 'Name', type: 'text', required: true }], search: search('name') }],
+  } as DeftModuleManifest, { source: 'sideloaded' });
+  await make(signs, 'signs', { name: 'Star' });
+  const response = await as(people.member!)('export', { collection_key: 'signs' }, 'signs');
+  assert.match(response.headers.get('content-disposition')!, /^attachment; filename="list-\d{4}-\d{2}-\d{2}\.csv"/);
+  assert.deepEqual((await file(response)).rows, [['Star']]);
+
+  // The tables that the rows of a list are read from.
+  const tablesFor = async (module_id: string, collection_key: string) => {
+    const tables: unknown[] = [];
+    const watched = new Proxy(db, { get(target, key) {
+      const value = Reflect.get(target, key) as unknown;
+      if (key !== 'select') return typeof value === 'function' ? value.bind(target) : value;
+      return (...fields: []) => {
+        const builder = target.select(...fields);
+        const from = builder.from.bind(builder);
+        builder.from = ((table: never) => { tables.push(table); return from(table); }) as typeof builder.from;
+        return builder;
+      };
+    } });
+    const list = await readModuleListForExport(watched, actor(), { module_id, collection_key, filters: [] }, 10);
+    tables.length = 0;
+    await list.rows(list.ids.slice(0, 1));
+    return tables;
+  };
+  assert.equal((await tablesFor('workspace.signs', 'signs')).includes(resourceRelationSets), false);
+  assert.equal((await tablesFor('workspace.loans', 'loans')).includes(resourceRelationSets), true);
 });
 
 test('all pages are in the file, in the order of the list', options, async () => {
