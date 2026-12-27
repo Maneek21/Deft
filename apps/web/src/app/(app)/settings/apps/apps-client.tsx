@@ -21,7 +21,7 @@ import { AppFileEditor, appFileReadOnlyReason, downloadAppFile } from '@/compone
 import { ManifestSummary } from '@/components/apps/manifest-summary';
 import { agentAccessPatchFor } from '@/lib/module-describe';
 import { APP_TEMPLATES, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
-import { checkModuleManifestEdit, saveModuleManifestEdit } from '@/lib/module-version-bump';
+import { saveModuleManifestEdit, tryModuleManifestEdit } from '@/lib/module-version-bump';
 import { api } from '@/lib/api';
 import { copyOrShow } from '@/lib/copy-text';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
@@ -29,6 +29,7 @@ import { useAuth } from '@/lib/auth-context';
 import { appApiError, canEnableAppWithoutReview, canStageConnectedUpgrade, isConnectedAppManifest, normalizeAppInspection, type AppInspection, type AppInstallation } from '@/lib/apps';
 import {
   moduleApiError,
+  moduleUpdateError,
   normalizeModuleInstallation,
   previewModuleManifestJson,
   type BundledModule,
@@ -51,7 +52,7 @@ import { refreshApps, useAppRealtime, useApps } from '@/hooks/use-apps';
 import { refreshModuleCaches, useBundledModules, useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 
 type UploadTarget = { kind: 'module'; module: ModuleInstallation } | { kind: 'package'; app: AppInstallation } | null;
-type PendingModule = { source: string; preview: ModuleManifestPreview; decision: ModuleManifestUploadDecision };
+type PendingModule = { source: string; preview: ModuleManifestPreview; decision: ModuleManifestUploadDecision; refusal: string | null };
 type Message = { tone: 'error' | 'success'; text: string; href?: string; hrefLabel?: string };
 
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error && reason.message ? reason.message : fallback;
@@ -117,7 +118,14 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
         const decision = planModuleUpload(preview, installedModules.modules, target?.kind === 'module' ? target.module.id : null);
         setAgentRead(false);
         setEditingId(null);
-        setPendingModule({ source, preview, decision });
+        let refusal: string | null = null;
+        if (decision.mode === 'upgrade') {
+          // The look before the update: the server tries it and takes it back.
+          const request = moduleUploadRequest(decision);
+          const response = await api.fetch(`${request.path}/check`, { method: 'POST', headers: request.headers, body: source });
+          if (!response.ok) refusal = await moduleUpdateError(response, `Unable to update ${preview.name}.`);
+        }
+        setPendingModule({ source, preview, decision, refusal });
         return;
       }
       if (target?.kind === 'module') throw new Error(`This is an App Kit package. To update ${target.module.manifest.name || target.module.slug}, choose its app file.`);
@@ -150,7 +158,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
       const request = moduleUploadRequest(decision);
       const response = await api.fetch(request.path, { method: 'POST', headers: request.headers, body: source });
       if (!response.ok) {
-        throw new Error(await moduleApiError(response, decision.mode === 'upgrade' ? `Unable to update ${preview.name}.` : `Unable to install ${preview.name}.`));
+        throw new Error(await (decision.mode === 'upgrade' ? moduleUpdateError(response, `Unable to update ${preview.name}.`) : moduleApiError(response, `Unable to install ${preview.name}.`)));
       }
       const accessPatch = decision.mode === 'install' ? agentAccessPatchFor(agentRead) : null;
       const accessSet = accessPatch ? await api.patch(`/api/modules/${encodeURIComponent(preview.slug)}`, accessPatch).then((r) => r.ok, () => false) : true;
@@ -312,7 +320,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
           <div className="flex items-start justify-between gap-3"><div><h2 className="deft-section-title">One-time Codex pairing</h2><p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Enter this only in the CLI prompt. It expires at {new Date(pairing.expires_at).toLocaleTimeString()} and cannot be replayed.</p></div><button type="button" onClick={() => setPairing(null)} aria-label="Dismiss pairing" className="deft-icon-button shrink-0"><X size={16} aria-hidden /></button></div>
           <div className="mt-3 flex items-center gap-2"><code className="rounded-lg px-3 py-2 text-base font-semibold tracking-widest" style={{ background: 'var(--surface-container-high)' }}>{pairing.code}</code><button type="button" className="deft-btn deft-btn-secondary" onClick={() => void copyOrShow(pairing.code).then(setCopied)}>{copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {copied ? 'Copied' : 'Copy'}</button></div>
         </section>}
-        {pendingModule && <ModuleUploadReview preview={pendingModule.preview} decision={pendingModule.decision} busy={busy === pendingModule.preview.slug} locked={busy !== null} onCancel={() => { setPendingModule(null); focusUpload(); }} onConfirm={() => void confirmModule()} summary={
+        {pendingModule && <ModuleUploadReview preview={pendingModule.preview} decision={pendingModule.decision} refusal={pendingModule.refusal} busy={busy === pendingModule.preview.slug} locked={busy !== null} onCancel={() => { setPendingModule(null); focusUpload(); }} onConfirm={() => void confirmModule()} summary={
           <ManifestSummary
             manifest={pendingModule.preview.manifest}
             {...(pendingModule.decision.mode === 'install'
@@ -320,7 +328,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
               : { installedCollectionKeys: pendingModule.decision.target.manifest.collections.map(({ key }) => key) })}
           />
         } />}
-        {editingModule && !selectedId && <AppFileEditor key={editingModule.id} module={editingModule} locked={busy !== null} onClose={() => { const id = editingModule.id; setEditingId(null); focusAfterClose(`apps-edit-${id}`); }} onCheck={async (source, base) => { const checked = await checkModuleManifestEdit(source, { version: base.version, moduleId: editingModule.moduleId, slug: editingModule.slug }); return checked.ok ? { ok: true, version: checked.preview.version } : { ok: false, lines: checked.lines }; }} onSave={async (source, base) => { setBusy('edit'); try { const saved = await saveModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); const updated = normalizeModuleInstallation(saved.module); await refreshModuleCaches(editingModule.slug); return { version: saved.version, source: saved.source, digest: updated?.manifestDigest ?? null }; } finally { setBusy(null); } }} />}
+        {editingModule && !selectedId && <AppFileEditor key={editingModule.id} module={editingModule} locked={busy !== null} onClose={() => { const id = editingModule.id; setEditingId(null); focusAfterClose(`apps-edit-${id}`); }} onCheck={async (source, base) => { const checked = await tryModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); return checked.ok ? { ok: true, version: checked.preview.version } : { ok: false, lines: checked.lines }; }} onSave={async (source, base) => { setBusy('edit'); try { const saved = await saveModuleManifestEdit({ slug: editingModule.slug, source, activeDigest: base.digest, activeVersion: base.version, moduleId: editingModule.moduleId }); const updated = normalizeModuleInstallation(saved.module); await refreshModuleCaches(editingModule.slug); return { version: saved.version, source: saved.source, digest: updated?.manifestDigest ?? null }; } finally { setBusy(null); } }} />}
         {pending && <InspectionCard pending={pending.inspection} upgradeTarget={pending.upgradeTarget} busy={busy === 'stage'} locked={busy !== null} onCancel={() => { setPending(null); focusUpload(); }} onStage={() => void stage()} />}
         {selectedId ? (
           isLoading ? <div className="flex min-h-48 items-center justify-center"><Loader2 className="animate-spin" role="img" aria-label="Loading apps" /></div>

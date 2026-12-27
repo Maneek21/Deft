@@ -2513,14 +2513,37 @@ export async function installBundledModule(
   return installModuleFromManifest(actorValue, manifest, { source: 'bundled' });
 }
 
+type ModuleUpgradeOptions = {
+  source: 'bundled' | 'sideloaded' | 'registry';
+  expected_active_manifest_digest?: string;
+};
+
+/** Thrown at the end of a checked update, so that its transaction is taken back. */
+class ModuleUpgradeCheckPassed extends Error {}
+
+/**
+ * Check in the app editor: the very update that Save makes, always taken back.
+ * It throws what the update would throw, and returns when the update would be
+ * saved. It keeps nothing and sends no live signal.
+ */
+export async function checkModuleInstallationUpgrade(
+  actor: ModuleActor,
+  routeSlug: string,
+  manifest: unknown,
+  options: ModuleUpgradeOptions,
+): Promise<void> {
+  try {
+    await upgradeModuleInstallationToManifest(actor, routeSlug, manifest, { ...options, check_only: true });
+  } catch (error) {
+    if (!(error instanceof ModuleUpgradeCheckPassed)) throw error;
+  }
+}
+
 export async function upgradeModuleInstallationToManifest(
   actorValue: ModuleActor,
   routeSlug: string,
   manifestValue: unknown,
-  options: {
-    source: 'bundled' | 'sideloaded' | 'registry';
-    expected_active_manifest_digest?: string;
-  },
+  options: ModuleUpgradeOptions & { check_only?: boolean },
 ): Promise<ModuleInstallationView> {
   const actor = validatedActor(actorValue);
   assertLifecycleAccess(actor);
@@ -2784,7 +2807,20 @@ export async function upgradeModuleInstallationToManifest(
       .for('update');
     for (const savedView of savedViews) {
       const config = ModuleSavedViewConfigSchema.parse(savedView.config);
-      validateSavedViewConfig(manifest, savedView.collection_key, config);
+      try {
+        validateSavedViewConfig(manifest, savedView.collection_key, config);
+      } catch (error) {
+        if (!(error instanceof ModuleError)) throw error;
+        // Saved views are personal: only their owner is told the name.
+        const view = savedView.owner_user_id === actor.actor_id
+          ? `Your saved view "${cleanIssueLabel(savedView.name) ?? savedView.id}"`
+          : 'A view that another member saved';
+        throw new ModuleError(
+          `${view} does not fit version ${manifest.version} of the app: ${error.message}`,
+          error.code,
+          error.status,
+        );
+      }
     }
 
     const now = new Date();
@@ -2869,6 +2905,7 @@ export async function upgradeModuleInstallationToManifest(
         saved_views_revalidated: savedViews.length,
       },
     });
+    if (options.check_only) throw new ModuleUpgradeCheckPassed();
     return { installation, version: activated };
   });
 

@@ -1067,6 +1067,25 @@ export async function moduleApiError(response: Response, fallback: string): Prom
   return detail;
 }
 
+/**
+ * Why an update of an installed app was refused, for Check, Save and an
+ * uploaded new version alike. When what is already in the app stands in the
+ * way, it says that the file is fine and what to do.
+ */
+export async function moduleUpdateError(response: Response, fallback: string): Promise<string> {
+  const body = await response.clone().json().catch(() => null) as { code?: unknown; details?: { record_count?: unknown } } | null;
+  if (body?.code !== 'MODULE_VALIDATION_ERROR') return moduleApiError(response, fallback);
+  const count = body.details?.record_count;
+  const misfits = typeof count === 'number'
+    ? `${count} record${count === 1 ? '' : 's'} in this app ${count === 1 ? 'does' : 'do'}`
+    : 'what is already in this app does';
+  return [
+    `The file is fine, but ${misfits} not fit it:`,
+    readableErrorLines(body) ?? readableErrorText(body) ?? fallback,
+    'Nothing was saved. Fix that in the app first, in archived records too, or change the file so that it fits.',
+  ].join('\n');
+}
+
 export function moduleRecordHref(slug: string, collectionKey: string, recordId: string): string {
   return `/modules/${encodeURIComponent(slug)}/${encodeURIComponent(collectionKey)}/${encodeURIComponent(recordId)}`;
 }
