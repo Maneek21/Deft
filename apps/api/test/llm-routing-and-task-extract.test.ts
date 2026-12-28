@@ -60,7 +60,7 @@ test('OpenAI answers with Astra and does the small jobs with Luna, while provide
   assert.equal(getModelConfig('reason', { ...cfg, ai_models: { reason: { provider: 'anthropic', model: 'pinned' } } }).model, 'pinned');
 });
 
-test('OpenRouter defaults name no model OpenAI retires in January 2027, and answer without thinking first', async (t) => {
+test('OpenRouter defaults name no model OpenAI retires in January 2027, and ask each for thinking it accepts', async (t) => {
   const sent: any[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     sent.push(JSON.parse(String(init.body)));
@@ -73,7 +73,8 @@ test('OpenRouter defaults name no model OpenAI retires in January 2027, and answ
   assert.deepEqual(sent.map(({ model, max_tokens, reasoning }) => [model, max_tokens, reasoning]), [
     ['openai/gpt-6-luna', 256, { effort: 'none' }],
     ['openai/gpt-6-luna', 256, { effort: 'none' }],
-    ['openai/gpt-6.2-sol', 256, { effort: 'none' }],
+    // This one always thinks and refuses `none`; its thinking gets room of its own beside the answer.
+    ['openai/gpt-6.2-sol', 256 + 4_096, { effort: 'low' }],
     ['openai/gpt-6-luna', 256, { effort: 'none' }],
   ]);
 
@@ -83,4 +84,16 @@ test('OpenRouter defaults name no model OpenAI retires in January 2027, and answ
     await llm({ task: 'extract', messages, orgConfig: { ...orgConfig, ai_models: { extract: { provider: 'openrouter', ...route } } } });
   }
   assert.deepEqual(sent.map(({ model, reasoning }) => [model, reasoning ?? null]), [['mistralai/mistral-large', null], ['openai/gpt-5.4-mini', null]]);
+});
+
+test('an answer that used up its length before the first word is a failure, not an empty answer', async (t) => {
+  let message: object = { content: null };
+  let finish_reason = 'length';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message, finish_reason }] }));
+  const ask = () => llm({ task: 'reason', messages: [{ role: 'user', content: 'hi' }], maxTokens: 256, orgConfig: { api_keys: { openrouter: 'or-key' } } });
+  await assert.rejects(ask(), /incomplete/);
+  message = { content: 'The first half' };
+  assert.equal((await ask()).text, 'The first half', 'words that did come are kept');
+  message = { content: '' }; finish_reason = 'stop';
+  assert.equal((await ask()).text, '', 'an answer that ended by itself is given on as it is');
 });

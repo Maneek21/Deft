@@ -171,19 +171,30 @@ test('GET /api/inbox hides read queue rows unless history is requested', async (
 });
 
 test('GET /api/inbox surfaces DM unread', async () => {
+  // Not the time of the request, and after the reader came into the chat.
+  const sentAt = new Date(Date.now() + 60_000);
   const [m] = await db.insert(messages).values({
     org_id: testOrgId,
     space_id: dmSpaceId,
     user_id: dmPartnerId,
     content: 'hello there',
+    created_at: sentAt,
   }).returning();
   createdMessageIds.push(m.id);
 
   const res = await app.request('/api/inbox');
-  const body = await res.json() as { items: { kind: string; id: string; dm?: { space_id: string } }[] };
+  const body = await res.json() as { unread_count: number; items: { kind: string; id: string; created_at: string; dm?: { space_id: string } }[] };
   const dm = body.items.find((it) => it.kind === 'dm_unread' && it.dm?.space_id === dmSpaceId);
   assert.ok(dm, 'DM unread should appear');
   assert.equal(dm.id, `dm:${dmSpaceId}`);
+  assert.equal(dm.created_at, sentAt.toISOString(), 'the time of its last message');
+
+  // It is on the page its time belongs to, and counted on each.
+  const before = async (at: number) => (await app.request(`/api/inbox?cursor=${new Date(at).toISOString()}`)).json() as Promise<typeof body>;
+  const [later, earlier] = [await before(sentAt.getTime() + 1), await before(sentAt.getTime())];
+  assert.equal(later.items.some((it) => it.id === dm.id), true);
+  assert.equal(earlier.items.some((it) => it.id === dm.id), false);
+  assert.equal(earlier.unread_count, body.unread_count);
 });
 
 test('GET /api/inbox surfaces pending approvals', async () => {
