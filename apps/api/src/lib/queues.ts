@@ -500,9 +500,10 @@ export async function failJob(
  * requester once (defty-wake.ts), and a task that never reached its agent
  * says so in its own activity (workers/handlers/agent-employee-task.ts). The
  * person of a scheduled message or a reminder is told (scheduled-work-notice.ts).
+ * A plan is paused and says that it stopped (agent-plans.ts).
  */
 async function noticeFailedWork(row: Record<string, unknown>): Promise<void> {
-  if (!['agent-reply', 'agent-employee-task', 'scheduled-message-send', 'reminder-fire'].includes(String(row.name))) return;
+  if (!['agent-reply', 'agent-employee-task', 'scheduled-message-send', 'reminder-fire', 'plan-executor'].includes(String(row.name))) return;
   try {
     const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
     if (row.name === 'agent-reply') {
@@ -513,6 +514,9 @@ async function noticeFailedWork(row: Record<string, unknown>): Promise<void> {
       if (typeof row.org_id !== 'string') return;
       if (typeof data?.scheduledId === 'string') await giveUpScheduledMessage(row.org_id, data.scheduledId);
       else if (typeof data?.reminderId === 'string') await giveUpReminder(row.org_id, data.reminderId);
+    } else if (row.name === 'plan-executor') {
+      const { pauseGivenUpPlan } = await import('./agent-plans.js');
+      if (typeof data?.orgId === 'string' && typeof data?.planId === 'string' && typeof data?.userId === 'string') await pauseGivenUpPlan(data.orgId, data.planId, data.userId);
     } else {
       const { showFailedTaskHandOver } = await import('../workers/handlers/agent-employee-task.js');
       await showFailedTaskHandOver(data);

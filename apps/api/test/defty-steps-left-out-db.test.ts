@@ -9,9 +9,13 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 type Call = { name: string; input: Record<string, unknown> };
 let turns: Array<{ calls?: Call[]; text?: string }> = [];
 let asked = 0;
+/** What the model was offered last, and all it heard back from its tools. */
+let offered: string[] = [], heard = '';
 const actualLlm = await import('../src/lib/agent-llm.js');
 mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExports: { ...actualLlm,
-  createAgentMessage: async () => {
+  createAgentMessage: async (request: { tools?: Array<{ name: string }>; messages?: unknown[] }) => {
+    offered = (request.tools ?? []).map((tool) => tool.name);
+    heard = JSON.stringify(request.messages ?? []);
     const turn = turns[asked++] ?? { text: 'Done.' };
     return turn.calls
       ? { content: turn.calls.map((call, index) => ({ type: 'tool_use', id: `call-${asked}-${index}`, ...call })), stop_reason: 'tool_use' }
@@ -24,6 +28,7 @@ mock.module(new URL('../src/lib/agent-refused-writes.ts', import.meta.url).href,
   sameTarget: (...args: Parameters<typeof actualWrites.sameTarget>) => { compared.push(args[1].action); return actualWrites.sameTarget(...args); },
 } });
 const { closeDb } = await import('../src/lib/db.js');
+const { PLAN_ALONE_COPY, PLAN_APART_COPY } = await import('../src/lib/agent-plan-in-words.js');
 const { ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
 
@@ -138,7 +143,7 @@ const mentions = (t: { after: (fn: () => void) => void }) => {
 const bad = `[[deft:person:${randomUUID()}]] is next`;
 const plan = (tool: string, params: Record<string, unknown>) => ({ name: 'create_plan', input: { title: 'Fair week', steps: [{ id: 'one', description: 'The first step', tool, params }] } });
 
-test('a write that came back with an error is not named, tried again in other words or as a step of a plan', skip, async (t) => {
+test('a write that came back with an error is not named when it is tried again in other words', skip, async (t) => {
   mentions(t);
   const lost = { name: 'create_task', input: { title: 'Badges', description: bad, project_name: 'Beacon' } };
   const again = { name: 'create_task', input: { title: 'Order the name badges', project_name: 'Beacon' } };
@@ -147,20 +152,41 @@ test('a write that came back with an error is not named, tried again in other wo
     assert.deepEqual([asked, cards.map((card) => card.action)], [3, actions]);
     assert.doesNotMatch(reply, NOTE);
   }
-  const { text: reply, cards } = await ask('Create the task Badges in Beacon', [{ calls: [lost] }, { calls: [plan(again.name, again.input)] }, { text }]);
-  assert.deepEqual([asked, cards], [3, []]);
-  assert.equal((await client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1', [orgId])).rows[0].n, 1, 'the plan is made');
-  assert.doesNotMatch(reply, NOTE);
 });
 
-test('a dropped write that is a step of a plan is not named, another one is', skip, async () => {
-  const lost = { name: 'update_task_status', input: { task_identifier: 'BCN-17', new_status: 'next' } };
-  for (const [step, name] of [[status, null], [{ ...status, input: { ...status.input, task_identifier: 'BCN-18' } }, 'update task status (BCN-17)'], [priority, 'update task status (BCN-17)']] as const) {
-    const { text: reply, cards } = await ask('Move BCN-17 on and plan the fair week', [{ calls: [lost, plan(step.name, step.input)] }, { text }]);
-    assert.deepEqual(cards, []);
-    if (name) assert.ok(reply.endsWith(named(name)), reply);
-    else assert.doesNotMatch(reply, NOTE);
-  }
+const PLAN = ['Here is the plan for the fair week:', '', '1. Get the poster ready for approval', '2. Call the caterer', '3. Set up the stalls'].join('\n');
+const savedPlans = async () => (await client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1', [orgId])).rows[0].n;
+
+test('a plan is written in the answer: none is offered or saved, and the model hears that nothing failed', skip, async () => {
+  const { text: reply, cards } = await ask('Make a plan for the fair week', [{ calls: [plan(priority.name, priority.input)] }, { text: PLAN }]);
+  assert.deepEqual([asked, cards, await savedPlans()], [2, [], 0]);
+  assert.equal(reply, `${PLAN_ALONE_COPY}\n\n${PLAN}`);
+  assert.ok(!offered.includes('create_plan') && offered.includes('create_task'));
+  assert.match(heard, /Write the plan in your answer/);
+  assert.doesNotMatch(heard, /TOOL_FAILED|Report the failure/);
+});
+
+test('a plan that says the changes asked for with it are drafted, when none is, says so and stays', skip, async () => {
+  const { text: reply, cards } = await ask('Make a plan for the fair week and create the tasks', [{ text: `I have drafted the tasks for your approval.\n\n${PLAN}` }, { text: `I have drafted the tasks for your approval.\n\n${PLAN}` }]);
+  assert.deepEqual(cards, []);
+  assert.ok(reply.endsWith(`${PLAN_ALONE_COPY}\n\n${PLAN}`), reply);
+  assert.doesNotMatch(reply, /I have drafted/);
+});
+
+test('cards that take the place of a plan asked for with them say how to get it', skip, async () => {
+  const both = await ask('Make a plan for the fair week and move BCN-17 to todo', [{ calls: [status] }, { text: `${PLAN}\n\nThe approval card is below this message.` }]);
+  assert.deepEqual(both.cards.map((card) => card.action), ['update_task_status']);
+  assert.match(both.text, /^Drafted for approval: BCN-17/);
+  assert.ok(both.text.includes(PLAN_APART_COPY) && !both.text.includes('Call the caterer'), both.text);
+  const task = (title: string) => ({ name: 'create_task', input: { title, project_name: 'Beacon' } });
+  const many = await ask('Make a plan for the fair week and create the tasks', [{ calls: ['Badges', 'Signs', 'Room', 'Chairs'].map(task) }, { text: PLAN }]);
+  assert.deepEqual(many.cards, []);
+  assert.match(many.text, /Ask me for the top 3 first, then for the next ones\./);
+});
+
+test('without a plan asked for, a claim in a list is still not passed on', skip, async () => {
+  const { text: reply } = await ask('What about the fair?', [{ text: '- The poster is ready for approval\n- The caterer is drafted, approve the card' }]);
+  assert.match(reply, /could not create a valid approval card/);
 });
 
 test('a step of a plan without a tool is not compared', skip, async () => {

@@ -134,6 +134,8 @@ export function AttentionRow({
   const title = display ? display.title : item.title;
   const body = display && display.body !== undefined ? display.body : item.body;
   const cta = href ? display?.cta : undefined;
+  // A message that was planned and not sent (api lib/scheduled-work-notice.ts): its words are nowhere else, so all of them are here.
+  const unsentWords = !href && typeof item.metadata.scheduled_message_id === 'string' ? body : null;
   const urgency = item.priority === 'critical' ? 'Urgent' : item.priority === 'high' ? 'High' : null;
   const colours = item.priority === 'critical' ? { color: 'var(--status-blocked-fg)', background: 'var(--status-blocked-bg)' }
     : item.priority === 'high' ? { color: 'var(--status-review-fg)', background: 'var(--status-review-bg)' }
@@ -178,7 +180,12 @@ export function AttentionRow({
             </span>
           )}
         </div>
-        {!retiredSource && (body || cta) && (
+        {!retiredSource && unsentWords && (
+          <div role="group" aria-label="Your message" tabIndex={0} className="mt-0.5 max-h-60 select-text overflow-y-auto whitespace-pre-wrap text-[13px] leading-[18px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+            {unsentWords}
+          </div>
+        )}
+        {!retiredSource && !unsentWords && (body || cta) && (
           <p className="mt-0.5 line-clamp-2 text-[13px] leading-[18px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
             {body && attentionPreview(body)}
             {cta && <span className="ml-2 font-medium" style={{ color: 'var(--primary)' }}>{cta}</span>}

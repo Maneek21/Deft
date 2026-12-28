@@ -25,7 +25,8 @@ type Props = {
   entityType: 'message' | 'task' | 'clip' | 'daily_note';
   entityId: string;
   appliedTags: Tag[];
-  onTagsChange: (tags: Tag[]) => void;
+  /** Gets the change, for the list as it is by then. */
+  onTagsChange: (change: (now: Tag[]) => Tag[]) => void;
   compact?: boolean;
 };
 
@@ -78,7 +79,10 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
       return;
     }
     withdrawToast(once);
-    onTagsChange(add ? [...appliedTags, tag] : appliedTags.filter(t => t.id !== tag.id));
+    onTagsChange((now) => {
+      if (!add) return now.filter(t => t.id !== tag.id);
+      return now.some(t => t.id === tag.id) ? now : [...now, tag];
+    });
   };
 
   const createAndApply = async () => {

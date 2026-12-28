@@ -30,7 +30,6 @@ let ws: Workspace;
 /** The agent's owner is an ordinary member: no admin right hides a missing one. */
 let maya: string, adi: string, sam: string, noor: string, project: string;
 const roles = new Map<string, string>();
-const refusal = 'Only the owner of this personal agent can send it work.';
 
 before(async () => {
   if (options.skip) return;
@@ -391,7 +390,10 @@ test('a connected tool in a plan runs on a personal agent only for the owner’s
   const saves = await connectedTool(t, agent, 'save_contact');
   const step = { id: 'leaf', description: 'Save the contact', tool: saves.name, params: { name: 'Lee' } };
   for (const [creator, approver] of [[sam, sam], [sam, maya], [maya, adi]] as const) {
-    await assert.rejects(executePlan(await plan(agent, creator, approver, 'approved', [step]), ws.orgId, creator), { message: refusal });
+    const refused = await plan(agent, creator, approver, 'approved', [step]);
+    await executePlan(refused, ws.orgId, creator);
+    const [waits] = (await ws.run(sql`SELECT status, error, steps->0->>'status' AS step FROM agent_plans WHERE id = ${refused}`)).rows;
+    assert.deepEqual(waits, { status: 'paused', error: 'Agent employee is not available', step: 'pending' });
   }
   assert.deepEqual(saves.calls, []);
   const own = await plan(agent, maya, maya, 'approved', [step]);

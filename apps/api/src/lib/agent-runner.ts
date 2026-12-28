@@ -157,9 +157,16 @@ export function formatDeftyChatReadResult(name: string, result: unknown): unknow
   return visible;
 }
 
+/** A saved plan has no screen, so nobody could read or approve one: in chat a plan is written in the answer. */
 export function isDeftyChatReadAllowed(name: string): boolean {
-  return name !== 'search_blockers' && name !== 'prep_oneone';
+  return name !== 'search_blockers' && name !== 'prep_oneone' && name !== 'create_plan';
 }
+
+/** What the model hears when it asks for a saved plan all the same, as an earlier conversation did. */
+export const PLAN_IN_WORDS = {
+  code: 'PLAN_NOT_SAVED',
+  error: 'Plans are not saved from this chat. Write the plan in your answer, step by step, and propose only the changes that were asked for. This is not a failure, so do not report one.',
+} as const;
 
 type ConversationMessage = {
   role: string;
@@ -1020,6 +1027,12 @@ export async function runAgentQuery(params: {
       if (response.unreadable_calls?.includes(tool.id)) {
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'CALL_NOT_READABLE',
           error: 'The input of this call was not a complete JSON object, so nothing was done. Make it again.' }) });
+        continue;
+      }
+      if (mode === 'chat_mention' && tool.name === 'create_plan') {
+        // Not a lookup that failed: nothing is tried, and the conversation keeps the size of its texts only.
+        tool.input = createPlanInputForStorage(tool.input) as typeof tool.input;
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(PLAN_IN_WORDS) });
         continue;
       }
       if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {
