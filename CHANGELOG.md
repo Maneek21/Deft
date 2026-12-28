@@ -15,6 +15,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **An app can remind people of a date in its records.** In **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner, and if there is nobody, remind Priya; not when Status is Ended. At 9:00 where they are, that person gets one notice that names the records and links to the list. Up to 10 reminders for each app. An agent can propose one, which always waits for an owner or admin.
 - **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
 - **An app on your own server opens inside Deft.** In **Settings → Apps**, under **Runs on your own server**, an owner or admin adds one; Email is the first. Everybody but guests gets a row for it in the menu. Press it, and the keyboard is in the app. Not on hosted workspaces. `docs/apps-on-your-own-server.md` has the steps.
+- **Writing for connected apps.** An app that somebody connected to their own account, such as Email, can ask Defty for a draft or an answer about a text it sends along. It is off until an owner or admin turns it on in **Settings → AI configuration → Web search**, and it uses your own AI provider. Not on hosted workspaces. `docs/writing-for-connected-apps.md` says what is sent and what is kept.
 - **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
 - A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
 - **Can change records in apps**, a box where you connect an agent and on its Developer page. It is off at first and counts only in apps that are set to Read and write for agents. Until now no page offered this right, so no agent connected in Settings could change a record.
@@ -48,7 +49,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ### Before you upgrade
 
-- **Run `pnpm db:upgrade`.** Two database upgrades, `0.3.0-preview.174` and `174.2`, add the tables for apps on your own server and for the reminders of apps. They only add.
+- **Run `pnpm db:upgrade`.** Three database upgrades, `0.3.0-preview.174`, `174.1` and `174.2`, add the tables for apps on your own server, writing for connected apps and the reminders of apps. They only add.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
