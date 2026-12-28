@@ -777,12 +777,11 @@ function AppFrame({ children }: { children: React.ReactNode }) {
         pendingChord.current = null;
         clearTimeout(chordTimer.current);
 
-        if (chord === 'g') {
+        if (chord === 'g' && !isWindowOpen()) {
           const secondKey = e.key.toLowerCase();
           if (['d', 'c', 't', 'a', 's', 'n', 'l', 'k', 'r'].includes(secondKey)) {
             e.preventDefault();
             e.stopImmediatePropagation();
-            if (isWindowOpen()) return;
             switch (secondKey) {
               case 'd': go('/dashboard'); break;
               case 'c': go('/chat'); break;
@@ -803,7 +802,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (e.key === 'g') {
+      if (e.key === 'g' && !isWindowOpen()) {
         pendingChord.current = 'g';
         chordTimer.current = setTimeout(() => { pendingChord.current = null; }, 1500);
         return;
@@ -827,7 +826,7 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('popstate', onTraverse);
   }, []);
 
-  const handleSelectSpace = useCallback(
+  const showSpace = useCallback(
     (id: string, options?: { navigate?: boolean }) => {
       // An address that names this room already does not change, so there is nothing to wait for.
       pendingSpaceIdRef.current = isSpaceOpen(window.location.pathname, window.location.search, null, id) ? null : id;
@@ -846,12 +845,13 @@ function AppFrame({ children }: { children: React.ReactNode }) {
     },
     [pathname, router],
   );
+  const handleSelectSpace = useCallback((id: string) => { leaveScreen(() => showSpace(id)); }, [showSpace]);
 
   const handleSidebarSelectSpace = useCallback(
     (id: string) => {
-      handleSelectSpace(id, { navigate: false });
+      showSpace(id, { navigate: false });
     },
-    [handleSelectSpace],
+    [showSpace],
   );
 
   const syncActiveSpaceIdFromUrl = useCallback((urlId: string) => {

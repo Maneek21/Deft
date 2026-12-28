@@ -10,9 +10,12 @@ const askers: Asker[] = [];
  * For a way out that is neither a link nor Back (Quick Find, the shortcuts, a notice): `leave` is done at once, or once
  * the person has agreed to lose what is not saved, on each screen that has something. True when they are asked.
  */
-export function leaveScreen(leave: () => void, screens = [...askers].reverse()): boolean {
-  const [first, ...others] = screens;
-  if (first) return first(() => { leaveScreen(leave, others); }) || leaveScreen(leave, others);
+export function leaveScreen(leave: () => void, asked = new Set<Asker>()): boolean {
+  const next = [...askers].reverse().find((asker) => !asked.has(asker));
+  if (next) {
+    asked.add(next);
+    return next(() => { leaveScreen(leave, asked); }) || leaveScreen(leave, asked);
+  }
   leave();
   return false;
 }

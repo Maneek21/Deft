@@ -42,6 +42,7 @@ function Screen({ name }) {
 function Window() {
   const [open, setOpen] = useState(null);
   useEffect(() => { window.__openWindow = setOpen; }, []);
+  if (open === 'other window') return createElement('div', { role: 'dialog', 'aria-modal': true }, createElement('input', { 'aria-label': 'Its field' }));
   const props = { open: open !== null, title: 'A window', onClose: () => setOpen(null) };
   return open && createElement(open === 'window' ? AppDialog : AppBottomSheet, { ...props, mobileOnly: open === 'sheet for phones' }, createElement('input', { 'aria-label': 'Its field' }));
 }
@@ -170,6 +171,21 @@ test('with two things that are not saved Quick Find asks about each, the one ope
   });
 });
 
+test('what was typed on another screen while the question was open is asked about too', async () => {
+  await onKnowledge(async ({ page, at, question, changed, find }) => {
+    await changed('Page', true);
+    await find('/calendar');
+    await page.getByText('Go to Calendar', { exact: true }).click();
+    await question().waitFor();
+    await changed('Event', true);
+    await question().getByRole('button', { name: 'Leave' }).click();
+    await question('Event').waitFor();
+    assert.equal(await at(), '/knowledge');
+    await question('Event').getByRole('button', { name: 'Leave' }).click();
+    await page.waitForFunction(() => location.pathname === '/calendar');
+  });
+});
+
 test('Quick Find asks nothing when it goes to where the person is already', async () => {
   await onKnowledge(async ({ page, at, input, question, changed, find }) => {
     const goToRoom = async () => {
@@ -189,13 +205,15 @@ test('Quick Find asks nothing when it goes to where the person is already', asyn
 
 test('Ctrl+K opens Quick Find over a sheet, but not behind a window', async () => {
   await onKnowledge(async ({ page, input }) => {
-    await page.evaluate(() => (window as any).__openWindow('window'));
     const field = page.getByLabel('Its field');
-    await field.focus();
-    await page.keyboard.press('Control+k');
-    await page.keyboard.type('press');
-    assert.equal(await field.inputValue(), 'press');
-    assert.equal(await input.count(), 0);
+    for (const own of ['window', 'other window']) {
+      await page.evaluate((next: string) => (window as any).__openWindow(next), own);
+      await field.focus();
+      await page.keyboard.press('Control+k');
+      await page.keyboard.type('press');
+      assert.equal(await field.inputValue(), 'press', own);
+      assert.equal(await input.count(), 0, own);
+    }
     // A sheet lies below Quick Find, and one for phones is not seen here at all.
     for (const other of [null, 'sheet', 'sheet for phones']) {
       await page.evaluate((next: string | null) => (window as any).__openWindow(next), other);
