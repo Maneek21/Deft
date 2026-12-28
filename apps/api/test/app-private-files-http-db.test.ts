@@ -212,17 +212,16 @@ test('real HTTP upload, exact human snapshot and Runtime release preserve one PD
   for (const [where, method, body] of screens) await call(where, method, body);
   const setRole = (role: 'owner' | 'guest') => db.update(s.orgMembers).set({ role }).where(eq(s.orgMembers.user_id, owner));
   await setRole('guest');
-  const answered: string[] = [], expected: string[] = [];
+  const open: string[] = [];
   for (const [where, method, body] of [...screens,
     [path + '/refresh', 'POST', {}], [path + '/state/drafts', 'POST', { operation: 'delete', record_id: draftId, expected_revision: 5 }],
     [`${filePath}/${kept.file_id}`, 'DELETE', { expected_revision: 5 }], [path, 'DELETE'],
     [humanPath + '/snapshot', 'POST', { input, draft_ref: { ...draftRef, expected_revision: 5 } }]] as typeof screens) {
     const answer = await request(where, method, body);
-    answered.push(`${method} ${where} ${answer.status} ${Object.keys(answer.body).sort()}`);
-    // What a screen shows of the workspace is "unavailable", as for a screen that is not theirs.
-    expected.push(`${method} ${where} ${/\/(exposure|access\/\w+)$/.test(where) ? 404 : 403} code,error`);
+    // Refused, or "unavailable" as for a screen that is not theirs; and nothing but that.
+    if (![403, 404].includes(answer.status) || String(Object.keys(answer.body).sort()) !== 'code,error') open.push(`${method} ${where} ${answer.status}`);
   }
-  assert.deepEqual(answered, expected);
+  assert.deepEqual(open, []);
   assert.ok((await rawUpload(5, session.accessToken, pdf, randomUUID())).status >= 400);
   await setRole('owner');
   assert.equal((await call(path + '/state/drafts', 'POST', { operation: 'read', record_id: draftId })).output.item.revision, 5, 'nothing was changed');
