@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, isNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
@@ -143,6 +143,9 @@ export const PLAN_EMPLOYEE_FOR_MEMBERS_ERROR = 'Plans are given to agents by wor
 
 /** Recorded on a plan stopped because its creator lost its conversation. Names no room. */
 export const PLAN_ROOM_LOST_ERROR = 'The person who asked no longer has access to the conversation this plan came from';
+
+/** Recorded on a plan whose job failed for good (lib/queues.ts). */
+export const PLAN_GAVE_UP_ERROR = 'This plan stopped before it was done. Resume it to go on.';
 
 
 // Binding is not generally an administrative operation. Preserve shared
@@ -841,6 +844,17 @@ async function earlierRun(orgId: string, userId: string, planId: string, step: P
     return refused ? { actionId: refused.id, success: false, result: refused.result, error: refused.error! } : null;
   }
   throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
+}
+
+/**
+ * The job of a plan failed for good: a plan that is not over is paused and says so, instead of looking as if it still ran.
+ * Not one that somebody resumed meanwhile, which has a job of its own.
+ */
+export async function pauseGivenUpPlan(orgId: string, planId: string): Promise<void> {
+  await db.update(agentPlans)
+    .set({ status: 'paused', error: PLAN_GAVE_UP_ERROR, updated_at: new Date() })
+    .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), inArray(agentPlans.status, ['approved', 'executing']),
+      sql`NOT EXISTS (SELECT 1 FROM job_queue WHERE name = 'plan-executor' AND status IN ('pending', 'running') AND data->>'planId' = ${planId})`));
 }
 
 export async function executePlan(
