@@ -70,10 +70,21 @@ async function transcribeLocal(audioPath: string): Promise<TranscriptionResult> 
 
 // ─── OpenAI Whisper API (or any OpenAI-compatible transcription endpoint) ───
 const OPENAI_TRANSCRIPTION_BASE_URL = 'https://api.openai.com/v1';
+// whisper-1 alone gives the time of each passage, which the transcript shows as places to play from. OpenAI ends it on
+// 26 February 2027. From then on its successor answers, with the words alone.
+const DEFAULT_MODEL = 'whisper-1';
+const NEXT_MODEL = 'gpt-transcribe';
+let defaultModelEnded = false;
+
+/** Whether the answer says that this model is not there (any more), and not that something else is wrong. */
+async function modelIsGone(res: Response): Promise<boolean> {
+  if (res.status === 404) return true;
+  return (res.status === 400 || res.status === 403) && /\bmodel_not_found\b/.test(await res.clone().text().catch(() => ''));
+}
 
 async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult> {
   const baseUrl = (environmentAiAddress(env.TRANSCRIPTION_OPENAI_BASE_URL) || OPENAI_TRANSCRIPTION_BASE_URL).replace(/\/+$/, '');
-  const model = env.TRANSCRIPTION_OPENAI_MODEL || 'whisper-1';
+  let model = env.TRANSCRIPTION_OPENAI_MODEL || (defaultModelEnded && baseUrl === OPENAI_TRANSCRIPTION_BASE_URL ? NEXT_MODEL : DEFAULT_MODEL);
   const apiKey = env.TRANSCRIPTION_OPENAI_API_KEY || env.OPENAI_API_KEY;
   // OpenAI itself always needs a key; a self-hosted compatible endpoint may not.
   if (!apiKey && baseUrl === OPENAI_TRANSCRIPTION_BASE_URL) {
@@ -81,17 +92,28 @@ async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult>
   }
 
   const fileBuffer = await readFile(audioPath);
-  const formData = new FormData();
-  formData.append('file', new Blob([fileBuffer]), `audio.${clipFormatOfFile(audioPath)}`);
-  formData.append('model', model);
-  formData.append('response_format', 'verbose_json');
-  formData.append('timestamp_granularities[]', 'segment');
+  const send = () => {
+    const formData = new FormData();
+    formData.append('file', new Blob([fileBuffer]), `audio.${clipFormatOfFile(audioPath)}`);
+    formData.append('model', model);
+    // OpenAI's `gpt-` models know neither the long form nor times, and refuse a request that asks for them.
+    const wordsAlone = model.startsWith('gpt-');
+    formData.append('response_format', wordsAlone ? 'json' : 'verbose_json');
+    if (!wordsAlone) formData.append('timestamp_granularities[]', 'segment');
+    return fetch(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      body: formData,
+    });
+  };
 
-  const res = await fetch(`${baseUrl}/audio/transcriptions`, {
-    method: 'POST',
-    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-    body: formData,
-  });
+  let res = await send();
+  if (!env.TRANSCRIPTION_OPENAI_MODEL && model === DEFAULT_MODEL && baseUrl === OPENAI_TRANSCRIPTION_BASE_URL && await modelIsGone(res)) {
+    await res.body?.cancel().catch(() => undefined);
+    model = NEXT_MODEL;
+    res = await send();
+    defaultModelEnded = res.ok;
+  }
 
   if (!res.ok) {
     // The status only: a provider's answer can quote part of the key, and this
@@ -104,6 +126,7 @@ async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult>
     text: string;
     segments?: { start: number; end: number; text: string }[];
     language?: string;
+    languages?: { code: string }[];
     duration?: number;
   };
 
@@ -114,7 +137,7 @@ async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult>
       end: s.end,
       text: s.text.trim(),
     })),
-    language: data.language,
+    language: data.language ?? data.languages?.[0]?.code,
     model,
     duration_s: data.duration || 0,
   };
