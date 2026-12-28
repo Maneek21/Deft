@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { events, messages, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
 import { visibleTaskCondition } from '../../task-visibility.js';
@@ -7,7 +7,7 @@ import { isDeletedProject, PROJECT_DELETED } from '../../deleted-project.js';
 import { errorResult, type ToolResult } from '../types.js';
 import { liveHumanCalendarEventCondition } from '../../calendar-event-visibility.js';
 import { canReadSpace, readableSpaceSql } from '../../space-membership.js';
-import { resolveProjectTargetFromRows } from '../../resolve-project-target.js';
+import { nameTheProject, noProjectMessage, PROJECT_SAID_TWICE, projectForTask, saysProject } from '../../resolve-project-target.js';
 import { toPlainText } from '../../plain-text.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../people-visibility.js';
 
@@ -319,42 +319,15 @@ export async function resolveProjectForHumanTask(
       .from(projects)
       .where(and(eq(projects.id, projectId), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
       .limit(1);
+    if (project && !saysProject(project, { name: projectName, key: projectIdentifier })) return { project: null, error: errorResult(`task_create: ${PROJECT_SAID_TWICE}`) };
     return { project: project ?? null };
   }
 
-  const query = projectIdentifier || projectName;
-  if (query) {
-    const lookupQuery = projectIdentifier && projectIdentifier.includes('-') ? (projectIdentifier.split('-')[0] ?? query) : query;
-    const rows = await db.execute(sql`
-      SELECT id, name, prefix
-      FROM projects
-      WHERE org_id = ${ctx.org_id}
-        AND is_archived = false
-        AND is_deleted = false
-        AND ${visibleProjectSql(ctx.user_id)}
-      ORDER BY updated_at DESC
-      LIMIT 200
-    `);
-    const projectsRows = (((rows as any).rows ?? []) as Array<{ id: string; name: string; prefix: string | null }>)
-      .map((project) => ({ ...project, is_archived: false, is_deleted: false }));
-    const resolution = resolveProjectTargetFromRows(projectsRows, { projectName: lookupQuery });
-    if (resolution.status === 'resolved') return { project: resolution.project };
-    if (resolution.status === 'ambiguous') {
-      return {
-        project: null,
-        error: errorResult(`task_create project: ambiguous target. Confirm one of: ${resolution.matches.map((project) => project.name).join(', ')}.`),
-      };
-    }
-    return { project: null, error: errorResult('task_create project: no active project matched that target.') };
-  }
-
-  const [fallback] = await db
-    .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
-    .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), canAddTasksToProjectSql(ctx.user_id)))
-    .orderBy(desc(projects.updated_at))
-    .limit(1);
-  return fallback ? { project: fallback } : { project: null, error: errorResult('task_create: no project available') };
+  const { project, possible } = await projectForTask(ctx.org_id, {
+    name: projectName, key: projectIdentifier, may: canAddTasksToProjectSql(ctx.user_id),
+  });
+  if (project) return { project };
+  return { project: null, error: errorResult(`task_create: ${possible.length > 0 ? nameTheProject(possible) : await noProjectMessage(ctx.org_id, ctx.user_id)}`) };
 }
 
 export async function resolveVisibleSpace(
