@@ -642,6 +642,13 @@ test('a guest is told who an agent is and whether it works, and nothing of how i
     // One time for all contact, the latest, where the row had more than one.
     for (const row of (await inList(guest)).slice(0, 4)) assert.equal(row.last_mcp_call_at, '2026-01-02T11:00:00.000Z');
     for (const row of await inList(sharer)) assert.equal(row.unhealthy_reason, words);
+    // Of the tools switched off, only that it just posts.
+    for (const [off, told] of [[[words], []], [[words, 'deft:post-messages-only'], ['deft:post-messages-only']]]) {
+      await c.query('UPDATE agent_employees SET disabled_tools = $2 WHERE id = $1', [agentEmployee, off]);
+      for (const [i, row] of (await inList(guest)).slice(0, 4).entries()) assert.deepEqual(row.disabled_tools, told, `place ${i}`);
+      for (const row of (await inList(sharer)).slice(0, 4)) assert.deepEqual(row.disabled_tools, off);
+    }
+    await c.query('UPDATE agent_employees SET disabled_tools = NULL WHERE id = $1', [agentEmployee]);
     // Whom to name in a message: whether it is there now, not how it is woken.
     const toName = async (viewer: string) => (await get(viewer, '/api/members')).body.find((row: any) => row.id === agentUser);
     const [forGuest, forMember] = [await toName(guest), await toName(sharer)];
@@ -675,7 +682,7 @@ test('a guest is told who an agent is and whether it works, and nothing of how i
     await c.query('DELETE FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2', [org, agentEmployee]);
     await c.query('DELETE FROM team_members WHERE team_id = $1 AND user_id = $2', [team, agentUser]);
     await c.query('DELETE FROM team_resources WHERE team_id = $1 AND resource_id = $2', [team, agentEmployee]);
-    await c.query(`UPDATE agent_employees SET expertise_description = NULL, starter_prompts = NULL, byoa_model_info = NULL, unhealthy = false, unhealthy_reason = NULL,
+    await c.query(`UPDATE agent_employees SET expertise_description = NULL, starter_prompts = NULL, byoa_model_info = NULL, unhealthy = false, unhealthy_reason = NULL, disabled_tools = NULL,
       certification_status = 'draft', heartbeat_enabled = false, last_mcp_call_at = NULL, last_heartbeat_at = NULL, last_verified_at = NULL WHERE id = $1`, [agentEmployee]);
   }
 });

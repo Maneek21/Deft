@@ -10,10 +10,10 @@
  * All lease claims and renewals fail closed when the employee is paused,
  * deleted, switched to posting-only, or loses source authority.
  */
-import { canTakeWorkSql } from './agent-daily-limit.js';
+import { answeredRequestSql, canTakeWorkSql, payloadHandedOutSql } from './agent-daily-limit.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { agentMayActOnEventSql } from './agent-channel-authority.js';
@@ -85,6 +85,79 @@ export async function closeExpiredRequests(orgId: string, employeeId: string, ev
     ) SELECT id FROM expired`);
   return closed.rows.length > 0;
 }
+
+/**
+ * Work a trigger started has no delivery that could hold a lease, so its own
+ * row says since when the agent has it. The mark stands in the column that
+ * `agent_action_runtime_request_idx` finds it by.
+ */
+export const TRIGGER_IN_HAND = 'trigger-in-hand';
+const handedOutAt = sql`(${agentActions.before_state}->>'handed_out_at')::timestamptz`;
+/** On agent_actions: the task a trigger is about, and the room it came from. Its answer is read there. A check-in, a webhook's call or a newcomer names neither. */
+export const triggerTaskSql = sql<string | null>`(CASE WHEN ${agentActions.action} = 'trigger_dispatch' AND ${agentActions.params}->>'trigger_kind' IN ('event:task-stalled', 'event:task-overdue')
+  THEN ${agentActions.params}->'trigger_payload'->>'task_id' END)`;
+export const triggerSpaceSql = sql<string | null>`(CASE WHEN ${agentActions.action} = 'trigger_dispatch' THEN nullif(${agentActions.params}->>'target_space_id', '') END)`;
+const triggerHasPlaceSql = sql<boolean>`(${triggerTaskSql} IS NOT NULL OR ${triggerSpaceSql} IS NOT NULL)`;
+
+/** On agent_actions: a trigger whose answer is read in no one place. */
+export const triggerWithoutPlaceSql = sql<boolean>`(${agentActions.action} = 'trigger_dispatch' AND NOT ${triggerHasPlaceSql})`;
+
+/** On agent_actions: handed out within the last hour and not closed since. The clean-up of old work ends the row, not the work: who has it may still read. */
+export const triggerInHandSql = sql<boolean>`(${agentActions.runtime_request_key} = ${TRIGGER_IN_HAND} AND ${agentActions.action} = 'trigger_dispatch'
+  AND ${agentActions.approval_status} <> 'approved' AND ${handedOutAt} > now() - interval '1 hour')`;
+
+/**
+ * On agent_actions: anything but a trigger's work that is over. It is offered
+ * for an hour from when it was first handed out, and not at all once its task
+ * is gone: a task that still waits is named again. What nobody took up ends
+ * after a day (attention-maintenance.ts), at the latest here after a week.
+ */
+export function triggerOfferedSql(): SQL {
+  return sql`(${agentActions.action} <> 'trigger_dispatch' OR NOT ${triggerHasPlaceSql}
+    OR (${agentActions.created_at} > now() - interval '7 days'
+      AND (${agentActions.runtime_request_key} IS NULL OR ${triggerInHandSql})
+      AND (${triggerTaskSql} IS NULL OR EXISTS (SELECT 1 FROM tasks about WHERE about.id = ${triggerTaskSql} AND about.org_id = ${agentActions.org_id} AND NOT about.is_deleted))))`;
+}
+
+/** On agent_actions: a trigger that was handed out, also when it is closed. */
+export const triggerHandedOutSql = sql<boolean>`(${agentActions.action} = 'trigger_dispatch' AND ${agentActions.runtime_request_key} IS NOT DISTINCT FROM ${TRIGGER_IN_HAND})`;
+
+/**
+ * What people asked comes first, then the one trigger whose turn it is: the one in hand, or the oldest. Check-ins stay
+ * until they are a day old, so they come after it, or they would fill every page. The newest is on top, except of triggers.
+ */
+export const waitingWorkOrder: SQL[] = [
+  sql`CASE WHEN ${agentActions.action} IN ('chat_mention', 'task_assigned') THEN 0 WHEN NOT ${triggerHasPlaceSql} THEN 2
+    WHEN row_number() OVER (PARTITION BY ${triggerHasPlaceSql} ORDER BY coalesce(${triggerInHandSql}, false) DESC, ${agentActions.created_at}, ${agentActions.id}) = 1 THEN 1 ELSE 3 END`,
+  sql`CASE WHEN ${triggerHasPlaceSql} THEN ${agentActions.created_at} END`, desc(agentActions.created_at), asc(agentActions.id),
+];
+
+/**
+ * From now on what the agent reads is held to who reads the answer (mcp-tools/room-reads.ts). What it has had for an
+ * hour is over. Two places would hold each other, so one trigger is handed out at a time and only while the agent has
+ * nothing else in hand (`busy`). Those of a call that names its request are all from the place of that request
+ * (`samePlace`). Returns the triggers that wait.
+ */
+async function handOutTriggers(orgId: string, employeeId: string, ids: string[], { samePlace, busy }: { samePlace: boolean; busy: boolean }): Promise<Set<string>> {
+  const own = and(eq(agentActions.org_id, orgId), eq(agentActions.agent_employee_id, employeeId), eq(agentActions.approval_status, 'pending'));
+  await db.update(agentActions).set({
+    approval_status: 'approved', approved_at: sql`now()`, executed_at: sql`now()`, updated_at: new Date(), result: { work_outcome: 'timed_out' },
+  }).where(and(own, eq(agentActions.runtime_request_key, TRIGGER_IN_HAND), sql`${handedOutAt} <= now() - interval '1 hour'`));
+  if (ids.length === 0) return new Set();
+  const rows = await db.select({ id: agentActions.id, placed: triggerHasPlaceSql, inHand: triggerInHandSql }).from(agentActions).where(and(own, inArray(agentActions.id, ids)));
+  const waiting = ids.filter(id => rows.some(row => row.id === id && row.placed && !row.inHand));
+  const taken = samePlace ? waiting : busy || rows.some(row => row.inHand) ? [] : waiting.slice(0, 1);
+  if (taken.length > 0) {
+    await db.update(agentActions).set({
+      runtime_request_key: TRIGGER_IN_HAND, before_state: sql`jsonb_build_object('handed_out_at', now())`, updated_at: new Date(),
+    }).where(and(own, inArray(agentActions.id, taken), isNull(agentActions.runtime_request_key)));
+  }
+  const given = new Set([...rows.flatMap(row => row.placed && !row.inHand ? [] : [row.id]), ...taken]);
+  return new Set(ids.filter(id => !given.has(id)));
+}
+
+/** Told with every trigger that is handed out. */
+const TRIGGER_CLOSE_HINT = 'Call work_item_close with this id after your last message or comment about it. Until then, more work and what people ask you may wait.';
 
 export type ChannelLeaseLike = {
   status?: string | null;
@@ -302,6 +375,7 @@ export async function claimUnifiedWorkLease(
         claim_token = ${claimToken},
         claimed_at = now(),
         lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),
+        payload = ${payloadHandedOutSql(sql`event`)},
         updated_at = now()
     WHERE event.id = ${params.eventId}
       AND event.org_id = ${params.orgId}
@@ -316,7 +390,7 @@ export async function claimUnifiedWorkLease(
           AND emp.org_id = event.org_id
           AND emp.is_active = true
           AND emp.is_deleted = false
-          AND ${canTakeWorkSql(sql`event`, sql`emp`)}
+          AND ${canTakeWorkSql(sql`event`, sql`emp`, sql`NOT ${answeredRequestSql(sql`event`)}`)}
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${agentMayActOnEventSql(sql`event.id`)}
@@ -360,7 +434,7 @@ export async function claimUnifiedWorkLease(
         // A repeat manual fetch can reuse its current claim without the UPDATE.
         sql`EXISTS (SELECT 1 FROM agent_employees emp
           WHERE emp.id = agent_channel_events.agent_employee_id AND emp.org_id = agent_channel_events.org_id
-            AND ${canTakeWorkSql(sql`agent_channel_events`, sql`emp`)})`,
+            AND ${canTakeWorkSql(sql`agent_channel_events`, sql`emp`, sql`NOT ${answeredRequestSql(sql`agent_channel_events`)}`)})`,
       ),
     )
     .limit(1);
@@ -802,7 +876,7 @@ export async function claimManualPendingActions<T extends {
       if (link.source_kind === 'message' && link.source_id) byMessage.set(link.source_id, link.id);
     }
   }
-  const page: Array<T & { claim_token?: string; lease_expires_at?: string }> = [];
+  let page: Array<T & { claim_token?: string; lease_expires_at?: string; when_done?: string }> = [];
   const skippedMessages = new Set<string>();
   const claims = new Map<string, ClaimUnifiedWorkLeaseResult>();
   let skipped = 0;
@@ -811,7 +885,7 @@ export async function claimManualPendingActions<T extends {
     const eventId = row.channel_event_id ?? byAction.get(row.id)
       ?? (row.action === 'chat_mention' && row.message_id ? byMessage.get(row.message_id) : undefined);
     if (!eventId) {
-      page.push(row);
+      page.push(row.action === 'trigger_dispatch' ? { ...row, when_done: TRIGGER_CLOSE_HINT } : row);
       continue;
     }
     if (ownEventId) {
@@ -842,5 +916,8 @@ export async function claimManualPendingActions<T extends {
       lease_expires_at: claim.leaseExpiresAt.toISOString(),
     });
   }
+  const waiting = await handOutTriggers(ctx.org_id, ctx.employee_id, page.flatMap(row => row.action === 'trigger_dispatch' ? [row.id] : []),
+    { samePlace: Boolean(ownEventId), busy: page.some(row => row.claim_token || row.action === 'chat_mention' || row.action === 'task_assigned') });
+  page = page.filter(row => !waiting.has(row.id));
   return { page, skipped, skippedMessages };
 }

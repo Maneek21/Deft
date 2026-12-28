@@ -31,18 +31,30 @@ export const dailyLimitLine = (agentName: string, raisedBy: string | null = 'an 
   `${agentName} has reached today's limit and will continue after the daily reset${raisedBy === null ? '' : `, or when ${raisedBy} ${raisedBy === 'you' ? 'raise' : 'raises'} it`}.`;
 
 export const unansweredWorkSql = (event: ReturnType<typeof sql>) => sql`NOT (${event}.payload ? 'manual_answer_id')`;
+/**
+ * The agent has answered it, and knew it: the request was handed out, or the message named it. Otherwise the mark is
+ * a guess about a request the agent may never have seen, and says so (`recordManualAnswer`). Earlier marks don't: they count.
+ */
+export const answeredRequestSql = (event: ReturnType<typeof sql>) =>
+  sql`(${event}.payload ? 'manual_answer_id' AND (${event}.delivery_count > 0 OR NOT (${event}.payload ? 'manual_answer_guessed')))`;
+
+/** The payload of a request that is handed out: a mark that was only a guess goes, because the agent sees the request now. */
+export const payloadHandedOutSql = (event: ReturnType<typeof sql>) => sql`${event}.payload - 'manual_answer_id' - 'manual_answer_guessed'`;
 
 // Private questions have the same pending action as questions with a room
 // line. They must still be found when the agent changes state or answers.
-export const openQuestion = sql`e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
-  AND ${unansweredWorkSql(sql`e`)} AND (NOT line.is_deleted OR e.payload->>'pending_action_id' IS NOT NULL)`;
+const openQuestionSql = (unanswered: ReturnType<typeof sql>) => sql`e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
+  AND ${unanswered} AND (NOT line.is_deleted OR e.payload->>'pending_action_id' IS NOT NULL)`;
+export const openQuestion = openQuestionSql(unansweredWorkSql(sql`e`));
+/** Also one that a message only seemed to answer. */
+export const questionToAnswer = openQuestionSql(sql`NOT ${answeredRequestSql(sql`e`)}`);
 
 /**
  * Hold work while an agent is stopped or at its daily limit. Otherwise its
  * program would keep taking work it cannot answer. Connection checks pass.
  */
-export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
-  sql`(${event}.kind = 'certification.challenge' OR (${unansweredWorkSql(event)} AND NOT ${employee}.unhealthy AND NOT ${atDailyLimit(employee)}))`;
+export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>, unanswered = unansweredWorkSql(event)) =>
+  sql`(${event}.kind = 'certification.challenge' OR (${unanswered} AND NOT ${employee}.unhealthy AND NOT ${atDailyLimit(employee)}))`;
 
 /** Serialise pollers on the employee, then count claims in the fresh statement snapshot. */
 export async function remainingWorkSlots(tx: DbTransaction, orgId: string, employeeId: string) {

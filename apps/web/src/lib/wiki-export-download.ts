@@ -1,3 +1,5 @@
+import { sessionHeld } from './session-writer';
+
 type ExportResponse = Pick<Response, 'ok' | 'blob' | 'headers'>;
 type DownloadAnchor = { href: string; download: string; rel: string; click: () => void; remove: () => void };
 type DownloadEnvironment = { createUrl: (blob: Blob) => string; revokeUrl: (url: string) => void; anchor: () => DownloadAnchor; append: (anchor: DownloadAnchor) => void; defer: (callback: () => void) => void };
@@ -17,7 +19,9 @@ export function createWikiExportDownload(input: {
     if (busy) return false;
     const session = input.currentSession();
     if (!session) { input.state(false, 'Sign in to export Knowledge.'); return false; }
-    const current = () => input.currentSession() === session;
+    // Another tab may have signed somebody else in before this page hears of it.
+    const held = sessionHeld();
+    const current = () => input.currentSession() === session && held();
     busy = true; input.state(true, null);
     let failure: string | null = null;
     let objectUrl: string | null = null;
