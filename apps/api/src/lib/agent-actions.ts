@@ -25,6 +25,7 @@ import {
   moduleRecords,
 } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { loadMessagesForReader } from './space-membership.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { getIO } from '../socket.js';
 import { logAuditEvent } from './audit.js';
@@ -2103,6 +2104,12 @@ export async function executeAction(
           }
         }
 
+        // A link to a message stays only if the person can open it, or if it is the message this was asked in.
+        const cited = typeof params.source_message_id === 'string' ? params.source_message_id.trim() : '';
+        const [askedIn] = cited ? await db.select({ message_id: agentActions.message_id }).from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1) : [];
+        const linkKept = cited !== '' && (askedIn?.message_id === cited || (await loadMessagesForReader([cited], userId, orgId)).has(cited));
+
         const bundle = recovered
           ? summarizeCreatedTaskBundle({ ...recovered, reused: true }, project.prefix)
           : await createTaskBundle({
@@ -2118,7 +2125,7 @@ export async function executeAction(
             dueDate: params.due_date ?? null,
             startDate: params.start_date ?? null,
             estimation: params.estimation ?? null,
-            sourceMessageId: params.source_message_id || null,
+            sourceMessageId: linkKept ? cited : null,
             actionId,
             actingAgentEmployeeId: agentEmployeeId,
             subtasks: Array.isArray(params.subtasks) ? params.subtasks : null,
