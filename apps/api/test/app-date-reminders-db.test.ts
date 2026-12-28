@@ -38,6 +38,7 @@ import { persistAgentReplyWithActions } from '../src/lib/agent-action-proposals.
 import { raiseApprovalAttention } from '../src/lib/speed-inbox-refresh.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const url = safeTestDatabaseUrl();
 const opts = { skip: !url && 'Set DEFT_TEST_DATABASE_URL to a disposable test database' };
@@ -410,6 +411,7 @@ test('an agent’s proposal waits for an owner or admin at the highest trust, al
   const employeeId = randomUUID();
   const agent = await fx.addPerson({ kind: 'agent', agentEmployeeId: employeeId });
   await q(`UPDATE agent_employees SET trust_level = 'autonomous' WHERE id = $1`, [employeeId]);
+  await agentMayChangeRecords(fx.orgId, employeeId);
   const [{ name }] = await q('SELECT name FROM users WHERE id = $1', [fx.people.admin]) as [{ name: string }];
   const params = { module_id: app.module_id, collection_key: 'vendors', date_field: 'renews_on', days_before: 7, person_field: 'owner', stand_in: fx.people.admin, skip_field: 'status', skip_value: 'ended' };
   for (const trust of ['conservative', 'standard', 'autonomous'] as const) {
@@ -828,6 +830,7 @@ async function proposals() {
   for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions']) await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
   const employeeId = randomUUID();
   await fx.addPerson({ kind: 'agent', agentEmployeeId: employeeId });
+  await agentMayChangeRecords(fx.orgId, employeeId);
   const params = { module_id: app.module_id, collection_key: 'vendors', date_field: 'renews_on', days_before: 7, person: fx.people.member, stand_in: fx.people.admin };
   const [defty] = await q(`SELECT id FROM users WHERE email = 'deft-agent@system.local'`);
   return {

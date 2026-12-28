@@ -8,10 +8,11 @@
 // second implying the first. Nothing here widens an agent unless an owner or
 // admin chose it (routes/agent-employees.ts: requireOwnerOrAdmin, then the
 // management choke point, lib/agent-management.ts).
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { agentEmployees, mcpTokens } from '@deft/db/schema';
 import { requireCurrentOwner, type ManagedAgent } from './agent-management.js';
-import { EMPLOYEE_MCP_APP_SCOPES, EMPLOYEE_MCP_RESOURCE_SCOPES, type DbExecutor, type EmployeeMcpAppScope, type EmployeeMcpResourceScope } from './mcp-token.js';
+import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
+import { EMPLOYEE_MCP_APP_SCOPES, EMPLOYEE_MCP_RESOURCE_SCOPES, olderKeyIsOn, type DbExecutor, type EmployeeMcpAppScope, type EmployeeMcpResourceScope } from './mcp-token.js';
 
 export type DocumentAccess = { read: boolean; write: boolean };
 
@@ -69,9 +70,25 @@ export async function readDocumentAccess(x: DbExecutor, orgId: string, employeeI
 }
 
 /** Whether a live MCP token of the agent may change records in apps. */
-export async function readRecordChangeAccess(x: DbExecutor, orgId: string, employeeId: string): Promise<boolean> {
+export async function readRecordChangeAccess(x: Pick<DbExecutor, 'select'>, orgId: string, employeeId: string): Promise<boolean> {
   const rows = await x.select({ scopes: mcpTokens.scopes }).from(mcpTokens).where(activeAgentTokens(orgId, employeeId));
   return rows.some((row) => row.scopes.includes(CHANGE_RECORDS));
+}
+
+/** The answer to an agent that may not change records in apps: where a person switches it on. */
+export const WHERE_TO_ALLOW_CHANGES = 'An owner or admin can switch on "Can change records in apps" for this agent in Deft: '
+  + 'Settings, Agent employees, the agent, Developer. The app must also be set to Read and write for agents.';
+export const NO_RECORD_CHANGES = `Missing MCP scope: write:modules. ${WHERE_TO_ALLOW_CHANGES}`;
+
+/**
+ * Whether the agent may change records in apps now: a live key of it says so, or it signs in with a key from before
+ * keys had rows of their own, and so without a list of rights. Defty has no key and is not asked.
+ */
+export async function mayChangeRecords(x: Pick<DbExecutor, 'select'>, orgId: string, employeeId: string): Promise<boolean> {
+  if (await readRecordChangeAccess(x, orgId, employeeId)) return true;
+  const rows = await x.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), or(olderKeyIsOn(), canonicalDeftyEmployeeCondition())));
+  return rows.length > 0;
 }
 
 /** Every scope that can be given to an agent, as its live MCP tokens hold them now: a new key made in Settings starts with these. */

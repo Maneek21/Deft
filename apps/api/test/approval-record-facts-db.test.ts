@@ -15,6 +15,7 @@ import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { dropAppRecords } from './fixtures/app-records.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const options = { skip: !safeTestDatabaseUrl() };
 const MANIFEST = {
@@ -61,6 +62,7 @@ before(async () => {
   guest = await ws.person('Gil Arnaud', 'guest');
   // Private: its owner reviews what it proposes, and has asked for nothing.
   agent = await ws.agent('Otto', ownerId, { preset: 'private' });
+  await agentMayChangeRecords(ws.orgId, agent.id);
   owner = humanModuleActor({ orgId: ws.orgId, userId: ownerId, role: 'owner', source: 'rest' });
   digest = (await installModuleFromManifest(owner, MANIFEST, { source: 'sideloaded' })).manifest_digest;
   await updateModuleInstallation(owner, 'content', { agent_access: 'write' });

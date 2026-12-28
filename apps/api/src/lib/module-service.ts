@@ -113,6 +113,7 @@ import { APP_REMINDER_ACTION } from './app-reminder-action.js';
 import { isGuestRole } from './people-visibility-sql.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { mayChangeRecords, NO_RECORD_CHANGES } from './agent-document-access.js';
 import { logId } from './log-metadata.js';
 import {
   markWorkIntentConvertedForAction,
@@ -312,6 +313,11 @@ export async function assertAgentModuleMutationPolicyWithExecutor(
       'MODULE_ACCESS_DENIED',
       403,
     );
+  }
+  // The tool asked this of the key it was called with. Asked again here, a plan step and a proposal that waited
+  // follow what the agent's keys allow now.
+  if (!await mayChangeRecords(executor, actor.org_id, actor.actor_id)) {
+    throw new ModuleError(NO_RECORD_CHANGES, 'MODULE_SCOPE_REQUIRED', 403);
   }
   return { trustLevel: employee.trust_level as 'conservative' | 'standard' | 'autonomous' };
 }
