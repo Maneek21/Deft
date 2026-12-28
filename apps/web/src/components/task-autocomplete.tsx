@@ -31,15 +31,17 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
 
   useEffect(() => {
     if (!query) { setResults([]); return; }
+    let overtaken = false;
     const timer = setTimeout(async () => {
       const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(query)}`);
       if (res.ok) {
         const data = await res.json();
+        if (overtaken) return;
         setResults(data.slice(0, 8));
         setSelectedIndex(0);
       }
     }, 150); // debounce
-    return () => clearTimeout(timer);
+    return () => { overtaken = true; clearTimeout(timer); };
   }, [query]);
 
   useEffect(() => {

@@ -1211,6 +1211,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Only the newest search fills the list or ends the searching.
+  const depSearch = useRef(0);
   const loadTaskRef = useRef<(background?: boolean) => Promise<boolean>>(async () => false);
 
   // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
@@ -1397,11 +1399,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     setReferences([]);
     setModuleReferenceCount(null);
     setActivity([]);
+    setTaskTags([]);
   }, [taskId]);
 
   // In the background a part that is shown stays as it is until the answer is there, also when it fails. A read that a
   // later one has replaced changes nothing.
   const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void, background = false, isLatest: () => boolean = () => true) => {
+    // Called late for a task that was left: the open one stays as it is.
+    if (activeTaskId.current !== taskId) return;
     const settle = (state: 'loading' | 'ready' | 'error') => setSections((current) => (background && current[section] === 'ready' ? current : { ...current, [section]: state }));
     settle('loading');
     try {
@@ -1500,19 +1505,25 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [taskId]);
 
   // Load tags for this task
+  /** Only the newest read of the tags counts. */
+  const tagRead = useRef(0);
   const loadTaskTags = useCallback(async () => {
+    const read = ++tagRead.current;
     const res = await api.get(`/api/tags/entity/task/${taskId}`);
     if (res.ok) {
-      setTaskTags(await res.json());
+      const tags = await res.json();
+      if (read === tagRead.current) setTaskTags(tags);
     }
   }, [taskId]);
 
   useEffect(() => {
     loadTaskTags();
+    return () => { tagRead.current += 1; };
   }, [loadTaskTags]);
 
   // Load attachments
-  const loadAttachments = useCallback((background = true) => {
+  const loadAttachments = useCallback(async (background = true) => {
+    if (activeTaskId.current !== taskId) return;
     const read = { arrived: new Set<string>() };
     attachmentRead.current = read;
     return readSection('attachments', (rows: TaskAttachment[]) => {
@@ -1520,7 +1531,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       // A file that arrived while the list was read is not lost from it.
       setAttachments((current) => [...left, ...current.filter((file) => read.arrived.has(file.id) && !left.some((row) => row.id === file.id))]);
     }, background, () => attachmentRead.current === read);
-  }, [readSection]);
+  }, [readSection, taskId]);
 
   useEffect(() => {
     void loadAttachments(false);
@@ -1553,7 +1564,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   // Load dependencies
-  const loadDependencies = useCallback(() => readSection('dependencies', setDependencies), [readSection]);
+  /** Only the newest read of them counts. */
+  const dependencyRead = useRef(0);
+  const loadDependencies = useCallback(() => {
+    const read = ++dependencyRead.current;
+    return readSection('dependencies', setDependencies, false, () => read === dependencyRead.current);
+  }, [readSection]);
 
   useEffect(() => {
     loadDependencies();
@@ -1712,10 +1728,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
   // Dependency handlers
   const handleDepSearch = (query: string) => {
+    const search = ++depSearch.current;
     setDepSearchQuery(query);
     clearTimeout(depSearchDebounce.current);
     if (query.trim().length < 2) {
       setDepSearchResults([]);
+      setSearchingDeps(false);
       return;
     }
     depSearchDebounce.current = setTimeout(async () => {
@@ -1723,6 +1741,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(query.trim())}`);
       if (res.ok) {
         const results: SearchResult[] = await res.json();
+        if (search !== depSearch.current) return;
         // Filter out current task and already-linked tasks
         const existingIds = new Set([
           ...dependencies.blocks.map((d) => d.task_id),
@@ -1732,20 +1751,26 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         ]);
         setDepSearchResults(results.filter((r) => !existingIds.has(r.id)));
       }
-      setSearchingDeps(false);
+      if (search === depSearch.current) setSearchingDeps(false);
     }, 300);
   };
+  // Another task, or the panel closed: a search for the last one ends, and its words go with it.
+  useEffect(() => () => handleDepSearch(''), [taskId]);
 
   const handleAddDependency = async (targetTaskId: string) => {
+    const search = depSearch.current;
     const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/dependencies`, {
       target_task_id: targetTaskId,
       type: depType,
     }));
     if (answer.ok) {
       withdrawToast(`dependency:${taskId}:${targetTaskId}`);
-      setAddingDependency(false);
-      setDepSearchQuery('');
-      setDepSearchResults([]);
+      if (!isOpen(taskId)) return;
+      // A search begun since the press stays.
+      if (search === depSearch.current) {
+        setAddingDependency(false);
+        handleDepSearch('');
+      }
       loadDependencies();
     } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: `dependency:${taskId}:${targetTaskId}` });
   };
@@ -1754,6 +1779,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const answer = await sendTaskChange(() => api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`));
     if (answer.ok) {
       withdrawToast(`dependency:${relationshipId}`);
+      if (!isOpen(taskId)) return;
       loadDependencies();
     } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: `dependency:${relationshipId}` });
   };
@@ -2419,7 +2445,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   entityType="task"
                   entityId={taskId}
                   appliedTags={taskTags}
-                  onTagsChange={setTaskTags}
+                  onTagsChange={(change) => {
+                    if (activeTaskId.current !== taskId) return;
+                    setTaskTags(change);
+                    // The list may not have arrived yet, or lack tags of others: they are read again.
+                    void loadTaskTags();
+                  }}
                 />
               </>
             )}
@@ -2941,8 +2972,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                       if (e.key === 'Escape') {
                         e.stopPropagation();
                         setAddingDependency(false);
-                        setDepSearchQuery('');
-                        setDepSearchResults([]);
+                        handleDepSearch('');
                       }
                     }}
                     aria-label="Search tasks by title or ID"
@@ -2977,7 +3007,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 )}
 
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={() => { setAddingDependency(false); setDepSearchQuery(''); setDepSearchResults([]); }} className="deft-btn deft-btn-ghost deft-btn-sm">
+                  <button type="button" onClick={() => { setAddingDependency(false); handleDepSearch(''); }} className="deft-btn deft-btn-ghost deft-btn-sm">
                     Cancel
                   </button>
                 </div>
