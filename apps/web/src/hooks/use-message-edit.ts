@@ -52,8 +52,8 @@ const forget = (id: string) => {
 const shownIn = (box: string) => edits.get(boxes.get(box) ?? '');
 /** The save the person waits for. */
 const coming = (id: string) => { const save = saves.get(id); return save?.cancelled ? undefined : save; };
-/** Whether it has words that are neither saved nor on their way. */
-const typed = ({ id, content, known }: Edit) => content !== (coming(id)?.words ?? known[0]);
+/** Whether it has words that are neither saved nor on their way. What failed is not, also when it is what the message said before. */
+const typed = ({ id, content, known, error }: Edit) => content !== (coming(id)?.words ?? known[0]) || (error !== null && content === sentLast.get(id));
 /** Whether an edit goes on once its box shows another one, or its place is closed. If not, it is over. */
 const keeps = (edit: Edit) => {
   const wanted = !edit.gone && (typed(edit) || coming(edit.id) !== undefined);
@@ -187,7 +187,7 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     change(id, { error: null, gone: false, known: [...known, content] });
     const answer = await save.answer;
     // The person can be in another room or thread by now, where another edit waits.
-    const shown = shownIn(boxOf(here.current))?.id === id;
+    const shown = shownIn(boxOf(here.current))?.id === id && here.current.spaceId === open.openedIn.spaceId;
     return settle(id, save, answer, (message) => say.current(message)) && shown;
   };
 
