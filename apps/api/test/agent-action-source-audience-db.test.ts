@@ -93,6 +93,9 @@ test('task-extraction second-hop dispatch and MCP polling recheck their message 
   const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
   const { fetchUnread } = await import('../src/lib/mcp-tools/messages.js');
   const { pollPendingWork } = await import('../src/lib/mcp-tools/cooperative.js');
+  // A trigger with a place comes only while the agent has nothing else in hand: the other requests of this file wait meanwhile.
+  const { rows: others } = await client!.query("UPDATE agent_channel_events SET status = 'completed' WHERE agent_employee_id = $1 AND status = 'pending' RETURNING id", [employeeId]);
+  t.after(() => client!.query("UPDATE agent_channel_events SET status = 'pending' WHERE id = ANY($1::text[])", [others.map(({ id }) => id)]));
   for (const deletedBeforeDispatch of [true, false]) {
     const source = randomUUID();
     await client!.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,is_deleted)

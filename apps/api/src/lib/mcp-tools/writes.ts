@@ -482,7 +482,7 @@ export async function executeTaskCreate(
     }
 
     // Whoever asked for the task, or approved it, assigns it.
-    const assigning = { assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds };
+    const assigning = { assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.askedBy };
     const assigningAs = { ...assigning, visibleTo: shadowUserId, audience: ctx.room?.audience, approvedIn: opts?.actionId };
     let assigneeId: string | null = null;
     if (args.assignee_id?.trim()) {
@@ -729,7 +729,7 @@ export async function executeTaskUpdate(
     }
     const { task: existingTask, userId: shadowUserId } = accessible;
     // Whoever asked for the change, or approved it, gives the work in it.
-    const giver = { visibleTo: shadowUserId, assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds, approvedIn: opts?.actionId };
+    const giver = { visibleTo: shadowUserId, assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.askedBy, approvedIn: opts?.actionId };
     // Compare and write the same user id, including when the proposal used a name or email.
     if (patch.assignee_id) {
       const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, {

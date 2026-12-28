@@ -3,6 +3,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { agentActions, agentChannelEvents } from '@deft/db/schema';
 import type { db } from '../db.js';
 import { actionDeliveryIdSql } from '../agent-channel-authority.js';
+import { answeredRequestSql } from '../agent-daily-limit.js';
 import { documentCommentAudience, taskAudience } from '../defty-audience.js';
 import type { RequestPlace, ToolContext } from './types.js';
 
@@ -50,6 +51,15 @@ export const requestTaskSql = placeSql('task');
  */
 export const askedSpaceSql = sql<string | null>`coalesce(CASE WHEN ${agentActions.plan_id} IS NOT NULL OR ${agentActions.action} = 'wiki_write' THEN ${agentActions.conversation_id} END, ${requestSpaceSql})`;
 export const requestOfAction = and(eq(agentChannelEvents.id, agentActions.channel_event_id), eq(agentChannelEvents.org_id, agentActions.org_id));
+
+/**
+ * On agent_actions: anything but work whose request the agent has answered. That work waits until it is closed or a day
+ * old and can't be taken again, so it takes no place on a page. A trigger that a message set off is work of its own.
+ * `ownEventId`: the request the call names.
+ */
+export const unansweredActionSql = (ownEventId?: string) => sql`(${agentActions.action} = 'trigger_dispatch' OR NOT EXISTS (SELECT 1 FROM agent_channel_events answered
+  WHERE answered.id = ${actionDeliveryIdSql('agent_actions')} AND answered.org_id = ${agentActions.org_id}
+    AND ${answeredRequestSql(sql`answered`)} ${ownEventId ? sql`AND answered.id <> ${ownEventId}` : sql``}))`;
 
 const askedIn = sql<unknown>`${agentActions.before_state}->'asked_in'`;
 /** On agent_actions, joined with its request: every place it was asked in (`placesOfAction`). */

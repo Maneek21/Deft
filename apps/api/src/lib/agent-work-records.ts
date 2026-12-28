@@ -25,6 +25,7 @@ import {
 } from './agent-access-policy.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './mcp-tools/types.js';
+import { isGuestRole } from './people-visibility-sql.js';
 
 export const WORK_RECORD_TYPE = 'work_record_v1' as const;
 export const DEFAULT_WORK_RECORD_LIST_LIMIT = 50;
@@ -1428,7 +1429,8 @@ export async function canEmployeeSeeWorkRecordAnchor(
 
 /**
  * Who may act on work someone holds: a workspace owner or admin, the person
- * who holds it, or someone who may use the agent that holds it. Fails closed.
+ * who holds it, or a member who may use the agent that holds it. A guest acts
+ * only on work they hold themselves. Fails closed.
  */
 async function mayActOnHeldWork(
   orgId: string,
@@ -1438,6 +1440,7 @@ async function mayActOnHeldWork(
 ): Promise<boolean> {
   if (user.role === 'owner' || user.role === 'admin') return true;
   if (record.owner_kind === 'human') return record.owner_id === user.id;
+  if (isGuestRole(user.role)) return false;
   try {
     const employee = await d.findEmployee(orgId, record.owner_id);
     if (!employee || !employee.isActive || employee.isDeleted) return false;
@@ -1505,7 +1508,8 @@ export async function takeoverWorkRecord(
       'takeover_not_allowed',
       existingRow.record.owner_kind === 'human'
         ? 'Only the person working on this, an owner or an admin can pass it on'
-        : 'You can take over work only from an agent you may use',
+        : initiator?.isActive && isGuestRole(initiator.role) ? 'Guests can pass on only work they hold themselves'
+          : 'You can take over work only from an agent you may use',
     );
   }
 

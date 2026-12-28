@@ -31,8 +31,12 @@ import {
   ownNamedEventActionMatchSql,
   ownNamedEventActionOrUnboundWorkSql,
   resolveOwnNamedChannelEvent,
+  triggerOfferedSql,
+  waitingWorkOrder,
 } from '../agent-work-lease.js';
 import { ownEventWorkItemForUnread } from './documents.js';
+import { unansweredActionSql } from './request-space.js';
+import { answeredRequestSql } from '../agent-daily-limit.js';
 
 /**
  * Phase 12 review fix: before returning any thread content, verify the
@@ -214,12 +218,13 @@ export async function fetchUnread(
           and change.entity_id = ${ctx.employee_id} and change.action = 'agent_employee.take_over'
           and change.before_state->>'account_user_id' = ${messages.user_id}
           and change.created_at >= ${messages.created_at})`,
-      // A cancelled mention must not come back through the unread message list.
+      // A mention that was cancelled, or that the agent has answered, must not come back through the unread message list.
       sql`NOT EXISTS (
-        SELECT 1 FROM agent_channel_events cancelled
-        WHERE cancelled.org_id = ${messages.org_id} AND cancelled.agent_employee_id = ${ctx.employee_id}
-          AND cancelled.source_kind = 'message' AND cancelled.source_id = ${messages.id}
-          AND cancelled.kind = 'message.created' AND cancelled.status = 'cancelled'
+        SELECT 1 FROM agent_channel_events settled
+        WHERE settled.org_id = ${messages.org_id} AND settled.agent_employee_id = ${ctx.employee_id}
+          AND settled.source_kind = 'message' AND settled.source_id = ${messages.id}
+          AND settled.kind = 'message.created' AND (settled.status = 'cancelled'
+            OR (${answeredRequestSql(sql`settled`)} ${ownEvent ? sql`AND settled.id <> ${ownEvent.id}` : sql``}))
       )`,
       // Newer than the read marker, compared in SQL at full precision: a
       // marker can be the exact time of the message read up to.
@@ -323,6 +328,8 @@ export async function fetchUnread(
       // offered (DFX3), as a person no longer sees it.
       actionPlanRoomsReadableSql(),
       workForRoomSql(ctx),
+      triggerOfferedSql(),
+      unansweredActionSql(ownEvent?.id),
     );
 
     const actionLeaseExclusionConditions = [
@@ -371,7 +378,7 @@ export async function fetchUnread(
       .where(actionQueryWhere)
       .orderBy(
         ...(ownEvent ? [sql`CASE WHEN ${ownNamedEventActionMatchSql(ownEvent)} THEN 0 ELSE 1 END`] : []),
-        desc(agentActions.created_at),
+        ...waitingWorkOrder,
       )
       .limit(25);
 

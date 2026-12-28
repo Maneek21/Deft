@@ -10,6 +10,7 @@ import { SHEET_LIMITS, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import type { CommentDraft, CommentThread } from '@/lib/document-comments';
+import { sessionHeld } from '@/lib/session-writer';
 import { useSheetExcel } from './sheet-excel';
 import { SheetGrid } from './sheet-grid';
 import { useSheetModel } from './use-sheet-model';
@@ -21,6 +22,7 @@ function filenameFromDisposition(header: string | null): string {
 }
 
 async function downloadSheetCsv(documentId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const held = sessionHeld();
   const response = await api.get(`/api/documents/${encodeURIComponent(documentId)}/sheet/export.csv`);
   if (!response.ok) {
     let message = 'Could not export CSV right now.';
@@ -31,6 +33,8 @@ async function downloadSheetCsv(documentId: string): Promise<{ ok: true } | { ok
     return { ok: false, error: message };
   }
   const blob = await response.blob();
+  // Not for the next person who signs in here.
+  if (!held()) return { ok: true };
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
