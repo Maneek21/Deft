@@ -33,7 +33,7 @@ import { executeToolCall } from '../src/lib/agent-context.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { pollPendingWork } from '../src/lib/mcp-tools/cooperative.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
-import { appReminderPropose, saveApprovedAppReminder } from '../src/lib/app-reminder-proposals.js';
+import { appReminderPropose, OWNER_CANNOT_APPROVE, saveApprovedAppReminder } from '../src/lib/app-reminder-proposals.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
 import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
 import { cancelLostRoomActions } from '../src/lib/lost-room-action-cancellation.js';
@@ -1156,11 +1156,12 @@ test('no direct call writes an approved row, also without an agent', opts, async
 });
 
 /** A plan of an owner, approved, with a reminder as its last step or with a step after it. */
-async function plan(params: Record<string, unknown>, last: boolean) {
-  const { plan_id } = await createPlanRow({ org_id: fx.orgId, user_id: fx.people.owner, title: 'Reminders', fail_fast: true, steps: [
+async function plan(params: Record<string, unknown>, last: boolean, agentEmployeeId?: string) {
+  const { plan_id } = await createPlanRow({ org_id: fx.orgId, user_id: fx.people.owner, agent_employee_id: agentEmployeeId, title: 'Reminders', fail_fast: true, steps: [
     { id: 'remind', description: 'Set the reminder', tool: 'app_reminder_propose', params },
     ...(last ? [] : [{ id: 'look', description: 'List the projects', tool: 'list_projects', params: {}, depends_on: ['remind'] }])] });
-  await q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [plan_id]);
+  await q(`UPDATE agent_plans SET status = 'approved',
+    steps = (SELECT jsonb_agg(step || jsonb_build_object('approved_by_user_id', $2::text)) FROM jsonb_array_elements(steps) step) WHERE id = $1`, [plan_id, fx.people.owner]);
   return { run: () => executePlan(plan_id, fx.orgId, fx.people.owner), state: async () => (await q('SELECT status, error FROM agent_plans WHERE id = $1', [plan_id]))[0]!,
     resume: () => q(`UPDATE agent_plans SET status = 'approved' WHERE id = $1 AND status = 'paused'`, [plan_id]) };
 }
@@ -1309,4 +1310,61 @@ test('two different reminders with one idempotency key in one answer both get a 
   assert.deepEqual((await rows()).map((row) => row.params.days_before).sort(), [3, 7]);
   const again = await askAll([two, { ...one, days_before: 5 }]);
   assert.deepEqual([again.actions.length, again.duplicates.length], [1, 1], 'the key of a waiting card does not hide another reminder');
+});
+
+/** Makes the agent of a test one that works for its owner alone, as Claude Code and Codex do. */
+const worksOnlyFor = (employeeId: string, ownerId: string, runtime: string) =>
+  q('UPDATE agent_employees SET runtime_kind = $2, created_by = $3 WHERE id = $1', [employeeId, runtime, ownerId]);
+
+test('the owner of a Claude Code or Codex agent approves its reminder; another admin does not decide it', opts, async () => {
+  for (const runtime of ['claude_code', 'codex']) {
+    for (const [owner, another] of [[fx.people.owner, fx.people.admin], [fx.people.admin, fx.people.owner]] as const) {
+      const { params, employeeId, ctx, rows, saved, approve } = await proposals();
+      await q('DELETE FROM app_date_reminders WHERE org_id = $1', [fx.orgId]);
+      await worksOnlyFor(employeeId, owner, runtime);
+      const answer = await appReminderPropose(params, ctx);
+      assert.notEqual(answer.isError, true, said(answer));
+      const [card] = await rows();
+      assert.equal((await approve(another, card!.id)).status, 404, `${runtime}: another admin`);
+      assert.equal((await fx.request(another, 'POST', `/api/agent/actions/${card!.id}/reject`, {})).status, 404, `${runtime}: another admin`);
+      assert.deepEqual([(await rows())[0]!.approval_status, (await saved()).length], ['pending', 0]);
+      const approved = await approve(owner, card!.id);
+      assert.equal(approved.status, 200, `${runtime}: ${await approved.clone().text()}`);
+      assert.equal((await rows())[0]!.approval_status, 'approved');
+      assert.deepEqual((await saved()).map(({ days_before }) => days_before), [7]);
+    }
+  }
+});
+
+test('a step of a plan that a Claude Code agent carries out is a card its owner approves', opts, async () => {
+  const { params, employeeId, rows, saved, approve } = await proposals();
+  await worksOnlyFor(employeeId, fx.people.owner, 'claude_code');
+  const { run } = await plan(params, true, employeeId);
+  await run();
+  const [card] = await rows();
+  assert.deepEqual([card?.approval_status, card?.source], ['pending', 'plan']);
+  assert.equal((await approve(fx.people.admin, card!.id)).status, 404);
+  const approved = await approve(fx.people.owner, card!.id);
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.equal((await saved()).length, 1);
+});
+
+test('an agent whose owner alone decides, and could not approve a reminder, puts up no card and says who has to ask', opts, async () => {
+  const { params, employeeId, ctx, rows } = await proposals();
+  const step = () => executeActionDirect('app_reminder_propose', params, fx.orgId, fx.people.member, null, 'full', { source: 'plan', agentEmployeeId: employeeId });
+  await worksOnlyFor(employeeId, fx.people.member, 'codex');
+  const refused = await appReminderPropose(params, ctx);
+  assert.equal(refused.isError, true, said(refused));
+  assert.equal(said(refused), OWNER_CANNOT_APPROVE);
+  await assert.rejects(step(), { message: OWNER_CANNOT_APPROVE });
+  // Its owner left: nobody decides for it any more.
+  await worksOnlyFor(employeeId, fx.people.admin, 'claude_code');
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, fx.people.admin]);
+  assert.equal(said(await appReminderPropose({ ...params, stand_in: fx.people.owner }, ctx)), OWNER_CANNOT_APPROVE);
+  assert.equal((await rows()).length, 0);
+  // Any owner or admin decides for another agent, whoever made it.
+  await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [fx.orgId, fx.people.admin]);
+  await worksOnlyFor(employeeId, fx.people.member, 'custom_mcp');
+  assert.notEqual((await appReminderPropose(params, ctx)).isError, true);
+  assert.equal((await rows()).length, 1);
 });
