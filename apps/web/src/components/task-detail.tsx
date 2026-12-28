@@ -1405,6 +1405,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   // In the background a part that is shown stays as it is until the answer is there, also when it fails. A read that a
   // later one has replaced changes nothing.
   const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void, background = false, isLatest: () => boolean = () => true) => {
+    // Called late for a task that was left: the open one stays as it is.
+    if (activeTaskId.current !== taskId) return;
     const settle = (state: 'loading' | 'ready' | 'error') => setSections((current) => (background && current[section] === 'ready' ? current : { ...current, [section]: state }));
     settle('loading');
     try {
@@ -1503,22 +1505,25 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [taskId]);
 
   // Load tags for this task
-  const loadTaskTags = useCallback(async (isActive: () => boolean) => {
+  /** Only the newest read of the tags counts. */
+  const tagRead = useRef(0);
+  const loadTaskTags = useCallback(async () => {
+    const read = ++tagRead.current;
     const res = await api.get(`/api/tags/entity/task/${taskId}`);
     if (res.ok) {
       const tags = await res.json();
-      if (isActive()) setTaskTags(tags);
+      if (read === tagRead.current) setTaskTags(tags);
     }
   }, [taskId]);
 
   useEffect(() => {
-    let active = true;
-    loadTaskTags(() => active);
-    return () => { active = false; };
+    loadTaskTags();
+    return () => { tagRead.current += 1; };
   }, [loadTaskTags]);
 
   // Load attachments
-  const loadAttachments = useCallback((background = true) => {
+  const loadAttachments = useCallback(async (background = true) => {
+    if (activeTaskId.current !== taskId) return;
     const read = { arrived: new Set<string>() };
     attachmentRead.current = read;
     return readSection('attachments', (rows: TaskAttachment[]) => {
@@ -1526,7 +1531,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       // A file that arrived while the list was read is not lost from it.
       setAttachments((current) => [...left, ...current.filter((file) => read.arrived.has(file.id) && !left.some((row) => row.id === file.id))]);
     }, background, () => attachmentRead.current === read);
-  }, [readSection]);
+  }, [readSection, taskId]);
 
   useEffect(() => {
     void loadAttachments(false);
@@ -1559,7 +1564,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   // Load dependencies
-  const loadDependencies = useCallback(() => readSection('dependencies', setDependencies), [readSection]);
+  /** Only the newest read of them counts. */
+  const dependencyRead = useRef(0);
+  const loadDependencies = useCallback(() => {
+    const read = ++dependencyRead.current;
+    return readSection('dependencies', setDependencies, false, () => read === dependencyRead.current);
+  }, [readSection]);
 
   useEffect(() => {
     loadDependencies();
@@ -2435,7 +2445,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   entityType="task"
                   entityId={taskId}
                   appliedTags={taskTags}
-                  onTagsChange={(tags) => { if (activeTaskId.current === taskId) setTaskTags(tags); }}
+                  onTagsChange={(tags) => {
+                    if (activeTaskId.current !== taskId) return;
+                    setTaskTags(tags);
+                    // What was seen when it was pressed may lack tags: they are read again.
+                    void loadTaskTags();
+                  }}
                 />
               </>
             )}

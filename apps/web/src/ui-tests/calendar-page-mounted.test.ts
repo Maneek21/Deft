@@ -533,6 +533,36 @@ test('an event deleted in the month before: what is read after it is the month t
   await done();
 });
 
+test('an event deleted closes its own window, and not the one opened before the answer', async () => {
+  const { page, done } = await calendar('view=month&date=2026-04-01', { events: [APRIL, event('choir', 'Choir night', '2026-04-16T09:00:00.000Z', '2026-04-16T10:00:00.000Z')] });
+  const change = await holdChange(page, 'DELETE');
+  const windowOf = (name: string) => page.getByRole('dialog', { name });
+  const remove = async (name: string) => {
+    await windowOf(name).getByRole('button', { name: 'Delete' }).click();
+    const sure = windowOf('Delete this event?');
+    await sure.getByRole('button', { name: 'Delete' }).click();
+    await change.sent();
+    await sure.waitFor({ state: 'detached' });
+  };
+  await page.getByRole('button', { name: /April fair/ }).click();
+  await remove('April fair');
+  await windowOf('April fair').getByRole('button', { name: 'Close' }).click();
+  await windowOf('April fair').waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: /Choir night/ }).click();
+  await windowOf('Choir night').waitFor();
+  const reads = await holdReads(page);
+  await change.answer({ body: {} });
+  await reads.begun(1);
+  await drawn(page);
+  assert.equal(await windowOf('Choir night').count(), 1);
+  // One whose window is still open closes it.
+  await page.evaluate(() => { (window as any).__change = undefined; });
+  await remove('Choir night');
+  await change.answer({ body: {} });
+  await windowOf('Choir night').waitFor({ state: 'detached' });
+  await done();
+});
+
 /** April, where each read of the briefs waits until it is let go, by the ids it asks for. */
 async function holdBriefs() {
   const { page, done } = await calendar('view=month&date=2026-04-01', { events: [APRIL] });
@@ -543,13 +573,16 @@ async function holdBriefs() {
     w.__deftApiOverride = (method: string, bare: string, full: string) => (bare === '/api/calendar/briefs'
       ? new Promise((resolve) => {
         const id = new URL(full, 'http://x').searchParams.get('event_ids')!;
-        (w.__briefs[id] ??= []).push(() => resolve({ body: { briefs: [{ id, event_id: id, brief_text: `Read for ${id}`, created_at: '2026-03-20T12:00:00Z' }] } }));
+        (w.__briefs[id] ??= []).push((words: string | null) => resolve(words === null ? { status: 500, body: {} } : { body: { briefs: [{ id, event_id: id, brief_text: words, created_at: '2026-03-20T12:00:00Z' }] } }));
       }) : before(method, bare, full));
   });
   return { page, done, reads,
     asked: (id: string, times = 1) => page.waitForFunction(([one, count]: [string, number]) => (window as any).__briefs[one]?.length === count, [id, times]),
-    /** Lets the first read of these go. */
-    answer: async (id: string) => { await page.evaluate((one: string) => (window as any).__briefs[one][0](), id); await drawn(page); } };
+    /** Lets one read of these go (the first is 1), with these words or, with null, as a failure. */
+    answer: async (id: string, read = 1, words: string | null = `Read for ${id}`) => {
+      await page.evaluate(([one, at, says]: [string, number, string | null]) => (window as any).__briefs[one][at - 1](says), [id, read, words]);
+      await drawn(page);
+    } };
 }
 
 test('a brief shows also when the calendar was read again before it was there', async () => {
@@ -561,6 +594,38 @@ test('a brief shows also when the calendar was read again before it was there', 
     await asked('april', read);
   }
   await answer('april');
+  await page.getByRole('button', { name: /April fair/ }).click();
+  await page.getByRole('dialog', { name: 'April fair' }).getByText('Read for april').waitFor();
+  await done();
+});
+
+test('of two reads of the briefs of the same events the older one, late, does not take the place of the newer', async () => {
+  const { page, done, reads, asked, answer } = await holdBriefs();
+  for (const read of [1, 2]) {
+    await lookAgain(page);
+    await reads.begun(read);
+    await reads.answer(read, [APRIL]);
+    await asked('april', read);
+  }
+  await answer('april', 2, 'The newer brief');
+  await page.getByRole('button', { name: /April fair/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'April fair' });
+  await dialog.getByText('The newer brief').waitFor();
+  await answer('april', 1, 'The older brief');
+  assert.deepEqual([await dialog.getByText('The newer brief').count(), await dialog.getByText('The older brief').count()], [1, 0]);
+  await done();
+});
+
+test('the newest read of the briefs failed: the one before it, answered later, is shown', async () => {
+  const { page, done, reads, asked, answer } = await holdBriefs();
+  for (const read of [1, 2]) {
+    await lookAgain(page);
+    await reads.begun(read);
+    await reads.answer(read, [APRIL]);
+    await asked('april', read);
+  }
+  await answer('april', 2, null);
+  await answer('april', 1);
   await page.getByRole('button', { name: /April fair/ }).click();
   await page.getByRole('dialog', { name: 'April fair' }).getByText('Read for april').waitFor();
   await done();

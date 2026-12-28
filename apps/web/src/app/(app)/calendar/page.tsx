@@ -145,16 +145,23 @@ export default function CalendarPage() {
 
   // ── Feature 3: Fetch briefs for visible events ──
 
-  /** The events on the screen. Each refresh asks again; an answer counts as long as it is about these. */
+  /** The events on the screen. Each refresh asks again; an answer counts when it is newer than what is shown. */
   const briefIds = useRef('');
+  /** The number of the last read of the briefs begun, and up to which number they no longer count. */
+  const briefRead = useRef(0);
+  const briefShown = useRef(0);
   useEffect(() => {
     const eventIds = [...new Set(calData?.events.map((e) => e.id))].join(',');
+    // Other events: no read of those before counts any more.
+    if (briefIds.current !== eventIds) briefShown.current = briefRead.current;
     briefIds.current = eventIds;
     if (!eventIds) { setBriefs(new Map()); return; }
+    const read = ++briefRead.current;
     api.get(`/api/calendar/briefs?event_ids=${eventIds}`).then(async (res) => {
       if (res.ok) {
         const data = await res.json();
-        if (briefIds.current !== eventIds) return;
+        if (read <= briefShown.current) return;
+        briefShown.current = read;
         const map = new Map<string, CalBrief>();
         for (const b of data.briefs as CalBrief[]) map.set(b.event_id, b);
         setBriefs(map);
@@ -386,8 +393,9 @@ export default function CalendarPage() {
     if (linkedEvent) setQuery(view, anchor);
   }, [anchor, linkedEvent, setQuery, view]);
 
-  const handleEventDeleted = useCallback(async () => {
-    setSelectedEvent(null);
+  const handleEventDeleted = useCallback(async (id: string) => {
+    // Another event may be open by now: its window stays.
+    setSelectedEvent((open) => (open?.id === id ? null : open));
     setToast('Event deleted');
     await refetchRef.current();
   }, []);
@@ -508,7 +516,7 @@ export default function CalendarPage() {
           briefText={briefFor(briefs, selectedEvent)?.brief_text}
           briefGenerator={briefFor(briefs, selectedEvent)?.generator}
           onClose={closeEvent}
-          onDeleted={handleEventDeleted}
+          onDeleted={() => { void handleEventDeleted(selectedEvent.id); }}
           onUpdated={handleEventUpdated}
           onAnswered={() => { void refetchRef.current(); }}
         />

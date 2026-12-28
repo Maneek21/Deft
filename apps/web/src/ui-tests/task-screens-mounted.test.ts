@@ -6842,6 +6842,73 @@ test('a dependency removed in the task before does not set the open one to loadi
   assert.deepEqual(errors, []);
 });
 
+test('of two reads of the dependencies of a task the older one, late, changes nothing', async (t) => {
+  const row = (number: number) => ({ relationship_id: `d${number}`, task_id: `t${number}`, number, title: `Task ${number}`, status: 'todo', priority: 'p1', assignee_name: null, project_prefix: 'FEST' });
+  const DEPENDENCIES = 'GET /api/tasks/t4/dependencies';
+  const blockedBy = (...numbers: number[]) => ({ [DEPENDENCIES]: { blocks: [], relates_to: [], blocked_by: numbers.map(row) } });
+  for (const fails of [false, true]) {
+    const { page, errors } = await open(t, { at: `${AT_T4}#dependencies`, answers: blockedBy(3, 7) });
+    const panel = panelOf(page);
+    const removed = async (key: string, reads: number) => {
+      await hold(page, DEPENDENCIES);
+      await panel.getByRole('button', { name: `Remove ${key}` }).click();
+      await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/tasks/t4/dependencies').length === n, reads);
+    };
+    await panel.getByRole('button', { name: 'Remove FEST-7' }).waitFor({ state: 'attached' });
+    const before = await sent(page, 'GET', '/api/tasks/t4/dependencies');
+    await removed('FEST-3', before + 1);
+    const letOlderGo = await page.evaluateHandle(() => (window as any).__deftLetGo);
+    await removed('FEST-7', before + 2);
+    await answers(page, blockedBy());
+    await letGo(page);
+    await panel.getByText('No dependencies', { exact: true }).waitFor();
+    if (fails) await refuse(page, { [DEPENDENCIES]: { status: 500, body: { error: 'Unavailable' } } });
+    else await answers(page, blockedBy(7));
+    await letOlderGo.evaluate((go: () => void) => go());
+    await drawn(page);
+    assert.deepEqual([await panel.getByText('No dependencies', { exact: true }).count(), await panel.getByText('Dependencies could not load.').count()], [1, 0]);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a sign-off answered after another task was opened leaves the activity of that task as it is', async (t) => {
+  const { page, errors } = await open(t, { at: `${AT_T4}#activity`, answers: { 'GET /api/tasks/t4/sign-offs': { requests: [REQUEST], can_ask: false } } });
+  const panel = panelOf(page);
+  await panel.getByText('No activity yet').waitFor();
+  await hold(page, 'POST /api/tasks/t4/sign-offs/r1/answer');
+  await panel.getByRole('button', { name: 'Sign off', exact: true }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path === '/api/tasks/t4/sign-offs/r1/answer'));
+  await card(page, 't3').click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  // Only a list without lines says that it loads.
+  await panel.getByText('No activity yet').waitFor();
+  await letGo(page);
+  await drawn(page);
+  assert.deepEqual([await panel.getByText('No activity yet').count(), await panel.getByText('Loading activity...').count()], [1, 0]);
+  assert.deepEqual(errors, []);
+});
+
+test('a sign-off refused for its file after another task was opened leaves the attachments of that task on their way', async (t) => {
+  const ASK = 'POST /api/tasks/t4/sign-offs';
+  const { page, errors } = await open(t, { at: `${AT_T4}#attachments`, refused: { [ASK]: { status: 409, body: { error: 'This file is gone', code: 'FILE_UNAVAILABLE' } } },
+    answers: { 'GET /api/tasks/t4/sign-offs/people': { people: [{ id: 'u-mei', name: 'Mei Tan' }] }, 'GET /api/tasks/t3/attachments': [POSTER] } });
+  await panelOf(page).getByRole('button', { name: 'Ask for sign-off' }).click();
+  const form = page.getByRole('dialog', { name: 'Ask for sign-off' });
+  await form.getByLabel('Who signs off').selectOption('u-mei');
+  await hold(page, ASK);
+  await form.getByRole('button', { name: 'Ask', exact: true }).click();
+  await form.getByRole('button', { name: 'Asking…' }).waitFor();
+  const refuseNow = await page.evaluateHandle(() => (window as any).__deftLetGo);
+  await hold(page, 'GET /api/tasks/t3/attachments');
+  await openT3(page);
+  await panelOf(page).getByText('Loading attachments...').waitFor();
+  await refuseNow.evaluate((go: () => void) => go());
+  await drawn(page);
+  await letGo(page);
+  await fileRow(page, 'poster.pdf').waitFor();
+  assert.deepEqual(errors, []);
+});
+
 for (const [change, request, says] of [
   ['added', 'POST /api/tasks/t4/dependencies', 'The dependency was not added.'],
   ['removed', 'DELETE /api/tasks/t4/dependencies/d1', 'The dependency was not removed.'],
@@ -6883,8 +6950,13 @@ for (const [change, request, says] of [
 
 test('a search for a dependency that still waits is not sent once the task is closed', async (t) => {
   const { page, field } = await depSearch(t);
-  await field.fill('press');
-  await closeTask(page);
+  // In one step: a slow machine must not let the 300 ms pass between the typing and the closing.
+  await field.evaluate((box: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, 'press');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector<HTMLElement>('[aria-label="Close task"]')!.click();
+  });
+  await panelOf(page).waitFor({ state: 'detached' });
   // Longer than the 300 ms a search waits for more letters.
   await page.waitForTimeout(500);
   assert.equal(await page.evaluate(() => (window as any).__deftApiCalls.filter((c: any) => c.path === '/api/tasks/search?q=press').length), 0);
@@ -6959,6 +7031,44 @@ test('a tag added to a task is not put on the one opened before its answer', asy
   assert.deepEqual(errors, []);
 });
 
+test('a tag added before the tags of the task have arrived stays, together with those', async (t) => {
+  const tag = (name: string) => ({ id: name, name, color: '#111111' });
+  const TAGS = 'GET /api/tags/entity/task/t4';
+  const { page, errors } = await open(t, { at: AT_T4, held: TAGS, answers: { 'GET /api/tags': [tag('bound')], [TAGS]: [tag('stitched'), tag('bound')] } });
+  const has = (name: string) => panelOf(page).getByRole('button', { name: `Remove ${name}` });
+  await panelOf(page).getByRole('button', { name: 'Tag', exact: true }).click();
+  await page.getByRole('button', { name: '#bound' }).waitFor();
+  // Only the first read waits.
+  await page.evaluate(() => { (window as any).__deftHold = undefined; });
+  await page.getByRole('button', { name: '#bound' }).click();
+  await has('bound').waitFor();
+  await has('stitched').waitFor();
+  await answers(page, { [TAGS]: [tag('stitched')] });
+  await letGo(page);
+  await drawn(page);
+  assert.deepEqual([await has('bound').count(), await has('stitched').count()], [1, 1]);
+  assert.deepEqual(errors, []);
+});
+
+test('two tags added quickly are both there', async (t) => {
+  const tag = (name: string) => ({ id: name, name, color: '#111111' });
+  const TAGS = 'GET /api/tags/entity/task/t4';
+  const { page, errors } = await open(t, { at: AT_T4, answers: { 'GET /api/tags': [tag('bound'), tag('stitched')] } });
+  const has = (name: string) => panelOf(page).getByRole('button', { name: `Remove ${name}` });
+  await panelOf(page).getByRole('button', { name: 'Tag', exact: true }).click();
+  await hold(page, 'POST /api/tags/bound/apply');
+  await page.getByRole('button', { name: '#bound' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path === '/api/tags/bound/apply'));
+  await answers(page, { [TAGS]: [tag('stitched')] });
+  await page.getByRole('button', { name: '#stitched' }).click();
+  await has('stitched').waitFor();
+  await answers(page, { [TAGS]: [tag('bound'), tag('stitched')] });
+  await letGo(page);
+  await has('bound').waitFor();
+  await has('stitched').waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test('the weekly figure beside a project is never that of the project before', async (t) => {
   const beacon = { ...PROJECT, id: 'p2', name: 'Beacon', prefix: 'BCN' };
   const { page, errors } = await open(t, { projects: [PROJECT, beacon], held: 'GET /api/projects/p1/velocity', answers: { 'GET /api/projects/p1/velocity': { average: 4 }, 'GET /api/projects/p2/velocity': { average: 9 } } });
@@ -6975,12 +7085,12 @@ test('the weekly figure beside a project is never that of the project before', a
   await hold(page, 'GET /api/projects/p1/velocity');
   await goTo(page, '/tasks?project=p1&view=board');
   await project(PROJECT.name);
-  assert.equal(await weekly.count(), 0);
+  await weekly.waitFor({ state: 'detached' });
   await letGo(page);
   await weekly.getByText('~4 tasks/week').waitFor();
   // A project that is not there has none.
   await goTo(page, '/tasks?project=gone&view=board');
   await project('Select project');
-  assert.equal(await weekly.count(), 0);
+  await weekly.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
 });
