@@ -2179,6 +2179,7 @@ export function SpaceChat({
                 const text = emojiMatch?.[2]?.trim() || args || 'Busy';
                 const response = await api.patch('/api/users/status', { emoji, text, expires_at: null });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to update status'));
+                withdrawToast('own-status');
                 say(`Status set: ${emoji} ${text}`);
                 break;
               }
@@ -2194,6 +2195,7 @@ export function SpaceChat({
                   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to enable Do Not Disturb'));
                   say('Do Not Disturb enabled');
                 }
+                withdrawToast('own-status');
                 break;
               }
 
@@ -2458,7 +2460,7 @@ type RowActions = {
   setReminderMenuId: React.Dispatch<React.SetStateAction<string | null>>;
   setEmojiPickerMsgId: React.Dispatch<React.SetStateAction<string | null>>;
   setMobileActionMsg: React.Dispatch<React.SetStateAction<Message | null>>;
-  setEditingId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEditingId: (id: string | null) => void;
   setEditContent: (content: string) => void;
   setDeleteConfirmId: React.Dispatch<React.SetStateAction<string | null>>;
   setForwardMsgId: React.Dispatch<React.SetStateAction<string | null>>;

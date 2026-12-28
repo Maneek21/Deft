@@ -262,11 +262,79 @@ for (const place of ['room', 'thread'] as const) {
     } finally { await close(); }
   });
 
-  // Priya wrote m2 in the room, and r1 in the thread.
-  const openEdit = async (more: { thread?: boolean; onDocument?: boolean } = {}) => {
+  for (const when of ['typed', 'failed', 'on its way, then failed', 'on its way, then saved'] as const) {
+    test(`${place}: an edit (${when}) goes on when the ${place === 'thread' ? 'thread' : 'chat page'} was closed and is open again`, async () => {
+      const { page, errors, close, id, box } = await openEdit({ held: when.startsWith('on its way') });
+      const message = box.locator('xpath=ancestor::*[@data-thread-reply or @data-message-id][1]');
+      const closingAsks = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+      try {
+        if (when === 'failed') await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+        await page.keyboard.type(' to them');
+        if (when !== 'typed') await page.keyboard.press('Enter');
+        if (when === 'failed') await message.getByRole('alert').waitFor();
+        if (place === 'thread') await page.getByRole('button', { name: 'Close thread' }).click();
+        else await page.evaluate(() => (window as any).__deftLeaveChat());
+        await box.waitFor({ state: 'detached' });
+        assert.equal(await closingAsks(), when === 'failed');
+        assert.deepEqual(await unsaved(page), when === 'typed' ? [] : [{ kind: 'edit' }]);
+        if (when.startsWith('on its way')) {
+          await page.evaluate((status: number) => (window as any).__answerPatch({ status, body: {} }), when.endsWith('saved') ? 200 : 500);
+          if (when.endsWith('failed')) await page.getByRole('alert').filter({ hasText: 'Your edit was not saved. It is still open where you left it.' }).waitFor();
+          assert.deepEqual(await unsaved(page), when.endsWith('saved') ? [] : [{ kind: 'edit' }]);
+        }
+
+        if (place === 'thread') await page.getByRole('button', { name: /2 thread replies/ }).click();
+        else await page.evaluate(() => (window as any).__deftBackToChat());
+        await (place === 'thread' ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
+        if (when.endsWith('saved')) {
+          assert.equal(await box.count(), 0);
+          return;
+        }
+        await box.getByText('write to them').waitFor();
+        assert.equal(await message.getByRole('alert').count(), when === 'typed' ? 0 : 1);
+        await message.getByRole('button', { name: 'Cancel editing' }).click();
+        await box.waitFor({ state: 'detached' });
+        assert.equal(await closingAsks(), false);
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    });
+  }
+
+  test(`${place}: an edit does not wait for the next person who signs in`, async () => {
+    const { page, errors, close, box } = await openEdit();
+    try {
+      await page.keyboard.type(' to them');
+      await page.evaluate(() => { const w = window as any; w.__deftEndSession(); w.__deftLeaveChat(); w.__deftBackToChat(); });
+      await page.locator('[data-message-id="m1"]').waitFor();
+      if (place === 'thread') { await page.getByRole('button', { name: /2 thread replies/ }).click(); await reply(page, 'r2').waitFor(); }
+      assert.equal(await box.count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit that was opened and not changed is closed with its ${place === 'thread' ? 'thread' : 'page'}`, async () => {
+    const { page, errors, close, box } = await openEdit();
+    try {
+      if (place === 'thread') await page.getByRole('button', { name: 'Close thread' }).click();
+      else await page.evaluate(() => (window as any).__deftLeaveChat());
+      await box.waitFor({ state: 'detached' });
+      if (place === 'thread') await page.getByRole('button', { name: /2 thread replies/ }).click();
+      else await page.evaluate(() => (window as any).__deftBackToChat());
+      await (place === 'thread' ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
+      assert.equal(await box.count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  // Priya wrote m2 in the room, and r1 in the thread. `held`: a save waits for __answerPatch.
+  const openEdit = async ({ held = false, ...more }: { thread?: boolean; onDocument?: boolean; held?: boolean } = {}) => {
     const opened = await open({ thread: place === 'thread', ...more });
     const { page } = opened;
     const id = place === 'thread' ? 'r1' : 'm2';
+    if (held) await page.evaluate((path: string) => {
+      const w = window as any;
+      w.__answers[path] = new Promise((resolve) => { w.__answerPatch = resolve; });
+    }, `PATCH /api/messages/${id}`);
     const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
     await message.hover();
     await message.getByRole('button', { name: 'More message actions' }).click();
