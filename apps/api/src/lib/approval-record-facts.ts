@@ -137,8 +137,8 @@ export async function recordActionFacts(
       ...(Object.keys(before).length > 0 ? { before } : {}),
     },
   }] as const)));
-  if (failed.size > 0) {
-    console.warn(`[approvals] an app file could not be read or a title could not be made for ${[...failed].map(logId).join(', ')}; not named on the card`);
+  for (const id of failed) {
+    console.warn(`[approvals] an app file could not be read or a title could not be made for ${logId(id)}; not named on the card`);
   }
   return facts;
 }
