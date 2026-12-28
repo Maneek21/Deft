@@ -26,10 +26,12 @@ import { avatarColumn } from '../lib/avatar-address.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { againAfterDeadlock } from '../lib/deadlock.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
 import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../lib/guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
+import { holdNamedPeopleInTx } from '../lib/project-lead.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
@@ -38,6 +40,8 @@ import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from 
 import { listedProjectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { templateHiddenFromGuestSql, visibleTemplateSql } from '../lib/task-templates.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export const teamRoutes = new Hono();
 
@@ -200,6 +204,11 @@ async function requireVisibleTeam(c: Context, user: AuthUser, teamId: string) {
   return { team, viewer };
 }
 
+const TEAM_MANAGER_REFUSAL = { error: 'Team lead or org admin role required', code: 'FORBIDDEN' } as const;
+const TEAM_PEOPLE_REFUSAL = { error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' } as const;
+type TeamRefusal = typeof TEAM_MANAGER_REFUSAL | typeof TEAM_PEOPLE_REFUSAL;
+const refuseTeam = (c: Context, refusal: TeamRefusal) => c.json(refusal, refusal.code === 'FORBIDDEN' ? 403 : 400);
+
 async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
   const visible = await requireVisibleTeam(c, user, teamId);
   if ('response' in visible) return visible;
@@ -207,7 +216,25 @@ async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
   if (visible.team.lead_user_id === user.id) return visible;
   const role = await getCurrentTeamRole(user.org_id, teamId, user.id);
   if (role === 'lead') return visible;
-  return { response: c.json({ error: 'Team lead or org admin role required', code: 'FORBIDDEN' }, 403) };
+  return { response: c.json(TEAM_MANAGER_REFUSAL, 403) };
+}
+
+/**
+ * Why the caller may not change this team, or put these people in it or in a new one (null). Asked again in the step that
+ * writes it, once their accounts and the caller's are held (lib/project-lead.ts), and then the team: somebody who is made
+ * a guest or taken out of the team changes nothing in it any more, and somebody who is removed does not come back.
+ */
+async function teamPeopleRefusalInTx(tx: Tx, user: AuthUser, teamId: string | null, people: string[]): Promise<TeamRefusal | null> {
+  const allHere = await holdNamedPeopleInTx(tx, user.org_id, [user.id, ...people]);
+  if (teamId) await tx.select({ id: teams.id }).from(teams).where(eq(teams.id, teamId)).for('update');
+  const [caller] = await tx
+    .select({ role: orgMembers.role, leads: sql<boolean>`COALESCE(${teams.lead_user_id} = ${user.id} OR ${teamMembers.role} = 'lead', false)` })
+    .from(orgMembers)
+    .leftJoin(teams, and(eq(teams.org_id, orgMembers.org_id), teamId ? eq(teams.id, teamId) : sql`false`))
+    .leftJoin(teamMembers, and(eq(teamMembers.team_id, teams.id), eq(teamMembers.user_id, orgMembers.user_id)))
+    .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)));
+  if (caller?.role !== 'owner' && caller?.role !== 'admin' && caller?.leads !== true) return TEAM_MANAGER_REFUSAL;
+  return allHere ? null : TEAM_PEOPLE_REFUSAL;
 }
 
 async function getActiveOrgUserIds(viewer: PeopleViewer, userIds: string[]) {
@@ -741,7 +768,7 @@ teamRoutes.post('/', async (c) => {
   const memberIds = Array.from(new Set([...(parsed.data.member_ids ?? []), parsed.data.lead_user_id].filter(Boolean) as string[]));
   const viewer = await peopleViewer(user.org_id, user.id);
   if (!(await validateActiveOrgUsers(viewer, memberIds))) {
-    return c.json({ error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' }, 400);
+    return refuseTeam(c, TEAM_PEOPLE_REFUSAL);
   }
   const refused = await refusePersonalAgents(c, user, memberIds);
   if (refused) return refused;
@@ -757,38 +784,43 @@ teamRoutes.post('/', async (c) => {
     .limit(1);
   if (existing) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
 
-  const saved = await unlessHandleTaken(db
-    .insert(teams)
-    .values({
-      org_id: user.org_id,
-      name: parsed.data.name,
-      handle,
-      description: parsed.data.description ?? null,
-      type: parsed.data.type,
-      visibility: parsed.data.visibility,
-      avatar_url: parsed.data.avatar_url ?? null,
-      color: parsed.data.color ?? null,
-      lead_user_id: parsed.data.lead_user_id ?? null,
-      default_space_id: parsed.data.default_space_id ?? null,
-      created_by: user.id,
-    })
-    .returning());
-  if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
-  const [team] = saved;
-
-  if (team && memberIds.length > 0) {
-    await db
-      .insert(teamMembers)
-      .values(memberIds.map((userId) => ({
+  // The team and its people together: whoever is made a guest leads neither or both (routes/members.ts endLeadsInTx).
+  const saved = await unlessHandleTaken(db.transaction(async (tx) => {
+    const refusal = await teamPeopleRefusalInTx(tx, user, null, memberIds);
+    if (refusal) return { refusal };
+    const [team] = await tx
+      .insert(teams)
+      .values({
         org_id: user.org_id,
-        team_id: team.id,
-        user_id: userId,
-        role: userId === parsed.data.lead_user_id ? 'lead' as const : 'member' as const,
-      })))
-      .onConflictDoNothing();
-  }
+        name: parsed.data.name,
+        handle,
+        description: parsed.data.description ?? null,
+        type: parsed.data.type,
+        visibility: parsed.data.visibility,
+        avatar_url: parsed.data.avatar_url ?? null,
+        color: parsed.data.color ?? null,
+        lead_user_id: parsed.data.lead_user_id ?? null,
+        default_space_id: parsed.data.default_space_id ?? null,
+        created_by: user.id,
+      })
+      .returning();
+    if (team && memberIds.length > 0) {
+      await tx
+        .insert(teamMembers)
+        .values(memberIds.map((userId) => ({
+          org_id: user.org_id,
+          team_id: team.id,
+          user_id: userId,
+          role: userId === parsed.data.lead_user_id ? 'lead' as const : 'member' as const,
+        })))
+        .onConflictDoNothing();
+    }
+    return { team };
+  }));
+  if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  if (saved.refusal) return refuseTeam(c, saved.refusal);
 
-  return c.json(team, 201);
+  return c.json(saved.team, 201);
 });
 
 teamRoutes.get('/:id/dashboard', async (c) => {
@@ -863,18 +895,35 @@ teamRoutes.get('/:id', async (c) => {
   });
 });
 
-/** Changes a team. Archiving it ends the agent access it gave, and stops what its people asked through it. */
-async function updateTeam(orgId: string, teamId: string, updates: Record<string, unknown>) {
-  const { updated, stopped } = await db.transaction(async (tx) => {
+/**
+ * Changes a team. A lead who is named is in it as one, in the same step: somebody who is made a guest at that moment
+ * leads it no more, before or after. Any other change leaves its people alone: the lead of before may have left.
+ * Archiving it ends the agent access it gave, and stops what its people asked through it; like taking somebody out of it,
+ * that can meet a change of an agent's role the other way round.
+ */
+async function updateTeam(user: AuthUser, teamId: string, updates: Record<string, unknown>) {
+  const orgId = user.org_id;
+  const { refusal, updated, stopped } = await againAfterDeadlock(() => db.transaction(async (tx) => {
+    const refusal = await teamPeopleRefusalInTx(tx, user, teamId, typeof updates.lead_user_id === 'string' ? [updates.lead_user_id] : []);
+    if (refusal) return { refusal };
     const [updated] = await tx
       .update(teams)
       .set(updates)
       .where(and(eq(teams.org_id, orgId), eq(teams.id, teamId)))
       .returning();
+    if (updated?.lead_user_id && updates.lead_user_id) {
+      await tx
+        .insert(teamMembers)
+        .values({ org_id: orgId, team_id: updated.id, user_id: updated.lead_user_id, role: 'lead' })
+        .onConflictDoUpdate({
+          target: [teamMembers.team_id, teamMembers.user_id],
+          set: { role: 'lead', updated_at: new Date() },
+        });
+    }
     return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
-  });
+  }));
   if (stopped) await finishStoppedAgentWork(stopped);
-  return updated;
+  return { refusal, team: updated };
 }
 
 teamRoutes.patch('/:id', async (c) => {
@@ -934,19 +983,10 @@ teamRoutes.patch('/:id', async (c) => {
     updates.default_space_id = spaceId;
   }
 
-  const saved = await unlessHandleTaken(updateTeam(user.org_id, manager.team.id, updates).then((team) => ({ team })));
+  const saved = await unlessHandleTaken(updateTeam(user, manager.team.id, updates));
   if (!saved) return c.json({ error: 'Team handle already taken', code: 'HANDLE_TAKEN' }, 409);
+  if (saved.refusal) return refuseTeam(c, saved.refusal);
   const updated = saved.team;
-
-  if (updated?.lead_user_id) {
-    await db
-      .insert(teamMembers)
-      .values({ org_id: user.org_id, team_id: updated.id, user_id: updated.lead_user_id, role: 'lead' })
-      .onConflictDoUpdate({
-        target: [teamMembers.team_id, teamMembers.user_id],
-        set: { role: 'lead', updated_at: new Date() },
-      });
-  }
 
   return c.json(updated && await teamForViewer(updated, manager.viewer));
 });
@@ -956,7 +996,8 @@ teamRoutes.post('/:id/archive', async (c) => {
   const manager = await requireTeamManager(c, user, c.req.param('id'));
   if ('response' in manager) return manager.response;
 
-  const updated = await updateTeam(user.org_id, manager.team.id, { is_archived: true, updated_at: new Date() });
+  const { refusal, team: updated } = await updateTeam(user, manager.team.id, { is_archived: true, updated_at: new Date() });
+  if (refusal) return refuseTeam(c, refusal);
   return c.json(updated && await teamForViewer(updated, manager.viewer));
 });
 
@@ -975,23 +1016,29 @@ teamRoutes.post('/:id/members', async (c) => {
   const refused = await refusePersonalAgents(c, user, [parsed.data.user_id]);
   if (refused) return refused;
 
-  const [member] = await db
-    .insert(teamMembers)
-    .values({
-      org_id: user.org_id,
-      team_id: manager.team.id,
-      user_id: parsed.data.user_id,
-      role: parsed.data.role,
-    })
-    .onConflictDoUpdate({
-      target: [teamMembers.team_id, teamMembers.user_id],
-      set: { role: parsed.data.role, updated_at: new Date() },
-    })
-    .returning();
-
-  if (parsed.data.role === 'lead') {
-    await db.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  }
+  // The team before its people, as when its lead is made a guest (routes/members.ts endLeadsInTx).
+  const { refusal, member } = await db.transaction(async (tx) => {
+    const refusal = await teamPeopleRefusalInTx(tx, user, manager.team.id, [parsed.data.user_id]);
+    if (refusal) return { refusal };
+    if (parsed.data.role === 'lead') {
+      await tx.update(teams).set({ lead_user_id: parsed.data.user_id, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
+    }
+    const [member] = await tx
+      .insert(teamMembers)
+      .values({
+        org_id: user.org_id,
+        team_id: manager.team.id,
+        user_id: parsed.data.user_id,
+        role: parsed.data.role,
+      })
+      .onConflictDoUpdate({
+        target: [teamMembers.team_id, teamMembers.user_id],
+        set: { role: parsed.data.role, updated_at: new Date() },
+      })
+      .returning();
+    return { member };
+  });
+  if (refusal) return refuseTeam(c, refusal);
 
   return c.json(member, 201);
 });
@@ -1009,18 +1056,23 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
   if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   const refused = await refusePersonalAgents(c, user, [userId]);
   if (refused) return refused;
-  const [updated] = await db
-    .update(teamMembers)
-    .set({ role: parsed.data.role, updated_at: new Date() })
-    .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
-    .returning();
+  const { refusal, updated } = await db.transaction(async (tx) => {
+    const refusal = await teamPeopleRefusalInTx(tx, user, manager.team.id, parsed.data.role === 'lead' ? [userId] : []);
+    if (refusal) return { refusal };
+    const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id));
+    const [updated] = await tx
+      .update(teamMembers)
+      .set({ role: parsed.data.role, updated_at: new Date() })
+      .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
+      .returning();
+    const lead = parsed.data.role === 'lead';
+    if (updated && (lead || team?.lead === userId)) {
+      await tx.update(teams).set({ lead_user_id: lead ? userId : null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
+    }
+    return { updated };
+  });
+  if (refusal) return refuseTeam(c, refusal);
   if (!updated) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
-
-  if (parsed.data.role === 'lead') {
-    await db.update(teams).set({ lead_user_id: userId, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  } else if (manager.team.lead_user_id === userId) {
-    await db.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  }
 
   return c.json(updated);
 });
@@ -1032,20 +1084,22 @@ teamRoutes.delete('/:id/members/:userId', async (c) => {
 
   const userId = c.req.param('userId');
   if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
-  const { deleted, stopped } = await db.transaction(async (tx) => {
+  // It holds the team before the accounts of the agents it stops; a change of such an agent's role holds them the other way round.
+  const { refusal, deleted, stopped } = await againAfterDeadlock(() => db.transaction(async (tx) => {
+    const refusal = await teamPeopleRefusalInTx(tx, user, manager.team.id, []);
+    if (refusal) return { refusal };
+    const [team] = await tx.select({ lead: teams.lead_user_id }).from(teams).where(eq(teams.id, manager.team.id));
     const [deleted] = await tx
       .delete(teamMembers)
       .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
       .returning({ id: teamMembers.id });
+    if (deleted && team?.lead === userId) await tx.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
     // What they asked an agent through this team stops with it.
     return { deleted, stopped: deleted ? await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, askerId: userId }) : null };
-  });
+  }));
+  if (refusal) return refuseTeam(c, refusal);
   if (!deleted) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   if (stopped) await finishStoppedAgentWork(stopped);
-
-  if (manager.team.lead_user_id === userId) {
-    await db.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));
-  }
 
   return c.json({ success: true });
 });

@@ -15,6 +15,7 @@ import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { humanFetch } from '../src/lib/mcp-tools/human/domains/search.js';
 import { humanTaskGet } from '../src/lib/mcp-tools/human/domains/tasks.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
@@ -89,6 +90,24 @@ test('a guest is not told that a task was part of another one, on the task page 
     const answer = await humanTaskGet({ task_id: child }, { org_id: org, user_id: person, scopes: ['read:tasks'] } as any);
     const { recent_activity: recent } = JSON.parse((answer.content[0] as { text: string }).text) as { recent_activity: Array<{ action: string }> };
     assert.deepEqual(recent.map((line) => line.action), [...actions].reverse());
+  }
+});
+
+test('a guest does not get the id of a task they may not see, as the parent of theirs or in its history', async () => {
+  const parent = await make('Secret plan');
+  const child = await make('Buy ribbon', { assignee_id: guest });
+  const moved = await app.request(`/tasks/${child}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parent_task_id: parent }) });
+  assert.equal(moved.status, 200, await moved.clone().text());
+  assert.deepEqual(await history(child), ['parent_changed']);
+  for (const [person, knows] of [[guest, false], [colleague, true]] as const) {
+    const ctx = { org_id: org, user_id: person, scopes: ['read:tasks'] } as any;
+    const answers = [
+      await (await app.request(`/tasks/${child}/activity`, { headers: { 'x-test-user': person } })).text(),
+      await (await app.request(`/tasks/${child}`, { headers: { 'x-test-user': person } })).text(),
+      ...[await humanFetch({ id: `task:${child}` }, ctx), await humanTaskGet({ task_id: child }, ctx)].map((answer) => (answer.content[0] as { text: string }).text),
+    ];
+    assert.deepEqual(answers.map((answer) => answer.includes(parent)), Array(4).fill(knows), person === guest ? 'the guest' : 'a member');
+    assert.match(answers[2]!, /Buy ribbon/);
   }
 });
 

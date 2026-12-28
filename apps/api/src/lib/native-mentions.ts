@@ -1034,7 +1034,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     if (recipient.kind !== 'agent') {
       // A tag always arrives unless the person can't see it: Do Not Disturb holds only its browser alert
       // (do-not-disturb.ts), and a muted room or one set to "nothing" still tells them. Not being in the room still drops it.
-      const decision = await explainNotificationPolicy({ user_id: pending.recipient_user_id, type: 'mention' }, {
+      const decision = await explainNotificationPolicy({ org_id: orgId, user_id: pending.recipient_user_id, type: 'mention' }, {
         channel: source.kind === 'task' || source.kind === 'task_comment' ? 'tasks' : 'chat',
         spaceId: source.kind === 'message' ? current.space_id : null, isMention: true, directTag: true,
         ...INBOX_THROUGH_DO_NOT_DISTURB,

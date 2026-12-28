@@ -299,7 +299,7 @@ export default function GroupsPage() {
                       <span className="min-w-0 text-[0.6875rem] font-mono text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">@{group.handle}</span>
                     </div>
                     <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--on-surface-variant)]">
-                      {group.member_count ?? group.members?.length ?? 0} members{group.description ? ` - ${group.description}` : ''}
+                      {group.member_count ?? group.members?.length ?? 0} {(group.member_count ?? group.members?.length) === 1 ? 'member' : 'members'}{group.description ? ` - ${group.description}` : ''}
                     </div>
                   </button>
                   <button onClick={() => setEditingGroupId(editingGroupId === group.id ? null : group.id)} aria-expanded={editingGroupId === group.id} className="deft-icon-button" aria-label={`Edit ${group.name}`}>
