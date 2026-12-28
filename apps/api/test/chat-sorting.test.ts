@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { DEFAULT_DEFTY_OPENAI_MODEL as main } from '@deft/shared';
+import { DEFAULT_DEFTY_OPENAI_MODEL as main, DEFAULT_SMALL_OPENAI_MODEL as sorting } from '@deft/shared';
 import { _deps, classifyMessage, classifyMessageLocally } from '../src/lib/classifier.js';
 import { db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { llm } from '../src/lib/llm.js';
 import { getOrgAIConfigMasked, setOrgAPIKey, type OrgAIConfigRuntime } from '../src/lib/org-ai-config.js';
 
-const sorting = 'gpt-6-luna';
 const content = 'Is the draft ready?';
 const config = { api_keys: { openai: 'fake' } };
 
@@ -33,7 +32,7 @@ function setup(t: TestContext, replies: (number | string)[] = [], cfg: OrgAIConf
   return calls;
 }
 
-test('only sorting opts in to the small Responses request', async t => {
+test('only sorting asks the small model for a short answer without thinking', async t => {
   const calls = setup(t);
   assert.equal((await classifyMessage(content, 'default')).confidence, 0.91);
   const { url, body } = calls[0]!;
@@ -46,7 +45,7 @@ test('only sorting opts in to the small Responses request', async t => {
   });
   await llm({ task: 'classify', orgConfig: config, orgId: 'default', messages: body.input, maxTokens: 512 });
   assert.deepEqual(calls[1]!.body, {
-    model: main, instructions: '', input: body.input, store: false, max_output_tokens: 16384,
+    model: sorting, instructions: '', input: body.input, store: false, max_output_tokens: 16384,
   });
 });
 
@@ -96,6 +95,21 @@ for (const status of [403, 404, 'verification', 'missing', 'long']) {
     assert.deepEqual(calls.map(c => c.body.model), [sorting, main, sorting, main, sorting, main, main, sorting]);
   });
 }
+
+test('a key without the small model does every small job with the main one', async t => {
+  const org = 'small-jobs';
+  const calls = setup(t, [404, 'ok', 'ok', 403, 'ok', 404, 503]);
+  const ask = (task: 'summarize' | 'extract' | 'reason', orgId?: string) =>
+    llm({ task, orgId, orgConfig: config, messages: [{ role: 'user', content }] });
+  assert.equal((await ask('summarize', org)).model, main);
+  await ask('extract', org); // remembered for this workspace
+  await ask('summarize'); // no workspace named: tried again each time
+  await assert.rejects(ask('extract', org + '-other'), /503/); // the main one failed too: not remembered
+  await ask('extract', org + '-other');
+  await ask('reason', org + '-other');
+  assert.deepEqual(calls.map(c => c.body.model), [sorting, main, main, sorting, main, sorting, main, sorting, main]);
+  assert.ok(calls.every(c => c.body.reasoning === undefined && c.body.max_output_tokens === 16384));
+});
 
 for (const error of [400, 429, 503, 401, 'timeout', 'cut', 'invalid']) {
   test('local rules and no remembered denial for ' + error, async t => {

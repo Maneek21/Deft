@@ -68,10 +68,10 @@ const MODEL_ROUTES: Record<LLMProvider, Partial<Record<LLMTask, ModelRoute>>> = 
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
-    classify: { provider: 'openai', model: 'gpt-5.6-sol' },
-    summarize: { provider: 'openai', model: 'gpt-5.6-sol' },
-    reason: { provider: 'openai', model: 'gpt-5.6-sol' },
-    extract: { provider: 'openai', model: 'gpt-5.6-sol' },
+    classify: { provider: 'openai', model: 'gpt-6-luna' },
+    summarize: { provider: 'openai', model: 'gpt-6-luna' },
+    reason: { provider: 'openai', model: 'gpt-6.3-astra' },
+    extract: { provider: 'openai', model: 'gpt-6-luna' },
   },
   openrouter: {
     classify: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
