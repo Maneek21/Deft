@@ -280,6 +280,28 @@ test('a cleared field of a record stands with its old value, and a long text wit
   assert.ok(!read(markup(recordChange({ ...change, content_withheld: true }), 'review')).includes('Old words'), 'withheld with the rest');
 });
 
+test('a change to a record is told in the words of the app, with dates and choices as the record page shows them', () => {
+  const fields = { renews_on: { label: 'Renews on', type: 'date' }, state: { label: 'Where it stands', type: 'single_select', options: [{ value: 'on', label: 'Running' }, { value: 'paused', label: 'Paused' }] }, author: { label: 'Written by', type: 'member' } };
+  const change = recordChange({
+    params: { record_id: PIECE, patch: { renews_on: '2027-02-15', state: 'paused', seats: 3 }, unset_fields: ['author'], expected_revision: 7 },
+    record_facts: { names: { [TOM]: 'Tom Berg' }, before: { renews_on: '2027-01-15', state: 'on', author: TOM, seats: 2 }, fields },
+  });
+  const day = (month: number) => new Date(2027, month, 15).toLocaleDateString();
+  for (const size of ['review', 'compact'] as const) {
+    const html = read(markup(change, size));
+    assert.ok(html.includes(`Renews on was ${day(0)} , now ${day(1)}`), html);
+    assert.match(html, /Where it stands was Running , now Paused/);
+    assert.match(html, /Written by was Tom Berg , now cleared/);
+    assert.match(html, /seats was 2 , now 3/, 'a field without words stays as it was');
+    assert.doesNotMatch(html, /xpected revision|renews on|2027-0/);
+  }
+  const created = read(markup(recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' },
+    params: { module_id: 'app', collection_key: 'pieces', data: { state: 'paused' } }, record_facts: { names: {}, fields },
+  }), 'review'));
+  assert.match(created, /Where it stands Paused/);
+});
+
 test('a field of an app that is called add or remove something is told when it is emptied', () => {
   const change = recordChange({
     params: { record_id: PIECE, patch: { add_ons: [] }, unset_fields: ['remove_after'], expected_revision: 1 },

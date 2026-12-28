@@ -4,13 +4,14 @@
 // and its full value, so a full card always holds the whole action.
 //
 // Left out on purpose, and only for Deft's own actions: what the server writes
-// beside the action for its own use (HOST_KEYS), and the place it lands in,
+// beside the action for its own use (HOST_KEYS, and on a record of an app the revision it was read at), and the place it lands in,
 // which the card's first line names (ROUTE_KEYS).
 
 import type { AgentAction } from '@/components/agent-action-card';
 import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, TASK_KEY, type TaskReviewLabels } from './agent-task-review-labels';
 import { formatApprovalDateTime, newPageScope, pageKeeper, taskIdsInHeadline } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
+import { formatModuleFieldValue, type ModuleField } from './modules';
 import { htmlToText } from './strip-html';
 
 export type ReviewRow = { title?: string; cells: { label: string; value: string }[] };
@@ -102,6 +103,8 @@ const MAIN_TASK = new Set(['task_identifier', 'task_id', 'source_task_identifier
 const MAIN_TEXT = ['description', 'content', 'message', 'body', 'text', 'markdown', 'body_markdown', 'comment'];
 const DAY_KEYS = new Set(['due_date', 'dueDate', 'start_date', 'deadline']);
 const LONG_TEXT = 160;
+/** Fields of an app whose values are shown as the record page shows them. */
+const AS_ON_THE_RECORD = new Set(['date', 'datetime', 'single_select', 'multi_select', 'number', 'boolean']);
 
 /** Stands for something only its id is known of. */
 export const NOT_NAMED = 'not named here, see Details';
@@ -234,6 +237,9 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   };
   const inHeadline = deftTasks ? taskIdsInHeadline({ action: action.action, params }) : [];
   const recordNames = action.record_facts?.names ?? {};
+  const fieldWords = action.record_facts?.fields ?? {};
+  const wordsFor = (field: string) => Object.hasOwn(fieldWords, field) ? fieldWords[field] : undefined;
+  const recordLabel = (field: string) => wordsFor(field)?.label ?? field.replaceAll('_', ' ');
   const named = (key: string, value: unknown) => {
     // Only the server knows which fields of an app hold a person or a link, and what this person may be told of them.
     const listed = [value].flat();
@@ -252,6 +258,12 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (ids.length > 0 && ids.every(isCode)) return notNamed(codes, key, ids);
     return typeof value === 'string' && rich(key) ? readableText(value) : valueText(key, value);
   };
+  /** A value of a field of an app, or of a parameter. */
+  const shown = (key: string, value: unknown, inRecord: boolean) => {
+    const field = inRecord ? wordsFor(key) : undefined;
+    return field && AS_ON_THE_RECORD.has(field.type) && !isEmpty(value) && !omitted(value)
+      ? formatModuleFieldValue(value, { type: field.type as ModuleField['type'], options: field.options ?? [] }) : named(key, value);
+  };
   const rich = (key: string) => RICH_TEXT_ACTIONS.has(action.action) && RICH_TEXT_KEYS.has(key);
 
   const lead: ReviewBlock[] = [];
@@ -263,12 +275,12 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   let part: string | null = null;
   const changes = Boolean(isRecord(params.patch)) || /(^|_)(update|assign|set|archive|write)(_|$)/.test(action.action);
 
-  const add = (key: string, value: unknown, { cleared = false, label = labelOf(key) } = {}) => {
+  const add = (key: string, value: unknown, { cleared = false, label = labelOf(key), inRecord = false } = {}) => {
     // A title the first line had to cut stands here whole.
     if (MAIN_TASK.has(key) && isRawId(value) && inHeadline.includes(value.trim()) && shortTaskName(known(value) ?? '') === (known(value) ?? '')) return;
     if (omitted(value)) withheld = true;
     // What is kept from this reader is kept with its old value.
-    const old = !omitted(value) && key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
+    const old = !omitted(value) && key in before && before[key] !== undefined ? { before: shown(key, before[key], inRecord) } : {};
     if (isEmpty(value) || (typeof value === 'string' && rich(key) && readableText(value) === '')) {
       // Nothing given for a new thing is nothing to read; nothing given for a change is a change.
       // An empty list of things to add or take away changes nothing. A field of an app may have any name.
@@ -288,14 +300,14 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       texts.push({ kind: 'text', name: key, ...(main ? {} : { label }), text: rich(key) ? readableText(value) : value, ...(ofRecord ? old : {}) });
       return;
     }
-    facts.push({ kind: 'field', name: key, label, value: named(key, value), ...old });
+    facts.push({ kind: 'field', name: key, label, value: shown(key, value, inRecord), ...old });
   };
 
   /** Each field of a change, and what it empties. The id and the name of one person are one field. */
-  const addChanges = (fields: Params, words?: (field: string) => string, cleared = true) => {
+  const addChanges = (fields: Params, inRecord: boolean, cleared = true) => {
     for (const [field, next] of Object.entries(fields)) {
       if (next === undefined || (field === 'assignee_id' && isEmpty(next) && 'assignee_name' in fields)) continue;
-      add(field, next, { cleared, ...(words ? { label: words(field) } : {}) });
+      add(field, next, { cleared, inRecord, ...(inRecord ? { label: recordLabel(field) } : {}) });
     }
   };
 
@@ -318,18 +330,20 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       continue;
     }
     if (key === 'collection_key' && filled(params.collection_name)) continue;
+    // Which version of the record it was read from is for the server.
+    if (key === 'expected_revision' && ofRecord) continue;
     if (key === 'row_count' && Array.isArray(params.rows)) continue;
     if (['patch', 'updates', 'relations'].includes(key) && isRecord(value) && (key !== 'relations' || action.action === 'module_record_update' || action.action === 'module_record_create')) {
       // A new record has nothing to clear.
-      addChanges(value, ofRecord ? (field) => field.replaceAll('_', ' ') : undefined, action.action !== 'module_record_create');
+      addChanges(value, ofRecord, action.action !== 'module_record_create');
       continue;
     }
     if (key === 'unset_fields' && action.action === 'module_record_update' && Array.isArray(value)) {
-      for (const field of value) if (filled(field)) add(field, null, { cleared: true, label: field.replaceAll('_', ' ') });
+      for (const field of value) if (filled(field)) add(field, null, { cleared: true, inRecord: true, label: recordLabel(field) });
       continue;
     }
     if (key === 'data' && isRecord(value) && ofRecord) {
-      for (const [field, next] of Object.entries(value)) if (next !== undefined) add(field, next, { label: field.replaceAll('_', ' ') });
+      for (const [field, next] of Object.entries(value)) if (next !== undefined) add(field, next, { inRecord: true, label: recordLabel(field) });
       continue;
     }
     if (action.action === 'app_run_invoke') {

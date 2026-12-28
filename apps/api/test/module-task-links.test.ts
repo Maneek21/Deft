@@ -45,6 +45,7 @@ import {
   humanApprovalList,
 } from '../src/lib/mcp-tools/human.js';
 import { approvalToAttentionDraft } from '../src/lib/attention.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 function toolPayload(result: { content: Array<{ text: string }> }): any {
   return JSON.parse(result.content[0]!.text);
@@ -103,6 +104,7 @@ test('module record task links enforce native task and module boundaries', async
     trust_level: 'autonomous',
     created_by: ownerId,
   });
+  await agentMayChangeRecords(orgId, employeeId);
   await db.insert(projects).values({
     id: projectId,
     org_id: orgId,

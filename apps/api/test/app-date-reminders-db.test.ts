@@ -23,13 +23,14 @@ import { _getScheduledJobHandlerForTest } from '../src/workers/index.js';
 import { checkUpkeep } from '../src/workers/upkeep-check.js';
 import { moduleRoutes } from '../src/routes/modules.js';
 import { agentRoutes } from '../src/routes/agent.js';
+import { auditRoutes } from '../src/routes/audit.js';
 import { shouldAutoExecute } from '../src/lib/agent-approval.js';
-import { appReminderPropose } from '../src/lib/app-reminder-proposals.js';
+import { appReminderPropose, saveApprovedAppReminder } from '../src/lib/app-reminder-proposals.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
 import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
 import { cancelLostRoomActions } from '../src/lib/lost-room-action-cancellation.js';
 import { executeModuleReadOperation } from '../src/lib/module-read-operations.js';
-import { employeeModuleActor } from '../src/lib/module-service.js';
+import { deftyModuleActor, employeeModuleActor } from '../src/lib/module-service.js';
 import { humanApprovalApprove, humanApprovalGet, humanApprovalList, humanApprovalReject, humanAttentionDigest, humanAttentionGet, humanAttentionList, humanInboxGet, humanInboxList, humanInboxMarkAllRead, humanInboxMarkRead } from '../src/lib/mcp-tools/human/domains/triage.js';
 import { deleteOldRecords } from '../src/workers/handlers/old-records-retention.js';
 import { summarizeConfirmedAction } from '../src/lib/agent-action-confirmation.js';
@@ -38,6 +39,7 @@ import { persistAgentReplyWithActions } from '../src/lib/agent-action-proposals.
 import { raiseApprovalAttention } from '../src/lib/speed-inbox-refresh.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const url = safeTestDatabaseUrl();
 const opts = { skip: !url && 'Set DEFT_TEST_DATABASE_URL to a disposable test database' };
@@ -89,7 +91,7 @@ const wake = () => q(`UPDATE module_installations SET is_enabled = true, disable
 
 before(async () => {
   if (!url) return;
-  fx = await setupDrivesFixture('app-date-reminders', { routes: [{ path: '/api/modules', app: moduleRoutes }, { path: '/api/agent', app: agentRoutes }] });
+  fx = await setupDrivesFixture('app-date-reminders', { routes: [{ path: '/api/modules', app: moduleRoutes }, { path: '/api/agent', app: agentRoutes }, { path: '/api/audit', app: auditRoutes }] });
   app = await installModuleFromManifest(actor(), manifest(), { source: 'sideloaded' });
   await q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'owner') ON CONFLICT (org_id, user_id) DO UPDATE SET role = 'owner'`, [randomUUID(), fx.otherOrgId, fx.people.outsider]);
   other = await installModuleFromManifest(humanModuleActor({ orgId: fx.otherOrgId, userId: fx.people.outsider, role: 'owner', source: 'rest' }), manifest(), { source: 'sideloaded' });
@@ -276,6 +278,44 @@ test('an app that is off says nothing, and what it said before is no longer show
   }
 });
 
+test('the reminders of an app that is off are listed and can be deleted, without a name of a record', opts, async () => {
+  await record('Acme', { renews_on: new Date().toISOString().slice(0, 10), owner: fx.people.member });
+  const { id } = await remind();
+  const base = '/api/modules/vendors/date-reminders';
+  const read = async (person: string) => { const answer = await fx.request(person, 'GET', base); return { status: answer.status, text: await answer.text() }; };
+  assert.match((await read(fx.people.admin)).text, /Acme/);
+  await updateModuleInstallation(actor(), 'vendors', { enabled: false });
+  for (const person of [fx.people.owner, fx.people.admin]) {
+    const { status, text } = await read(person);
+    assert.deepEqual([status, text.includes(id), text.includes('Acme')], [200, true, false]);
+  }
+  const preview = await (await fx.request(fx.people.admin, 'POST', `${base}/preview`, input())).json();
+  assert.deepEqual(preview, { names_now: { count: 0, told: 0, names: [] } });
+  assert.ok((await fx.request(fx.people.member, 'DELETE', `${base}/${id}`)).status >= 400);
+  assert.ok((await fx.request(fx.people.admin, 'PATCH', `${base}/${id}`, { is_on: false })).status >= 400, 'nothing else changes while it is off');
+  const gone = await fx.request(fx.people.admin, 'DELETE', `${base}/${id}`);
+  assert.ok(gone.status < 300, await gone.text());
+  assert.equal((await q('SELECT 1 FROM app_date_reminders WHERE id = $1', [id])).length, 0);
+});
+
+test('the log of an app tells owners and admins of its reminders and of files made of its lists, and members the rest', opts, async () => {
+  await record('Acme', { renews_on: march(17) });
+  const { id } = await remind();
+  await updateAppDateReminder(actor(), 'vendors', id, { is_on: false });
+  await deleteAppDateReminder(actor(), 'vendors', id);
+  await updateModuleInstallation(actor(), 'vendors', { agent_access: 'write' });
+  const file = await fx.request(fx.people.owner, 'POST', '/api/modules/vendors/records/export', { collection_key: 'vendors' });
+  assert.equal(file.status, 200, await file.text());
+  const log = async (person: string) => {
+    const answer = await fx.request(person, 'GET', `/api/audit?entity_type=module_installation&entity_id=${app.id}`);
+    assert.equal(answer.status, 200);
+    return (await answer.json() as Array<{ action: string }>).map(({ action }) => action).sort();
+  };
+  const all = ['module.configure', 'module.records_exported', 'module.reminder_create', 'module.reminder_delete', 'module.reminder_update'];
+  for (const person of [fx.people.owner, fx.people.admin]) assert.deepEqual(await log(person), all);
+  assert.deepEqual(await log(fx.people.member), ['module.configure']);
+});
+
 test('two jobs at once give exactly one notice, and a crash halfway gives it at the next look', opts, async () => {
   for (let i = 0; i < 5; i += 1) await record(`V${i}`, { renews_on: march(12), owner: fx.people.member });
   await remind();
@@ -410,6 +450,7 @@ test('an agent’s proposal waits for an owner or admin at the highest trust, al
   const employeeId = randomUUID();
   const agent = await fx.addPerson({ kind: 'agent', agentEmployeeId: employeeId });
   await q(`UPDATE agent_employees SET trust_level = 'autonomous' WHERE id = $1`, [employeeId]);
+  await agentMayChangeRecords(fx.orgId, employeeId);
   const [{ name }] = await q('SELECT name FROM users WHERE id = $1', [fx.people.admin]) as [{ name: string }];
   const params = { module_id: app.module_id, collection_key: 'vendors', date_field: 'renews_on', days_before: 7, person_field: 'owner', stand_in: fx.people.admin, skip_field: 'status', skip_value: 'ended' };
   for (const trust of ['conservative', 'standard', 'autonomous'] as const) {
@@ -828,6 +869,7 @@ async function proposals() {
   for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions']) await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
   const employeeId = randomUUID();
   await fx.addPerson({ kind: 'agent', agentEmployeeId: employeeId });
+  await agentMayChangeRecords(fx.orgId, employeeId);
   const params = { module_id: app.module_id, collection_key: 'vendors', date_field: 'renews_on', days_before: 7, person: fx.people.member, stand_in: fx.people.admin };
   const [defty] = await q(`SELECT id FROM users WHERE email = 'deft-agent@system.local'`);
   return {
@@ -967,6 +1009,31 @@ test('approving saves the reminder and the result together, and only what the ca
     assert.equal((await (await approve(fx.people.owner, relabelled)).json() as { status: string }).status, 'failed');
     assert.equal((await saved()).length, 2);
   } finally { app = await upgradeModuleInstallationToManifest(actor(), 'vendors', manifest('1.0.2'), { source: 'sideloaded', expected_active_manifest_digest: next.manifest_digest }); }
+});
+
+test('a proposal of an agent is saved only while the agent is active and may change records; Defty is not asked', opts, async () => {
+  const { params, employeeId, ctx, rows, saved, approve, ask } = await proposals();
+  const card = async (days_before: number) => { await appReminderPropose({ ...params, days_before }, ctx); return (await rows()).at(-1)!.id as string; };
+  const scopes = (now: string[]) => q('UPDATE mcp_tokens SET scopes = $2 WHERE agent_employee_id = $1', [employeeId, now]);
+  const taken = await card(1);
+  await scopes(['read:modules']);
+  const answer = await (await approve(fx.people.owner, taken)).json() as { status: string; error: string };
+  assert.equal(answer.status, 'failed');
+  assert.match(answer.error, /may no longer change records in apps, so nothing was saved\. .*"Can change records in apps"/);
+  assert.deepEqual((await rows())[0]!.result, { terminal_refusal: true }, 'it has ended, and does not wait again');
+  assert.equal((await saved()).length, 0);
+  await scopes(['read:modules', 'write:modules']);
+  // Paused between the reviewer's press and the saving.
+  const paused = await card(2);
+  await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [employeeId]);
+  await q(`UPDATE agent_actions SET approval_status = 'approved' WHERE id = $1`, [paused]);
+  const late = await saveApprovedAppReminder(paused, (await rows()).at(-1)!.params, fx.orgId, fx.people.owner);
+  assert.deepEqual([late.success, (await saved()).length], [false, 0]);
+  await q('UPDATE agent_employees SET is_active = true WHERE id = $1', [employeeId]);
+  assert.equal((await approve(fx.people.owner, await card(3))).status, 200);
+  await ask(fx.people.owner, { days_before: 4 });
+  assert.equal((await approve(fx.people.owner, (await rows()).at(-1)!.id)).status, 200);
+  assert.equal((await saved()).length, 2);
 });
 
 test('people who share a name are shown with their email address, and asked for by it', opts, async () => {
@@ -1113,6 +1180,34 @@ test('an agent that may read the app sees its saved reminders, without the recor
   assert.equal((await read(humanModuleActor({ orgId: fx.orgId, userId: fx.people.member, role: 'member', source: 'mcp', scopes: ['read:modules'] }))).date_reminders, undefined);
   await q(`UPDATE module_installations SET agent_access = 'none' WHERE id = $1`, [app.id]);
   await assert.rejects(read(agent));
+});
+
+test('set reminders are told without email addresses, and only to a caller that may propose one', opts, async () => {
+  const { employeeId, params, ctx, rows, saved, approve } = await proposals();
+  const twins = [await fx.addPerson(), await fx.addPerson()];
+  await q(`UPDATE users SET name = 'Priya Shah' WHERE id = ANY($1::text[])`, [twins]);
+  const agent = employeeModuleActor({ orgId: fx.orgId, employeeId, trustLevel: 'conservative', source: 'mcp' });
+  const defty = deftyModuleActor({ orgId: fx.orgId, userId: fx.people.member, role: 'member' });
+  const told = async (who: Parameters<typeof executeModuleReadOperation>[0]) => ((await executeModuleReadOperation(who, 'module_schema_get', { module_id: app.module_id })).result as { date_reminders?: Array<{ summary: string }> }).date_reminders;
+  try {
+    // The card keeps the address, and its sentence is still the one that is made at approval.
+    await appReminderPropose({ ...params, person: twins[0] }, ctx);
+    const [card] = await rows();
+    assert.match(card!.params.summary, /remind Priya Shah \(.+@.+\)\./);
+    assert.equal((await approve(fx.people.owner, card!.id)).status, 200);
+    assert.equal((await saved()).length, 1);
+    for (const who of [agent, defty]) {
+      const [reminder] = (await told(who))!;
+      assert.match(reminder!.summary, /remind Priya Shah\./);
+      assert.doesNotMatch(JSON.stringify(reminder), /@/);
+    }
+    await q(`UPDATE module_installations SET agent_access = 'read' WHERE id = $1`, [app.id]);
+    assert.equal(await told(agent), undefined, 'an app that agents only read');
+    assert.equal((await told(defty))!.length, 1, 'Defty as before');
+    await q(`UPDATE module_installations SET agent_access = 'write' WHERE id = $1`, [app.id]);
+    await q(`UPDATE mcp_tokens SET scopes = '{read:modules}' WHERE agent_employee_id = $1`, [employeeId]);
+    assert.equal(await told(agent), undefined, 'an agent that may not change records');
+  } finally { await q('UPDATE users SET name = id WHERE id = ANY($1::text[])', [twins]); }
 });
 
 test('the confirmation in the room names nothing of the app', () => {

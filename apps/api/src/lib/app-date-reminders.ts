@@ -390,7 +390,7 @@ async function namesNow(tx: Tx, rule: Rule, reminderId: string | null, manifest:
 
 const NOTHING: NamesNow = { count: 0, told: 0, names: [] };
 
-async function toView(tx: Tx, rule: AppDateReminderRow, manifest: DeftModuleManifestV1, now: Date): Promise<AppDateReminderView> {
+async function toView(tx: Tx, rule: AppDateReminderRow, { manifest, enabled }: ModuleInstallationView, now: Date): Promise<AppDateReminderView> {
   const { missing } = look(rule, manifest);
   const there = await reachable(tx, rule.org_id, [rule.recipient_user_id, rule.stand_in_user_id].filter((id): id is string => id !== null));
   return {
@@ -401,7 +401,8 @@ async function toView(tx: Tx, rule: AppDateReminderRow, manifest: DeftModuleMani
     missing,
     recipient_gone: rule.recipient_field === null && !(rule.recipient_user_id && there.has(rule.recipient_user_id)),
     stand_in_gone: !(rule.stand_in_user_id && there.has(rule.stand_in_user_id)),
-    names_now: missing.length > 0 ? NOTHING : await namesNow(tx, rule, rule.id, manifest, now),
+    // An app that is off shows no records.
+    names_now: missing.length > 0 || !enabled ? NOTHING : await namesNow(tx, rule, rule.id, manifest, now),
   };
 }
 
@@ -437,7 +438,7 @@ export async function listAppDateReminders(actor: ModuleActor, slug: string, now
       .where(and(eq(appDateReminders.org_id, actor.org_id), eq(appDateReminders.installation_id, app.id)))
       .orderBy(asc(appDateReminders.created_at), asc(appDateReminders.id));
     const views: AppDateReminderView[] = [];
-    for (const row of rows) views.push(await toView(tx, row, app.manifest, now));
+    for (const row of rows) views.push(await toView(tx, row, app, now));
     return views;
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   // Whom a reminder can name.
@@ -451,15 +452,16 @@ export async function previewAppDateReminder(actor: ModuleActor, slug: string, v
   const input = AppDateReminderInputSchema.parse(value);
   const app = await getModuleInstallation(actor, { slug }, FAMILIAR);
   await checkAppDateReminder(db, actor.org_id, input, app.manifest);
+  if (!app.enabled) return NOTHING;
   return db.transaction((tx) => namesNow(tx, { ...ruleOf(app, actor.org_id, input), starts_at: now, looked_at: null }, null, app.manifest, now), { accessMode: 'read only' });
 }
 
 /** Runs `change` for an owner or admin of now, with the app held. */
-export async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, change: (tx: Tx, app: ModuleInstallationView) => Promise<T>): Promise<T> {
+export async function changing<T>(actor: ModuleActor, identifier: { slug: string } | { moduleId: string }, change: (tx: Tx, app: ModuleInstallationView) => Promise<T>, options?: typeof FAMILIAR): Promise<T> {
   assertManager(actor);
   return db.transaction(async (tx) => {
     await assertCurrentModuleManagerWithExecutor(tx, actor);
-    return change(tx, await requireModuleInstallationWriteAccessWithExecutor(tx, actor, identifier));
+    return change(tx, await requireModuleInstallationWriteAccessWithExecutor(tx, actor, identifier, options));
   });
 }
 
@@ -481,7 +483,7 @@ export async function insertAppDateReminder(tx: Tx, actor: ModuleActor, app: Mod
   const [row] = await tx.insert(appDateReminders).values({ ...ruleOf(app, actor.org_id, input),
     starts_at: now, created_by: actor.actor_id, updated_by: actor.actor_id }).returning();
   await audit(tx, actor, app, 'create', row!.id);
-  return toView(tx, row!, app.manifest, now);
+  return toView(tx, row!, app, now);
 }
 
 async function ownReminder(tx: Tx, orgId: string, app: ModuleInstallationView, id: string): Promise<AppDateReminderRow> {
@@ -522,7 +524,7 @@ export async function updateAppDateReminder(actor: ModuleActor, slug: string, id
     const [row] = await tx.update(appDateReminders).set({ ...change, starts_at: now, updated_by: actor.actor_id })
       .where(eq(appDateReminders.id, id)).returning();
     await audit(tx, actor, app, 'update', id);
-    return toView(tx, row!, app.manifest, now);
+    return toView(tx, row!, app, now);
   });
 }
 
@@ -531,17 +533,17 @@ export async function deleteAppDateReminder(actor: ModuleActor, slug: string, id
     await ownReminder(tx, actor.org_id, app, id);
     await tx.delete(appDateReminders).where(eq(appDateReminders.id, id));
     await audit(tx, actor, app, 'delete', id);
-  });
+  }, FAMILIAR);
 }
 
 // ─── For agents and their proposals ──────────────────────────────────────────
 
-/** What people in the workspace are called, by name; one whose name others have too, with their email address. */
-export async function reminderNames(reader: Reader, orgId: string): Promise<Map<string, string>> {
+/** What people in the workspace are called, by name; one whose name others have too, with their email address where a person reads it. */
+export async function reminderNames(reader: Reader, orgId: string, readBy: 'person' | 'agent' = 'person'): Promise<Map<string, string>> {
   const rows = await reader.select({ id: users.id, name: users.name, email: users.email, alike: sql<number>`count(*) OVER (PARTITION BY lower(${users.name}))::int` })
     .from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id)).where(and(eq(orgMembers.org_id, orgId), canBeTold))
     .orderBy(sql`lower(${users.name})`, asc(users.id));
-  return new Map(rows.map(({ id, name, email, alike }) => [id, alike > 1 && email ? `${name} (${email})` : name]));
+  return new Map(rows.map(({ id, name, email, alike }) => [id, readBy === 'person' && alike > 1 && email ? `${name} (${email})` : name]));
 }
 
 const daysText = (days: number, field: string): string => days === 0 ? `on the day of ${field}` : `${days} ${days === 1 ? 'day' : 'days'} before ${field}`;
@@ -573,7 +575,7 @@ export async function hasSameReminder(reader: Reader, orgId: string, installatio
 export async function remindersForAgent(orgId: string, installationId: string, manifest: DeftModuleManifestV1) {
   const rows = await db.select().from(appDateReminders).where(and(eq(appDateReminders.org_id, orgId), eq(appDateReminders.installation_id, installationId)))
     .orderBy(asc(appDateReminders.created_at), asc(appDateReminders.id));
-  const names = rows.length > 0 ? await reminderNames(db, orgId) : new Map<string, string>();
+  const names = rows.length > 0 ? await reminderNames(db, orgId, 'agent') : new Map<string, string>();
   return rows.map((row) => {
     const summary = reminderSentence(row, manifest, names);
     return {

@@ -11,6 +11,8 @@ type Params = Record<string, unknown>;
 type Manifest = ModuleInstallationView['manifest'];
 type Row = { id: string; action: string; params: unknown; approval_status: string };
 
+type FieldWords = { label: string; type: string; options?: Array<{ value: string; label: string }> };
+
 export type RecordActionFacts = {
   /**
    * The app and the record that is changed or archived; null when this reader may not read it. For a new record the app
@@ -22,6 +24,8 @@ export type RecordActionFacts = {
     names: Record<string, string | null>;
     /** The present value of each field that a waiting update changes or clears. */
     before?: Params;
+    /** What the app calls each field of the change, for a reader of the app, and those of its choices that the change or `before` holds. */
+    fields?: Record<string, FieldWords>;
   };
 };
 
@@ -92,7 +96,7 @@ export async function recordActionFacts(
   };
 
   await read(changes.flatMap((change) => [...strings(change.recordId), ...Object.values(change.relations).flatMap(strings)]));
-  const drafts: Array<{ change: (typeof changes)[number]; target: RecordActionFacts['target']; before: Params; people: string[]; notNamed: string[]; linked: string[] }> = [];
+  const drafts: Array<{ change: (typeof changes)[number]; target: RecordActionFacts['target']; before: Params; fields: Record<string, FieldWords>; people: string[]; notNamed: string[]; linked: string[] }> = [];
   for (const change of changes) {
     const record = change.recordId ? records.get(change.recordId) : undefined;
     const moduleId = record?.module_id ?? (change.recordId ? undefined : strings(change.params.module_id)[0]);
@@ -109,12 +113,19 @@ export async function recordActionFacts(
     const people = values.flatMap(({ key, ids }) => collection?.fields.find((field) => field.key === key)?.type === 'member' ? ids : []);
     // Without the app's file nobody can say which field holds a person, so whatever looks like an id is not named, and not looked up.
     const notNamed = collection ? [] : values.flatMap(({ ids }) => ids.filter((id) => LOOKS_LIKE_AN_ID.test(id)));
+    const fields = Object.fromEntries([...new Set([...values.map(({ key }) => key), ...Object.keys(change.relations)])].flatMap((key): Array<[string, FieldWords]> => {
+      const field = collection?.fields.find((candidate) => candidate.key === key);
+      if (!field) return [];
+      const held = [change.fields[key], before[key]].flat();
+      const options = 'options' in field ? field.options.filter(({ value }) => held.includes(value)).map(({ value, label }) => ({ value, label })) : [];
+      return [[key, { label: field.label, type: field.type, ...(options.length > 0 ? { options } : {}) }]];
+    }));
     const recordTitle = record && manifest ? title(manifest, record) : null;
     const changed: RecordActionFacts['target'] = record && manifest && recordTitle !== null
       ? { kind: 'place', id: record.id, name: manifest.name, record: recordTitle } : null;
     const place: RecordActionFacts['target'] = moduleId && manifest ? { kind: 'place', id: moduleId, name: manifest.name } : { kind: 'place', id: '', name: null };
     drafts.push({
-      change, before, people, notNamed,
+      change, before, fields, people, notNamed,
       target: change.creates ? place : changed,
       linked: Object.entries(change.relations).flatMap(([key, value]) => [...strings(value), ...strings(before[key])]),
     });
@@ -126,7 +137,7 @@ export async function recordActionFacts(
     const manifest = record ? await manifestOf(record.module_id, id) : null;
     return record && manifest ? title(manifest, record) : null;
   };
-  const facts = new Map(await Promise.all(drafts.map(async ({ change, target, before, people: named, notNamed, linked }) => [change.id, {
+  const facts = new Map(await Promise.all(drafts.map(async ({ change, target, before, fields, people: named, notNamed, linked }) => [change.id, {
     target,
     record_facts: {
       names: Object.fromEntries([
@@ -135,10 +146,11 @@ export async function recordActionFacts(
         ...await Promise.all(linked.map(async (id) => [id, await linkedName(id)] as const)),
       ]),
       ...(Object.keys(before).length > 0 ? { before } : {}),
+      ...(Object.keys(fields).length > 0 ? { fields } : {}),
     },
   }] as const)));
   if (failed.size > 0) {
-    console.warn(`[approvals] app files that could not be read or titles that could not be made: ${logNumber(failed.size)}, the first for ${logId([...failed][0])}; not named on the card`);
+    console.warn(`[approvals] ${logNumber(failed.size)} app files or titles of records could not be read, the first for ${logId([...failed][0])}; not named on the card`);
   }
   return facts;
 }

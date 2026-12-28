@@ -10,16 +10,19 @@ import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import type { DeftModuleManifest, ModuleRecordQueryRequest } from '@deft/shared/modules';
 import { closeDb } from '../src/lib/db.js';
-import { rejectAction } from '../src/lib/agent-approval-resolver.js';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { NO_RECORD_CHANGES } from '../src/lib/agent-document-access.js';
+import { approveAction, rejectAction } from '../src/lib/agent-approval-resolver.js';
 import { terminalizePendingModuleActions } from '../src/lib/module-action-terminalization.js';
 import { humanActivityQuery } from '../src/lib/mcp-tools/human.js';
 import { MODULE_MCP_READ_TOOLS, MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { MODULE_OPERATION_DESCRIPTIONS } from '../src/lib/module-tool-descriptions.js';
-import { createModuleRecord, humanModuleActor, installModuleFromManifest, queryModuleRecords, updateModuleInstallation, updateModuleRecord } from '../src/lib/module-service.js';
+import { createModuleRecord, employeeModuleActor, humanModuleActor, installModuleFromManifest, queryModuleRecords, updateModuleInstallation, updateModuleRecord } from '../src/lib/module-service.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { dropAppRecords } from './fixtures/app-records.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { agentMayChangeRecords } from './fixtures/agent-may-change-records.js';
 
 const options = { skip: !safeTestDatabaseUrl() };
 const STAGES = Array.from({ length: 14 }, (_, index) => `stage_${index + 1}`);
@@ -73,6 +76,7 @@ before(async () => {
   priya = await ws.person('Priya Nair');
   former = await ws.person('Fay Former');
   agent = await ws.agent('Otto', ownerId);
+  await agentMayChangeRecords(ws.orgId, agent.id);
   await ws.run(sql`UPDATE agent_employees SET trust_level = 'conservative' WHERE id = ${agent.id}`);
   owner = humanModuleActor({ orgId: ws.orgId, userId: ownerId, role: 'owner', source: 'rest' });
   digest = (await installModuleFromManifest(owner, MANIFEST, { source: 'sideloaded' })).manifest_digest;
@@ -375,6 +379,56 @@ test('a key without the right to change records is told where to switch it on', 
   const answer = await write('module_record_archive', { record_id: ids.dan, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() }, { scopes: ['read:modules'] });
   assert.equal(answer.isError, true);
   assert.match(said(answer), /^Missing MCP scope: write:modules\..*"Can change records in apps".*Developer/);
+});
+
+test('the right to change records is asked again when the change is made', options, async () => {
+  const setScopes = (scopes: string) => ws.run(sql`UPDATE mcp_tokens SET scopes = ${scopes}::text[] WHERE agent_employee_id = ${agent.id}`);
+  const rowOf = async (id: string) => (await ws.run(sql`SELECT approval_status, error, params, executed_at FROM agent_actions WHERE id = ${id}`)).rows[0] as Record<string, any>;
+  const task = await ws.task(agent.userId, { assigneeId: agent.userId });
+  const create = () => createModuleRecord(employeeModuleActor({ orgId: ws.orgId, employeeId: agent.id, trustLevel: 'autonomous', source: 'mcp' }),
+    { module_id: MANIFEST.id, collection_key: 'candidates', data: { name: 'Pia' }, relations: {}, expected_manifest_digest: digest, idempotency_key: randomUUID() });
+  const made = async (name: string) => Number((await ws.run(sql`SELECT count(*) AS n FROM module_records WHERE org_id = ${ws.orgId} AND search_title = ${name}`)).rows[0]!.n);
+
+  // With the right, a batch that waited is carried out as before.
+  assert.equal((await approveAction(queuedAs(await bulk(batchOf('Quin', 'Rae'))), ownerId)).status, 'approved');
+  assert.deepEqual([await made('Quin'), await made('Rae')], [1, 1]);
+
+  // Taken away while proposals wait: they end, nothing changes, and the reviewer is told why.
+  const waiting = [
+    queuedAs(await write('module_record_update', { record_id: ids.dan, patch: { note: 'changed' }, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() })),
+    queuedAs(await write('module_record_task_link', { resource_id: `module_record:${ids.dan}`, task_identifier: task, idempotency_key: randomUUID() })),
+    queuedAs(await bulk(batchOf('Sam'))),
+  ];
+  await setScopes('{read:modules}');
+  for (const id of waiting) {
+    assert.deepEqual(await approveAction(id, ownerId), { status: 'error', code: 'INVALID_STATE', message: NO_RECORD_CHANGES, employeeRefusal: true });
+    const { approval_status, error, params, executed_at } = await rowOf(id);
+    assert.deepEqual([approval_status, error, 'patch' in params || 'rows' in params], ['expired', NO_RECORD_CHANGES, false], 'as when its tool is switched off');
+    assert.ok(executed_at);
+  }
+  assert.equal(await made('Sam'), 0);
+  // What does not come through the agent's tool, such as a step of a plan.
+  const step = await executeActionDirect('module_record_update', { record_id: ids.dan, patch: { note: 'changed' }, expected_revision: 1, expected_manifest_digest: digest, idempotency_key: randomUUID() },
+    ws.orgId, agent.userId, null, 'auto', { agentEmployeeId: agent.id, source: 'plan' }).then(({ success, error }) => ({ success, error }), (error: Error) => ({ success: false, error: error.message }));
+  assert.deepEqual(step, { success: false, error: NO_RECORD_CHANGES });
+  assert.equal((parsed(await read('module_record_get', { record_id: ids.dan })).record as { data: { note?: string } }).data.note, undefined);
+  await assert.rejects(create(), { code: 'MODULE_SCOPE_REQUIRED', message: NO_RECORD_CHANGES });
+
+  // A key from before keys had rows of their own has no list of rights, and works as it did until it ends.
+  const keys = (await ws.run(sql`DELETE FROM mcp_tokens WHERE agent_employee_id = ${agent.id} RETURNING token_hash`)).rows;
+  await assert.rejects(create(), { message: NO_RECORD_CHANGES }, 'no key at all');
+  await ws.run(sql`UPDATE agent_employees SET mcp_token_hash = ${keys[0]!.token_hash} WHERE id = ${agent.id}`);
+  await create();
+  await agentMayChangeRecords(ws.orgId, agent.id);
+  await ws.run(sql`UPDATE mcp_tokens SET token_hash = ${keys[0]!.token_hash}, scopes = '{read:modules}' WHERE agent_employee_id = ${agent.id}`);
+  await assert.rejects(create(), { message: NO_RECORD_CHANGES }, 'the same key with a row: its list decides');
+  // Defty's own row has no key and is not asked.
+  const { slug } = (await ws.run(sql`SELECT slug FROM agent_employees WHERE id = ${agent.id}`)).rows[0]!;
+  await ws.run(sql`UPDATE agent_employees SET slug = 'defty-system', runtime_kind = 'defty_system', is_byoa = false WHERE id = ${agent.id}`);
+  await create();
+  await ws.run(sql`UPDATE agent_employees SET slug = ${slug}, runtime_kind = 'custom_mcp', is_byoa = true, mcp_token_hash = NULL WHERE id = ${agent.id}`);
+  assert.equal(await made('Pia'), 2);
+  await setScopes('{read:modules,write:modules}');
 });
 
 test('the log of a key that may not read apps holds no ids of app records', options, async () => {
