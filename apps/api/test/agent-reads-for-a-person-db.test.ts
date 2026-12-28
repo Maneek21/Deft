@@ -4,14 +4,17 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { eq } from 'drizzle-orm';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
-import { agentEmployees, agentPlans, events, messages, nativeMentionDeliveries, notes, orgMembers, spaceMembers, tasks, users, wikiPages } from '@deft/db/schema';
+import { agentActions, agentEmployees, agentPlans, events, messages, nativeMentionDeliveries, notes, orgMembers, spaceMembers, tasks, users, wikiPages } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
-import { ACTION_TOOLS, AGENT_TOOLS, CALENDAR_READ_TOOLS, GITHUB_TOOLS } from '../src/lib/agent-tools.js';
+import {
+  ACTION_TOOLS, AGENT_TOOLS, CALENDAR_READ_TOOLS, GITHUB_TOOLS, MANAGER_TOOLS, SUPERINTENDENT_ACTION_TOOLS, SUPERINTENDENT_TOOLS,
+} from '../src/lib/agent-tools.js';
 import { deliverNativeMention, nativeContentHash, publishNativeMentions } from '../src/lib/native-mentions.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -59,6 +62,9 @@ before(async () => {
       const content = `${nativeMentionToken(nativeMentionRef('person', agent))} ${WORD} ${text}`;
       const [message] = await db.insert(messages).values({ org_id: f.orgId, space_id, user_id: f.ownerId, content }).returning();
       await publishNativeMentions({ orgId: f.orgId, userId: f.ownerId }, { kind: 'message', id: message!.id }, nativeContentHash(content));
+      // What the agent did there.
+      if (agent === f.agentId) await db.insert(agentActions).values({ org_id: f.orgId, user_id: f.agentId, agent_employee_id: f.employeeId, conversation_id: space_id, message_id: message!.id,
+        source: 'mcp', action: 'create_task', params: { title: `${WORD} ${text}` }, approval_tier: 'auto', approval_status: 'approved', executed_at: new Date() });
     }
   }
   for (const row of await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.org_id, f.orgId))) await deliverNativeMention(f.orgId, row.id);
@@ -109,6 +115,17 @@ const ASK: Record<string, () => Array<Record<string, unknown>>> = {
   read_note: () => [{ note_id: noteId }],
   check_calendar: () => [{ date: today }],
   check_github_prs: () => [{}],
+  get_team_health: () => [{}],
+  get_team_performance: () => [{}],
+  get_workload_balance: () => [{}],
+  prep_oneone: () => [{ person: 'Rita' }],
+  find_expert: () => [{ topic: WORD }],
+  get_team_dynamics: () => [{}],
+  analyze_skills_gap: () => [{}],
+  get_burnout_risks: () => [{}],
+  list_agent_employees: () => [{}],
+  get_agent_activity: () => [{ limit: 100 }, { employee_id: f.employeeId, limit: 100 }],
+  get_agent_economics: () => [{}],
 };
 /** Neither shows a record: they keep what was handed to them. */
 const KEEPS_ONLY = new Set(['remember', 'create_plan']);
@@ -116,8 +133,8 @@ const KEEPS_ONLY = new Set(['remember', 'create_plan']);
 const OF_AN_APP = /^(module|capability|app)_/;
 
 test('every lookup an agent makes for a person is held to what that person may see', { skip }, async () => {
-  const lookups = [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS, ...GITHUB_TOOLS].map((tool) => tool.name)
-    .filter((name) => !ACTION_TOOLS.has(name) && !KEEPS_ONLY.has(name) && !OF_AN_APP.test(name));
+  const lookups = [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS, ...GITHUB_TOOLS, ...MANAGER_TOOLS, ...SUPERINTENDENT_TOOLS].map((tool) => tool.name)
+    .filter((name) => !ACTION_TOOLS.has(name) && !SUPERINTENDENT_ACTION_TOOLS.has(name) && !KEEPS_ONLY.has(name) && !OF_AN_APP.test(name));
   assert.deepEqual(lookups.filter((name) => !ASK[name]), [], 'a new lookup needs its question here');
   const shown = new Set<string>();
   for (const name of lookups) {
@@ -130,9 +147,20 @@ test('every lookup an agent makes for a person is held to what that person may s
     }
   }
   // The same questions do find the word when the agent asks for itself.
-  for (const name of ['wiki_read', 'check_calendar', 'search_messages', 'get_task_detail', 'native_mentions_search', 'native_mentions_resolve']) {
+  for (const name of ['wiki_read', 'check_calendar', 'search_messages', 'get_task_detail', 'get_agent_activity', 'native_mentions_search', 'native_mentions_resolve']) {
     assert.ok(shown.has(name), `${name} shows the agent its own (${[...shown].join(', ')})`);
   }
+});
+
+test('every name a step of a plan can look up is one of those asked above, and any other is refused', { skip }, async () => {
+  const listed = new Set([...AGENT_TOOLS, ...CALENDAR_READ_TOOLS, ...GITHUB_TOOLS, ...MANAGER_TOOLS, ...SUPERINTENDENT_TOOLS].map((tool) => tool.name));
+  const source = readFileSync(new URL('../src/lib/agent-context.ts', import.meta.url), 'utf8');
+  const lookups = source.slice(source.indexOf('async function executeToolCallFor('));
+  const answered = [...lookups.matchAll(/^ {4}case ['"`](\w+)['"`]\s*:|toolName\s*===?\s*['"`](\w+)['"`]/gm)].map((match) => (match[1] ?? match[2])!);
+  assert.ok(answered.length > 40, `${answered.length} names read from the source`);
+  assert.equal(lookups.match(/^ {4}case\b/gm)!.length + lookups.match(/toolName\s*===?/g)!.length, answered.length, 'every place that answers a name was read');
+  assert.deepEqual(answered.filter((name) => !listed.has(name)), [], 'a name that is answered belongs in a tool list, and so in the test above');
+  for (const who of [f.samId, guestId]) assert.deepEqual(await read('no_such_lookup', {}, who, f.employeeId), { error: 'Unknown tool: no_such_lookup' });
 });
 
 test('no lookup of an app answers a guest through an agent', { skip }, async () => {

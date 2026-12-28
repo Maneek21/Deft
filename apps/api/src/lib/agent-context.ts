@@ -84,7 +84,7 @@ import {
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
 import { withContentVisible } from './action-content.js';
-import { redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { redactActionContent, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -129,7 +129,8 @@ export async function buildModuleReadActor(
     agentEmployeeId?: string;
   },
 ) {
-  if (context?.agentEmployeeId) {
+  // Defty reads as the person who asks, also under its own agent row.
+  if (context?.agentEmployeeId && !(await answersAsDefty(orgId, context.agentEmployeeId))) {
     const policy = await getActiveAgentToolPolicy(orgId, context.agentEmployeeId);
     if (!policy) {
       throw new Error('Agent employee is inactive, deleted, or outside this organization');
@@ -152,7 +153,7 @@ export async function buildModuleReadActor(
   });
 }
 
-/** The records and actions of installed apps, which no guest reads. */
+/** The records and actions of installed apps: for members, so not for a guest or somebody who left. */
 const OF_AN_APP = /^(module|capability|app)_/;
 
 /**
@@ -194,7 +195,7 @@ export async function executeToolCall(
   // Documents are read as the maker already, and held as before.
   const person = await personBehindAgent(orgId, _userId, agentEmployeeId);
   if (person) {
-    if (person.narrowReaderIds.length > 0 && OF_AN_APP.test(toolName)) return { result: { error: 'Apps are open to workspace members.', code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+    if ((person.narrowReaderIds.length > 0 || !person.readerIds.length) && OF_AN_APP.test(toolName)) return { result: { error: 'Apps are open to workspace members.', code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
     return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, person, null);
   }
   if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
@@ -2666,9 +2667,8 @@ async function executeToolCallFor(
       if (!agentEmployeeId) conditions.push(visibleCaptureActionSql({ id: _userId, org_id: orgId }));
       // Read as an employee on a person's behalf (Defty or an employee
       // answering them, or a plan of theirs run as an employee): the result
-      // reaches that person, so their own room rule applies too, unless they
-      // are an owner or admin (check 13, DFX3). A person no longer an active
-      // member reads nothing.
+      // reaches that person, so their own row rule applies too (check 13,
+      // DFX3). A person no longer an active member reads nothing.
       // An employee's read also leaves out the steps of a plan whose creator
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
@@ -2685,8 +2685,9 @@ async function executeToolCallFor(
           .limit(1);
         if (person?.kind === 'human') {
           contentRole = person.role ?? undefined;
-          if (!person.active) conditions.push(sql`false`);
-          else if (person.role !== 'owner' && person.role !== 'admin') conditions.push(sourceMessageRoomSql(_userId, 'history'));
+          // Their own row rule in full, as when they ask themselves: the content rule below relies on it.
+          if (person.active) conditions.push(visibleModuleActionSql(contentRole, { userId: _userId, orgId }), visibleCaptureActionSql({ id: _userId, org_id: orgId }));
+          else conditions.push(sql`false`);
         }
       }
       if (employee_id) {
