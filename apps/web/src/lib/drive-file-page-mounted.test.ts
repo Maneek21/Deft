@@ -17,6 +17,7 @@ const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
 const { build } = require('esbuild');
+const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 
 const ORIGIN = 'http://127.0.0.1';
 
@@ -78,8 +79,8 @@ const VERSIONS = [
   { id: 'v1', version_number: 1, created_by: 'viewer', created_at: '2026-12-01T00:00:00Z', size_bytes: NOTES_V1.length, mime_type: 'text/plain', current: false },
 ];
 
-/** The API's files switch as /api/drive-files/capabilities answers it; a test may flip it. */
-type Switch = { on: boolean; status?: number };
+/** The API's files switch as /api/drive-files/capabilities answers it, and whether the server can be reached; a test may flip them. */
+type Switch = { on: boolean; status?: number; away?: boolean };
 
 async function openPhone(browser: any, files: Switch = { on: true }, file: typeof FILE = FILE) {
   const { js, css } = await bundle();
@@ -98,6 +99,8 @@ async function openPhone(browser: any, files: Switch = { on: true }, file: typeo
     if (url.pathname === '/api/auth/me') {
       return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
     }
+    if (files.away) return route.abort();
+    if (request.method() === 'PATCH' && url.pathname === '/api/drive-files/file1') return send(200, { file: Object.assign(file, request.postDataJSON()) });
     if (request.method() !== 'GET') return route.abort();
     if (url.pathname === '/api/members') return send(200, [{ id: 'viewer', name: 'Viewer' }]);
     if (url.pathname === '/api/drive-files/capabilities') {
@@ -144,7 +147,7 @@ async function tapReaches(tab: any, locator: any): Promise<{ reaches: boolean; h
 }
 
 test('mounted: at 390×844 with touch every control on the file page gets its own tap (the breadcrumb link stays in its own box)', async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const { tab } = await openPhone(browser);
     const controls = [
@@ -171,7 +174,7 @@ test('mounted: at 390×844 with touch every control on the file page gets its ow
 });
 
 test('mounted: on a phone, tapping Download on version 1 asks for version 1 and stays on the file', async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const { tab, contentRequests } = await openPhone(browser);
     await tab.getByRole('button', { name: 'Download version 1' }).tap();
@@ -179,6 +182,32 @@ test('mounted: on a phone, tapping Download on version 1 asks for version 1 and 
     while (contentRequests.length === 0 && Date.now() < end) await tab.waitForTimeout(50);
     assert.deepEqual(contentRequests, ['/api/drive-files/file1/content?version=v1']);
     assert.equal(new URL(tab.url()).pathname, '/f/file1', 'the tap did not open the drive');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a file renamed while the server is away keeps the typed name, and says so in the window', async () => {
+  const browser = await launch();
+  try {
+    const server: Switch = { on: true };
+    const { tab } = await openPhone(browser, server, { ...FILE });
+    await tab.getByRole('button', { name: 'More actions for kickoff-notes.txt' }).click();
+    await tab.getByRole('menuitem', { name: 'Rename' }).click();
+    const box = tab.getByRole('dialog', { name: 'Rename file' });
+    await box.getByRole('textbox', { name: 'File name' }).fill('venue-notes.txt');
+    server.away = true;
+    await box.getByRole('button', { name: 'Rename' }).click();
+    await box.getByRole('alert').getByText('Could not reach the server. Check your connection and try again.').waitFor();
+    await box.getByRole('button', { name: 'Rename' }).and(tab.locator(':enabled')).waitFor();
+    assert.equal(await box.getByRole('textbox', { name: 'File name' }).inputValue(), 'venue-notes.txt');
+    assert.equal(await tab.getByText('Couldn’t load this file.').count(), 0, 'the page stays under it');
+    server.away = false;
+    await box.getByRole('button', { name: 'Rename' }).click();
+    await box.waitFor({ state: 'detached' });
+    await tab.getByRole('button', { name: 'More actions for venue-notes.txt' }).waitFor();
+    assert.equal(await tab.getByRole('alert').count(), 0, 'and nothing says any longer that it failed');
     await tab.close();
   } finally {
     await browser.close();
@@ -193,7 +222,7 @@ const PDF_OFF = 'PDF preview is turned off on this server. Download the file to 
 const PDF_FILE = { ...FILE, name: 'venue-contract.pdf', mime_type: 'application/pdf', kind: 'pdf', preview: 'none' };
 
 test('mounted: PDF viewer switched off, a PDF shows the download card saying preview is turned off on this server', async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const { tab, contentRequests } = await openPhone(browser, { on: true }, PDF_FILE);
     const card = tab.locator('[data-preview="download"]');
@@ -220,7 +249,7 @@ test('mounted: PDF viewer switched off, a PDF shows the download card saying pre
 const OFF = 'Files aren’t switched on in this workspace.';
 
 test('mounted: files switched off, the file page asks for nothing about the file and shows none of it', async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const { tab, fileRequests } = await openPhone(browser, { on: false });
     await tab.getByText(OFF).waitFor();
@@ -240,7 +269,7 @@ for (const [how, turnOff] of [
   ['files_enabled: false', (files: Switch) => { files.on = false; }],
   ['a 404 from capabilities', (files: Switch) => { files.status = 404; }],
 ] as const) test(`mounted: an open file page whose files are then switched off (${how}) drops the cached file and asks for nothing more`, async () => {
-  const browser = await chromium.launch();
+  const browser = await launch();
   try {
     const files: Switch = { on: true };
     const { tab, fileRequests } = await openPhone(browser, files);
