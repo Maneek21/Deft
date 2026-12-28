@@ -2052,11 +2052,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (pendingDraft && !followed) {
       actionCompilerRecoveryAttempted = true;
       try {
-        // The project named in the answer, or before it, is the one that is meant.
-        const naming = [pendingDraft.answer, pendingDraft.request_text].find((text) => extractExplicitProjectName(text));
+        // The project named in the answer, or else before it, is the one that is meant. The answer to a question names
+        // one even when nobody there can open it; "in this project" is the project of the room.
+        const said = extractExplicitProjectName(pendingDraft.answer);
+        const naming = said ? pendingDraft.answer : extractExplicitProjectName(pendingDraft.request_text) ? pendingDraft.request_text : null;
+        const found = naming ? await resolveProjectNameForMentionFallback(orgId, spaceId, naming, userId, audience) : null;
         compiledActionDraft = await compileDraft({ orgId, requesterId: userId, sourceSpaceId: spaceId, audience,
           promptContent, sourceMessageId: requestMessageId, pendingDraft,
-          projectNameHint: naming ? await resolveProjectNameForMentionFallback(orgId, spaceId, naming, userId, audience) : null,
+          projectNameHint: found ?? (said && !/^(?:this|our|current)$/i.test(said) ? said : null),
           callerName: callerUser?.name ?? null, spaceName: space.name });
       } catch (error) {
         console.warn('[agent-reply] Pending clarification compiler failed; using the runner');

@@ -390,15 +390,19 @@ test('a project named only nearly is asked about, and the project of the room is
     const saved = keys.map((key) => [key, env[key], process.env[key]] as const);
     const set = (values: Record<string, string>) => { Object.assign(env, values); Object.assign(process.env, values); };
     set({ ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'test', OPENROUTER_API_KEY: '', OLLAMA_URL: '' });
-    let drafted: { project_name?: string } = {};
-    const answer = () => JSON.stringify({ question: 'Which project do you mean?', draft_actions: [{ action: 'create_task', params: { title: 'Check the page titles', ...drafted } }] });
+    let drafted: { project_name?: string } = {}, decides = false;
+    const params = () => ({ title: 'Check the page titles', ...drafted });
+    const answer = () => JSON.stringify({ question: 'Which project do you mean?', draft_actions: [{ action: 'create_task', params: params() }] });
     const model = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed',
-      output: [{ type: 'message', content: [{ type: 'output_text', text: answer() }] }], usage: { input_tokens: 1, output_tokens: 1 } }));
-    const ask = async (spaceId: string, where: string, parentId: string | null = null) => {
-      const messageId = randomUUID(), content = parentId ? `@Defty ${where}` : `@Defty create a task to check the page titles ${where}`;
+      output: [decides ? { type: 'function_call', name: 'create_task', call_id: 'call_1', arguments: JSON.stringify(params()) }
+        : { type: 'message', content: [{ type: 'output_text', text: answer() }] }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    const ask = async (spaceId: string, where: string, answers: string | null = null) => {
+      const messageId = randomUUID(), content = answers ? `@Defty ${where}` : `@Defty create a task to check the page titles ${where}`;
+      // In a room the question is answered in its thread, in a direct message right after it.
+      const parentId = spaceId === f.deftyDmId ? null : answers;
       await f.client.query('DELETE FROM agent_actions WHERE org_id = $1', [f.orgId]);
       // Each request stands alone, so it is not read as the answer to the question before.
-      if (!parentId) await f.client.query('UPDATE messages SET is_deleted = true WHERE org_id = $1', [f.orgId]);
+      if (!answers) await f.client.query('UPDATE messages SET is_deleted = true WHERE org_id = $1', [f.orgId]);
       await f.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, $5, $6)', [messageId, f.orgId, spaceId, f.memberId, content, parentId]);
       await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId: f.orgId, spaceId, messageId, userId: f.memberId, content, parentId } }, {
         io: null,
@@ -434,6 +438,18 @@ test('a project named only nearly is asked about, and the project of the room is
       assert.deepEqual((await ask(f.sharedRoomId, `project "${birch}"`, question.messageId)).cards, [birch]);
       const again = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
       assert.deepEqual((await ask(f.sharedRoomId, 'in this project', again.messageId)).cards, [birch]);
+      // An answer names a project even when nobody there can open it, whether the model asks again or leaves the name out.
+      for (const [room, before, after] of [[f.sharedRoomId, 'in project "AcmeSearch"', 'in the acme project'], [f.deftyDmId, 'in project "CedarPages"', 'in the cedar project']] as const) {
+        for (const leavesOut of [false, true]) {
+          const asked = await ask(room, before);
+          assert.deepEqual(asked.cards, [], asked.reply);
+          decides = leavesOut;
+          const { cards, reply } = await ask(room, after, asked.messageId);
+          decides = false;
+          assert.deepEqual(cards, [], `${after}: ${reply}`);
+          if (room === f.sharedRoomId) assert.equal(reply.includes(acme), false, reply);
+        }
+      }
       // A name that only the draft has is not lost to the project of the room either.
       drafted = { project_name: 'Acme' };
       const open = await ask(f.sharedRoomId, 'for Acme');
@@ -445,6 +461,20 @@ test('a project named only nearly is asked about, and the project of the room is
       for (const where of ['', 'here']) assert.deepEqual((await ask(f.deftyDmId, where)).cards, [birch], where);
       // Two that begin with it change nothing for a room that can open neither.
       await f.addProject('Acme shop', 'ACS');
+      // A short answer is enough where both can be opened.
+      drafted = { project_name: 'Acme' };
+      const which = await ask(f.deftyDmId, 'for Acme');
+      assert.deepEqual(which.cards, [], which.reply);
+      drafted = { project_name: acme };
+      decides = true;
+      const short = await ask(f.deftyDmId, 'the search one', which.messageId);
+      assert.deepEqual(short.cards, [acme], short.reply);
+      // A name that nobody said is still asked about.
+      drafted = { project_name: birch };
+      const other = await ask(f.deftyDmId, 'the search one', which.messageId);
+      assert.deepEqual(other.cards, [], other.reply);
+      drafted = {};
+      decides = false;
       const [two, none] = [await ask(f.sharedRoomId, 'in the acme project'), await ask(f.sharedRoomId, 'in the cedar project')];
       assert.deepEqual([two.cards, two.reply], [none.cards, none.reply]);
       // A name said in full is not taken for a longer one that everybody there can open.

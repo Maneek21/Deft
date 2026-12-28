@@ -818,7 +818,7 @@ function hasExplicitOutcomeLabelForEveryTask(plain: string, taskCount: number): 
 export function validateCompiledIntentAlignment(
   promptContent: string,
   actions: ProposedAgentAction[],
-  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates'>,
+  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates' | 'pendingDraft'>,
 ): { blocked: boolean; clarification?: string } {
   const plain = promptContent.replace(/\s+/g, ' ').trim();
   const explicitNoWrite = /\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(straightApostrophes(plain));
@@ -857,9 +857,12 @@ export function validateCompiledIntentAlignment(
     }
 
     const hasProjectHint = Boolean(params.projectNameHint?.trim());
+    // A name that was said, or the full name of one that was said in part before the question about it.
+    const said = (name: string) => name.length > 0 && plain.toLowerCase().includes(name.toLowerCase());
+    const drafted = pendingDraftActions(params).map((action) => stringValue(action.params.project_name)?.trim() ?? '').filter(said);
     const suppliedProject = taskActions.some((action) => {
       const projectName = typeof action.params.project_name === 'string' ? action.params.project_name.trim() : '';
-      return projectName.length > 0 && plain.toLowerCase().includes(projectName.toLowerCase());
+      return said(projectName) || drafted.some((name) => projectName.toLowerCase().includes(name.toLowerCase()));
     }) || /\bproject\b/i.test(plain);
     if (!hasProjectHint && !suppliedProject) {
       return {
@@ -877,7 +880,7 @@ export function validateCompiledIntentAlignment(
 export function resolveCompiledIntentOutcome(
   prompt: string,
   actions: ProposedAgentAction[],
-  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates'>,
+  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates' | 'pendingDraft'>,
   targetedQuestion?: string,
 ): { actions: ProposedAgentAction[]; clarification?: string; substitutionRejected: boolean; blocked: boolean } {
   // Quoted source content and references to existing tasks are not task requests.
@@ -934,7 +937,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
   const requestedHint = params.projectNameHint?.trim() ?? '';
   // Nor is a name that no project has, which was only said, a hint in any conversation.
   const projectHint = requestedHint
-    && !(await projectInScope(sql`lower(${projects.name}) = ${requestedHint.toLowerCase()}`))
+    && !(await projectInScope(sql`lower(${projects.name}) = lower(${requestedHint})`))
     ? null
     : params.projectNameHint;
   // The project of the room is only for a task that names none, in the request or in the draft it is about.
@@ -1204,7 +1207,7 @@ export function formatDeftyApprovalReply(actions: ProposedAgentAction[], tasks: 
   return `Drafted for approval: ${summaries.join('; ')}.`;
 }
 
-function pendingDraftActions(params: CompileDeftyActionDraftParams): ProposedAgentAction[] {
+function pendingDraftActions(params: Pick<CompileDeftyActionDraftParams, 'pendingDraft'>): ProposedAgentAction[] {
   const draft = params.pendingDraft?.draft;
   const actions = Array.isArray(draft) ? draft : isRecord(draft) && Array.isArray(draft.actions) ? draft.actions : [];
   return actions.filter((action): action is ProposedAgentAction => isRecord(action) && typeof action.action === 'string' && isRecord(action.params));
