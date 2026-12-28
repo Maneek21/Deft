@@ -50,7 +50,7 @@ const showPointer = () => {
   // In a frame the pointer is the frame's to show, and out of it no longer.
   addEventListener('pointerover', (event) => { if (event.target instanceof HTMLIFrameElement) dot?.remove(); }, { capture: true, passive: true });
   addEventListener('pointerout', (event) => { if (!event.relatedTarget && window !== window.top) dot?.remove(); }, { capture: true, passive: true });
-  if (window !== window.top) addEventListener('blur', () => dot?.remove());
+  addEventListener('blur', () => { const left = dot; const at = left?.style.transform; setTimeout(() => { if (left?.style.transform === at && (window !== window.top || document.activeElement instanceof HTMLIFrameElement)) left?.remove(); }, window === window.top ? 900 : 0); });
   addEventListener('pointermove', (event) => place(event, false), { capture: true, passive: true });
   addEventListener('pointerdown', (event) => place(event, true), { capture: true, passive: true });
 };
