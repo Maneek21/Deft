@@ -178,11 +178,14 @@ export async function authorizeNativeActionTarget(
         return { params: next };
       }
       if (typeof params.space_name !== 'string') return { error: INVALID_TARGET };
-      const spaceName = action === 'write_canvas' ? params.space_name.trim() : params.space_name;
+      const bare = (name: string) => name.trim().replace(/^#+/, '').trim();
+      const spaceName = bare(params.space_name);
       if (!spaceName) return action === 'write_canvas' ? { params: next } : { error: INVALID_TARGET };
-      const wanted = spaceName.toLowerCase();
-      // Who reads what is written depends on the space, so a part of a name is not taken for it.
-      const candidates = (await roomsOf(orgId, userId, true)).filter((space) => space.name.toLowerCase() === wanted);
+      // Who reads what is written depends on the space, so a part of a name is not taken for it. A # before it is no part of
+      // it, unless that tells two spaces apart.
+      const rooms = (await roomsOf(orgId, userId, true)).filter((space) => bare(space.name).toLowerCase() === spaceName.toLowerCase());
+      const written = rooms.filter((space) => space.name.trim().toLowerCase() === params.space_name.trim().toLowerCase());
+      const candidates = written.length > 0 ? written : rooms;
       if (candidates.length === 0) return { error: `Space "${spaceName}" not found` };
       if (candidates.length > 1) return { error: `Space "${spaceName}" is the name of more than one space` };
       return { params: { ...next, resolved_space_id: candidates[0]!.id } };

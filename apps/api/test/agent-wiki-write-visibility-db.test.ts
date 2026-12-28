@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { closeDb, db } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { authorizeNativeActionTarget } from '../src/lib/agent-action-visibility.js';
 import { executeAction } from '../src/lib/agent-actions.js';
 import { executeWikiWriteAction, wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR } from '../src/lib/guest-org-memory.js';
@@ -247,11 +248,30 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     const propose = (space_name: string) => resolvePendingActionTargets(ORG, A, SHARED_SPACE, [
       { action: 'add_knowledge', params: { space_name, title: `Entry ${run}`, content: 'x', type: 'note' } },
     ]);
-    assert.equal((await propose(space!.name.toUpperCase())).actions.length, 1);
+    for (const said of [space!.name.toUpperCase(), `#${space!.name}`, ` ${space!.name} `]) assert.equal((await propose(said)).actions.length, 1, said);
     const part = space!.name.slice(0, -1);
     const similar = await propose(part);
     assert.equal(similar.actions.length, 0);
     assert.deepEqual(similar.warnings, [`Space "${part}" not found. Use its full name.`]);
+  });
+
+  test('a space whose own name starts with # is found, and told from one without it', async () => {
+    const made = async (name: string) => {
+      const id = randomUUID();
+      await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${id}, ${ORG}, ${name}, 'private', ${A})`);
+      await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${id}, ${A})`);
+      return id;
+    };
+    const goesTo = async (space_name: string) => {
+      const target = await authorizeNativeActionTarget('add_knowledge', { space_name, title: `Entry ${run}`, content: 'x', type: 'note' }, ORG, A);
+      return 'error' in target ? target.error : target.params.resolved_space_id;
+    };
+    const signed = await made(`#growth ${run}`);
+    assert.equal(await goesTo(`#growth ${run}`), signed);
+    assert.equal(await goesTo(`growth ${run}`), signed);
+    const plain = await made(`growth ${run}`);
+    assert.equal(await goesTo(`#growth ${run}`), signed);
+    assert.equal(await goesTo(`Growth ${run}`), plain);
   });
 
   test('a guest cannot write org pages through the wiki_write tool', async () => {

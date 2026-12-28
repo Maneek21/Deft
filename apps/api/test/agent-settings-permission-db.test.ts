@@ -146,6 +146,15 @@ test('a check-in that waits ends when the agent gets other projects, other work 
   assert.deepEqual(await waiting(), ['chat_mention', 'heartbeat_tick']);
   assert.equal((await put({ project_ids: [project] })).status, 200);
   assert.deepEqual(await waiting(), ['chat_mention']);
+  // The page of who may use the agent can change its projects too.
+  await api.db.insert(agentActions).values({ org_id: orgId, user_id: people.owner.id, agent_employee_id: id, source: 'test', action: 'heartbeat_tick', params: {}, approval_tier: 'auto', approval_status: 'pending' });
+  const access = async (body: Record<string, unknown>) => {
+    const res = await call(people.owner, 'PUT', `/api/agent-employees/${id}/access-preset`, { preset: 'workspace', ...body });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    return (await waiting()).includes('heartbeat_tick');
+  };
+  assert.equal(await access({}), true);
+  assert.equal(await access({ project_ids: [project] }), false);
 });
 
 test('the person who created it may change its name, picture, starter prompts and expertise, nothing else', options, async () => {
