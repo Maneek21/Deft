@@ -390,9 +390,9 @@ test('a project named only nearly is asked about, and the project of the room is
     const saved = keys.map((key) => [key, env[key], process.env[key]] as const);
     const set = (values: Record<string, string>) => { Object.assign(env, values); Object.assign(process.env, values); };
     set({ ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'test', OPENROUTER_API_KEY: '', OLLAMA_URL: '' });
-    let drafted: { project_name?: string } = {}, decides = false;
+    let drafted: { project_name?: string } = {}, decides = false, question = 'Which project do you mean?';
     const params = () => ({ title: 'Check the page titles', ...drafted });
-    const answer = () => JSON.stringify({ question: 'Which project do you mean?', draft_actions: [{ action: 'create_task', params: params() }] });
+    const answer = () => JSON.stringify({ question, draft_actions: [{ action: 'create_task', params: params() }] });
     const model = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed',
       output: [decides ? { type: 'function_call', name: 'create_task', call_id: 'call_1', arguments: JSON.stringify(params()) }
         : { type: 'message', content: [{ type: 'output_text', text: answer() }] }], usage: { input_tokens: 1, output_tokens: 1 } }));
@@ -432,12 +432,19 @@ test('a project named only nearly is asked about, and the project of the room is
       // Named in full it is what the asker means, so the project of the room is not taken.
       assert.deepEqual((await ask(f.sharedRoomId, 'in the acme search project')).cards, []);
       // The same when the question is answered in its thread, until a project is named.
-      const question = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
-      assert.match(question.reply, /Which project|Name the project exactly/);
-      assert.deepEqual((await ask(f.sharedRoomId, 'the acme one', question.messageId)).cards, []);
-      assert.deepEqual((await ask(f.sharedRoomId, `project "${birch}"`, question.messageId)).cards, [birch]);
+      const asking = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
+      assert.match(asking.reply, /Which project|Name the project exactly/);
+      assert.deepEqual((await ask(f.sharedRoomId, 'the acme one', asking.messageId)).cards, []);
+      assert.deepEqual((await ask(f.sharedRoomId, `project "${birch}"`, asking.messageId)).cards, [birch]);
       const again = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
       assert.deepEqual((await ask(f.sharedRoomId, 'in this project', again.messageId)).cards, [birch]);
+      // The answer to another question says what to do, so it names one only as a request does.
+      question = 'What should this task accomplish?';
+      const what = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
+      assert.deepEqual((await ask(f.sharedRoomId, 'fix the titles in the new project', what.messageId)).cards, []);
+      question = 'Which project do you mean?';
+      const same = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
+      assert.deepEqual((await ask(f.sharedRoomId, 'in this same project', same.messageId)).cards, [birch]);
       // An answer names a project even when nobody there can open it, whether the model asks again or leaves the name out.
       for (const [room, before, after] of [[f.sharedRoomId, 'in project "AcmeSearch"', 'in the acme project'], [f.deftyDmId, 'in project "CedarPages"', 'in the cedar project']] as const) {
         for (const leavesOut of [false, true]) {
@@ -459,6 +466,10 @@ test('a project named only nearly is asked about, and the project of the room is
       // Named in full it is taken, and without a name it is the project of the room.
       assert.deepEqual((await ask(f.deftyDmId, `in project "${acme}"`)).cards, [acme]);
       for (const where of ['', 'here']) assert.deepEqual((await ask(f.deftyDmId, where)).cards, [birch], where);
+      // "In the project" names none, also when one begins with "The".
+      await f.addProject('The Garden', 'GAR');
+      assert.deepEqual((await ask(f.deftyDmId, 'in the project brief')).cards, [birch]);
+      assert.deepEqual((await ask(f.deftyDmId, 'in project "The Garden"')).cards, ['The Garden']);
       // Two that begin with it change nothing for a room that can open neither.
       await f.addProject('Acme shop', 'ACS');
       // A short answer is enough where both can be opened.
@@ -469,10 +480,30 @@ test('a project named only nearly is asked about, and the project of the room is
       decides = true;
       const short = await ask(f.deftyDmId, 'the search one', which.messageId);
       assert.deepEqual(short.cards, [acme], short.reply);
-      // A name that nobody said is still asked about.
-      drafted = { project_name: birch };
-      const other = await ask(f.deftyDmId, 'the search one', which.messageId);
-      assert.deepEqual(other.cards, [], other.reply);
+      // A name that nobody said is still asked about, also one that only has the same letters in it.
+      for (const name of [birch, 'Acmeville']) {
+        if (name !== birch) await f.addProject(name, 'ACV');
+        drafted = { project_name: 'Acme' };
+        decides = false;
+        const before = await ask(f.deftyDmId, 'for Acme');
+        drafted = { project_name: name };
+        decides = true;
+        const other = await ask(f.deftyDmId, 'the other one', before.messageId);
+        assert.deepEqual(other.cards, [], other.reply);
+      }
+      // Where a guest can't open it, a short answer gets the reply of a name nobody has.
+      const replies = [];
+      for (const [name, word] of [[acme, 'search'], ['Acme garden', 'garden']] as const) {
+        drafted = { project_name: 'Acme' };
+        decides = false;
+        const before = await ask(f.sharedRoomId, 'for Acme');
+        drafted = { project_name: name };
+        decides = true;
+        const { cards, reply } = await ask(f.sharedRoomId, `the ${word} one`, before.messageId);
+        assert.deepEqual(cards, [], reply);
+        replies.push(reply);
+      }
+      assert.equal(replies[0], replies[1]);
       drafted = {};
       decides = false;
       const [two, none] = [await ask(f.sharedRoomId, 'in the acme project'), await ask(f.sharedRoomId, 'in the cedar project')];

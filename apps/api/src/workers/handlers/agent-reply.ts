@@ -859,12 +859,10 @@ export function extractExplicitCreateTaskAction(
   const title = inferTaskTitle(content);
   if (!title) return null;
 
-  const explicitProjectName = content.match(/\bproject\s+"([^"]+)"/i)?.[1]
-    ?? content.match(/\bproject\s+'([^']+)'/i)?.[1]
-    ?? content.match(/\bin\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 &+_-]{2,80})\s+project\b/i)?.[1];
-  const projectName = explicitProjectName && /^[A-Z]/.test(explicitProjectName.trim())
-    ? explicitProjectName.trim()
-    : options.projectName ?? explicitProjectName?.trim() ?? undefined;
+  const explicitProjectName = extractExplicitProjectName(content);
+  const projectName = explicitProjectName && /^[A-Z]/.test(explicitProjectName)
+    ? explicitProjectName
+    : options.projectName ?? explicitProjectName ?? undefined;
   if (!projectName) return null;
 
   const inferredAssigneeName = inferAssigneeName(content);
@@ -1433,7 +1431,8 @@ async function resolveProjectNameForMentionFallback(
 function extractExplicitProjectName(content: string): string | null {
   return content.match(/\bproject\s+"([^"]+)"/i)?.[1]?.trim()
     ?? content.match(/\bproject\s+'([^']+)'/i)?.[1]?.trim()
-    ?? content.match(/\bin\s+(?:the\s+)?([A-Z][A-Za-z0-9 &+_-]{2,80})\s+project\b/i)?.[1]?.trim()
+    // "In the project brief" names none.
+    ?? content.match(/\bin\s+(?:the\s+)?(?!the\s+project\b)([A-Z][A-Za-z0-9 &+_-]{2,80})\s+project\b/i)?.[1]?.trim()
     ?? null;
 }
 
@@ -2052,14 +2051,17 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (pendingDraft && !followed) {
       actionCompilerRecoveryAttempted = true;
       try {
-        // The project named in the answer, or else before it, is the one that is meant. The answer to a question names
+        // The project named in the answer, or else before it, is the one that is meant. The answer to "Which project?" names
         // one even when nobody there can open it; "in this project" is the project of the room.
+        const find = (text: string) => resolveProjectNameForMentionFallback(orgId, spaceId, text, userId, audience);
         const said = extractExplicitProjectName(pendingDraft.answer);
-        const naming = said ? pendingDraft.answer : extractExplicitProjectName(pendingDraft.request_text) ? pendingDraft.request_text : null;
-        const found = naming ? await resolveProjectNameForMentionFallback(orgId, spaceId, naming, userId, audience) : null;
+        const projectNameHint = (said ? await find(pendingDraft.answer) : null)
+          ?? (/^(?:this|our|current)(?: (?:same|current))?$/i.test(said ?? '') ? await find('')
+            : (/\bproject\b/i.test(pendingDraft.question) ? said : null)
+              ?? (extractExplicitProjectName(pendingDraft.request_text) ? await find(pendingDraft.request_text) : null));
         compiledActionDraft = await compileDraft({ orgId, requesterId: userId, sourceSpaceId: spaceId, audience,
           promptContent, sourceMessageId: requestMessageId, pendingDraft,
-          projectNameHint: found ?? (said && !/^(?:this|our|current)$/i.test(said) ? said : null),
+          projectNameHint,
           callerName: callerUser?.name ?? null, spaceName: space.name });
       } catch (error) {
         console.warn('[agent-reply] Pending clarification compiler failed; using the runner');

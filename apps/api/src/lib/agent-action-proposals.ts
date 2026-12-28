@@ -818,7 +818,7 @@ function hasExplicitOutcomeLabelForEveryTask(plain: string, taskCount: number): 
 export function validateCompiledIntentAlignment(
   promptContent: string,
   actions: ProposedAgentAction[],
-  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates' | 'pendingDraft'>,
+  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates'>,
 ): { blocked: boolean; clarification?: string } {
   const plain = promptContent.replace(/\s+/g, ' ').trim();
   const explicitNoWrite = /\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(straightApostrophes(plain));
@@ -857,12 +857,9 @@ export function validateCompiledIntentAlignment(
     }
 
     const hasProjectHint = Boolean(params.projectNameHint?.trim());
-    // A name that was said, or the full name of one that was said in part before the question about it.
-    const said = (name: string) => name.length > 0 && plain.toLowerCase().includes(name.toLowerCase());
-    const drafted = pendingDraftActions(params).map((action) => stringValue(action.params.project_name)?.trim() ?? '').filter(said);
     const suppliedProject = taskActions.some((action) => {
       const projectName = typeof action.params.project_name === 'string' ? action.params.project_name.trim() : '';
-      return said(projectName) || drafted.some((name) => projectName.toLowerCase().includes(name.toLowerCase()));
+      return projectName.length > 0 && plain.toLowerCase().includes(projectName.toLowerCase());
     }) || /\bproject\b/i.test(plain);
     if (!hasProjectHint && !suppliedProject) {
       return {
@@ -880,7 +877,7 @@ export function validateCompiledIntentAlignment(
 export function resolveCompiledIntentOutcome(
   prompt: string,
   actions: ProposedAgentAction[],
-  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates' | 'pendingDraft'>,
+  params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates'>,
   targetedQuestion?: string,
 ): { actions: ProposedAgentAction[]; clarification?: string; substitutionRejected: boolean; blocked: boolean } {
   // Quoted source content and references to existing tasks are not task requests.
@@ -1033,7 +1030,14 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
   }
   const grounded = validateCompilerGrounding(rawNormalized.actions, groundedReadFacts, params.promptContent);
   const initiallyNormalized = { ...rawNormalized, actions: grounded.actions, warnings: [...(rawNormalized.warnings ?? []), ...groundedReadFacts.limitations, ...grounded.warnings] };
-  const intentOutcome = resolveCompiledIntentOutcome(params.promptContent, initiallyNormalized.actions, params, answeredProjectQuestion ? undefined : targetedQuestion);
+  // The full name of a project that was said in part before the question about it, when everybody there can open it.
+  const inPart = pendingDraftActions(params).map((action) => stringValue(action.params.project_name)?.trim() ?? '')
+    .filter((name) => name && params.promptContent.toLowerCase().includes(name.toLowerCase())).map(draftValueWords).filter((words) => words.length > 0);
+  const inFull = initiallyNormalized.actions.map((action) => action.action === 'create_task' && stringValue(action.params.project_name)?.trim() || '')
+    .find((name) => inPart.some((words) => words.every((word) => draftValueWords(name).includes(word))));
+  const intentOutcome = resolveCompiledIntentOutcome(params.promptContent, initiallyNormalized.actions,
+    inFull && !params.projectNameHint && await projectInScope(sql`lower(${projects.name}) = lower(${inFull})`) ? { ...params, projectNameHint: inFull } : params,
+    answeredProjectQuestion ? undefined : targetedQuestion);
   const normalized = { ...initiallyNormalized, actions: intentOutcome.actions, summary: intentOutcome.blocked || (intentOutcome.substitutionRejected && intentOutcome.actions.length === 0) ? undefined : initiallyNormalized.summary };
   if (intentOutcome.substitutionRejected) normalized.warnings = [...normalized.warnings, 'Task substitution was not prepared: this request targets a CRM record or wiki page, not a new task.'];
   let clarification = intentOutcome.clarification;
@@ -1207,7 +1211,7 @@ export function formatDeftyApprovalReply(actions: ProposedAgentAction[], tasks: 
   return `Drafted for approval: ${summaries.join('; ')}.`;
 }
 
-function pendingDraftActions(params: Pick<CompileDeftyActionDraftParams, 'pendingDraft'>): ProposedAgentAction[] {
+function pendingDraftActions(params: CompileDeftyActionDraftParams): ProposedAgentAction[] {
   const draft = params.pendingDraft?.draft;
   const actions = Array.isArray(draft) ? draft : isRecord(draft) && Array.isArray(draft.actions) ? draft.actions : [];
   return actions.filter((action): action is ProposedAgentAction => isRecord(action) && typeof action.action === 'string' && isRecord(action.params));
