@@ -262,5 +262,7 @@ export async function personalActionRefusal(orgId: string, actionId: string): Pr
   const ctx: ToolContext = { org_id: orgId, employee_id: row.employeeId, employee_slug: employee?.slug ?? '', trust_level: 'conservative', room };
   // A copy: the check may settle a drive, which only a new proposal keeps.
   const params = { ...fields(row.params) };
+  // A message to a person does not go to the chat kept with it (approvedMessageChat in writes.ts): the person is checked.
+  if (tool === 'send_message' && named(fields(params.target).user_id, params.user_id).length > 0) delete params.resolved_space_id;
   return await personalWriteRefusal(tool, params, ctx) ?? await roomWriteRefusal(tool, params, ctx);
 }

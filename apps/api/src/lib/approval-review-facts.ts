@@ -251,13 +251,16 @@ export function approvalTargetRef(row: TargetRow): ApprovalTargetRef | null {
     case 'message_post':
       return inThread(params.parent_id, written ?? params.space_id) ?? space(written ?? params.space_id);
     case 'send_message': {
-      // The executor's order (agent-approval-resolver.ts): the room, and the thread in `parent_id`.
-      // Whom or what else the agent named sends it nowhere.
+      // The executor's order (agent-approval-resolver.ts): the person, then the room, and the thread in `parent_id`.
+      // What else the agent named sends it nowhere.
       const target = record(params.target);
       // One that ran by itself keeps the room in `space_id`: the last place to look, when its result was not kept.
       const room = text(written ?? params.resolved_space_id ?? target.space_id ?? (row.executed_at ? params.space_id : null));
       if (!room) return unknown('space');
       const person = text(target.user_id);
+      // The chat with a person is looked up when it is sent (approvedMessageChat in writes.ts): one that waits, or was not sent, has none yet.
+      const recipient = person ?? text(params.user_id);
+      if (recipient && text(params.resolved_space_id) && !written) return { kind: 'person', id: recipient };
       return inThread(params.parent_id, room) ?? { kind: 'space', id: room, ...(person ? { person } : {}) };
     }
     case 'post_thread_reply':
