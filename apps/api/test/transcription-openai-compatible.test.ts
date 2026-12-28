@@ -188,6 +188,8 @@ test('the day OpenAI ends whisper-1, the default goes on with its successor by i
   refusal = { status: 404, code: 'model_not_found' };
   assert.equal(await askedFor(), 'whisper-1', 'a model somebody chose is never replaced');
   env.TRANSCRIPTION_OPENAI_MODEL = '';
+  refusal = { status: 404, code: '' };
+  for (const time of ['once', 'again']) assert.equal(await askedFor(), 'whisper-1,gpt-transcribe', `a 404 without a word on the model, ${time}`);
   refusal = { status: 403, code: 'model_not_found' };
   assert.equal(await askedFor(), 'whisper-1,gpt-transcribe');
   assert.equal((await transcribe(clip)).text, 'Hello');

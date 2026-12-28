@@ -782,6 +782,36 @@ for (const place of ['room', 'thread'] as const) {
     } finally { await close(); }
   });
 
+  test(`${place}: an edit begun anew after two saves is not changed by the answer to the first of them`, async () => {
+    const { page, errors, close, id, box } = await openEdit({ held: true });
+    const message = (which: string) => (place === 'thread' ? reply(page, which) : page.locator(`[data-message-id="${which}"]`));
+    const edit = async (which: string) => {
+      await message(which).hover();
+      await message(which).getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await message(which).getByRole('textbox', { name: 'Edit message' }).waitFor();
+    };
+    try {
+      await deliver(page, 'message:new', { id: 'own2', space_id: 's1', parent_id: place === 'thread' ? 'm1' : null, content: '<p>One more thing</p>', user_id: 'u-priya', user_name: 'Priya Shah', user_kind: 'human', user_avatar: null,
+        is_deleted: false, is_pinned: false, edited_at: null, created_at: '2026-10-22T10:00:09.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] });
+      await message('own2').waitFor();
+      await page.keyboard.type(' x');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('y');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      await edit(id);
+      await page.evaluate(() => (window as any).__answerPatch({ status: 200, body: {} }));
+      for (let i = 0; i < 100 && (await calls(page, 'PATCH')).length < 2; i += 1) await page.waitForTimeout(50);
+      await page.waitForFunction(() => (window as any).__unsaved().length === 0);
+      await edit('own2');
+      await box.waitFor({ state: 'detached' });
+      assert.equal(await page.getByRole('alert').filter({ hasText: EARLIER_WAITS }).count(), 0, 'nothing was typed in it');
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
   test(`${place}: words left over from an edit say when the message was changed somewhere else meanwhile`, async () => {
     const { page, errors, close, id, box } = await openEdit();
     const message = (which: string) => (place === 'thread' ? reply(page, which) : page.locator(`[data-message-id="${which}"]`));

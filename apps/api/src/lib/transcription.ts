@@ -77,9 +77,8 @@ const NEXT_MODEL = 'gpt-transcribe';
 let defaultModelEnded = false;
 
 /** Whether the answer says that this model is not there (any more), and not that something else is wrong. */
-async function modelIsGone(res: Response): Promise<boolean> {
-  if (res.status === 404) return true;
-  return (res.status === 400 || res.status === 403) && /\bmodel_not_found\b/.test(await res.clone().text().catch(() => ''));
+async function saysModelIsGone(res: Response): Promise<boolean> {
+  return [400, 403, 404].includes(res.status) && /\bmodel_not_found\b/.test(await res.clone().text().catch(() => ''));
 }
 
 async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult> {
@@ -108,11 +107,15 @@ async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult>
   };
 
   let res = await send();
-  if (!env.TRANSCRIPTION_OPENAI_MODEL && model === DEFAULT_MODEL && baseUrl === OPENAI_TRANSCRIPTION_BASE_URL && await modelIsGone(res)) {
-    await res.body?.cancel().catch(() => undefined);
-    model = NEXT_MODEL;
-    res = await send();
-    defaultModelEnded = res.ok;
+  if (!env.TRANSCRIPTION_OPENAI_MODEL && model === DEFAULT_MODEL && baseUrl === OPENAI_TRANSCRIPTION_BASE_URL) {
+    const gone = await saysModelIsGone(res);
+    // A 404 that does not name the model can be a passing fault: the next one answers this time, and the first is asked again.
+    if (gone || res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      model = NEXT_MODEL;
+      res = await send();
+      defaultModelEnded = gone && res.ok;
+    }
   }
 
   if (!res.ok) {

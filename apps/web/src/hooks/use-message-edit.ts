@@ -84,8 +84,8 @@ function settle(id: string, save: Save, answer: Answer, say: (message: string) =
   // A later save says for itself how it went, and after the end of the session there is nobody to tell.
   const edit = edits.get(id);
   if (saves.get(id) !== save) {
-    // But the message has these words now, also when the later save fails.
-    if (edit && answer.done && !save.cancelled) change(id, { known: [save.words, ...edit.known] });
+    // But the message has these words now, also when the later save fails. An edit begun anew since does not know them.
+    if (edit?.known.includes(save.words) && answer.done && !save.cancelled) change(id, { known: [save.words, ...edit.known] });
     return false;
   }
   saves.delete(id);
