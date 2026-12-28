@@ -34,13 +34,13 @@ export function useOwnStatus() {
   const session = useRef(sessionCacheScope);
   session.current = sessionCacheScope;
 
-  /** A live event says this is the status now. */
-  const confirmStatus = useCallback((status: OwnStatus) => {
+  /** A live event says this is the status now. `saved`: somebody chose it, so it did not just run out. */
+  const confirmStatus = useCallback((status: OwnStatus, saved = true) => {
     // After the page has gone, this still holds the last person it showed.
     if (getActiveSessionCacheScope() !== session.current) return;
     heard += 1;
     // Saved here, in chat, in the settings or in another tab: that an earlier one was not saved is past.
-    withdrawToast('own-status');
+    if (saved) withdrawToast('own-status');
     const current = latest.current;
     if (!current || same(current, status)) return;
     const next = { ...current, status_emoji: status.status_emoji, status_text: status.status_text, status_expires_at: status.status_expires_at ?? null };
@@ -75,7 +75,7 @@ export function useOwnStatusEnd(ended: () => void) {
       clearTimeout(timer);
       const left = end - Date.now();
       if (left <= 0) {
-        confirmStatus(NO_STATUS);
+        confirmStatus(NO_STATUS, false);
         told.current();
       }
       // At least once a minute: a long wait does not count the time asleep.

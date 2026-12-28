@@ -203,6 +203,14 @@ test('mounted: a file renamed while the server is away keeps the typed name, and
     await box.getByRole('button', { name: 'Rename' }).and(tab.locator(':enabled')).waitFor();
     assert.equal(await box.getByRole('textbox', { name: 'File name' }).inputValue(), 'venue-notes.txt');
     assert.equal(await tab.getByText('Couldn’t load this file.').count(), 0, 'the page stays under it');
+    await box.getByRole('button', { name: 'Cancel' }).click();
+    await box.waitFor({ state: 'detached' });
+    assert.equal(await tab.getByText('Could not reach the server.').count(), 0, 'what the window said goes with it');
+    await tab.getByRole('button', { name: 'More actions for kickoff-notes.txt' }).click();
+    await tab.getByRole('menuitem', { name: 'Rename' }).click();
+    await box.getByRole('textbox', { name: 'File name' }).fill('venue-notes.txt');
+    await box.getByRole('button', { name: 'Rename' }).click();
+    await box.getByRole('alert').waitFor();
     server.away = false;
     await box.getByRole('button', { name: 'Rename' }).click();
     await box.waitFor({ state: 'detached' });

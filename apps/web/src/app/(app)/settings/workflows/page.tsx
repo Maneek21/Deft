@@ -216,8 +216,7 @@ export default function TaskRulesPage() {
     const deleted = await send(api.delete(`/api/workflows/${rule.id}`));
     const once = `rule-delete:${rule.id}`;
     if (!deleted.ok) return toast({ message: `Could not delete ${rule.name}. ${deleted.reason}`, tone: 'error', once });
-    withdrawToast(once);
-    withdrawToast(`rule-active:${rule.id}`);
+    for (const what of ['delete', 'active', 'save']) withdrawToast(`rule-${what}:${rule.id}`);
     setRules((prev) => prev.filter((r) => r.id !== rule.id));
   };
 

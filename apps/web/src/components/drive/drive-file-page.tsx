@@ -159,6 +159,8 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | 'share' | null>(null);
   // A window shows why its own change was not made, not what was said before it was opened.
   const openDialog = (which: 'rename' | 'move' | 'delete' | 'share') => { setMessage(null); setDialog(which); };
+  /** What its window said goes with it. */
+  const closeDialog = () => { setMessage(null); setDialog(null); };
   const [menuOpen, setMenuOpen] = useState(false);
   const [uploading, setUploading] = useState<{ sent: number; total: number } | null>(null);
   const menuAnchor = useRef<HTMLButtonElement>(null);
@@ -169,6 +171,12 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       detail.mutate(), versions.mutate(), links.mutate(),
       ...driveIds.flatMap((id) => [mutate(driveFilesKey(id)), mutate(driveFileTrashKey(id))]),
     ]);
+  };
+
+  /** Not made: its window says so at once, not after a server that is away was asked again. */
+  const refreshAfter = async (made: boolean, driveIds: string[]) => {
+    const refreshed = refresh(driveIds);
+    if (made) await refreshed;
   };
 
   const download = (versionId?: string, name?: string) => {
@@ -397,25 +405,25 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       </div>
       {canEdit && <AppMenu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={menuAnchor} items={menuItems} ariaLabel={`Actions for ${file.name}`} />}
       {dialog === 'rename' && (
-        <DriveFileRenameDialog name={file.name} busy={busy} failure={message} onClose={() => setDialog(null)} onRename={(name) => {
+        <DriveFileRenameDialog name={file.name} busy={busy} failure={message} onClose={closeDialog} onRename={(name) => {
           void write(async () => {
             const outcome = await driveWrite(() => api.patch(driveFileKey(file.id), { name }), 'Could not rename the file');
             if (outcome.ok) setDialog(null);
-            await refresh([drive.id]);
+            await refreshAfter(outcome.ok, [drive.id]);
             return outcome;
           });
         }} />
       )}
       {dialog === 'move' && (
         <DriveFileMoveDialog
-          fileName={file.name} currentDriveId={drive.id} currentFolderId={file.folder_id} busy={busy} failure={message} onClose={() => setDialog(null)}
+          fileName={file.name} currentDriveId={drive.id} currentFolderId={file.folder_id} busy={busy} failure={message} onClose={closeDialog}
           onMove={(target) => {
             void write(async () => {
               const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
                 'Could not move the file');
               if (outcome.ok) setDialog(null);
               if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
-              await refresh([drive.id, target.driveId]);
+              await refreshAfter(outcome.ok, [drive.id, target.driveId]);
               return outcome;
             });
           }}
@@ -423,7 +431,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       )}
       {dialog === 'share' && canShareOutside && <ShareOutsideDialog file={file} onClose={() => setDialog(null)} />}
       {dialog === 'delete' && (
-        <DriveFileDeleteDialog busy={busy} failure={message} onClose={() => setDialog(null)} onConfirm={() => {
+        <DriveFileDeleteDialog busy={busy} failure={message} onClose={closeDialog} onConfirm={() => {
           void write(async () => {
             const outcome = await driveWrite(() => api.delete(driveFileKey(file.id)), 'Could not delete the file');
             if (outcome.ok) {

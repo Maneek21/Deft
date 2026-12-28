@@ -413,6 +413,18 @@ test('a status goes from the side menu when it ends, without a reload', async (t
   await app.until('it ends too', () => !app.aside().textContent.includes('🍕'));
 });
 
+test('a status that ends by itself leaves the notice that a change of it failed', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 3000).toISOString() }, fail: { '/api/users/dnd': 'network-error' } });
+  const said = () => app.document.body.textContent.includes('Do Not Disturb could not be turned on. Try again.');
+  await app.userMenu();
+  app.click(app.menuItem('Do Not Disturb'));
+  await app.until('it says so', said);
+  assert.ok(app.aside().textContent.includes('🍜'), 'the status has not ended yet');
+  await app.until('it ends', () => !app.aside().textContent.includes('🍜'));
+  await settle();
+  assert.ok(said(), 'it is still not on');
+});
+
 test('my own row in the list of people loses the status when it ends, and nobody else does', async (t) => {
   const people = PEOPLE.map((person, at) => (at < 2 ? { ...person, status_emoji: '🍜', status_text: 'Lunch' } : person));
   const app = await open(t, { people, user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 1500).toISOString() } });

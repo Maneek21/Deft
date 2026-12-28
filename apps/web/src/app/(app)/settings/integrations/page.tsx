@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
-import { useToast, withdrawToast } from '@/components/toast';
+import { dismissToastsAbout, useToast, withdrawToast } from '@/components/toast';
 import Link from 'next/link';
 import { Bot, CalendarDays, ChevronDown, ChevronRight, Globe, RefreshCw, Trash2, Zap, Plug, Users } from 'lucide-react';
 import McpConnectionForm from '@/components/mcp-connection-form';
@@ -91,7 +91,7 @@ export default function IntegrationsPage() {
   const [mcpLoading, setMcpLoading] = useState(true);
   const [mcpFailed, setMcpFailed] = useState<{ refused: boolean } | null>(null);
   const toast = useToast();
-  const failed = (once: string, what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error', once });
+  const failed = (id: string, once: string, what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error', once, about: `connection:${id}` });
   const [showMcpForm, setShowMcpForm] = useState(false);
   const [editingMcp, setEditingMcp] = useState<McpConnection | null>(null);
   const [expandedMcp, setExpandedMcp] = useState<string | null>(null);
@@ -177,7 +177,7 @@ export default function IntegrationsPage() {
     busy(id, 'testing');
     changing(id);
     const tested = await read<unknown>(api.post(`/api/mcp-connections/${id}/test`));
-    if (!tested.ok) failed(`connection-test:${id}`, 'Could not test the connection.', tested.reason);
+    if (!tested.ok) failed(id, `connection-test:${id}`, 'Could not test the connection.', tested.reason);
     else withdrawToast(`connection-test:${id}`);
     await reloadServer(id);
     busy(id, null);
@@ -187,7 +187,7 @@ export default function IntegrationsPage() {
     busy(id, 'refreshing');
     changing(id);
     const refreshed = await send(api.post(`/api/mcp-connections/${id}/refresh-tools`));
-    if (!refreshed.ok) failed(`connection-tools:${id}`, 'Could not refresh the tools.', refreshed.reason);
+    if (!refreshed.ok) failed(id, `connection-tools:${id}`, 'Could not refresh the tools.', refreshed.reason);
     else withdrawToast(`connection-tools:${id}`);
     await reloadServer(id);
     busy(id, null);
@@ -196,8 +196,8 @@ export default function IntegrationsPage() {
   const handleDeleteMcp = async (id: string) => {
     const deleted = await send(api.delete(`/api/mcp-connections/${id}`));
     setConfirmDelete(null);
-    if (!deleted.ok) return failed(`connection-delete:${id}`, 'Could not delete the connection.', deleted.reason);
-    for (const what of ['delete', 'test', 'tools']) withdrawToast(`connection-${what}:${id}`);
+    if (!deleted.ok) return failed(id, `connection-delete:${id}`, 'Could not delete the connection.', deleted.reason);
+    dismissToastsAbout(`connection:${id}`);
     setMcpConnections(prev => prev.filter(c => c.id !== id));
     if (expandedMcp === id) setExpandedMcp(null);
   };
@@ -211,7 +211,7 @@ export default function IntegrationsPage() {
       body: JSON.stringify(update),
     }));
     const once = `connection-tool:${connectionId}:${toolName}`;
-    if (!saved.ok) failed(once, 'Could not change the tool.', saved.reason);
+    if (!saved.ok) failed(connectionId, once, 'Could not change the tool.', saved.reason);
     else withdrawToast(once);
     // What was read while it was being saved is the old state.
     changing(connectionId);

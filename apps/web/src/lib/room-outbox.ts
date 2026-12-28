@@ -50,6 +50,7 @@ const EMPTY: RoomOutboxState<never> = { sends: [], scheduling: [], quotes: [], f
 export const MESSAGE_POST_TIMEOUT_MS = 60_000;
 /** A browser finishes 64 KB of requests in all after their page has gone; one for more is refused at once. */
 const KEEPALIVE_MAX_BYTES = 16_000;
+const fitsKeepalive = (post: unknown) => new TextEncoder().encode(JSON.stringify(post)).byteLength < KEEPALIVE_MAX_BYTES;
 /** The browser asks the page whether it may go, cuts its requests off, and only then says that it goes. */
 const LEAVING_MS = 1_000;
 /** Most messages are answered long before. One that is not may never be, also when the browser goes on with it after its page. */
@@ -110,7 +111,7 @@ export async function postMessage(path: string, body: unknown, intentKey: string
     response = await api.post(path, body, {
       headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS,
       // Without one kept, what the browser finished would also be in the box.
-      keepalive: kept && new TextEncoder().encode(JSON.stringify(body)).byteLength < KEEPALIVE_MAX_BYTES,
+      keepalive: kept && fitsKeepalive(body),
     });
     text = await response.text();
   } catch (error) {
@@ -129,8 +130,8 @@ type Listener = { room: string; changed: () => void; sent: (message: unknown, do
 const rooms = new Map<string, RoomOutboxState<Row>>();
 const listeners = new Set<Listener>();
 let session = 0;
-/** What this page is sending, by room and id, also after its session: the answer may still come. */
-const underway = new Map<string, { key: string; kept: string | null; begun: number }>();
+/** What this page is sending, by room and id, also after its session: the answer may still come. `goesOn`: the browser finishes it once `posted`. */
+const underway = new Map<string, { key: string; kept: string | null; begun: number; goesOn: boolean; posted?: true }>();
 /** The kept ones this page knows of already, in this session. */
 const known = new Set<string>();
 /** For what came back beside a box: the place of the message it went with. */
@@ -183,10 +184,12 @@ const standsInBox = ({ attached: { quote, files, documents }, hasText, draftKey 
 const failedInBox = (state: RoomOutboxState<Row>) => state.tried.some((send) => standsInBox(send, state));
 onUnsavedAsked(() => ([...rooms.values()].some((state) => state.sends.length + state.scheduling.length > 0 || failedInBox(state))
   ? [{ kind: 'message' }] : []));
-/** Whether a message is lost when the tab closes: it failed, or has waited for its answer for too long. */
+/** Whether a message is lost when the tab closes: it failed, waits behind another one, can't be finished by the browser, or is without an answer for too long. */
 const goesWithTab = () => [...rooms].some(([room, state]) => failedInBox(state)
-  || [...state.sends.map((send) => send.message.id), ...state.scheduling.map((send) => send.id)]
-    .some((id) => Date.now() - (underway.get(`${room} ${id}`)?.begun ?? Infinity) > SLOW_SEND_MS));
+  || [...state.sends.map((send) => send.message.id), ...state.scheduling.map((send) => send.id)].some((id) => {
+    const send = underway.get(`${room} ${id}`);
+    return send && (!send.posted || !send.goesOn || Date.now() - send.begun > SLOW_SEND_MS);
+  }));
 
 /** For the tab's storage: where it is posted, and what stood in the box of this draft. `kept` is told when it was taken. */
 export type Keep = { draftKey: string | null; path: string; post: unknown; doc: JSONContent; kept: () => void };
@@ -253,7 +256,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
       // A picture can be large, and the next page has it.
       row: message && { ...message.row, user_avatar: null }, known: [...send?.known ?? []], since: send?.since ?? 0,
     }) : null;
-    underway.set(slot(id), { key, kept, begun: Date.now() });
+    underway.set(slot(id), { key, kept, begun: Date.now(), goesOn: Boolean(kept && fitsKeepalive(keep!.post)) });
     if (kept) known.add(kept);
     update((state) => {
       const quotes = attached.quote ? state.quotes.filter((quote) => quote !== attached.quote) : state.quotes;
@@ -290,8 +293,9 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
       update((state) => ({ sends: state.sends.map((send) => (send.message.id !== id ? send : {
         ...send, waits: undefined, known: send.waits ? new Set([...send.known, ...ownIds(shown, send.message.user_id)]) : send.known,
       })) }));
-      const { key, kept } = underway.get(slot(id))!;
-      return { key, kept: Boolean(kept) };
+      const send = underway.get(slot(id))!;
+      send.posted = true;
+      return { key: send.key, kept: Boolean(send.kept) };
     },
     accept(id, saved) {
       const held = underway.get(slot(id));
@@ -341,7 +345,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
         }));
         return id;
       }
-      underway.set(slot(id), { key, kept: name, begun: Date.now() });
+      underway.set(slot(id), { key, kept: name, begun: Date.now(), goesOn: fitsKeepalive(send.post) });
       const sent: Sent = { attached, body, at, key, draftKey, hasText };
       const row = send.row && { ...send.row, id } as T;
       update((state) => (row

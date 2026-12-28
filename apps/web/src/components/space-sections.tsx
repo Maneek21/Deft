@@ -132,12 +132,16 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
 
   const parted = partSpaces(spaces, sections ?? []);
   /** `what` names the change, so that the message that it was not saved goes once it is, and not with another one. */
-  const save = (what: string, next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
+  const save = (what: string, next: (now: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>, failed = 'Your sections could not be saved. Try again.') => {
     const once = `sections:${what}`;
-    void change(next, send).then(() => { withdrawToast(once); }, (cause: unknown) => {
+    void change(next, send).then(() => {
+      withdrawToast(once);
+      // Whatever was not saved of a section goes with it.
+      if (what.startsWith('delete:')) withdrawToast(`sections:open:${what.slice('delete:'.length)}`);
+    }, (cause: unknown) => {
       setSaid('');
       onFailed?.();
-      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : 'Your sections could not be saved. Try again.', once });
+      toast({ tone: 'error', message: cause instanceof SectionRefusal && cause.message ? cause.message : failed, once });
     });
   };
   const move = (channel: Channel, sectionId: string | null) => {
@@ -147,7 +151,8 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
     save(`of:${channel.id}`, (now) => withChannelIn(now, channel.id, sectionId), () => api.put(`${PATH}/channels/${encodeURIComponent(channel.id)}`, { section_id: sectionId }));
   };
   const update = (sectionId: string, fields: { is_open: boolean }) => save(`open:${sectionId}`,
-    (now) => now.map((section) => (section.id === sectionId ? { ...section, ...fields } : section)), () => api.patch(`${PATH}/${sectionId}`, fields));
+    (now) => now.map((section) => (section.id === sectionId ? { ...section, ...fields } : section)), () => api.patch(`${PATH}/${sectionId}`, fields),
+    `The section “${sections?.find((section) => section.id === sectionId)?.name ?? ''}” could not be ${fields.is_open ? 'opened' : 'closed'}. Try again.`);
   const moveSection = (section: SpaceSection, by: -1 | 1) => {
     const ids = withSectionMoved(sections ?? [], section.id, by).map((one) => one.id);
     setSaid(`${section.name} moved ${by < 0 ? 'up' : 'down'}`);
