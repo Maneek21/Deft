@@ -118,8 +118,8 @@ test('a personal program also restricts work held by the agent', async () => {
   const { id } = await ws.agent('Robin', owner, { preset: 'workspace' });
   await personal(id);
   const held = { owner_kind: 'employee' as const, owner_id: id };
-  assert.equal((await canUserReconcileWorkRecord(ws.orgId, { id: member }, held)).allowed, false);
-  assert.equal((await canUserReconcileWorkRecord(ws.orgId, { id: owner }, held)).allowed, true);
+  assert.equal((await canUserReconcileWorkRecord(ws.orgId, { id: member, role: 'member' }, held)).allowed, false);
+  assert.equal((await canUserReconcileWorkRecord(ws.orgId, { id: owner, role: 'member' }, held)).allowed, true);
 });
 
 test('the program belongs to one agent, even if a sibling shares its account', async () => {
