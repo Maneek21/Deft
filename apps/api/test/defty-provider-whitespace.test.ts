@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
+import { DEFAULT_SMALL_OPENAI_MODEL } from '@deft/shared';
 import { env } from '../src/lib/env.js';
 import { getModelConfig, llm } from '../src/lib/llm.js';
 
@@ -50,7 +50,7 @@ test('whitespace Anthropic credentials fall through to the org OpenAI key and de
   assert.equal(requests.length, 1);
   assert.match(requests[0]!.url, /\/responses$/);
   assert.equal(requests[0]!.authorization, 'Bearer openai-org');
-  assert.equal(requests[0]!.model, DEFAULT_DEFTY_OPENAI_MODEL);
-  assert.equal(result.model, DEFAULT_DEFTY_OPENAI_MODEL);
+  assert.equal(requests[0]!.model, DEFAULT_SMALL_OPENAI_MODEL);
+  assert.equal(result.model, DEFAULT_SMALL_OPENAI_MODEL);
   assert.equal(result.text, 'Ready');
 });

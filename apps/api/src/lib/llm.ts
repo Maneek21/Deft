@@ -2,7 +2,7 @@
 import { env } from './env.js';
 import { AiProviderError } from './ai-provider-error.js';
 import { parseModelJsonObject } from './model-json.js';
-import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
+import { DEFAULT_DEFTY_OPENAI_MODEL, DEFAULT_SMALL_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
 import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
@@ -31,10 +31,10 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
-    classify: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
-    summarize: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
+    classify: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
+    summarize: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
     reason: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
-    extract: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
+    extract: { provider: 'openai', model: DEFAULT_SMALL_OPENAI_MODEL },
   },
   openrouter: {
     // Effort `none`: like GPT-4o and 4o mini before them (OpenAI retires both on
@@ -151,26 +151,26 @@ function resolveApiKey(provider: LLMProvider, orgConfig?: Record<string, any>, b
   }
 }
 
-const CHAT_SORTING_MODEL = 'gpt-6-luna';
-// Per workspace and process-local. A restart or a saved key gives the model another try.
-const sortingDeniedUntil = new Map<string, number>();
+// Per workspace and process-local. A restart or a saved key gives the small model another try.
+const smallModelDeniedUntil = new Map<string, number>();
 
-export function retryChatSorting(orgId: string) {
-  sortingDeniedUntil.delete(orgId);
+export function retrySmallModel(orgId: string) {
+  smallModelDeniedUntil.delete(orgId);
 }
 
-function sortingAccess(orgId: string, route: LLMConfig, orgConfig?: Record<string, any>) {
-  if (route.provider !== 'openai' || orgConfig?.ai_models?.classify ||
+/** Set only for a small job on Deft's own OpenAI default: a route the workspace saved is called as it is. */
+function smallModelAccess(task: LLMTask, orgId: string | undefined, route: LLMConfig, orgConfig?: Record<string, any>) {
+  if (route.provider !== 'openai' || task === 'reason' || orgConfig?.ai_models?.[task] ||
     isCustomAiProviderAddress(route.provider, route.baseUrl)) return null;
-  return { fallback: (sortingDeniedUntil.get(orgId) ?? 0) > Date.now() };
+  return { fallback: orgId !== undefined && (smallModelDeniedUntil.get(orgId) ?? 0) > Date.now() };
 }
 
-function rememberSortingDenial(orgId: string) {
+function rememberSmallModelDenial(orgId: string) {
   const now = Date.now();
-  for (const [key, until] of sortingDeniedUntil) {
-    if (until <= now) sortingDeniedUntil.delete(key);
+  for (const [key, until] of smallModelDeniedUntil) {
+    if (until <= now) smallModelDeniedUntil.delete(key);
   }
-  sortingDeniedUntil.set(orgId, now + 3_600_000);
+  smallModelDeniedUntil.set(orgId, now + 3_600_000);
 }
 
 /** Only the model and its fallback status belong in the admin settings response. */
@@ -180,9 +180,8 @@ export function chatSortingStatus(orgId: string, orgConfig: Record<string, unkno
   const key = resolveApiKey(route.provider, orgConfig, route.baseUrl);
   if (route.provider !== 'ollama' && !key) return null;
   if (route.provider === 'ollama' && !configuredValue(route.baseUrl)) return null;
-  const access = sortingAccess(orgId, route, orgConfig);
-  const model = access && !access.fallback ? CHAT_SORTING_MODEL : modelForCall(route.provider, route.model);
-  return { model, fallback: access?.fallback ?? false };
+  const fallback = smallModelAccess('classify', orgId, route, orgConfig)?.fallback ?? false;
+  return { model: fallback ? DEFAULT_DEFTY_OPENAI_MODEL : modelForCall(route.provider, route.model), fallback };
 }
 
 // The main function — call any LLM with a unified interface
@@ -194,7 +193,7 @@ export async function llm(params: {
   maxTokens?: number;
   tools?: any[];
   orgConfig?: Record<string, any>;
-  /** Scopes the temporary chat sorting fallback to this workspace. */
+  /** Remembers for this workspace, for an hour, that its key cannot use the small model. */
   orgId?: string;
 }): Promise<{
   text: string;
@@ -228,28 +227,30 @@ export async function llm(params: {
       result = await callAnthropic(config, apiKey, params);
       break;
     case 'openai':
-    case 'openrouter':
-      if (params.chatSorting && params.task === 'classify' && params.orgId) {
-        const access = sortingAccess(params.orgId, config, params.orgConfig);
-        if (access && !access.fallback) {
-          try {
-            return await callOpenAI({ ...config, model: CHAT_SORTING_MODEL, reasoning_effort: 'none' },
-              apiKey, { ...params, maxTokens: 2048 }, true);
-          } catch (error) {
-            if (!(error instanceof AiProviderError)) throw error;
-            const denied = error.status === 403 || error.status === 404 ||
-              (error.status === 400 && /\bmodel_not_found\b/.test(error.message));
-            if (!denied) throw error;
-            // A shared permission or key failure must not disable the sorting model.
-            const fallback = await callOpenAI(config, apiKey, params);
-            parseModelJsonObject(fallback.text);
-            rememberSortingDenial(params.orgId);
-            return fallback;
-          }
+    case 'openrouter': {
+      const access = smallModelAccess(params.task, params.orgId, config, params.orgConfig);
+      const main = access ? { ...config, model: DEFAULT_DEFTY_OPENAI_MODEL } : config;
+      if (access && !access.fallback) {
+        const sorting = Boolean(params.chatSorting && params.task === 'classify' && params.orgId);
+        try {
+          return sorting
+            ? await callOpenAI({ ...config, reasoning_effort: 'none' }, apiKey, { ...params, maxTokens: 2048 }, true)
+            : await callOpenAI(config, apiKey, params);
+        } catch (error) {
+          if (!(error instanceof AiProviderError)) throw error;
+          const denied = error.status === 403 || error.status === 404 ||
+            (error.status === 400 && /\bmodel_not_found\b/.test(error.message));
+          if (!denied) throw error;
+          // A shared permission or key failure must not disable the small model.
+          const fallback = await callOpenAI(main, apiKey, params);
+          if (sorting) parseModelJsonObject(fallback.text);
+          if (params.orgId) rememberSmallModelDenial(params.orgId);
+          return fallback;
         }
       }
-      result = await callOpenAI(config, apiKey, params);
+      result = await callOpenAI(main, apiKey, params);
       break;
+    }
     case 'ollama':
       result = await callOllama(config, params);
       break;

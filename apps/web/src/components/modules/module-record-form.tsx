@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { AppDialog, getFocusable } from '@/components/overlay-primitives';
@@ -96,7 +96,8 @@ export function ModuleRecordFormDialog({
   const wasOpenRef = useRef(false);
   const submitErrorRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  // Before the browser draws. The form stays mounted while it is closed, and would show what was thrown away for a moment.
+  useLayoutEffect(() => {
     if (open && !wasOpenRef.current) {
       setValues(initialValues);
       setUnchanged(initialValues);

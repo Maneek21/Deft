@@ -488,22 +488,19 @@ agentPlanRoutes.post('/:id/resume', async (c) => {
       return step;
     });
 
-    const [resumed] = await db.transaction(async (tx) => {
+    const resumed = await db.transaction(async (tx) => {
       await lockPlanRoomAccess(tx, plan.org_id, plan.user_id, planId);
-      return tx
+      const [row] = await tx
         .update(agentPlans)
         .set({ status: 'approved', steps: withPlanApprover(steps, user.id), updated_at: new Date() })
         .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, plan.org_id),
           eq(agentPlans.status, 'paused'), planCreatorKeepsRoomsSql()))
         .returning({ id: agentPlans.id });
+      // Its job in the same step: an older job that fails meanwhile pauses a plan without one (pauseGivenUpPlan).
+      if (row) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'plan-executor', { planId, orgId: plan.org_id, userId: plan.user_id }, { executor: tx });
+      return row;
     });
     if (!resumed) return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
-
-    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'plan-executor', {
-      planId,
-      orgId: plan.org_id,
-      userId: plan.user_id,
-    });
 
     return c.json({ message: 'Plan resumed and execution enqueued', planId });
   } catch (err) {
