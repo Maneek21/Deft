@@ -185,7 +185,7 @@ test('bounded Runtime batches atomically freeze and approve exact inputs under c
   // Batches belong to members, also those somebody prepared before their role changed.
   assert.equal((await service.get(caller,consentBatch.batch.id)).batch.id,consentBatch.batch.id);
   const health=()=>request('/api/app-integrations/knowledge/health','POST',{source:{installation_id:installed.id,account_ref:'account',store_key:'messages',
-    ref:{resource_key:'mailbox',record_id:'one',content_digest:'sha256:'+'0'.repeat(64)}}});
+    ref:{resource_key:'mailbox',record_id:randomUUID(),content_digest:'sha256:'+'0'.repeat(64)}}});
   assert.equal((await health()).status,200);
   for(const change of [{role:'guest' as const},{role:'member' as const,is_active:false}]) {
     await db.update(s.orgMembers).set(change).where(orm.and(orm.eq(s.orgMembers.org_id,org),orm.eq(s.orgMembers.user_id,owner)));
