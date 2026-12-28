@@ -1910,7 +1910,7 @@ export async function executeAction(
           actionParams: params,
           orgId,
           actorUserId: documentActorUserId,
-          ...(agentEmployeeId ? { employeeId: agentEmployeeId } : {}),
+          ...(agentEmployeeId ? { employeeId: agentEmployeeId } : { forUserId: userId }),
         });
         return { success: true, result };
       }

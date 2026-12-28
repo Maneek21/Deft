@@ -112,6 +112,15 @@ function taskWatchedBySql(userId: string | SQLWrapper, task: TaskVisibilityColum
       WHERE named_watcher.task_id = ${task.id} AND named_watcher.user_id = ${userId} LIMIT 1), false)`;
 }
 
+/** The task's project is linked to a space of the task's workspace that `userId` is a member of. Never NULL. */
+function taskInRoomOfSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
+  return sql`COALESCE((SELECT true FROM ${projectSpaces} member_link
+        JOIN ${spaceMembers} member_space_member
+          ON member_space_member.space_id = member_link.space_id AND member_space_member.user_id = ${userId}
+        JOIN ${spaces} member_space ON member_space.id = member_link.space_id AND member_space.org_id = ${task.orgId}
+        WHERE member_link.project_id = ${task.projectId} LIMIT 1), false)`;
+}
+
 /**
  * What a guest may see, without the role check: a task that names them
  * (watching never counts for a guest), a task of a project they lead, or an
@@ -125,11 +134,7 @@ export function memberProjectOrNamedTaskSql(userId: string | SQLWrapper, task: T
   return sql`(${taskNamesUserSql(userId, task, false)}
     OR COALESCE((SELECT true FROM ${projects} member_led_project
       WHERE member_led_project.id = ${task.projectId} AND member_led_project.lead_id = ${userId}), false)
-    OR (COALESCE((SELECT true FROM ${projectSpaces} member_link
-        JOIN ${spaceMembers} member_space_member
-          ON member_space_member.space_id = member_link.space_id AND member_space_member.user_id = ${userId}
-        JOIN ${spaces} member_space ON member_space.id = member_link.space_id AND member_space.org_id = ${task.orgId}
-        WHERE member_link.project_id = ${task.projectId} LIMIT 1), false)
+    OR (${taskInRoomOfSql(userId, task)}
       AND coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'))`;
 }
 
@@ -183,6 +188,23 @@ export function restrictedTaskRuleSql(userId: string | SQLWrapper, task: TaskVis
 export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS, knownOrgId?: string): SQL {
   return sql`COALESCE((${restrictedTaskRuleSql(userId, task)}
     AND ${guestTaskScopeSql(userId, task, knownOrgId)}), false)`;
+}
+
+/**
+ * `visibleTaskSql` with each lookup written once, for a check inside a larger
+ * rule (an Inbox item, an approval), where every lookup costs a backend memory
+ * to plan. Both rules pass for a person the task names and for its project's
+ * lead, so those two are asked once, beside what is left of the two rules:
+ * the task is unrestricted or they watch it, and they see the whole workspace
+ * or it is an unrestricted task of one of their rooms. Never NULL.
+ */
+export function visibleTaskOnceSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
+  const unrestricted = sql`coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'`;
+  return sql`COALESCE((((${unrestricted} OR ${taskWatchedBySql(userId, task)})
+      AND (${fullWorkspaceViewSql(userId, task.orgId)} OR (${unrestricted} AND ${taskInRoomOfSql(userId, task)})))
+    OR ${taskNamesUserSql(userId, task, false)}
+    OR COALESCE((SELECT true FROM ${projects} led_project
+      WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false)), false)`;
 }
 
 /**
