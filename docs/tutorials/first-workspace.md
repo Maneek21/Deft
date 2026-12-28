@@ -1,6 +1,6 @@
 # Your first workspace
 
-For Deft v0.3.0-preview.172.
+For Deft v0.3.0-preview.173.
 
 ## Start with a fresh workspace
 
