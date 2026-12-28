@@ -104,7 +104,8 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
   if (emp.unhealthy || emp.channel_status === 'error' || emp.channel_status === 'degraded') {
     return {
       label: 'Needs attention',
-      detail: emp.unhealthy_reason || 'runtime health check failed',
+      // A guest is not told the reason.
+      detail: emp.unhealthy_reason || (emp.unhealthy ? 'an admin has to look at it' : 'runtime health check failed'),
       tone: 'red',
     };
   }

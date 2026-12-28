@@ -255,12 +255,12 @@ test('teams: a guest who leads one can’t find out by it about others, people, 
       const take = (id: string) => call(guest, `/api/teams/${T.led}/resources/${type}/${id}`, 'DELETE');
       assert.deepEqual(await take(there), await take(unknown), type);
     }
-    // The owner, the agent, and the guest as the one who leads.
-    assert.equal((await q('SELECT count(*)::int AS n FROM team_members WHERE team_id = $1', [T.led])).rows[0].n, 3);
+    // The owner and the agent. The guest leads it by name only: an edit that names no lead puts nobody in.
+    assert.equal((await q('SELECT count(*)::int AS n FROM team_members WHERE team_id = $1', [T.led])).rows[0].n, 2);
     assert.equal((await q('SELECT count(*)::int AS n FROM team_resources WHERE team_id = $1', [T.led])).rows[0].n, 5);
     // The owner sees all of it, and takes it out.
     const forOwner = await call(owner, `/api/teams/${T.led}`);
-    assert.deepEqual([forOwner.body.resources.length, forOwner.body.members.length], [5, 3]);
+    assert.deepEqual([forOwner.body.resources.length, forOwner.body.members.length], [5, 2]);
     for (const [type, there] of linked) assert.equal((await call(owner, `/api/teams/${T.led}/resources/${type}/${there}`, 'DELETE')).status, 200, type);
   } finally {
     await q('DELETE FROM team_members WHERE team_id = $1', [T.led]);

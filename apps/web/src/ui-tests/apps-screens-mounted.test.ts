@@ -21,7 +21,8 @@ const STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
 };
 const file = (at: string) => JSON.stringify(path.join(web, at));
-const ENTRY = `import { createElement as h } from 'react';
+const ENTRY = `import { createElement as h, Fragment } from 'react';
+import { Toasts } from '@/components/toast';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
@@ -39,7 +40,7 @@ const data = window.__deftTestData;
 const installed = () => normalizeModuleInstallation(data.installation);
 const nothing = () => {};
 const scenes = {
-  workspace: () => h(ModuleWorkspace),
+  workspace: () => h(Fragment, null, h(ModuleWorkspace), h(Toasts)),
   record: () => h(RecordPage),
   apps: () => h(AppsClient),
   app: () => h(AppsClient, { selectedId: 'app-1' }),
@@ -427,5 +428,147 @@ for (const width of [1440, 390]) test(`${width} px, an open App: the search word
   }
   await cell.focus();
   assert.equal(await edge(), await token(page, '--primary-container'));
+  assert.deepEqual(errors, []);
+});
+
+const listCalls = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__deftApiCalls.map((call: any) => call.path).filter((path: string) => path.endsWith('/records/query')));
+for (const width of [1440, 390]) test(`${width} px: a date can be narrowed to the next 30 days, and the page says that they count today`, async (t) => {
+  const { page, errors } = await open(t, 'workspace', { width, touch: width < 700 });
+  await page.locator('button:visible', { hasText: /^\s*Filter\s*$/ }).click();
+  await page.getByRole('combobox', { name: 'Filter field' }).selectOption('due_on');
+  const value = page.getByRole('combobox', { name: 'Filter value' });
+  assert.deepEqual(await value.locator('option').allTextContents(), ['Any value', 'Is empty', 'Has a value', 'Past', 'Today', 'Next 7 days', 'Next 30 days']);
+  const before = (await listCalls(page)).length;
+  await value.selectOption('next_30_days');
+  // Next follows history.replaceState by itself; the stand-in for its router hears of it this way.
+  await page.evaluate(() => window.dispatchEvent(new PopStateEvent('popstate')));
+  await page.getByText('Next 7 days and next 30 days include today.').waitFor();
+  assert.deepEqual(JSON.parse(new URL(page.url()).searchParams.get('filters')!), [{ field: 'due_on', operator: 'date_relative', value: 'next_30_days' }]);
+  assert.equal(await value.inputValue(), 'next_30_days', 'the choice stays shown');
+  assert.ok((await listCalls(page)).length > before, 'and the list is asked again');
+  assert.deepEqual(errors, []);
+});
+
+/** Answers the export of a list with a file, or with `refusal`; keeps it back until `__letGo`, and keeps what was sent. */
+const answerListExport = (page: any, refusal?: { status: number; body: unknown }) => page.evaluate((no: any) => {
+  const w = window as any;
+  const rest = w.__deftApiOverride;
+  const held = new Promise((resolve) => { w.__letGo = resolve; });
+  w.__deftApiOverride = (method: string, bare: string, full: string) => !bare.endsWith('/records/export') ? rest(method, bare, full) : held.then(() => no
+    ?? new Response('\uFEFFTitle\r\nCamera for Ola\r\n', { headers: { 'Content-Disposition': 'attachment; filename="loans-2026-12-27.csv"' } }));
+}, refusal ?? null);
+
+for (const [width, theme] of [[1440, 'light'], [390, 'dark']] as const) test(`${width} px, ${theme}: Export this list asks for the search, filters and order on screen, by keyboard, and saves one file`, async (t) => {
+  const filters = [{ field: 'status', operator: 'eq', value: 'out' }];
+  const { page, errors } = await open(t, 'workspace', { width, theme, touch: width < 700,
+    at: `/modules/${SLUG}/loans?view=all&q=Cam&sort=due_on&direction=desc&filters=${encodeURIComponent(JSON.stringify(filters))}` });
+  await answerListExport(page);
+  // A file is saved only for the person who asked: here somebody is signed in.
+  await page.evaluate((token: string) => { (window as any).__deftAccessToken = token; localStorage.setItem('deft-access-token', token); },
+    `x.${Buffer.from(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 'one' })).toString('base64url')}.x`);
+  await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+  const button = page.getByRole('button', { name: 'Export this list' });
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const busy = page.getByRole('button', { name: 'Exporting...' });
+  await busy.waitFor();
+  assert.equal(await busy.getAttribute('aria-busy'), 'true');
+  assert.ok(await busy.evaluate((el: Element) => el === document.activeElement), 'the keyboard stays on it');
+  await page.keyboard.press('Enter');
+  const sent = await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path.endsWith('/records/export')));
+  assert.equal(sent.length, 1, 'a second press starts nothing');
+  const { today, ...asked } = JSON.parse(sent[0].body);
+  assert.match(today, /^\d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(asked, { collection_key: 'loans', search: 'Cam', filters, sort: { field: 'due_on', direction: 'desc' } });
+  const download = page.waitForEvent('download');
+  await page.evaluate(() => (window as any).__letGo());
+  assert.equal((await download).suggestedFilename(), 'loans-2026-12-27.csv');
+  await page.getByRole('region', { name: 'Messages' }).getByText('List exported to loans-2026-12-27.csv').waitFor();
+  const box = await button.boundingBox();
+  assert.ok(box!.x >= 0 && box!.x + box!.width <= width, 'the button is on the screen');
+  if (width < 700) assert.ok(await takes44(button), 'a finger gets 44 by 44');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing scrolls sideways');
+  assert.deepEqual(errors, []);
+});
+
+/** Notes what each list and each export asks for: `[{ what, body }]`. */
+const noteListQuestions = (page: any, views: unknown[] = []) => page.evaluate((saved: any) => {
+  const w = window as any;
+  const rest = w.__deftApiOverride;
+  w.__asked = [];
+  w.__deftApiOverride = (method: string, bare: string, full: string) => {
+    if (bare.endsWith('/saved-views')) return { body: { views: saved } };
+    if (bare.endsWith('/records/query')) w.__asked.push({ what: 'list', body: w.__deftLastPost });
+    if (bare.endsWith('/records/export')) { w.__asked.push({ what: 'export', body: JSON.parse(w.__deftApiCalls.at(-1).body) }); return { status: 422, body: { error: 'No records match.', code: 'NOTHING_TO_EXPORT' } }; }
+    return rest(method, bare, full);
+  };
+}, views);
+
+test('Export this list asks for the rows that are shown, not for a search that is typed but not shown yet', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { at: `/modules/${SLUG}/loans?view=all&q=Cam` });
+  await page.getByRole('button', { name: 'Open Camera for Ola' }).or(page.getByText('Camera for Ola')).first().waitFor();
+  await noteListQuestions(page);
+  await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+  const asked = await page.evaluate(async () => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Search records"]')!;
+    const button = [...document.querySelectorAll('button')].find((one) => one.textContent === 'Export this list')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Camera');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // The box shows the new text; the rows for it are drawn in a later task of the browser.
+    await Promise.resolve();
+    const shown = { box: input.value, lists: (window as any).__asked.length };
+    button.click();
+    return { ...shown, exported: (window as any).__asked.find((one: any) => one.what === 'export')?.body };
+  });
+  assert.equal(asked.box, 'Camera');
+  assert.equal(asked.lists, 0, 'no list was asked for the new text yet');
+  assert.equal(asked.exported.search, 'Cam');
+  // Once its rows are there, the new text is what is exported.
+  await page.waitForFunction(() => (window as any).__asked.some((one: any) => one.what === 'list' && one.body.search === 'Camera'));
+  await page.getByRole('button', { name: 'Export this list' }).click();
+  await page.waitForFunction(() => (window as any).__asked.filter((one: any) => one.what === 'export').length === 2);
+  assert.equal(await page.evaluate(() => (window as any).__asked.filter((one: any) => one.what === 'export')[1].body.search), 'Camera');
+  assert.deepEqual(errors, []);
+});
+
+test('Export this list asks what the list asks, also for a saved view from an older version of the app', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { at: `/modules/${SLUG}/loans?saved=view-1` });
+  // Its order is by a field that the app no longer has: the list leaves that out.
+  const filters = [{ field: 'status', operator: 'eq', value: 'out' }];
+  await noteListQuestions(page, [{ id: 'view-1', installation_id: 'inst-1', module_id: MANIFEST.id, collection_key: 'loans', owner_user_id: 'u-priya', name: 'Old one',
+    config: { type: 'table', fields: ['title', 'gone_on'], filters, sort: { field: 'gone_on', direction: 'asc' } } }]);
+  // The page has asked for its saved views before: coming back to the window asks again.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('summary', { hasText: 'Old one' }).click();
+  await page.getByRole('button', { name: 'Export this list' }).click();
+  await page.waitForFunction(() => (window as any).__asked.some((one: any) => one.what === 'export'));
+  const asked = await page.evaluate(() => (window as any).__asked) as Array<{ what: string; body: Record<string, unknown> }>;
+  const { limit, ...list } = asked.findLast((one) => one.what === 'list')!.body;
+  assert.equal(limit, 50);
+  assert.deepEqual(list.filters, filters);
+  assert.equal('sort' in list, false);
+  assert.deepEqual(asked.at(-1)!.body, list);
+  assert.deepEqual(errors, []);
+});
+
+test('a list too long to export says so on screen, and nothing is saved', async (t) => {
+  const { page, errors } = await open(t, 'workspace');
+  const said = 'This list has more than 10,000 records. Add a search or a filter, then export again.';
+  await answerListExport(page, { status: 422, body: { error: said, code: 'EXPORT_TOO_LARGE' } });
+  await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+  await page.getByRole('button', { name: 'Export this list' }).click();
+  await page.evaluate(() => (window as any).__letGo());
+  await page.getByRole('region', { name: 'Messages' }).getByText(said).waitFor();
+  await page.getByRole('button', { name: 'Export this list' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('Import CSV says how much of an exported file it reads back', async (t) => {
+  const { page, errors } = await open(t, 'workspace');
+  await page.locator('summary', { hasText: 'Tools & saved views' }).click();
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  const said = await page.getByRole('dialog').innerText();
+  assert.match(said, /reads up to 100 rows at a time, so split a bigger exported file first/);
+  assert.match(said, /People and links are in an exported file but are not read back/);
   assert.deepEqual(errors, []);
 });

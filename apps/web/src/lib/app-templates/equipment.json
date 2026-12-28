@@ -1,0 +1,252 @@
+{
+  "schema_version": "1",
+  "id": "com.example.equipment",
+  "slug": "equipment",
+  "version": "1.0.0",
+  "name": "Equipment",
+  "description": "What the team owns, who has it now, when it comes back and in what condition.",
+  "icon": "boxes",
+  "collections": [
+    {
+      "key": "handovers",
+      "name": "Handovers",
+      "singular_name": "Handover",
+      "description": "One record each time something goes out. When it comes back, write down the date and the condition.",
+      "fields": [
+        { "key": "person", "label": "Who took it", "description": "A colleague, a freelancer or a client.", "type": "text", "required": true },
+        { "key": "item_id", "label": "Item", "type": "relation", "target_collection": "items" },
+        { "key": "out_on", "label": "Handed over on", "type": "date" },
+        { "key": "due_back", "label": "Due back", "type": "date" },
+        {
+          "key": "state",
+          "label": "Status",
+          "description": "This does not change the item. Change the status of the item by hand, when it goes out and when it comes back.",
+          "type": "single_select",
+          "required": true,
+          "default": "out",
+          "options": [
+            { "value": "out", "label": "Out" },
+            { "value": "back_ok", "label": "Back, fine" },
+            { "value": "back_damaged", "label": "Back, damaged" },
+            { "value": "not_back", "label": "Did not come back" }
+          ]
+        },
+        { "key": "back_on", "label": "Came back on", "type": "date" },
+        { "key": "condition", "label": "Condition when it came back", "type": "text" }
+      ],
+      "search": { "title_field": "person", "subtitle_fields": ["condition"], "fields": ["person", "condition"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["person", "item_id", "due_back", "back_on"],
+          "quick_filters": [
+            { "key": "out", "name": "Out now", "filters": [{ "field": "state", "operator": "eq", "value": "out" }] },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Due back next 7 days",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            {
+              "key": "no_date",
+              "name": "No due date",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "trouble",
+              "name": "Damaged or did not come back",
+              "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }]
+            }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All handovers",
+          "type": "table",
+          "fields": ["person", "item_id", "state", "out_on", "due_back", "back_on", "condition"],
+          "quick_filters": [
+            { "key": "out", "name": "Out now", "filters": [{ "field": "state", "operator": "eq", "value": "out" }] },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Due back next 7 days",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            {
+              "key": "no_date",
+              "name": "No due date",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "trouble",
+              "name": "Damaged or did not come back",
+              "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }]
+            }
+          ]
+        },
+        {
+          "key": "dates",
+          "name": "Out to due back",
+          "type": "timeline",
+          "start_field": "out_on",
+          "end_field": "due_back",
+          "fields": ["person", "item_id", "state"],
+          "quick_filters": [
+            { "key": "out", "name": "Out now", "filters": [{ "field": "state", "operator": "eq", "value": "out" }] },
+            {
+              "key": "late",
+              "name": "Late",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "past" }]
+            },
+            {
+              "key": "due_week",
+              "name": "Due back next 7 days",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            {
+              "key": "no_date",
+              "name": "No due date",
+              "filters": [{ "field": "state", "operator": "eq", "value": "out" }, { "field": "due_back", "operator": "is_empty", "value": true }]
+            },
+            {
+              "key": "trouble",
+              "name": "Damaged or did not come back",
+              "filters": [{ "field": "state", "operator": "in", "value": ["back_damaged", "not_back"] }]
+            }
+          ]
+        },
+        {
+          "key": "form",
+          "name": "Add a handover",
+          "type": "form",
+          "fields": ["person", "item_id", "out_on", "due_back", "state", "back_on", "condition"]
+        },
+        {
+          "key": "detail",
+          "name": "Handover",
+          "type": "detail",
+          "fields": ["person", "item_id", "out_on", "due_back", "state", "back_on", "condition"]
+        }
+      ]
+    },
+    {
+      "key": "items",
+      "name": "Items",
+      "singular_name": "Item",
+      "description": "Open an item to see who has it now and everybody who had it before.",
+      "fields": [
+        { "key": "name", "label": "Name", "type": "text", "required": true },
+        { "key": "tag", "label": "Tag or serial number", "type": "text" },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "type": "single_select",
+          "options": [
+            { "value": "computer", "label": "Computer" },
+            { "value": "camera", "label": "Camera and sound" },
+            { "value": "light", "label": "Lighting" },
+            { "value": "phone", "label": "Phone" },
+            { "value": "key", "label": "Key or card" },
+            { "value": "other", "label": "Other" }
+          ]
+        },
+        {
+          "key": "state",
+          "label": "Status",
+          "description": "A handover does not change it. Set it to Handed out when the item goes out, and to Here when it comes back.",
+          "type": "single_select",
+          "required": true,
+          "default": "here",
+          "options": [
+            { "value": "here", "label": "Here" },
+            { "value": "out", "label": "Handed out" },
+            { "value": "repair", "label": "In repair" },
+            { "value": "missing", "label": "Missing" }
+          ]
+        },
+        { "key": "kept_at", "label": "Where it belongs", "type": "text" },
+        { "key": "check_on", "label": "Next check", "description": "Service, battery, insurance or warranty.", "type": "date" }
+      ],
+      "search": { "title_field": "name", "subtitle_fields": ["tag"], "fields": ["name", "tag", "kept_at"] },
+      "views": [
+        {
+          "key": "board",
+          "name": "By status",
+          "type": "board",
+          "group_by": "state",
+          "fields": ["name", "tag", "kind", "kept_at", "check_on"],
+          "quick_filters": [
+            { "key": "here", "name": "Free to take", "filters": [{ "field": "state", "operator": "eq", "value": "here" }] },
+            { "key": "trouble", "name": "In repair or missing", "filters": [{ "field": "state", "operator": "in", "value": ["repair", "missing"] }] },
+            { "key": "late", "name": "Check is late", "filters": [{ "field": "check_on", "operator": "date_relative", "value": "past" }] },
+            {
+              "key": "due_week",
+              "name": "Check due next 7 days",
+              "filters": [{ "field": "check_on", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            { "key": "no_date", "name": "No check date", "filters": [{ "field": "check_on", "operator": "is_empty", "value": true }] }
+          ]
+        },
+        {
+          "key": "all",
+          "name": "All items",
+          "type": "table",
+          "fields": ["name", "tag", "kind", "state", "kept_at", "check_on"],
+          "quick_filters": [
+            { "key": "here", "name": "Free to take", "filters": [{ "field": "state", "operator": "eq", "value": "here" }] },
+            { "key": "trouble", "name": "In repair or missing", "filters": [{ "field": "state", "operator": "in", "value": ["repair", "missing"] }] },
+            { "key": "late", "name": "Check is late", "filters": [{ "field": "check_on", "operator": "date_relative", "value": "past" }] },
+            {
+              "key": "due_week",
+              "name": "Check due next 7 days",
+              "filters": [{ "field": "check_on", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            { "key": "no_date", "name": "No check date", "filters": [{ "field": "check_on", "operator": "is_empty", "value": true }] }
+          ]
+        },
+        {
+          "key": "checks",
+          "name": "Checks",
+          "type": "timeline",
+          "start_field": "check_on",
+          "fields": ["name", "kind", "state"],
+          "quick_filters": [
+            { "key": "here", "name": "Free to take", "filters": [{ "field": "state", "operator": "eq", "value": "here" }] },
+            { "key": "trouble", "name": "In repair or missing", "filters": [{ "field": "state", "operator": "in", "value": ["repair", "missing"] }] },
+            { "key": "late", "name": "Check is late", "filters": [{ "field": "check_on", "operator": "date_relative", "value": "past" }] },
+            {
+              "key": "due_week",
+              "name": "Check due next 7 days",
+              "filters": [{ "field": "check_on", "operator": "date_relative", "value": "next_7_days" }]
+            },
+            { "key": "no_date", "name": "No check date", "filters": [{ "field": "check_on", "operator": "is_empty", "value": true }] }
+          ]
+        },
+        { "key": "form", "name": "Add an item", "type": "form", "fields": ["name", "tag", "kind", "state", "kept_at", "check_on"] },
+        { "key": "detail", "name": "Item", "type": "detail", "fields": ["name", "tag", "kind", "state", "kept_at", "check_on"] }
+      ],
+      "latest_related": [
+        {
+          "key": "who_has_it",
+          "label": "Who has it now",
+          "source_collection": "handovers",
+          "relation_field": "item_id",
+          "date_field": "out_on",
+          "where": [{ "field": "state", "values": ["out"] }]
+        }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "handovers", "default_view": "board" }
+}

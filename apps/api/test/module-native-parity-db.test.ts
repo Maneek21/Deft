@@ -70,9 +70,11 @@ test('an unfamiliar equipment Module exposes paged native tasks with identical e
       const mcpRead = await MODULE_MCP_READ_TOOLS[operation]!(input, ctx);
       assert.equal(mcpRead.isError, false, operation);
       if (operation === 'module_list') {
+        const { modules, time_zone, today } = nativeRead.result as { modules: unknown[]; time_zone: string; today: string };
+        assert.equal(time_zone, 'UTC');
         assert.deepEqual(
           payload(mcpRead),
-          { modules: (nativeRead.result as { modules: unknown[] }).modules },
+          { modules, time_zone, today },
           'MCP block one preserves the strict shared Module result',
         );
         assert.deepEqual(JSON.parse(mcpRead.content[2]!.text), {

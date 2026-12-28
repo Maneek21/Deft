@@ -50,10 +50,10 @@ function route(path: string, method: string): Route {
   return { body: {} };
 }
 
-const calls: Array<{ method: string; path: string; once?: boolean }> = [];
+const calls: Array<{ method: string; path: string; once?: boolean; body?: string }> = [];
 
-async function call(method: string, path: string, once?: boolean): Promise<Response> {
-  calls.push({ method, path, ...(once && { once }) });
+async function call(method: string, path: string, once?: boolean, body?: unknown): Promise<Response> {
+  calls.push({ method, path, ...(once && { once }), ...(typeof body === 'string' && { body }) });
   const bare = path.split('?')[0]!;
   // Tests can replace one route at a time (a failed read, or new server data
   // after a reconnect). The override sees the full path (with query) as its
@@ -74,7 +74,7 @@ async function call(method: string, path: string, once?: boolean): Promise<Respo
 }
 
 export const api = {
-  fetch: async (path: string, options: RequestInit & { once?: boolean } = {}) => call((options.method ?? 'GET').toUpperCase(), path, options.once),
+  fetch: async (path: string, options: RequestInit & { once?: boolean } = {}) => call((options.method ?? 'GET').toUpperCase(), path, options.once, options.body),
   get: async (path: string) => call('GET', path),
   post: async (path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number }) => {
     window.__deftLastPost = body;

@@ -10,9 +10,50 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Added
+
+- **An app can remind people of a date in its records.** In **Settings → Apps → Reminders** an owner or admin says, for example: 7 days before Renews on, remind whoever is in Owner, and if there is nobody, remind Priya; not when Status is Ended. At 9:00 where they are, that person gets one notice that names the records and links to the list. Up to 10 reminders for each app. An agent can propose one, which always waits for an owner or admin.
+- **Nine starter apps in Settings → Apps, and a look at each before you add it.** Client work, Customer feedback, Equipment, Shoot planner, Event planner and User interviews are new; Vendor tracker, Content calendar and Hiring pipeline have quick filters for what is late, due soon or without a date. Each shows its sample records first and has questions to ask Defty. Apps you already added stay as they are. Light CRM is no longer offered, because Contacts is the customer list; one you have keeps working.
+- **An app on your own server opens inside Deft.** In **Settings → Apps**, under **Runs on your own server**, an owner or admin adds one; Email is the first. Everybody but guests gets a row for it in the menu. Press it, and the keyboard is in the app. Not on hosted workspaces. `docs/apps-on-your-own-server.md` has the steps.
+- **Export this list** for the records of an app, under **Tools & saved views**: a CSV file with every record that matches the search and the filters, in the order on screen. An export takes up to 10,000 records. People, linked records and choices are written by name, and people who are no longer in the workspace as **Former member**. **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
+- A date in an app's list can be filtered to the past, today, the next 7 days or the next 30 days.
+- **Can change records in apps**, a box where you connect an agent and on its Developer page. It is off at first and counts only in apps that are set to Read and write for agents. Until now no page offered this right, so no agent connected in Settings could change a record.
+
+### Changed
+
+- **Check in the app editor says what Save will do.** It tries the update against every record, link and saved view without saving, also for a newer file you upload, and says when it is the records that do not fit, not the file. It also names the reminders that the update would stop. The app file reference names the rules it left out.
+- **The page of an app record lists what links to it from other apps**, such as the invoices of a company in Contacts. An app that is turned off or removed is not named or counted there. On the page that holds the link it is one "Not available".
+- **An agent that reads an app record also learns what it links to in another app**: the title and type of each linked record, so it can say whose invoice it is. A list names the first three of each field and counts the rest. It needs read access in both apps. Without that it is told only that the other app is not available, whether or not there is a link.
+- **The card for a change to an app record says what it is about**: the app, the title of the record, people and linked records by name, and the old value beside the new one, also for a field that is cleared and for a long text. It says "asked by" only when somebody really asked.
+- **An agent counts records in one small call**, and learns the workspace's time zone and today's date with its list of apps.
+- **An agent hears how its change to an app record ended.** When it sends the same change again after you dismissed it, or after it expired, it gets that answer with your reason, and you get no second card.
+- **A new key made on an agent's Developer page keeps every right the agent has.** Until now it kept only the rights to documents.
+- The database needs less memory to open the Inbox when it holds approvals. Everybody sees the same items as before.
+
+### Fixed
+
+- **Two people who edit one record of an app no longer lose what they typed.** The form stays open and takes over what the other person changed. Where both changed the same field, it shows both values and asks which one to keep. It also stays open, with all that was typed, when the record is archived or the app is turned off meanwhile. An unsaved choice of links stays too.
+- A record of an app that is refused says which field is wrong, and why. The import preview does the same for each row, with the choices a column allows. Comparing duplicates, merging and the archive show people by name. A member who opens an app that is off reads that it is off, not an error.
+- A timeline in an app shows its records in date order, the earliest first and those without a date last, not in the order of the last edit. An order you choose still comes first.
+- **A link from one app to another finds every record.** The list to choose from shows the first 25, up to 100 with **Load more**, and searches all of them by name. Until now it only knew the first hundred.
+- **The workspace export and Download your data hold the links between records of different apps**, in a `links.jsonl` beside each app's records. They were left out, and nothing said so.
+- A time in a record of an app is shown, typed and saved in the time zone you chose in Deft, as elsewhere, not in that of the browser.
+- Records with an empty value come last in both directions when you sort an app's list by a field. A list sorted by date, newest first, began with the records that have no date.
+- **Save access on an agent's Developer page changes only the boxes you changed.** A right to documents that somebody else took away meanwhile stays away.
+- **An agent that filters app records by a person's name is told that it needs their id.** It used to get "none", which looks like a finished answer.
+- An agent that reads the records of an app page by page no longer misses one that somebody edits meanwhile.
+- A filter for one of several people or choices in a field that holds more than one works. It failed with an error.
+- An agent gets better refusals for app records: the values a choice allows, how to clear a field, and where links go.
+- An AI app whose key may not read apps no longer sees ids of app records in your activity, and an agent without access to an app cannot find out which of its records exist.
+
+### Before you upgrade
+
+- **Run `pnpm db:upgrade`.** Two database upgrades, `0.3.0-preview.174` and `174.2`, add the tables for apps on your own server and for the reminders of apps. They only add.
+
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
 Repairs after 172. Saved work, notifications and chats behave as you expect in many small places, and guests see less of what is not theirs. No new settings.
+**If your workspace has guests or AI agents, please install it soon.**
 This is a core release with no Hermes compatibility claim.
 
 ### Before you upgrade
@@ -26,7 +67,10 @@ This is a core release with no Hermes compatibility claim.
 
 ### Changed
 
-- **Guests see less.** They see shared views only of projects shared with them, of an agent only whether it is connected, and no parts of deleted tasks. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
+- **Guests see less.** They see shared views only of projects shared with them, and no parts of deleted tasks. Of an agent they get no figures about how much it works and no notes about its connection. Their AI apps name a project's lead only if they share a room with that person. A task of theirs shows in **My tasks** also when it sits under one they cannot open.
+- **Defty and agents give a person only the messages, tasks, files, Knowledge pages and calendar entries that person may see,** and post a file only where that person may post.
+- **Plans are given to agents by members.** The agent's Access page says who may give it work, and Deft asks it again before each step. Guests keep plans of their own. A plan that no longer fits these rules stops. Apps' screens, the results of app runs and the list of pull requests are for members.
+- **Connected tools work through the agents they are assigned to.** If a plan stops at such a step, make it again and choose the agent. An app's own actions belong to the person who connected the app, so they no longer run in a plan that is given to an agent.
 - **Agents in a shared chat** answer only from what everybody there may open, and read a document before they replace a part of it.
 - **Somebody invited back** who can still sign in is a member at once. Agents, documents and drives that were shared with them by name are shared again only when somebody names them again. Someone who had already come back before this update keeps what they had.
 - An owner can take guests out of the general room also when its maker is a guest.
@@ -66,6 +110,8 @@ This is a core release with no Hermes compatibility claim.
 - **Text can go missing** when one person changes the kind of a paragraph, for example into a heading, while another types in it.
 - While a large import runs, saving in the same drive waits until it is done. In our tests that was up to 2.3 seconds for 200 documents on a server, and up to 15 seconds on a slow computer. Nothing is lost.
 - Somebody who leaves a room, or is taken out of it, is not told that the messages they had planned for it are called off.
+- **A browser you logged out of before this update** may still show your notifications. Open Deft in that browser once, or remove it from the list under **Browser notifications** in **Settings → Profile**.
+- After the update, a connected tool's step that had already run, in a plan that nobody resumed, can be shown as failed. Look in the connected system before you repeat it.
 - Notifications on phones and in Safari were not tested on real devices.
 
 ## [0.3.0-preview.172] — 2026-12-26 (prerelease)

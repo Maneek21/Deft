@@ -30,6 +30,7 @@
     "./member-exports": "./src/member-export-schema.ts",
     "./document-outside-links": "./src/document-outside-link-schema.ts",
     "./event-reminders": "./src/event-reminder-schema.ts",
+    "./app-date-reminders": "./src/app-date-reminder-schema.ts",
     "./task-rules": "./src/task-rule-schema.ts",
     "./web-session-renewals": "./src/web-session-renewal-schema.ts"
   },

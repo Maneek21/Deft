@@ -160,6 +160,40 @@ for (const packages of [false, true]) test(`it opens beside Deft’s menu, and s
   assert.deepEqual(errors, []);
 });
 
+/** What is typed goes to the app: it hears a key that is pressed now. */
+const keysReach = async (page: any) => {
+  await appFrame(page).evaluate(() => { (window as any).keys ??= (() => { const all: string[] = []; addEventListener('keydown', (event) => all.push(event.key)); return all; })(); (window as any).keys.length = 0; });
+  await page.keyboard.press('j');
+  return appFrame(page).evaluate(() => (window as any).keys.join());
+};
+
+test('the keyboard goes into the app with the press on its row, each time', async (t) => {
+  const { page, go } = await open(t);
+  await row(page).press('Enter');
+  await inside(page).getByText('ada in org').waitFor();
+  await until(() => keysReach(page), 'j', 'the app hears a key after the first press');
+  await go('/tasks');
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await row(page).press('Enter');
+  await until(() => keysReach(page), 'j', 'and after the second');
+  await page.locator('aside').getByRole('link', { name: 'Tasks', exact: true }).click();
+  await page.getByRole('heading', { name: 'Page /tasks' }).waitFor();
+  await row(page).click();
+  await until(() => keysReach(page), 'j', 'and with a mouse, from another row of the menu');
+});
+
+test('an app that is slow does not take the keyboard from what somebody does in Deft meanwhile', async (t) => {
+  const { page } = await open(t, { manner: 'silent' });
+  await row(page).click();
+  const own = place(page).getByRole('link', { name: 'Open in its own window' });
+  await own.focus();
+  await answers(page);
+  await appFrame(page).evaluate(() => { (window as any).say({ say: 'ready' }); });
+  await inside(page).getByText('ada in org').waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(await own.evaluate((el: Element) => el === document.activeElement), true);
+});
+
 test('its frame may do what a mail client needs, and nothing of Deft', async (t) => {
   const { page } = await open(t, { at: '/apps/at/email' });
   await inside(page).getByText('ada in org').waitFor();
@@ -679,6 +713,7 @@ test('an owner sets it up: the address, what to type, a check, and then it is th
   assert.equal(await dialog(page).getByRole('region', { name: 'What to type to see the key' }).innerText(), 'docker compose exec email cat /key/master.key');
   assert.deepEqual(state.rows, [{ app: 'email', origin: EMAIL() }]);
   await dialog(page).getByRole('button', { name: 'Done' }).click();
+  await until(() => card(page).getByRole('button', { name: 'Change address of Email' }).evaluate((el: Element) => el === document.activeElement), true, 'the focus stays at its card');
   assert.match(await card(page).innerText(), new RegExp(`Added\\n+email\\.team\\.example:${app.port}`));
   const lines = await card(page).getByRole('link', { name: 'Open' }).evaluate((el: Element) => { const range = document.createRange(); range.selectNodeContents(el); return range.getClientRects().length; });
   assert.equal(lines, 1, 'its button is one line');
@@ -752,7 +787,7 @@ test('an address that cannot be one is refused with what to do, before anything 
 
 test('change the address and remove it, each from the card', async (t) => {
   const { page, state } = await open(t, { at: SETTINGS, role: 'owner' });
-  await card(page).getByRole('button', { name: 'Change the address of Email' }).click();
+  await card(page).getByRole('button', { name: 'Change address of Email' }).click();
   const field = dialog(page).getByLabel('Where will Email be?');
   assert.equal(await field.inputValue(), EMAIL());
   assert.equal(await dialog(page).getByRole('region').count(), 0, 'nothing to type for the address it has');
@@ -776,7 +811,7 @@ test('change the address and remove it, each from the card', async (t) => {
 
 test('an answer that comes late does not bring back what somebody else has removed meanwhile', async (t) => {
   const { page, state } = await open(t, { at: SETTINGS, role: 'owner' });
-  await card(page).getByRole('button', { name: 'Change the address of Email' }).click();
+  await card(page).getByRole('button', { name: 'Change address of Email' }).click();
   await dialog(page).getByLabel('Where will Email be?').fill(`https://post.team.example:${app.port}`);
   await dialog(page).getByRole('button', { name: 'Check' }).click();
   await dialog(page).getByText('Email answers.').waitFor();

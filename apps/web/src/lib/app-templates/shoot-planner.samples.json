@@ -1,0 +1,21 @@
+[
+  { "ref": "portraits", "collection": "productions", "data": { "name": "Team portraits", "stage": "planning", "starts_on": "today+9", "due_on": "today+20" } },
+  { "ref": "kettle", "collection": "productions", "data": { "name": "Kettle launch film", "stage": "shooting", "starts_on": "today-1", "due_on": "today+14" } },
+  { "ref": "soup", "collection": "productions", "data": { "name": "Three soup clips", "stage": "editing", "starts_on": "today-20", "due_on": "today-2" } },
+  { "ref": "kitchen", "collection": "places", "data": { "name": "Test kitchen", "permission": "agreed", "address": "Our office, ground floor", "contact": "Front desk, from 7:30", "notes": "The fridge hums. Switch it off for sound." } },
+  { "ref": "bakery", "collection": "places", "data": { "name": "Corner bakery", "permission": "asked", "address": "Two streets from the office", "contact": "The baker, before 6:00", "notes": "We can only film before they open." } },
+  { "ref": "terrace", "collection": "places", "data": { "name": "Roof terrace", "permission": "disputed", "address": "Top floor, side entrance", "contact": "House manager", "notes": "We booked two evenings. The house manager says the fee covers one." } },
+  { "ref": "toast", "collection": "shots", "data": { "name": "Toast at sunset", "status": "idea", "priority": "must", "picture": "Four friends, tea instead of wine. The red kettle stands on the table." }, "links": { "production_id": "kettle", "place_id": "terrace" } },
+  { "ref": "group", "collection": "shots", "data": { "name": "The whole team on the stairs", "status": "planned", "shoot_on": "today+9", "priority": "must", "picture": "Everyone in plain colours, no logos." }, "links": { "production_id": "portraits", "place_id": "kitchen" } },
+  { "ref": "shutters", "collection": "shots", "data": { "name": "Baker opens the shutters", "status": "planned", "shoot_on": "today+2", "priority": "nice", "picture": "First light, street still empty." }, "links": { "production_id": "kettle", "place_id": "bakery" } },
+  { "ref": "breakfast", "collection": "shots", "data": { "name": "Breakfast table from above", "status": "planned", "shoot_on": "today+2", "priority": "must", "picture": "Six plates, the red kettle top left, handle to the right." }, "links": { "production_id": "kettle", "place_id": "kitchen" } },
+  { "ref": "pour", "collection": "shots", "data": { "name": "Pouring the first cup", "status": "planned", "shoot_on": "today-1", "priority": "must", "picture": "Close on the spout. Not filmed: the close-up lens never arrived." }, "links": { "production_id": "kettle", "place_id": "kitchen" } },
+  { "ref": "steam", "collection": "shots", "data": { "name": "Steam rises from the kettle", "status": "filmed", "shoot_on": "today-1", "priority": "must", "picture": "Dark background, light from behind." }, "links": { "production_id": "kettle", "place_id": "kitchen" } },
+  { "ref": "ladle", "collection": "shots", "data": { "name": "Ladle dips into the soup", "status": "approved", "shoot_on": "today-18", "priority": "must", "picture": "Slow, from the side." }, "links": { "production_id": "soup", "place_id": "kitchen" } },
+  { "collection": "needs", "data": { "name": "Two light stands", "kind": "gear", "status": "disputed", "needed_on": "today+9", "notes": "The rental shop says we still have the last pair. We have the return slip." }, "links": { "shots": "group" } },
+  { "collection": "needs", "data": { "name": "Rain cover for the camera", "kind": "gear", "status": "missing", "needed_on": "today+2" }, "links": { "shots": "shutters" } },
+  { "collection": "needs", "data": { "name": "Food stylist", "kind": "person", "status": "ready", "needed_on": "today+2", "notes": "Comes at 8:00." }, "links": { "shots": "breakfast" } },
+  { "collection": "needs", "data": { "name": "Hand model", "kind": "person", "status": "missing", "needed_on": "today+2", "notes": "Our first choice is ill." }, "links": { "shots": ["breakfast", "pour"] } },
+  { "collection": "needs", "data": { "name": "Overhead camera arm", "kind": "gear", "status": "asked", "needed_on": "today+2" }, "links": { "shots": "breakfast" } },
+  { "collection": "needs", "data": { "name": "Close-up lens", "kind": "gear", "status": "missing", "needed_on": "today-1", "notes": "The rental shop gave ours to someone else." }, "links": { "shots": "pour" } }
+]

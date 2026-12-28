@@ -1,0 +1,87 @@
+[
+  {
+    "question": "What is not ready for the next shoot day?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "shots",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+            { "field": "shoot_on", "operator": "gte", "value": "today" }
+          ],
+          "sort": { "field": "shoot_on", "direction": "asc" },
+          "limit": 1
+        }
+      },
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "needs",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["missing", "asked", "disputed"] },
+            { "field": "needed_on", "operator": "eq", "value": "{{shoot_on}}" }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Hand model", "Overhead camera arm", "Rain cover for the camera"] }
+  },
+  {
+    "question": "Which shots should be filmed by now but are not?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "shots",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+            { "field": "shoot_on", "operator": "date_relative", "value": "past" }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Pouring the first cup"] }
+  },
+  {
+    "question": "Which must-have shots have no shoot day yet?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "shots",
+          "filters": [
+            { "field": "status", "operator": "in", "value": ["idea", "planned"] },
+            { "field": "priority", "operator": "eq", "value": "must" },
+            { "field": "shoot_on", "operator": "is_empty", "value": true }
+          ]
+        }
+      }
+    ],
+    "expected": { "titles": ["Toast at sunset"] }
+  },
+  {
+    "question": "Where are we not yet allowed to film?",
+    "reads": [
+      {
+        "operation": "module_record_query",
+        "input": {
+          "collection_key": "places",
+          "filters": [{ "field": "permission", "operator": "in", "value": ["not_asked", "asked", "disputed"] }]
+        }
+      }
+    ],
+    "expected": { "titles": ["Corner bakery", "Roof terrace"] }
+  },
+  {
+    "question": "What gear and people does the breakfast shot need?",
+    "reads": [
+      { "operation": "module_record_query", "input": { "collection_key": "shots", "search": "Breakfast table" } },
+      {
+        "operation": "module_record_incoming",
+        "input": { "record_id": "{{record_id}}", "collection_key": "needs", "field_key": "shots" }
+      }
+    ],
+    "expected": { "titles": ["Food stylist", "Hand model", "Overhead camera arm"] }
+  }
+]

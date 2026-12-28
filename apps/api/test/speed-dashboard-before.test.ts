@@ -1,5 +1,6 @@
 // GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), so speed-dashboard-db.test.ts can
-// compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word.
+// compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word, but
+// for the count of unread notices, which is left out as the route no longer has it.
 // Its task lists follow the present rule: tasks shared with the person count, templates do not, a row says whether it
 // is a subtask, and equal rows have an order. Three more things are not the route's own: the calendar invitation read
 // (the route imports it; here a stand-in does), the order of the projects, and that the agent activity hands on who may read its content. The route as it was gave the
@@ -13,7 +14,7 @@ import { roomReadMarker } from '../src/lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../src/lib/document-draft-params.js';
 import { withActionReceipts } from '../src/lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
-import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
+import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../src/lib/standup-automation.js';
 import { listWithContent } from '../src/lib/action-content.js';
 import { redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
@@ -23,7 +24,6 @@ import { liveHumanCalendarEventCondition } from '../src/lib/calendar-event-visib
 import { calendarDayInZone, dueDaySql, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../src/lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../src/lib/task-visibility.js';
 import { visibleProjectSql } from '../src/lib/project-visibility.js';
-import { nativeNotificationAccessSql } from '../src/lib/native-mention-visibility.js';
 import { visibleLiveMemberForOrg } from '../src/lib/member-visibility.js';
 import { peopleViewer, personVisibleSql } from '../src/lib/people-visibility.js';
 import { visibleWikiPageCondition } from '../src/lib/wiki-visibility.js';
@@ -350,17 +350,6 @@ dashboardBeforeRoutes.get('/', async (c) => {
       });
     }
 
-    // 8. Unread notification count
-    // Count only notifications whose current source the reader can still see,
-    // by the notification list's own rule (lib/native-mention-visibility.ts):
-    // a guest's count leaves out notices of tasks hidden from them, and
-    // nobody's counts a notice of a chat, message, wiki page or drive they can
-    // no longer read.
-    const [notifCount] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(notifications)
-      .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
-        nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)));
-
     // 8b. Recent/pending agent activity for the cockpit surface. This keeps
     // the dashboard useful even when the frontend only renders a subset.
     const recentAgentActivity = await listWithContent(user, async (tx) => tx.select({
@@ -515,7 +504,6 @@ dashboardBeforeRoutes.get('/', async (c) => {
       unread_spaces: unreadSpaces.slice(0, 8).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
       recent_activity: activity,
       projects: projectStats,
-      unread_notifications: notifCount?.count || 0,
       calendar_events: calendarEvents,
       agent_activity: recentAgentActivity,
       recent_decisions: recentDecisions,

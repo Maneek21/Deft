@@ -270,27 +270,36 @@ export function messagePushPayload(
  * Only an item whose source is a chat message gets a sender-and-preview
  * payload: an ordinary chat item, or a native mention made in a chat message
  * (channel, direct message or thread reply; never a task, comment, wiki or
- * document mention). And only when, in the same query, the message still
+ * document mention). And only when, in one query, the message still
  * exists, is not deleted, and the recipient may read it under the Inbox's own
  * visibility rule for that item (`visibleAttentionCondition`) while an active
- * member of the workspace.
+ * member of the workspace. What the item is and names is read just before, on
+ * the same snapshot, so that query plans only the checks it needs
+ * (readAttentionWithSourceTypes).
  * Everything else, and every doubtful case (a thread reply whose source is
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
  *
- * The recipient's own "Show message text in alerts" is read in that same
- * query, so the text and the choice to show it are read at one moment, as
- * late as possible: off (or `messageText: false`), the alert still names the
- * sender and the room under the same checks, and carries none of the message.
+ * The recipient's own "Show message text in alerts" is read with the text, on
+ * the one snapshot taken by the short read just before, so the text and the
+ * choice to show it are of one moment: off (or `messageText: false`), the
+ * alert still names the sender and the room under the same checks, and carries
+ * none of the message.
  */
 export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
   if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || (item.source_type !== 'message' && item.source_type !== 'native_mention')) return generic;
   const sourceType = item.source_type === 'native_mention' ? 'native_mention' as const : 'message' as const;
   try {
-    const { visibleAttentionCondition } = await import('./attention.js');
+    const { readAttentionWithSourceTypes, visibleAttentionCondition } = await import('./attention.js');
     const recipients = alias(users, 'recipient');
-    const [row] = await db
+    const thisItem = and(
+      eq(attentionItems.id, item.id),
+      eq(attentionItems.org_id, item.org_id),
+      eq(attentionItems.user_id, item.user_id),
+      eq(attentionItems.source_type, sourceType),
+    );
+    const [row] = await readAttentionWithSourceTypes(thisItem, async (tx, scope) => scope.types.length === 0 ? [] : tx
       .select({
         recipient_preferences: recipients.notification_preferences,
         content: messages.content,
@@ -319,14 +328,11 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
         eq(orgMembers.is_active, true),
       ))
       .where(and(
-        eq(attentionItems.id, item.id),
-        eq(attentionItems.org_id, item.org_id),
-        eq(attentionItems.user_id, item.user_id),
-        eq(attentionItems.source_type, sourceType),
+        thisItem,
         eq(messages.is_deleted, false),
-        visibleAttentionCondition(item.user_id, [sourceType]),
+        visibleAttentionCondition(item.user_id, scope),
       ))
-      .limit(1);
+      .limit(1));
     if (!row || row.sender_id === item.user_id || row.sender_kind === 'system') return generic;
     const metadata = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
       ? row.metadata as Record<string, unknown> : {};

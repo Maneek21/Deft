@@ -2,7 +2,8 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AppWindow, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AppWindow, Bell, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
+import { hasRemindersPage, remindersHref } from '@/lib/app-date-reminders';
 import { ModuleIcon } from '@/components/modules/module-primitives';
 import { statusVisual } from '@/lib/task-visuals';
 import type { AppInstallation } from '@/lib/apps';
@@ -103,6 +104,16 @@ export function AgentAccessPicker({ module, label, disabled, onChange }: { modul
   );
 }
 
+/** To the reminders of an app whose records have a date, or had one. */
+export function RemindersLink({ module, label = 'Reminders' }: { module: ModuleInstallation; label?: string }) {
+  if (!hasRemindersPage(module)) return null;
+  return (
+    <Link href={remindersHref(module.slug)} className="mt-1.5 inline-flex min-h-11 items-center gap-2 self-start text-[0.75rem] font-medium [overflow-wrap:anywhere] md:min-h-8 md:pointer-coarse:min-h-11!" style={{ color: 'var(--primary)' }} aria-label={`Reminders for ${module.manifest.name || module.slug}`}>
+      <Bell size={14} className="shrink-0" aria-hidden /> {label}
+    </Link>
+  );
+}
+
 export function moduleTileMeta(module: ModuleInstallation): string {
   if (module.owningAppInstallationId) return [`v${module.manifest.version ?? '—'}`, 'Part of an App Kit package'].join(' · ');
   const origin = module.source === 'sideloaded' ? 'Built in this workspace' : module.source === 'bundled' ? 'Comes with Deft' : 'Installed';
@@ -146,6 +157,7 @@ export function ModuleAppTile({
       />
       <Description text={module.manifest.description} />
       {canManage && <div className="mt-3"><AgentAccessPicker module={module} label="Defty and agents" disabled={disabled} onChange={onAgentAccess} /></div>}
+      {canManage && <RemindersLink module={module} />}
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
         {module.enabled ? (
           <Link href={`/modules/${encodeURIComponent(module.slug)}`} className={`${quiet} flex-1`}>

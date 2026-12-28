@@ -151,9 +151,10 @@ document's Markdown copy, an image of a Deft file is written as
 | `files.jsonl` | attachment | `id`, `filename`, `mime_type`, `size_bytes`, `sha256` (of the bytes in this archive, or null), `recorded_sha256` (Deft's own, may be null), `uploaded_by`, `created_at`, `attached_to` (`{message_id}`, `{task_id}` or null), `included`, `archive_path` |
 | `voice_messages.jsonl` | voice message | `id`, `message_id` (the message that shows it, or null), `space_id`, `task_id`, `project_id`, `user_id` (who recorded it), `duration_s`, `mime_type`, `size_bytes`, `transcript` (null until it is written down), `segments` (its parts with their times in seconds), `summary`, `created_at`, `sha256` (of the recording in this archive, or null), `included`, `archive_path` |
 | `modules.jsonl` | installed module (such as Contacts) | `id`, `module_id`, `slug`, `source`, `is_enabled`, `version`, `folder`, `created_at` |
-| `modules/<slug>/schema.json` | (one object) | the module's collections and their fields: `key`, `label`, `type`, `required`, `multiple`, `options`, `target_collection` |
+| `modules/<slug>/schema.json` | (one object) | the module's collections and their fields: `key`, `label`, `type`, `required`, `multiple`, `options`, `target_module_id` (for a link to a record of another module), `target_collection` |
 | `modules/<slug>/collections/<collection>.jsonl` | record | `id`, `collection`, `revision`, `fields` (only fields the module declares), `created_at`, `updated_at` |
 | `modules/<slug>/relations.jsonl` | link between records | `field`, `source_record_id`, `target_record_id`, `position`, `created_at` |
+| `modules/<slug>/links.jsonl` | link from a field of type `resource_ref`, usually to a record of another module | `field`, `source_record_id`, `target_module_id` (find its `folder` in `modules.jsonl`), `target_collection`, `target_record_id`, `position` (counted over the links in this file), `created_at` |
 
 A user id names someone in the workspace; an id that would name anyone else is
 written as `null`. `parent_missing` is true when a reply's message was deleted
@@ -208,7 +209,9 @@ after switching them off.
   except the saved versions of documents.
 - A document's live-editing state. Its content is in `documents.jsonl` and
   `documents/`.
-- Links from module records to other Deft items, such as tasks.
+- Links from module records to other Deft items, such as tasks, and links to a
+  record that is not in the export itself: one that was deleted, one of a
+  removed module, or, in one person's export, one of a module that is turned off.
 - The records of a module that has no active version, or whose stored
   manifests fail their integrity check, as Deft would not show them either.
   Such a module is listed in `omissions.jsonl`.

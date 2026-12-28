@@ -77,7 +77,7 @@ after(async () => {
     await q(`DELETE FROM job_queue WHERE name='attention-delivery' AND data->>'delivery_id' IN
       (SELECT id FROM attention_deliveries WHERE org_id=$1)`, [orgId]);
     await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
-    for (const table of ['job_queue', 'notifications', 'web_push_subscriptions', 'attention_deliveries', 'attention_events', 'attention_items', 'messages', 'spaces', 'org_members']) {
+    for (const table of ['job_queue', 'notifications', 'web_push_subscriptions', 'attention_deliveries', 'attention_events', 'attention_items', 'native_mention_deliveries', 'native_reference_states', 'messages', 'spaces', 'org_members']) {
       await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     }
     await q('DELETE FROM orgs WHERE id=$1', [orgId]);
@@ -133,6 +133,41 @@ test('a recipient who cannot read the message gets the generic text', async (t) 
 
   const departed = await message(rooms.general, ids.alice, 'For a departed member');
   assert.equal((await payloadFor(ids.departed, { type: 'message', id: departed })).body, GENERIC, 'an inactive member gets no preview');
+});
+
+test('a message and a mention, each from a notice, show their text to a reader and the generic text to someone who lost the room', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { attentionPushPayload } = await import('../src/lib/web-push.js');
+  const { db } = await import('../src/lib/db.js');
+  const { attentionItems } = await import('@deft/db/schema');
+  const { inArray } = await import('drizzle-orm');
+  const id = await message(rooms.general, ids.alice, 'The <strong>launch</strong> moved to Friday');
+  const [state, delivery, notice] = [randomUUID(), randomUUID(), randomUUID()];
+  await q("INSERT INTO native_reference_states(id,org_id,source_kind,source_id,content_hash,current_refs) VALUES($1,$2,'message',$3,'h',$4::jsonb)",
+    [state, orgId, id, JSON.stringify([{ resource_type: 'person', resource_id: ids.bob }])]);
+  await q('INSERT INTO native_mention_deliveries(id,org_id,source_state_id,publication_revision,recipient_user_id,actor_user_id) VALUES($1,$2,$3,1,$4,$5)',
+    [delivery, orgId, state, ids.bob, ids.alice]);
+  const raised = await Promise.all([item(ids.bob, { type: 'message', id }, 'message'), item(ids.bob, { type: 'native_mention', id: delivery }),
+    item(ids.bob, { type: 'native_mention', id: delivery })]);
+  const named = [{ legacy_notification_id: notice, space_id: rooms.general, message_id: id }, { native_mention_delivery_id: delivery },
+    { native_mention_delivery_id: delivery, legacy_notification_id: notice }];
+  for (const [at, row] of raised.entries()) await q('UPDATE attention_items SET metadata=$2::jsonb WHERE id=$1', [row.id, JSON.stringify(named[at])]);
+  const items = await db.select().from(attentionItems).where(inArray(attentionItems.id, raised.map((row) => row.id)));
+  assert.equal(items.length, 3);
+  const texts = async () => Promise.all(items.map(async (row) => JSON.parse(await attentionPushPayload(row)) as unknown));
+  const payloads = (title: string, body: string) => items.map((row) => ({ title, body, url: row.link, attention_id: row.id, tag: `deft-attention-${row.id}` }));
+  assert.deepEqual(await texts(), payloads('Alice Example in #general', 'The launch moved to Friday'));
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [rooms.general, ids.bob]);
+  try {
+    assert.deepEqual(await texts(), payloads('Alice mentioned you', GENERIC));
+  } finally {
+    await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.general, ids.bob]);
+  }
+  // The item is about something else by now, or gone: nothing of the message either.
+  await q("UPDATE attention_items SET source_type='task' WHERE id=ANY($1::text[])", [items.map((row) => row.id)]);
+  assert.deepEqual(await texts(), payloads('Alice mentioned you', GENERIC));
+  await q('DELETE FROM attention_items WHERE id=ANY($1::text[])', [items.map((row) => row.id)]);
+  assert.deepEqual(await texts(), payloads('Alice mentioned you', GENERIC));
 });
 
 test('a deleted message gets the generic text', async (t) => {

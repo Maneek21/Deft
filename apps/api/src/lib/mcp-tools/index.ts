@@ -26,6 +26,8 @@ import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from '../native-mention-agent-contr
 import { mentionAttentionList, mentionAttentionAcknowledge } from './mention-attention.js';
 import { attachmentList, attachmentRead } from './attachments.js';
 import { workspacePlanImport } from './workspace-plan-import.js';
+import { APP_REMINDER_ACTION, APP_REMINDER_DESCRIPTION, APP_REMINDER_PROPERTIES, APP_REMINDER_REQUIRED } from '../app-reminder-action.js';
+import { appReminderPropose } from '../app-reminder-proposals.js';
 import { documentSend } from './document-send.js';
 import {
   documentToolSchemas, employeeDocumentComment, employeeDocumentCreate, employeeDocumentEdit, employeeDocumentGet, employeeDocumentSearch, employeeDriveList,
@@ -191,6 +193,7 @@ const unguardedWriteTools: Record<string, ToolHandler> = {
   message_post: messagePost as ToolHandler,
   send_message: sendMessage as ToolHandler,
   workspace_plan_import: workspacePlanImport as ToolHandler,
+  [APP_REMINDER_ACTION]: appReminderPropose as ToolHandler,
   document_send: documentSend as ToolHandler,
   // M8: a document as the employee, and an edit for the person its work item came from.
   document_create: employeeDocumentCreate as ToolHandler,
@@ -511,6 +514,16 @@ export const toolSchemas: ToolSchema[] = [
         },
       },
       required: ['caller_employee_slug', 'message_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: APP_REMINDER_ACTION,
+    description: APP_REMINDER_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: { ...CALLER_SLUG_PROP, ...APP_REMINDER_PROPERTIES },
+      required: ['caller_employee_slug', ...APP_REMINDER_REQUIRED],
       additionalProperties: false,
     },
   },

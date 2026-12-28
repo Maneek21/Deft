@@ -25,7 +25,7 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { projectSpaces, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { namedTaskProjectIdsSql, taskAliasColumns, visibleTaskSql } from './task-visibility.js';
+import { namedTaskProjectIdsSql, taskAliasColumns, visibleTaskOnceSql } from './task-visibility.js';
 
 /** The project columns the rule reads, for a query that names `projects` by an alias. */
 export type ProjectVisibilityColumns = Readonly<{
@@ -62,7 +62,7 @@ export function guestVisibleProjectSql(
         WHERE connected_task.project_id = ${project.id}
           AND connected_task.org_id = ${project.orgId}
           AND connected_task.is_deleted = false
-          AND ${visibleTaskSql(userId, taskAliasColumns('connected_task'))}
+          AND ${visibleTaskOnceSql(userId, taskAliasColumns('connected_task'))}
         LIMIT 1), false))`;
 }
 

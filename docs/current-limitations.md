@@ -72,7 +72,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - A guest can open a company Knowledge page only when it came from one of their rooms and Deft added no text to it from a room they are not in. Deft can't tell where pasted text came from. Pages that left a room before 171.5 stay as they are; if you invite guests, check which of those they can open.
 - Guests see Deft's built-in skills, not the skills your team wrote.
 - Guests cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
-- Somebody who leads a project and becomes a guest stays its lead and still sees the project. Choose another lead if they should not.
+- Somebody who is made a guest no longer leads their projects and teams. Someone who became a guest before preview.174 may still lead a project and see it. Choose another lead if they should not.
 - A mention in a project update does not show in Notifications yet.
 - While Deft restarts behind a proxy, a change in the task panel can go back to its old value without a message.
 - Guests see only the built-in task templates, not the workspace's own. A label a template needs is left out when a guest applies it and the workspace lacks it, or uses it only where the guest can't see it. Descriptions in a template are plain text.
@@ -81,6 +81,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - **Export Excel** writes the current results of a spreadsheet, not its formulas, to one tab. Dates before March 1900 are written as text. Anyone who can open the spreadsheet can export it.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - **Export CSV** holds up to 10,000 tasks, subtasks included, and one export runs at a time for each person. **Completed** is empty for a task that was created as done. Text that a spreadsheet would run as a formula starts with an apostrophe.
+- **Export this list** in an app holds up to 10,000 records and says so when there are more. Every field is a column, and people who are no longer in the workspace are written as **Former member**. The app's **Import CSV** reads up to 100 rows at a time, so a bigger exported file has to be split before it can be read back. People and links are in the file but are not read back.
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
 - **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. It can take several minutes in a large workspace. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.

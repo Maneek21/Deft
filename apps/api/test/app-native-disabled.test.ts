@@ -13,7 +13,7 @@ function stub(name: string, names: string[], exports: Record<string, unknown> = 
 stub('db', [], { db: { transaction: unused } });
 stub('env', [], { isAppNativeCalendarEnabled: () => false });
 stub('app-runtime-channel', [], { appRuntimeChannelEnabled: () => false });
-stub('module-service', ['assertCurrentModuleManagerWithExecutor', 'installModuleFromManifestWithExecutor',
+stub('module-service', ['announceExpiredModuleActions', 'assertCurrentModuleManagerWithExecutor', 'expirePendingModuleActions', 'installModuleFromManifestWithExecutor',
   'invalidateModuleCatalogCaches', 'moduleIdentityReservation']);
 stub('app-grant-service', ['insertRequestedAppGrantSnapshotWithExecutor', 'digestAppGrantValue']);
 stub('app-connected-contract', ['isConnectedAppProtocolVersion']);

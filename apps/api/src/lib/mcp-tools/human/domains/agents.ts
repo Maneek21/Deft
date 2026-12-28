@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
-import { agentDiagnosticsVisibleSql, agentForViewer } from '../../../agent-diagnostics.js';
+import { agentDiagnosticsVisibleSql, agentForGuest, agentForViewer } from '../../../agent-diagnostics.js';
 import { currentDailyUsage } from '../../../agent-daily-limit.js';
 import { changeAgentState } from '../../../agent-state.js';
 import { agentEmployees } from '@deft/db/schema';
@@ -21,13 +21,8 @@ function employeeFields(ctx: HumanToolContext) {
   };
 }
 
-/** How much an agent does, and when, is for others than a guest: they may work with one customer of several (agentForGuest). */
-const WORK_DONE = ['daily_action_count', 'last_work_outcome_at'];
-
-const forViewer = (viewer: PeopleViewer) => <T extends { id: string; canUse: boolean }>(row: T) => {
-  const seen = { ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` };
-  return viewer.guest ? Object.fromEntries(Object.entries(seen).filter(([field]) => !WORK_DONE.includes(field))) : seen;
-};
+const forViewer = (viewer: PeopleViewer) => <T extends { id: string; canUse: boolean }>(row: T) =>
+  agentForGuest({ ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` }, viewer);
 
 export async function humanAgentEmployeeList(args: { include_paused?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;

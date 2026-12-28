@@ -89,12 +89,13 @@ export class PostgresAppRunAuthorizer implements AppRunAuthorizer {
       ) return false;
     }
     if (input.actor.actor_type === 'human') {
-      const [membership] = await db.select({ id: orgMembers.id }).from(orgMembers).where(and(
+      const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers).where(and(
         eq(orgMembers.org_id, input.org_id),
         eq(orgMembers.user_id, input.actor.user_id),
         eq(orgMembers.is_active, true),
       )).limit(1);
-      return Boolean(membership);
+      // Apps are for members, and so are the runs of an app: also those a guest started or approved as a member.
+      return Boolean(membership) && !(membership!.role === 'guest' && input.run.origin_kind === 'app');
     }
     if (input.actor.actor_type === 'agent_employee') {
       const [employee] = await db.select({ user_id: agentEmployees.user_id })

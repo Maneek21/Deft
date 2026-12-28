@@ -9,9 +9,12 @@ import { isSignedInStill } from '@/lib/session-writer';
 
 const FAILED = 'The export did not finish. Try again.';
 
-/** Downloads every task that matches `params` (lib/task-table-query.ts) as a CSV file, or what else `path` answers with. */
-export function TaskExportButton({ params, path = '/api/tasks/table/export', label = 'Export CSV', what = 'Tasks' }: {
-  params: () => URLSearchParams; path?: string; label?: string; what?: string;
+/**
+ * Downloads every task that matches `params` (lib/task-table-query.ts) as a CSV file, or what else `path` answers with.
+ * `body` is for a question that an address has no room for: it is sent with POST in place of `params`.
+ */
+export function TaskExportButton({ params, body, path = '/api/tasks/table/export', label = 'Export CSV', what = 'Tasks', className = 'deft-pill flex-shrink-0' }: {
+  params?: () => URLSearchParams; body?: () => unknown; path?: string; label?: string; what?: string; className?: string;
 }) {
   const toast = useToast();
   const running = useRef(false);
@@ -24,7 +27,9 @@ export function TaskExportButton({ params, path = '/api/tasks/table/export', lab
     const session = api.getAccessToken();
     const say = (message: string, tone?: 'error') => toast({ message, tone, once: 'task-export' });
     try {
-      const res = await api.fetch(`${path}?${params()}`, { once: true });
+      const res = await (body
+        ? api.fetch(path, { method: 'POST', body: JSON.stringify(body()), once: true })
+        : api.fetch(`${path}?${params?.() ?? ''}`, { once: true }));
       if (!res.ok) {
         const refusal = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
         const explained = (res.status < 500 || refusal?.code === 'EXPORT_BUSY') && typeof refusal?.error === 'string' ? refusal.error : FAILED;
@@ -47,7 +52,7 @@ export function TaskExportButton({ params, path = '/api/tasks/table/export', lab
 
   return (
     // aria-disabled, not disabled: the keyboard keeps its place while the file is made.
-    <button type="button" onClick={() => void run()} aria-disabled={busy || undefined} aria-busy={busy || undefined} className="deft-pill flex-shrink-0">
+    <button type="button" onClick={() => void run()} aria-disabled={busy || undefined} aria-busy={busy || undefined} className={className}>
       {/* While busy, the shared button style draws the spinner. */}
       {!busy && <Download size={13} aria-hidden="true" />}
       {busy ? 'Exporting...' : label}

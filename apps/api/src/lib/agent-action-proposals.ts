@@ -1,3 +1,5 @@
+import { APP_REMINDER_ACTION } from './app-reminder-action.js';
+import { holdReminderApp, proposalWords, reminderRefusal, sameProposalSql } from './app-reminder-proposals.js';
 import { createHash } from 'node:crypto';
 import { splitStepsNote, withStepsNote } from './agent-refused-writes.js';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
@@ -208,12 +210,13 @@ export function reconcilePersistedProposalContent(reply: string, actionNames: st
   const [content, stepsWithoutCard] = splitStepsNote(reply);
   const graph = isRecord(metadata.action_graph) && Array.isArray(metadata.action_graph.actions) ? metadata.action_graph.actions : null;
   const remaining = [...actionNames, ...existingActionNames];
-  const omitted: string[] = [...rejected];
+  // Why a reminder of an app was refused is among the warnings.
+  const omitted: string[] = rejected.filter((action) => action !== APP_REMINDER_ACTION);
   for (const node of graph ?? []) {
     if (!isRecord(node) || typeof node.tool !== 'string') continue;
     const index = remaining.indexOf(node.tool);
     if (index >= 0) remaining.splice(index, 1);
-    else if (!omitted.includes(node.tool)) omitted.push(node.tool);
+    else if (!omitted.includes(node.tool) && !rejected.includes(node.tool)) omitted.push(node.tool);
   }
   // That answer already says why the task was not prepared, and no other target would help.
   if (actionNames.length === 0 && existingActionNames.length === 0 && omitted.every(action => action === 'create_task') && isNoProjectAnswer(content)) return reply;
@@ -243,10 +246,13 @@ export function reconcileProposalTextBlocks(metadata: Record<string, any>, conte
   }) };
 }
 
+const REMINDER_NOT_PREPARED = 'The reminder for the app could not be prepared.';
+
 export async function persistAgentReplyWithActions(params: PersistReplyWithActionsParams) {
   const preparedPendingActions: ProposedAgentAction[] = [];
   const rejectedModuleActions: string[] = [];
   const rejectedOtherActions: string[] = [];
+  const refusals: string[] = [];
   for (const proposal of params.pendingActions) {
     if(proposal.source==='native_email'||proposal.action==='email_send')throw Error('RETIRED_NATIVE_ACTION');
     if ((proposal.action === 'add_dependency' || proposal.action === 'remove_dependency') && !validateRegisteredProposalAction(proposal).ok) {
@@ -273,6 +279,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       );
       preparedPendingActions.push({ ...proposal, params: bulkCanonicalParams });
     } catch (error) {
+      if (proposal.action === APP_REMINDER_ACTION && !isDatabaseError(error)) {
+        rejectedOtherActions.push(proposal.action);
+        refusals.push(reminderRefusal(error) ?? REMINDER_NOT_PREPARED);
+        continue;
+      }
       if (!isModuleWriteAction(proposal.action) && !isModuleRecordBulkCreateAction(proposal.action)) throw error;
       rejectedModuleActions.push(proposal.action);
       console.warn('[agent-action-proposals] Rejected module proposal before persistence');
@@ -346,6 +357,10 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     for (const lockKey of [...new Set(moduleClaimKeys)].sort()) {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
     }
+    // Before any app is held, as an employee's own proposal of a reminder does.
+    if (preparedPendingActions.some((proposal) => proposal.action === APP_REMINDER_ACTION)) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${APP_REMINDER_ACTION}:${params.orgId}:${params.userId}`}, 0))`);
+    }
 
     // Repeat module authorization inside the action-insert transaction while
     // holding the installation row lock. A concurrent disable/write-revoke
@@ -353,14 +368,20 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     // make this preflight reject before raw review values are persisted.
     const rejectedAtBoundary = new Set<ProposedAgentAction>();
     const modulePreflightOrder = preparedPendingActions
-      .filter((proposal) => !proposal.existing_action_id && isModuleWriteAction(proposal.action))
+      .filter((proposal) => !proposal.existing_action_id && (isModuleWriteAction(proposal.action) || proposal.action === APP_REMINDER_ACTION))
       .sort((left, right) => {
+        // A reminder names its app as a new record does, and is held in one order with those.
         const leftIdentity = String(left.params.module_id ?? left.params.record_id ?? '');
         const rightIdentity = String(right.params.module_id ?? right.params.record_id ?? '');
-        return `${left.action}:${leftIdentity}`.localeCompare(`${right.action}:${rightIdentity}`);
+        const kind = (action: string) => action === APP_REMINDER_ACTION ? 'module_record_create' : action;
+        return `${kind(left.action)}:${leftIdentity}`.localeCompare(`${kind(right.action)}:${rightIdentity}`);
       });
     for (const proposal of modulePreflightOrder) {
       try {
+        if (proposal.action === APP_REMINDER_ACTION) {
+          await holdReminderApp(tx, String(proposal.params.module_id), { orgId: params.orgId, userId: params.userId, agentEmployeeId: proposal.agent_employee_id });
+          continue;
+        }
         const canonicalParams = await preflightAgentModuleActionWithExecutor(
           tx,
           proposal.action,
@@ -374,6 +395,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
         // Any database error aborts the transaction: surface it with its own SQLSTATE, never continue.
         if (isDatabaseError(error)) throw error;
         rejectedAtBoundary.add(proposal);
+        if (proposal.action === APP_REMINDER_ACTION) {
+          rejectedOtherActions.push(proposal.action);
+          refusals.push(reminderRefusal(error) ?? REMINDER_NOT_PREPARED);
+          continue;
+        }
         rejectedModuleActions.push(proposal.action);
         console.warn('[agent-action-proposals] Rejected module proposal at transaction boundary');
       }
@@ -385,9 +411,22 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     const novelActions: ProposedAgentAction[] = [];
     const duplicateActions: Array<typeof agentActions.$inferSelect> = [];
     const seenKeys = new Set<string>();
+    const seenReminders = new Set<string>();
     const seenModuleClaims = new Map<string, ProposedAgentAction>();
     for (const action of readyActions) {
       if (action.existing_action_id) continue;
+      if (action.action === APP_REMINDER_ACTION) {
+        // The same reminder asked for again is the card that waits, whatever message asked.
+        const [waiting] = await tx.select().from(agentActions).where(and(eq(agentActions.org_id, params.orgId), eq(agentActions.user_id, params.userId),
+          sql`${agentActions.agent_employee_id} IS NOT DISTINCT FROM ${action.agent_employee_id ?? null}`, sameProposalSql(action.params))).limit(1);
+        if (waiting) { duplicateActions.push(waiting); continue; }
+        const words = proposalWords(action.params);
+        if (seenReminders.has(words)) continue;
+        seenReminders.add(words);
+        // Only the content decides: another reminder may carry the same key.
+        novelActions.push(action);
+        continue;
+      }
       const key = typeof action.params.idempotency_key === 'string' ? action.params.idempotency_key : '';
       if (!key) {
         novelActions.push(action);
@@ -465,13 +504,14 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       : duplicateOnly
       ? withStepsNote(duplicateActions.every((action) => action.approval_status === 'approved')
         ? 'This request was already approved and completed.'
-        : 'I already drafted this request. Use the existing approval card to review it.', stepsLeft)
+        : 'I already drafted this request. Use the existing approval card to review it.', [...new Set(refusals), stepsLeft].filter(Boolean).join('\n\n'))
       : params.content;
     const messageMetadata = {
       ...sanitizeAgentReplyActionMetadata(params.metadata),
       duplicate_action_ids: duplicateActions.length > 0 ? duplicateActions.map((action) => action.id) : undefined,
       rejected_module_actions: rejectedModuleActions.length > 0 ? rejectedModuleActions : undefined,
       rejected_action_proposals: rejectedOtherActions.length > 0 ? rejectedOtherActions : undefined,
+      ...(refusals.length > 0 ? { proposal_preparation_warnings: [...(Array.isArray(params.metadata.proposal_preparation_warnings) ? params.metadata.proposal_preparation_warnings : []), ...new Set(refusals)] } : {}),
     };
     const [agentMessage] = await tx
       .insert(messages)
@@ -796,7 +836,7 @@ export function getActionCompilerToolsForPrompt(promptContent: string, allowedAc
     ? getActionCompilerTools().filter((tool) => allowlist.has(tool.name) || tool.name === CLARIFICATION_TOOL.name)
     : getActionCompilerTools();
   if (/\b(?:remind\s+me|create\s+(?:a\s+)?reminder|set\s+(?:a\s+)?reminder)\b/i.test(promptContent)) {
-    return tools.filter((tool) => tool.name === 'create_reminder');
+    return tools.filter((tool) => tool.name === 'create_reminder' || tool.name === APP_REMINDER_ACTION);
   }
   return tools;
 }
@@ -836,7 +876,7 @@ export function validateCompiledIntentAlignment(
   }
 
   const requestsReminder = /\b(?:remind\s+me|create\s+(?:a\s+)?reminder|set\s+(?:a\s+)?reminder)\b/i.test(plain);
-  if (requestsReminder && actions.length > 0 && !actions.some((action) => action.action === 'create_reminder')) {
+  if (requestsReminder && actions.length > 0 && !actions.some((action) => action.action === 'create_reminder' || action.action === APP_REMINDER_ACTION)) {
     return {
       blocked: true,
       clarification: 'I could not safely draft that as a reminder. Please include when you want to be reminded.',
@@ -963,7 +1003,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       'You convert a Defty chat request into one or more registered Deft write tool calls.',
       'A request with several steps needs one write tool call for each step.',
       'Call the exact matching write tool. Never substitute a task for a wiki, note, message, canvas, decision, or other requested object.',
-      'A reminder request must use create_reminder, never create_task.',
+      `A reminder request must use create_reminder, or ${APP_REMINDER_ACTION} when it is about a date field of an app, never create_task.`,
       'Resolve relative reminder times using current_time_iso and org_timezone from the request context.',
       'Reminder content is the reminder title/body; never ask for a separate reminder title.',
       'When org_timezone is provided, treat it as the user local timezone and do not ask for another timezone.',

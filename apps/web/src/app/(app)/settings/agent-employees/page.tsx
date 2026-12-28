@@ -59,7 +59,7 @@ type AgentEmployee = {
   heartbeat_enabled: boolean;
   heartbeat_interval_min: number;
   runtime_kind: string;
-  wake_mode: string;
+  wake_mode?: string;
   certification_status: string;
   has_key?: boolean;
   unhealthy: boolean;
@@ -397,10 +397,10 @@ export default function AgentEmployeesPage() {
                       {TRUST_LABELS[emp.trust_level] || emp.trust_level}
                     </span>}
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {runtimeLabel(emp.runtime_kind)}{!emp.program_status && ` / ${emp.wake_mode}`}
+                      {runtimeLabel(emp.runtime_kind)}{!emp.program_status && emp.wake_mode && ` / ${emp.wake_mode}`}
                     </span>
-                    {!membersOwn && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {emp.installed_skill_count ?? 0} skill{emp.installed_skill_count === 1 ? '' : 's'}
+                    {!membersOwn && emp.installed_skill_count !== undefined && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                      {emp.installed_skill_count} skill{emp.installed_skill_count === 1 ? '' : 's'}
                     </span>}
                     <div className="flex items-center gap-1">
                       {emp.heartbeat_enabled && (
@@ -409,7 +409,7 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    {/* The server leaves it out for a guest. */}
+                    {/* The server leaves this, the skills and how it wakes up out for a guest. */}
                     {typeof emp.daily_action_count === 'number' && (membersOwn ? typeof emp.max_daily_actions === 'number' : emp.viewer_can_use !== false) && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>}

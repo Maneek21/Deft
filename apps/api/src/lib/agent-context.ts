@@ -8,7 +8,7 @@ import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
-import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
+import { AGENT_ATTENTION_REFUSAL, AGENT_ATTENTION_TOOLS, NATIVE_MENTION_PERSON_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
@@ -84,7 +84,7 @@ import {
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
 import { withContentVisible } from './action-content.js';
-import { redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { redactActionContent, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -96,6 +96,7 @@ import {
   executeAppActionOperation,
 } from './app-action-operations.js';
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
+import { assertNobodyBehindAgent, personBehindAgent } from './person-behind-agent.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { withMeetingChannels } from './meeting-link.js';
@@ -128,7 +129,8 @@ export async function buildModuleReadActor(
     agentEmployeeId?: string;
   },
 ) {
-  if (context?.agentEmployeeId) {
+  // Defty reads as the person who asks, also under its own agent row.
+  if (context?.agentEmployeeId && !(await answersAsDefty(orgId, context.agentEmployeeId))) {
     const policy = await getActiveAgentToolPolicy(orgId, context.agentEmployeeId);
     if (!policy) {
       throw new Error('Agent employee is inactive, deleted, or outside this organization');
@@ -150,6 +152,9 @@ export async function buildModuleReadActor(
     ...(context?.actionId ? { actionId: context.actionId } : {}),
   });
 }
+
+/** The records and actions of installed apps: for members, so not for a guest or somebody who left. */
+const OF_AN_APP = /^(module|capability|app)_/;
 
 /**
  * Runs one of Defty's (or an employee's) tools. For Defty in a conversation
@@ -184,6 +189,15 @@ export async function executeToolCall(
   // lands here and is answered before anything is read, the room and its
   // readers included, in every conversation.
   if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  // An agent's own mentions, whoever's run this is: it reads them over its own connection only.
+  if (AGENT_ATTENTION_TOOLS.has(toolName)) return { result: { error: AGENT_ATTENTION_REFUSAL, code: 'AGENT_OWN_MENTIONS' }, citations: [] };
+  // A step of a plan that is given to an agent: its maker gets the result, so it shows what both of them may see.
+  // Documents are read as the maker already, and held as before.
+  const person = await personBehindAgent(orgId, _userId, agentEmployeeId);
+  if (person) {
+    if ((person.narrowReaderIds.length > 0 || !person.readerIds.length) && OF_AN_APP.test(toolName)) return { result: { error: 'Apps are open to workspace members.', code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+    return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, person, null);
+  }
   if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
     return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, audience!, audience!);
   }
@@ -293,6 +307,7 @@ async function executeToolCallFor(
 
   if (isRuntimeWorkflowTool(toolName)) {
     try {
+      await assertNobodyBehindAgent(orgId, _userId, agentEmployeeId);
       const actor = await buildModuleReadActor(orgId, _userId, { conversationId, agentEmployeeId });
       const result = await executeRuntimeWorkflowTool(toolName, params, actor);
       const batch = result && typeof result === 'object' && 'batch' in result ? result.batch : undefined;
@@ -307,12 +322,12 @@ async function executeToolCallFor(
 
   if(toolName==='app_runtime_action_request'){
     const {requestRuntimeActionForAgent}=await import('./app-experience-human-action-agent-tool.js');
-    try{return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
+    try{await assertNobodyBehindAgent(orgId,_userId,agentEmployeeId);return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
     catch(error){return {result:{error:'Runtime action unavailable or requires different input.',code:error instanceof Error && 'code' in error?error.code:'APP_RUN_INPUT_INVALID'},citations:[]};}
   }
 
-  if (NATIVE_MENTION_AGENT_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {
-    const result = await executeNativeMentionRuntimeTool(toolName, params, orgId, _userId, agentEmployeeId);
+  if (NATIVE_MENTION_PERSON_TOOL_SCHEMAS.some(tool => tool.name === toolName)) {
+    const result = await executeNativeMentionRuntimeTool(toolName, params, orgId, _userId, agentEmployeeId, audience);
     const items = 'items' in result && Array.isArray(result.items) ? result.items : [];
     const citations = items.filter(item => item.state === 'available' && item.href).map(item => ({
       type: item.ref.resource_type, id: item.ref.resource_id, title: item.label!, url: item.href!,
@@ -331,6 +346,10 @@ async function executeToolCallFor(
       conversationId,
       agentEmployeeId,
     });
+    // A run the person behind the agent may not see is refused with their own answer.
+    if (appActionOperation === 'app_run_get' && await personBehindAgent(orgId, _userId, agentEmployeeId)) {
+      await executeAppActionOperation({ actor: await buildNativeAppActionActor({ orgId, userId: _userId, conversationId }) }, appActionOperation, params);
+    }
     return {
       result: await executeAppActionOperation({ actor }, appActionOperation, params),
       citations: [],
@@ -495,7 +514,7 @@ async function executeToolCallFor(
 
   if (isModuleReadOperation(toolName)) {
     const actor = await buildModuleReadActor(orgId, _userId, { conversationId, agentEmployeeId });
-    const response = await executeModuleReadOperation(actor, toolName, params);
+    const response = await executeModuleReadOperation(actor, toolName, params, await personBehindAgent(orgId, _userId, agentEmployeeId) ?? undefined);
     if (toolName !== 'module_list') return response;
     const modules = (response.result as { modules: import('@deft/shared/modules').ModuleSummary[] }).modules;
     try {
@@ -948,9 +967,9 @@ async function executeToolCallFor(
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        agentEmployeeId
-          ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
-          : liveHumanCalendarEventCondition(orgId, _userId),
+        // An agent that reads for a person shows them only what is on their own calendar as well.
+        liveHumanCalendarEventCondition(orgId, _userId),
+        ...(agentEmployeeId ? [liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)] : []),
       ];
 
       if (params.query) {
@@ -961,16 +980,16 @@ async function executeToolCallFor(
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
       }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT);
       const rows = (await eventsOnDays(days, (single, repeating) => unionAll(read(single), read(repeating)))).slice(0, 20);
-      // An employee reads as its own member of the workspace, as the condition above does.
-      const [employee] = agentEmployeeId ? await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
-        .where(and(eq(agentEmployees.id, agentEmployeeId), eq(agentEmployees.org_id, orgId))).limit(1) : [];
-      const results = await withMeetingChannels({ orgId, userId: agentEmployeeId ? employee?.user_id ?? '' : _userId }, rows);
+      const results = await withMeetingChannels({ orgId, userId: _userId }, rows);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };
     }
 
     case 'check_github_prs': {
+      if ((await peopleViewer(orgId, _userId)).guest) {
+        return { result: { error: "Pull requests are shown to the workspace's members.", code: 'NOT_AVAILABLE_TO_GUESTS' }, citations: [] };
+      }
       const conditions: any[] = [eq(events.source, 'github'), eq(events.org_id, orgId)];
       if (params.state === 'open') conditions.push(eq(events.event_type, 'pr_opened'));
       if (params.state === 'merged') conditions.push(eq(events.event_type, 'pr_merged'));
@@ -2648,9 +2667,8 @@ async function executeToolCallFor(
       if (!agentEmployeeId) conditions.push(visibleCaptureActionSql({ id: _userId, org_id: orgId }));
       // Read as an employee on a person's behalf (Defty or an employee
       // answering them, or a plan of theirs run as an employee): the result
-      // reaches that person, so their own room rule applies too, unless they
-      // are an owner or admin (check 13, DFX3). A person no longer an active
-      // member reads nothing.
+      // reaches that person, so their own row rule applies too (check 13,
+      // DFX3). A person no longer an active member reads nothing.
       // An employee's read also leaves out the steps of a plan whose creator
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
@@ -2667,8 +2685,9 @@ async function executeToolCallFor(
           .limit(1);
         if (person?.kind === 'human') {
           contentRole = person.role ?? undefined;
-          if (!person.active) conditions.push(sql`false`);
-          else if (person.role !== 'owner' && person.role !== 'admin') conditions.push(sourceMessageRoomSql(_userId, 'history'));
+          // Their own row rule in full, as when they ask themselves: the content rule below relies on it.
+          if (person.active) conditions.push(visibleModuleActionSql(contentRole, { userId: _userId, orgId }), visibleCaptureActionSql({ id: _userId, org_id: orgId }));
+          else conditions.push(sql`false`);
         }
       }
       if (employee_id) {
@@ -2701,7 +2720,7 @@ async function executeToolCallFor(
       const read = contentRole ? await withContentVisible({ id: _userId, org_id: orgId, role: contentRole }, rows)
         : rows.map((row) => ({ ...row, content_visible: true }));
       const actions = read.map((row) => {
-        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId));
+        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId, 'agent'));
         return shown;
       });
 
