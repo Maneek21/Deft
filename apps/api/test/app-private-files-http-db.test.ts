@@ -33,6 +33,8 @@ test('real HTTP upload, exact human snapshot and Runtime release preserve one PD
       new AppActionPayloadCapture(current.keys, async () => registry));
   }));
   app.route('/api/app-runtime/channel', channelRoutes.appRuntimeChannelRoutes);
+  app.use('/api/app-runs/*', (await import('../src/middleware/auth.js')).authMiddleware);
+  app.route('/api/app-runs', (await import('../src/routes/app-runs.js')).appRunRoutes);
   let server!: ReturnType<typeof serve>;
   const base = await new Promise<string>(resolve => { server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 },
     address => resolve(`http://127.0.0.1:${address.port}`)); });
@@ -202,6 +204,7 @@ test('real HTTP upload, exact human snapshot and Runtime release preserve one PD
     [`/api/app-experiences/${installed.id}/main/targets`, 'GET'],
     [`/api/app-experiences/${installed.id}/main/sessions`, 'POST', { resource_target_key: 'personal' }],
     [path + '/live', 'GET'], [`${path}/runs/${queued.run.id}`, 'GET'], [path + '/exposure', 'GET'],
+    [`/api/app-runs/${queued.run.id}`, 'GET'], [`/api/app-runs/${queued.run.id}/receipts`, 'GET'],
     [path + '/access/acquire', 'POST', {}], [path + '/access/review', 'POST', {}],
     [path + '/state/drafts', 'POST', { operation: 'list' }], [path + '/state/drafts', 'POST', { operation: 'read', record_id: draftId }],
     [filePath, 'GET'],
