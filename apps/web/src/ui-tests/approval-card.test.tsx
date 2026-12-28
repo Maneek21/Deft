@@ -7,6 +7,7 @@ import type { ContextType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { approvalLevel } from '@/lib/agent-action-presentation';
+import { approvalContent } from '@/lib/approval-content';
 import { AuthContext } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
 
@@ -300,6 +301,32 @@ test('a change to a record is told in the words of the app, with dates and choic
     params: { module_id: 'app', collection_key: 'pieces', data: { state: 'paused' } }, record_facts: { names: {}, fields },
   }), 'review'));
   assert.match(created, /Where it stands Paused/);
+});
+
+test('a field of an app keeps its label and its kind when its key is a word for text', () => {
+  const fields = { description: { label: 'About the piece', type: 'long_text' }, message: { label: 'Goes out on', type: 'date' }, body: { label: 'Format', type: 'single_select', options: [{ value: 'long', label: 'Long read' }, { value: 'short', label: 'Short note' }] },
+    text: { label: 'Length', type: 'number' }, content: { label: 'Checked', type: 'boolean' }, comment: { label: 'Reader', type: 'member' } };
+  const patch = { description: 'All about it.', message: '2027-02-15', body: 'long', text: 1200, content: true, comment: PRIYA };
+  const change = recordChange({
+    params: { record_id: PIECE, patch, expected_revision: 1 },
+    record_facts: { names: { [PRIYA]: 'Priya Nair' }, before: { description: 'Old words.', body: 'short' }, fields },
+  });
+  const created = recordChange({
+    action: 'module_record_create', target: { kind: 'place', id: 'app', name: 'Content calendar' },
+    params: { module_id: 'app', collection_key: 'pieces', data: patch }, record_facts: { names: { [PRIYA]: 'Priya Nair' }, fields },
+  });
+  for (const [action, was] of [[change, true], [created, false]] as const) {
+    const html = read(markup(action, 'review'));
+    assert.match(html, was ? /About the piece was Old words\. , now All about it\./ : /About the piece All about it\./);
+    assert.ok(html.includes(`Goes out on ${new Date(2027, 1, 15).toLocaleDateString()}`), html);
+    assert.match(html, was ? /Format was Short note , now Long read/ : /Format Long read/);
+    assert.match(html, /Checked Yes/);
+    assert.match(html, /Reader Priya Nair/);
+    assert.match(html, /Length 1,?200/);
+    assert.doesNotMatch(html, new RegExp(`2027-02|${PRIYA}`));
+  }
+  const { blocks } = approvalContent(change);
+  assert.deepEqual(blocks.filter(({ kind }) => kind === 'text').map(({ name }) => name), ['description'], 'only a text is a block of text');
 });
 
 test('a field of an app that is called add or remove something is told when it is emptied', () => {

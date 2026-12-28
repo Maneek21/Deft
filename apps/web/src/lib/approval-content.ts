@@ -295,8 +295,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       texts.push({ kind: 'text', name: key, label, text: JSON.stringify(value, null, 2) });
       return;
     }
-    if (typeof value === 'string' && (MAIN_TEXT.includes(key) || value.length > LONG_TEXT || value.includes('\n'))) {
-      const main = MAIN_TEXT.includes(key) && !texts.some((block) => block.kind === 'text' && !block.label);
+    // A field that the app has words for is shown by its kind and with its label, whatever its key is.
+    const field = inRecord ? wordsFor(key) : undefined;
+    const isText = !field || !(AS_ON_THE_RECORD.has(field.type) || field.type === 'member');
+    if (typeof value === 'string' && isText && (MAIN_TEXT.includes(key) || value.length > LONG_TEXT || value.includes('\n'))) {
+      const main = !field && MAIN_TEXT.includes(key) && !texts.some((block) => block.kind === 'text' && !block.label);
       texts.push({ kind: 'text', name: key, ...(main ? {} : { label }), text: rich(key) ? readableText(value) : value, ...(ofRecord ? old : {}) });
       return;
     }
