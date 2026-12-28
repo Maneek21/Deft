@@ -1008,7 +1008,7 @@ test('agent access: when all its projects are gone it says so and asks for one',
   assert.equal(page.button('Save projects')!.disabled, true);
 });
 
-test('agent access: who may not change its projects reads how many it has, and nothing where they may not know', async () => {
+test('agent access: who may not change its projects reads whether it is limited to some, and nothing where they may not know', async () => {
   assert.match((await agentProjects(['p1', 'p2'], { role: 'member', can: false })).part().textContent, /This agent works only in the projects chosen for it\./);
   assert.match((await agentProjects(null, { role: 'member', can: false })).part().textContent, /works in every project/);
   assert.equal((await agentProjects(undefined, { role: 'member', can: false })).part(), null);
