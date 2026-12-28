@@ -1,5 +1,5 @@
 /**
- * A message sent, or scheduled, in the very moment its author loses the room.
+ * A message sent, scheduled, or posted from its author's own app, in the very moment they lose the room.
  *
  * The change of their place in the workspace holds their account and then takes
  * the seat; the sender holds the room and then needs the account. PostgreSQL
@@ -10,10 +10,11 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { againAfterDeadlock, DEADLOCK_ATTEMPTS } from '../src/lib/deadlock.js';
+import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human.js';
 import { messageRoutes } from '../src/routes/messages.js';
 import { scheduledRoutes } from '../src/routes/scheduled.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
@@ -23,15 +24,23 @@ const url = safeTestDatabaseUrl();
 const skip = !url;
 let fx: Awaited<ReturnType<typeof setupDrivesFixture>>;
 let other: pg.Client;
+let answer: Promise<Response> | undefined;
 
 const post = (content: string) => fx.request(fx.people.member2, 'POST', `/api/messages/${fx.spaces.team}`, { content });
 const schedule = (content: string) => fx.request(fx.people.member2, 'POST', '/api/scheduled-messages',
   { space_id: fx.spaces.team, content, scheduled_for: new Date(Date.now() + 3_600_000).toISOString() });
+/** One of the two tools a person's own app posts with; its answer as the routes give theirs. */
+const fromApp = (tool: typeof humanMessagePost | typeof humanSendMessage) => async (content: string) => {
+  const result = await tool({ space_id: fx.spaces.team, content }, { org_id: fx.orgId, user_id: fx.people.member2, role: 'member', scopes: ['read:messages', 'write:messages'] });
+  const text = result.content[0]?.text ?? '';
+  return new Response(text, { status: !result.isError ? 201 : text.endsWith('user is not a member of this space') ? 403 : 500 });
+};
 const rowsWith = async (content: string) => (await fx.client.query(
   'SELECT 1 FROM messages WHERE org_id = $1 AND content = $2 UNION ALL SELECT 1 FROM scheduled_messages WHERE org_id = $1 AND content = $2', [fx.orgId, content])).rowCount;
 const seat = [() => fx.spaces.team, () => fx.people.member2] as const;
+const takeSeat = () => other.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', seat.map((of) => of()));
 
-/** Until a statement of the API waits for the account that `other` holds. */
+/** Until a statement of the API waits for what `other` holds. */
 async function senderWaits(): Promise<void> {
   const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
   for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
@@ -39,7 +48,7 @@ async function senderWaits(): Promise<void> {
     if (waiting.rowCount) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  assert.fail('the sender never waited for the account');
+  assert.fail('the sender never waited');
 }
 
 before(async () => {
@@ -47,6 +56,15 @@ before(async () => {
   fx = await setupDrivesFixture('send-leaving', { routes: [{ path: '/api/messages', app: messageRoutes }, { path: '/api/scheduled-messages', app: scheduledRoutes }] });
   other = new pg.Client({ connectionString: url! });
   await other.connect();
+});
+
+// However a test ends, the next one starts with no open transaction, no send under way and member2 in the room.
+afterEach(async () => {
+  if (skip) return;
+  await other.query('ROLLBACK');
+  await answer?.catch(() => {});
+  answer = undefined;
+  await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [randomUUID(), ...seat.map((of) => of())]);
 });
 
 after(async () => {
@@ -60,21 +78,39 @@ after(async () => {
   await closeDb();
 });
 
-for (const [name, send, done] of [['a message', post, 201], ['a scheduled message', schedule, 201]] as const) {
+for (const [name, send] of [['a message', post], ['a scheduled message', schedule]] as const) {
   test(`${name} whose author loses the room in that moment is refused; one whose author keeps it is sent`, { skip, timeout: 60_000 }, async () => {
-    for (const keeps of [false, true]) {
+    for (const keeps of [true, false]) {
       const text = `${name}, ${keeps ? 'kept' : 'lost'} ${randomUUID()}`;
       await other.query('BEGIN');
       await other.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [fx.people.member2]);
-      const answer = send(text);
+      answer = send(text);
       await senderWaits();
       // Taking the seat needs what the sender holds: PostgreSQL ends the one that has waited longer, the sender.
-      await other.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', seat.map((of) => of()));
+      await takeSeat();
+      // It runs again, and waits for the seat before anything is decided.
+      await senderWaits();
       await other.query(keeps ? 'ROLLBACK' : 'COMMIT');
       const response = await answer;
-      assert.equal(response.status, keeps ? done : 403, await response.text());
+      assert.equal(response.status, keeps ? 201 : 403, await response.text());
       assert.equal(await rowsWith(text), keeps ? 1 : 0);
-      if (!keeps) await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), ...seat.map((of) => of())]);
+    }
+  });
+}
+
+for (const [name, send] of [['a message', post], ['a scheduled message', schedule],
+  ['message_post', fromApp(humanMessagePost)], ['send_message', fromApp(humanSendMessage)]] as const) {
+  test(`${name} waits for a change of its author's seat that is not committed yet, and follows it`, { skip, timeout: 60_000 }, async () => {
+    for (const keeps of [true, false]) {
+      const text = `${name}, ${keeps ? 'seat kept' : 'seat given up'} ${randomUUID()}`;
+      await other.query('BEGIN');
+      await takeSeat();
+      answer = send(text);
+      await senderWaits();
+      await other.query(keeps ? 'ROLLBACK' : 'COMMIT');
+      const response = await answer;
+      assert.equal(response.status, keeps ? 201 : 403, await response.text());
+      assert.equal(await rowsWith(text), keeps ? 1 : 0);
     }
   });
 }
@@ -84,7 +120,7 @@ test('an edit keeps the text it replaces, also when another edit came in between
   await fx.client.query("INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'First.')", [id, fx.orgId, fx.spaces.team, fx.people.member2]);
   await other.query('BEGIN');
   await other.query("UPDATE messages SET content = 'Second.', edited_at = now() WHERE id = $1", [id]);
-  const answer = fx.request(fx.people.member2, 'PATCH', `/api/messages/${id}`, { content: 'Third.' });
+  answer = fx.request(fx.people.member2, 'PATCH', `/api/messages/${id}`, { content: 'Third.' });
   await senderWaits();
   await other.query('COMMIT');
   assert.equal((await answer).status, 200);

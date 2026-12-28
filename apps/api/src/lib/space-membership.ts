@@ -63,6 +63,18 @@ export async function requireSpaceMembership(
 }
 
 /**
+ * Whether the person has a seat in the space, which then stays until `tx` ends: a change of a seat takes the space's
+ * row (trigger on space_members), so one under way ends first and a later one waits. Asked right before a message is
+ * inserted for them, which takes the same row (trigger on messages).
+ */
+export async function holdSeat(tx: CoreDatabaseTransaction, spaceId: string, userId: string): Promise<boolean> {
+  await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for('update');
+  const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
+    .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId))).limit(1);
+  return !!seat;
+}
+
+/**
  * True when `userId` may READ `spaceId` in `orgId` (the caller's active org):
  * they are a member of it, or it is a public space they may read before
  * joining (see `unjoinedPublicSpaceReadableSql`; a guest never can). For read
