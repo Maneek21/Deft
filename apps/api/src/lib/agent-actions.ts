@@ -1387,7 +1387,7 @@ async function employeeTaskWriteScopeError(
       : '';
     if (!requestedProjectId) {
       const { project } = await projectForTask(orgId, {
-        id: params.project_id, name: params.project_name, may: employeeProjectsSql(access), here: canAddTasksToProjectSql(userId),
+        id: params.project_id, name: params.project_name, limit: employeeProjectsSql(access), here: canAddTasksToProjectSql(userId),
       });
       // Pinned, so the write uses the project checked.
       if (project) params.resolved_project_id = project.id;

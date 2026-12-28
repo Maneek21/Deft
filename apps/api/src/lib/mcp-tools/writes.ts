@@ -65,7 +65,7 @@ import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
-import { nameTheProject, PROJECT_SAID_TWICE, projectForTask, saysProject, type TaskProject } from '../resolve-project-target.js';
+import { NAME_OF_ANOTHER_TOO, nameTheProject, PROJECT_SAID_TWICE, projectForTask, saysProject, type TaskProject } from '../resolve-project-target.js';
 import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
@@ -260,6 +260,11 @@ async function getShadowUserId(employeeId: string): Promise<string | null> {
 function taskProjectCondition(room?: ToolContext['room']) {
   return and(projectVisibleToAudienceSql(room?.audience),
     ...(room?.requesterIds ?? []).map(userId => canAddTasksToProjectSql(userId)));
+}
+
+/** The same for a project the agent does not work in: the people there count, not the projects agents were given. */
+function besideProjectCondition(room?: ToolContext['room']) {
+  return taskProjectCondition(room && { ...room, audience: room.audience && { ...room.audience, agentProjectScopes: [] } });
 }
 
 /** Resolves a project_id only if it belongs to the caller's org. */
@@ -612,11 +617,12 @@ export async function projectForNewTask(
   if (named && !saysProject(named, { name: asked.project_name })) return { refusal: `task_create: ${PROJECT_SAID_TWICE}` };
   if (named) return { projectId: named.id, projectName: named.name, userId: access.userId! };
   if (!access.resolved || asked.project_id) return { refusal: 'task_create: project not found' };
-  const { project, possible } = await projectForTask(ctx.org_id, {
-    name: asked.project_name, may: employeeProjectsSql(access), here: taskProjectCondition(ctx.room),
+  const { project, possible, shared } = await projectForTask(ctx.org_id, {
+    name: asked.project_name, limit: employeeProjectsSql(access), here: taskProjectCondition(ctx.room), beside: besideProjectCondition(ctx.room),
   });
   if (project) return { projectId: project.id, projectName: project.name, userId: access.userId };
   // The agent hears about it now, and nothing that could only fail after someone approved it reaches the Inbox.
+  if (shared) return { refusal: `task_create: ${NAME_OF_ANOTHER_TOO}` };
   return { refusal: possible.length > 0 ? `task_create: ${nameTheProject(possible)}` : noTaskProjectMessage(access) };
 }
 

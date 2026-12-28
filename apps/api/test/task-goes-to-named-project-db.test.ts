@@ -13,7 +13,7 @@ import { sql } from 'drizzle-orm';
 import { approveAction } from '../src/lib/agent-approval-resolver.js';
 import { executePlan } from '../src/lib/agent-plans.js';
 import { closeDb } from '../src/lib/db.js';
-import { deftyConversationAudience } from '../src/lib/defty-audience.js';
+import { deftyConversationAudience, taskAudience } from '../src/lib/defty-audience.js';
 import { queueDeftyCreateTaskCapture } from '../src/lib/defty-capture.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
 import { humanResolveProject, humanResolveTargets, humanTaskCreate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
@@ -501,6 +501,45 @@ test('an agent with chosen projects uses and names only those', options, async (
   assert.match(text, /Bakery .+Shop /);
   assert.doesNotMatch(text, /Garden/);
   assert.equal((await byPlan({})).project, null);
+});
+
+test('an agent that works in one of two projects with the same name asks which is meant', options, async () => {
+  // Where people of the workspace read: an open room, one of their own, and a direct message.
+  const rooms = [undefined, await ws.room('public', [mia, agent.userId]), await ws.room('private', [mia, agent.userId]), await ws.room('dm', [mia, agent.userId])];
+  const gina = await ws.person('Gina Guest', 'guest');
+  const withGina = [await ws.room('private', [gina, mia, agent.userId]), await ws.room('dm', [gina, agent.userId])];
+  const acme = await project('Website', { rooms: [withGina[0]!] });
+  const birch = await project('website', { archived: true });
+  await ws.run(sql`UPDATE agent_employees SET project_ids = ARRAY[${acme}]::text[] WHERE id = ${agent.id}`);
+  const goes = async (asked: Asked) => {
+    const went = [];
+    for (const room of [...rooms, ...withGina]) went.push((await byAgent(asked, room)).project);
+    return [...went, (await byPlan(asked)).project];
+  };
+  assert.deepEqual(await goes({ project_name: 'Website' }), Array(7).fill(acme), 'the other one is closed');
+  await ws.run(sql`UPDATE projects SET is_archived = false WHERE id = ${birch}`);
+  // Where Gina reads, the other project can't be opened: nothing is said about it.
+  assert.deepEqual(await goes({ project_name: 'Website' }), [null, null, null, null, acme, acme, null]);
+  for (const room of rooms) {
+    const { text } = await byAgent({ project_name: 'Website' }, room);
+    assert.match(text, /more than one project has this name/);
+    for (const id of [acme, birch]) assert.equal(text.includes(id), false, text);
+  }
+  for (const asked of [{ project_id: acme }, {}]) assert.deepEqual(await goes(asked), Array(7).fill(acme));
+  // The same in the comments of a task: while Gina reads them, and when she does not any more.
+  const inComments = async () => {
+    const made = await tasksMade();
+    const context = { ...await agentContext(), room: { audience: await taskAudience(ws.orgId, made.at(-1)!.id, agent.userId), lookups: 'members' } } as ToolContext;
+    return outcome(await taskCreate({ caller_employee_slug: `helper-${agent.id}`, title, project_name: 'Website' } as never, context), made.length);
+  };
+  assert.equal((await inComments()).project, acme);
+  await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${acme}`);
+  const alone = await inComments();
+  assert.equal(alone.project, null);
+  assert.match(alone.text, /more than one project has this name/);
+  const ownList = (await byAgent({ project_name: 'Garden' })).text;
+  await project('Garden');
+  assert.equal((await byAgent({ project_name: 'Garden' })).text, ownList, 'a project it has not is not told');
 });
 
 test('a proposal is stored with its project, or not at all', options, async () => {
