@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { isSafeTestDatabaseTarget } from './fixtures/safe-test-database-target.js';
 
 const databaseUrl = isSafeTestDatabaseTarget(process.env.DEFT_TEST_DATABASE_URL, process.env.DATABASE_URL);
@@ -126,6 +126,26 @@ test('an owner or admin may change every setting', options, async () => {
       ...fields, trust_level: 'autonomous', max_daily_actions: 900, heartbeat_enabled: true, heartbeat_interval_min: 60, unhealthy: false,
     });
   }
+});
+
+test('a check-in that waits ends when the agent gets other projects, other work stays', options, async () => {
+  const id = await agent();
+  const { agentActions, projects } = api.schema;
+  const project = randomUUID();
+  await api.db.insert(projects).values({ id: project, org_id: orgId, name: 'Atlas', prefix: 'ATL' });
+  const waiting = async () => {
+    const rows = await api.db.select({ action: agentActions.action }).from(agentActions)
+      .where(and(eq(agentActions.agent_employee_id, id), eq(agentActions.approval_status, 'pending')));
+    return rows.map((row) => row.action).sort();
+  };
+  for (const action of ['heartbeat_tick', 'chat_mention']) {
+    await api.db.insert(agentActions).values({ org_id: orgId, user_id: people.owner.id, agent_employee_id: id, source: 'test', action, params: {}, approval_tier: 'auto', approval_status: 'pending' });
+  }
+  const put = (body: unknown) => call(people.owner, 'PUT', `/api/agent-employees/${id}`, body);
+  assert.equal((await put({ job_title: 'Planner' })).status, 200);
+  assert.deepEqual(await waiting(), ['chat_mention', 'heartbeat_tick']);
+  assert.equal((await put({ project_ids: [project] })).status, 200);
+  assert.deepEqual(await waiting(), ['chat_mention']);
 });
 
 test('the person who created it may change its name, picture, starter prompts and expertise, nothing else', options, async () => {

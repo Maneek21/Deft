@@ -2406,6 +2406,11 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
           }
         }
+        // A check-in that waits lists tasks of the projects of before. The next one is made with those of now.
+        if (row && data.project_ids !== undefined) {
+          await tx.update(agentActions).set({ approval_status: 'expired', updated_at: new Date() }).where(and(eq(agentActions.org_id, user.org_id),
+            eq(agentActions.agent_employee_id, id), eq(agentActions.action, 'heartbeat_tick'), eq(agentActions.approval_status, 'pending')));
+        }
         if (row && data.name !== undefined) await syncAgentAccountName(tx, row, agent.ownerLeft);
         if (row && data.job_title !== undefined) {
           await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));

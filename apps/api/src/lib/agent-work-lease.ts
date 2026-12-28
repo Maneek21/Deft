@@ -17,6 +17,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL }
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { agentMayActOnEventSql } from './agent-channel-authority.js';
+import { projectOfAgentSql } from './mcp-tools/employee-project-access.js';
 import { currentTaskAssignmentEventSql } from './task-assignment-revision.js';
 import { isPostMessagesOnly, postingOnlyColumnSql } from './agent-posting-only.js';
 
@@ -109,14 +110,15 @@ export const triggerInHandSql = sql<boolean>`(${agentActions.runtime_request_key
 /**
  * On agent_actions: anything but a trigger's work that is over. It is offered
  * for an hour from when it was first handed out, and not at all once its task
- * is gone: a task that still waits is named again. What nobody took up ends
+ * is gone or in a project the agent does not work in: a task that still waits is named again. What nobody took up ends
  * after a day (attention-maintenance.ts), at the latest here after a week.
  */
 export function triggerOfferedSql(): SQL {
   return sql`(${agentActions.action} <> 'trigger_dispatch' OR NOT ${triggerHasPlaceSql}
     OR (${agentActions.created_at} > now() - interval '7 days'
       AND (${agentActions.runtime_request_key} IS NULL OR ${triggerInHandSql})
-      AND (${triggerTaskSql} IS NULL OR EXISTS (SELECT 1 FROM tasks about WHERE about.id = ${triggerTaskSql} AND about.org_id = ${agentActions.org_id} AND NOT about.is_deleted))))`;
+      AND (${triggerTaskSql} IS NULL OR EXISTS (SELECT 1 FROM tasks about WHERE about.id = ${triggerTaskSql} AND about.org_id = ${agentActions.org_id} AND NOT about.is_deleted
+        AND ${projectOfAgentSql(agentActions.agent_employee_id, sql`about.project_id`)}))))`;
 }
 
 /** On agent_actions: a trigger that was handed out, also when it is closed. */

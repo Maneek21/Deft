@@ -1,5 +1,5 @@
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { agentEmployees, projects } from '@deft/db/schema';
+import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { agentActions, agentEmployees, projects } from '@deft/db/schema';
 import { db } from '../db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { NO_PROJECT_FOR_TASK, noProjectForTask } from '../resolve-project-target.js';
@@ -85,6 +85,20 @@ export function employeeProjectAccessAllows(
 ): boolean {
   return access.resolved
     && (access.unrestricted || access.projectIds.includes(projectId));
+}
+
+/** The same limit inside a query: the agent works in this project, and it is not deleted. */
+export function projectOfAgentSql(employeeId: string | SQLWrapper, projectId: SQLWrapper): SQL {
+  return sql`EXISTS (SELECT 1 FROM agent_employees limited JOIN projects of ON of.id = ${projectId} AND NOT of.is_deleted
+    WHERE limited.id = ${employeeId} AND (cardinality(coalesce(limited.project_ids, ARRAY[]::text[])) = 0 OR of.id = ANY(limited.project_ids)))`;
+}
+
+/** On agent_actions: neither its task nor its project is outside the ones the agent works in. */
+export function actionInAgentProjectsSql(employeeId: string): SQL {
+  const project = sql`coalesce(${agentActions.params}->>'resolved_project_id', ${agentActions.params}->>'project_id')`;
+  return sql`(NOT EXISTS (SELECT 1 FROM tasks named WHERE named.org_id = ${agentActions.org_id}
+      AND named.id IN (${agentActions.params}->>'task_id', ${agentActions.params}->>'resolved_task_id') AND NOT ${projectOfAgentSql(employeeId, sql`named.project_id`)})
+    AND (${project} IS NULL OR ${projectOfAgentSql(employeeId, project)}))`;
 }
 
 /** The same limit for a query of projects. */

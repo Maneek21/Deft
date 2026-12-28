@@ -89,6 +89,7 @@ import { redactActionContent, visibleModuleActionSql } from './module-action-vis
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
+  actionInAgentProjectsSql,
   loadEmployeeProjectAccess,
   type EmployeeProjectAccess,
 } from './mcp-tools/employee-project-access.js';
@@ -2677,7 +2678,8 @@ async function executeToolCallFor(
       // An employee's read also leaves out the steps of a plan whose creator
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
-      if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql());
+      // Nor what it did in projects it no longer works in.
+      if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql(), actionInAgentProjectsSql(agentEmployeeId));
       // D-003: the content rule of the person the result reaches. A read as
       // an employee on a person's behalf takes that person's role; the
       // employee's own read (no person) keeps its row rule.

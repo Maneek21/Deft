@@ -294,7 +294,7 @@ type AccessibleTaskSnapshot = {
   updated_at: Date;
 };
 
-async function loadAccessibleTaskForEmployee(
+export async function loadAccessibleTaskForEmployee(
   taskId: string,
   ctx: ToolContext,
 ): Promise<{ task: AccessibleTaskSnapshot; userId: string } | null> {
