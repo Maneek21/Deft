@@ -1411,23 +1411,22 @@ async function resolveProjectNameForMentionFallback(
   audience?: DeftyAudience | null,
 ): Promise<string | null> {
   const explicitProjectName = extractExplicitProjectName(content);
-  const resolution = await resolveProjectTarget(orgId, {
-    projectName: explicitProjectName,
-    sourceSpaceId: spaceId,
-    requesterId,
-  });
+  const heldAudience = sharedAudience(audience);
+  // A name is looked up among the projects everybody there can open, so the answer is the same whether or not another
+  // project begins with it.
+  const target = { projectName: explicitProjectName, sourceSpaceId: spaceId, requesterId };
+  const resolution = await resolveProjectTarget(orgId, target,
+    explicitProjectName && heldAudience ? projectVisibleToAudienceSql(heldAudience) : undefined);
   // What was said goes on, so that it is asked about and the project of the room is not taken instead. "In this project"
   // and "in the other project" name none.
   if (resolution.status !== 'resolved') {
+    // Whoever asks may name one of their own in full.
+    const own = explicitProjectName && heldAudience ? await resolveProjectTarget(orgId, target) : null;
+    if (own?.status === 'resolved' && isExactProjectNameMatch(own.project.name, explicitProjectName!)) return own.project.name;
     return explicitProjectName && (resolution.status === 'ambiguous' || /^\p{Lu}/u.test(explicitProjectName) || /\bproject\s+["']/i.test(content))
       ? explicitProjectName : null;
   }
-  const heldAudience = sharedAudience(audience);
-  if (heldAudience
-    && (!explicitProjectName || !isExactProjectNameMatch(resolution.project.name, explicitProjectName))
-    && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) {
-    return null;
-  }
+  if (heldAudience && !explicitProjectName && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) return null;
   return resolution.project.name;
 }
 
@@ -2053,8 +2052,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (pendingDraft && !followed) {
       actionCompilerRecoveryAttempted = true;
       try {
+        // The project named in the answer, or before it, is the one that is meant.
+        const naming = [pendingDraft.answer, pendingDraft.request_text].find((text) => extractExplicitProjectName(text));
         compiledActionDraft = await compileDraft({ orgId, requesterId: userId, sourceSpaceId: spaceId, audience,
           promptContent, sourceMessageId: requestMessageId, pendingDraft,
+          projectNameHint: naming ? await resolveProjectNameForMentionFallback(orgId, spaceId, naming, userId, audience) : null,
           callerName: callerUser?.name ?? null, spaceName: space.name });
       } catch (error) {
         console.warn('[agent-reply] Pending clarification compiler failed; using the runner');

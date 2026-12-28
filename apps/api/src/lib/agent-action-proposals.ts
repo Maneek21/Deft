@@ -926,13 +926,14 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
   const scopedAudience = sharedAudience(params.audience);
   const projectInScope = async (target: SQL): Promise<boolean> => {
     const [row] = await db.select({ id: projects.id }).from(projects)
-      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
+      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
       .limit(1)
       .catch(() => []);
     return Boolean(row);
   };
   const requestedHint = params.projectNameHint?.trim() ?? '';
-  const projectHint = requestedHint && scopedAudience
+  // Nor is a name that no project has, which was only said, a hint in any conversation.
+  const projectHint = requestedHint
     && !(await projectInScope(sql`lower(${projects.name}) = ${requestedHint.toLowerCase()}`))
     ? null
     : params.projectNameHint;

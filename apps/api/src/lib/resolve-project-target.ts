@@ -400,10 +400,11 @@ export async function resolveProjectTarget(
     projectName: args.projectName,
     linkedProjectIds,
   });
-  // When the name is exactly that of a project the task cannot go to, such as an archived one, a similar one is not taken instead.
+  // When the name is exactly that of a project the task cannot go to, such as an archived one or one that others here
+  // cannot open, a similar one is not taken instead.
   if (resolution.status === 'resolved' && !args.projectId && plain(args.projectName) && plain(resolution.project.name) !== plain(args.projectName)) {
     const known = await db.select({ id: projects.id, name: projects.name, prefix: projects.prefix }).from(projects)
-      .where(and(eq(projects.org_id, orgId), args.requesterId ? visibleProjectSql(args.requesterId) : undefined, where));
+      .where(and(eq(projects.org_id, orgId), args.requesterId ? visibleProjectSql(args.requesterId) : undefined));
     const project = resolution.project;
     if (namesAnother(args.projectName, project, known) || withKey(known, args.projectName).some((row) => row.id !== project.id)) return { status: 'missing', message: PROJECT_NOT_MATCHED, candidates: resolution.candidates };
   }
