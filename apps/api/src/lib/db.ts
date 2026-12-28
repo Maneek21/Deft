@@ -7,6 +7,7 @@ import { env } from './env.js';
 import { closeAppAutomationScanDatabase } from './app-automation-scan-db.js';
 import { closeExperienceExposureDatabase } from './app-experience-exposure-db.js';
 import { closePrivateSearchDatabase } from './app-resource-private-search-db.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { APP_DATABASE_POOL_BUDGET, queueWakeListenerFits } from './app-database-pool-budget.js';
 import { DATABASE_POOL_RECYCLING } from './database-pool-recycling.js';
@@ -137,23 +138,78 @@ export function ordinaryPoolUsage(): { max: number; total: number; idle: number;
   return { max, total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
 }
 
+/** A checked-out advisory connection; `spoiled` when it must be discarded, not reused, once its last lock is let go. */
+type AdvisorySession = { client: pg.PoolClient; spoiled?: Error };
+
+/** An advisory lock that is held now, as the work running under it sees it. */
+type HeldAdvisoryLock = {
+  session: AdvisorySession;
+  /** False once the lock is about to be let go: the connection is no longer this work's to use. */
+  open: boolean;
+  /** Settles when every lock taken directly inside this one so far was let go. */
+  inner: Promise<void>;
+};
+const heldAdvisoryLock = new AsyncLocalStorage<HeldAdvisoryLock>();
+
+/**
+ * The connection for a new advisory lock. A lock taken inside another one
+ * goes on the connection that already holds the outer one (a PostgreSQL
+ * session holds any number of them): asking the small pool for a second
+ * connection while keeping the first let two plans at once wait for each
+ * other for ever. Locks taken side by side inside the same lock take turns,
+ * since one session never keeps itself out and runs one statement at a time.
+ * `release` gives it back once; an error discards it instead of reusing it.
+ */
+async function advisorySession(): Promise<{ session: AdvisorySession; release: (error?: Error) => void }> {
+  const outer = heldAdvisoryLock.getStore();
+  // Work left over from a lock already let go, or whose connection was lost, holds no connection: it asks the pool.
+  if (!outer?.open || connectionFailure(outer.session.client)) {
+    const session: AdvisorySession = { client: await advisoryPool.connect() };
+    return { session, release: (error) => session.client.release(error ?? session.spoiled) };
+  }
+  const { session, inner: before } = outer;
+  let done!: () => void;
+  const letGo = new Promise<void>((resolve) => { done = resolve; });
+  outer.inner = before.then(() => letGo);
+  await before;
+  return { session, release: (error) => { session.spoiled ??= error; done(); } };
+}
+
+/** Runs work under a lock just taken; returns once every lock taken inside it, waited for or not, was let go too. */
+async function runHoldingAdvisoryLock<T>(session: AdvisorySession, run: () => Promise<T>): Promise<T> {
+  const held: HeldAdvisoryLock = { session, open: true, inner: Promise.resolve() };
+  try {
+    return await heldAdvisoryLock.run(held, run);
+  } finally {
+    // Work not waited for may take one more lock while this waits for the last.
+    for (let last; last !== held.inner;) {
+      last = held.inner;
+      await last;
+    }
+    held.open = false;
+  }
+}
+
 /**
  * Serialize a crash-resumable workflow across processes while allowing the
  * workflow itself to use ordinary Drizzle transactions. PostgreSQL releases
- * the session lock automatically if the process/connection dies.
+ * the session lock automatically if the process/connection dies. Taken inside
+ * another advisory lock, it shares that lock's connection (advisorySession);
+ * the same key inside itself is granted at once and counted by PostgreSQL.
  */
 export async function withDbAdvisoryLock<T>(
   key: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const client = await advisoryPool.connect();
+  const { session, release } = await advisorySession();
+  const { client } = session;
   let acquired = false;
   let callbackFailed = false;
   let releaseError: Error | undefined;
   try {
     await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
     acquired = true;
-    const result = await run();
+    const result = await runHoldingAdvisoryLock(session, run);
     if (connectionFailure(client)) throw connectionFailure(client);
     return result;
   } catch (error) {
@@ -171,7 +227,7 @@ export async function withDbAdvisoryLock<T>(
       releaseError = error instanceof Error ? error : new Error(String(error));
       if (!callbackFailed) throw error;
     } finally {
-      client.release(releaseError ?? connectionFailure(client));
+      release(releaseError ?? connectionFailure(client));
     }
   }
 }
@@ -230,6 +286,11 @@ async function connectAdvisoryWithin(timeoutMs: number): Promise<pg.PoolClient |
  * (`pool_busy` or `held`) having run nothing. If the holder connection
  * fails, `lease.lost` turns true and the broken connection is discarded
  * instead of reused.
+ *
+ * A lease always takes a connection of its own, also inside another lock:
+ * whoever else asks for the key, even from inside the holder's work, must see
+ * that it is held. So inside a lock take one only with a limit on the wait.
+ * A withDbAdvisoryLock inside a lease shares the lease's connection.
  */
 export async function withDbAdvisoryLease<T>(
   key: string,
@@ -242,6 +303,7 @@ export async function withDbAdvisoryLease<T>(
     ? await advisoryPool.connect()
     : await connectAdvisoryWithin(deadline ?? options.acquireTimeoutMs ?? ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS);
   if (!client) return { acquired: false, reason: 'pool_busy' };
+  const session: AdvisorySession = { client };
   let lostError: Error | null = null;
   const onError = (error: Error) => { lostError = error; };
   const onEnd = () => { lostError ??= new Error('advisory lease connection ended'); };
@@ -276,13 +338,16 @@ export async function withDbAdvisoryLease<T>(
     }
     if (!acquired) return { acquired: false, reason: 'held' };
     leaseConnections.set(lease, { client });
-    return { acquired: true, value: await run(lease) };
+    const value = await runHoldingAdvisoryLock(session, async () => {
+      // The lease writes until its own run ends, not while a lock left over inside it is waited for.
+      try { return await run(lease); } finally { leaseConnections.delete(lease); }
+    });
+    return { acquired: true, value };
   } catch (error) {
     lostError = error instanceof Error ? error : new Error(String(error));
     throw error;
   } finally {
-    leaseConnections.delete(lease);
-    let releaseError: Error | undefined = lostError ?? undefined;
+    let releaseError: Error | undefined = lostError ?? session.spoiled;
     if (acquired && !releaseError) {
       try {
         await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
