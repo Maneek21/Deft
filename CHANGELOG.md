@@ -27,6 +27,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Fixed
 
+- **When an agent or a connected AI app makes a task, the task goes to the project that is named,** or to the only one there is. If there are several and none is named clearly, no task is made, and the answer asks for the project. If you have instructions for an agent that makes tasks, name the project in them.
 - **With an OpenRouter key and no model of your own choice,** the longer answers work again: Ask Knowledge, the team pulse, the preparation of a 1:1 and the weekly digest.
 - Two plans of agents that change app records at the same time no longer block each other.
 - **Guests** no longer get answers about the sources of connected apps, and take over an agent's work only when they hold it themselves.
