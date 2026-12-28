@@ -317,6 +317,7 @@ mock.module('../src/lib/agent-channel.js', {
 
 mock.module('../src/lib/mcp-tools/writes.js', {
   namedExports: {
+    approvedMessageChat: async (_params: unknown, spaceId: string) => ({ spaceId }),
     executeSendMessage: async (args: Record<string, unknown>) => {
       capturedReplySendArgs = args;
       return {
