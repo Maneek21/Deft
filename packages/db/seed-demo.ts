@@ -67,12 +67,8 @@ const MODEL_ROUTES: Record<LLMProvider, Partial<Record<LLMTask, ModelRoute>>> = 
     reason: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
-  openai: {
-    classify: { provider: 'openai', model: 'gpt-6-luna' },
-    summarize: { provider: 'openai', model: 'gpt-6-luna' },
-    reason: { provider: 'openai', model: 'gpt-6.3-astra' },
-    extract: { provider: 'openai', model: 'gpt-6-luna' },
-  },
+  // No routes: the app's own defaults, which also serve a key that cannot use the small model.
+  openai: {},
   openrouter: {
     classify: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
     summarize: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
