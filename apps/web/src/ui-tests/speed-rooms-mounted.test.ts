@@ -483,7 +483,7 @@ test('two quick messages keep their order', async (t) => {
 });
 
 for (const [status, words] of [
-  ['offline', 'Failed to fetch'], [409, 'This room is archived'], [409, 'Use the reviewed private context turn'], [413, 'Message is too long'], [429, 'Too many requests'], [400, 'Invalid message'],
+  ['offline', 'Deft could not be reached. Try again.'], [409, 'This room is archived'], [409, 'Use the reviewed private context turn'], [413, 'Message is too long'], [429, 'Too many requests'], [400, 'Invalid message'],
 ] as const) test(`not sent (${status}: ${words}): the row goes, the words are back, and sending again uses the same key`, async (t) => {
   const page = await open(t);
   await send(page, 'Keep me');
