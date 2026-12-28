@@ -98,7 +98,7 @@ import {
 } from './app-action-operations.js';
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { assertNobodyBehindAgent, personBehindAgent } from './person-behind-agent.js';
-import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
+import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition, wrongPageFilter } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { withMeetingChannels } from './meeting-link.js';
 import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
@@ -2417,6 +2417,8 @@ async function executeToolCallFor(
     // ─── Wiki Tools ───
 
     case 'wiki_search': {
+      const wrong = wrongPageFilter(params);
+      if (wrong) return { result: { error: wrong }, citations: [] };
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
         agentEmployeeId, conversationId, audience });
       const pages = reader ? await searchNativeWiki(reader, params, undefined, embeddingFor) : [];
