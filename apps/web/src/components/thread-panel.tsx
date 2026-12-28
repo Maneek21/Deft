@@ -392,7 +392,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
-  const { editingId, changedMeanwhile, startEdit, closeEdit, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id), spaceId, messageId);
+  const { editingId, changedMeanwhile, startEdit, closeEdit, endEditOf, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id), spaceId, messageId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -832,7 +832,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     mark(true);
     // 404: the reply is already gone.
     const { done } = await deleteMessage(id);
-    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); return; }
+    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); endEditOf(id); return; }
     mark(false);
     sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);
   };

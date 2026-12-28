@@ -691,7 +691,7 @@ export function SpaceChat({
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   /** How a try ended: a message that it did not work goes once the same worked. */
   const ended = useCallback((worked: boolean, once: string, message: string) => { if (worked) withdrawToast(once); else sayFailed(message, once); }, [sayFailed]);
-  const { editingId, changedMeanwhile, startEdit, closeEdit, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId, spaceId);
+  const { editingId, changedMeanwhile, startEdit, closeEdit, endEditOf, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId, spaceId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
@@ -1676,7 +1676,7 @@ export function SpaceChat({
     setMoreMenuId(null);
     // 404: the message is already gone.
     const { done } = await deleteMessage(id);
-    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); return; }
+    if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); dropPin(id); endEditOf(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
     )));

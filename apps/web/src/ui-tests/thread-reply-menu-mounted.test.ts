@@ -314,6 +314,7 @@ for (const place of ['room', 'thread'] as const) {
       }
       await box.getByText('write to them today').waitFor();
       assert.deepEqual(await unsaved(page), []);
+      assert.equal(await page.getByText('This message was changed somewhere else meanwhile.').count(), 0, 'its own save, not heard of yet');
       await box.click();
       await page.keyboard.press('Enter');
       await box.waitFor({ state: 'detached' });
@@ -337,6 +338,37 @@ for (const place of ['room', 'thread'] as const) {
       assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`, `/api/messages/${id}`]);
       assert.match((await patches(page)).content, /to them today<\/p>$/);
       assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit that began anew while a save is on its way waits for that one too, and the browser asks before it is lost`, async () => {
+    const { page, errors, close, id, box } = await openEdit({ held: true });
+    const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+    const closingAsks = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      const { content } = await patches(page);
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      await message.hover();
+      await message.getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await box.waitFor();
+      // The live word of the save that was left on its way.
+      await deliver(page, 'message:edited', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null, content, edited_at: '2026-10-22T10:05:00.000Z', metadata: null });
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      assert.equal(await closingAsks(), false);
+      await page.keyboard.type(' today');
+      await page.keyboard.press('Enter');
+      assert.equal(await closingAsks(), true, 'it was not sent yet');
+      assert.equal(await page.getByText('This message was changed somewhere else meanwhile.').count(), 0);
+      assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`]);
+      await page.evaluate(() => (window as any).__answerPatch({ status: 200, body: {} }));
+      await box.waitFor({ state: 'detached' });
+      assert.match((await patches(page)).content, / today<\/p>$/);
+      assert.equal(await closingAsks(), false);
       assert.deepEqual(errors, []);
     } finally { await close(); }
   });
@@ -371,7 +403,47 @@ for (const place of ['room', 'thread'] as const) {
     } finally { await close(); }
   });
 
-  test(`${place}: an edit that failed is asked about no more once the person deleted the message, also without the live word of it`, async () => {
+  test(`${place}: an edit whose message is gone says so, stays to be read, and is not asked about`, async () => {
+    const { page, errors, close, id, box } = await openEdit();
+    try {
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 404, body: { error: 'Message not found', code: 'NOT_FOUND' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await page.getByRole('alert').filter({ hasText: 'Message not found' }).waitFor();
+      await box.getByText('to them').waitFor();
+      assert.deepEqual(await unsaved(page), []);
+      assert.equal(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), false);
+      await page.evaluate(() => { const w = window as any; w.__deftLeaveChat(); w.__deftBackToChat(); });
+      await page.locator('[data-message-id="m1"]').waitFor();
+      if (place === 'thread') { await page.getByRole('button', { name: /2 thread replies/ }).click(); await reply(page, 'r2').waitFor(); }
+      assert.equal(await box.count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit left on its way is told when it fails after another one was begun`, async () => {
+    const { page, errors, close, box } = await openEdit({ held: true });
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { const w = window as any; w.__deftLeaveChat(); w.__deftBackToChat(); });
+      if (place === 'thread') { await page.locator('[data-message-id="m1"]').waitFor(); await page.getByRole('button', { name: /2 thread replies/ }).click(); }
+      await box.waitFor();
+      await deliver(page, 'message:new', { id: 'own2', space_id: 's1', parent_id: place === 'thread' ? 'm1' : null, content: '<p>One more thing</p>', user_id: 'u-priya', user_name: 'Priya Shah', user_kind: 'human', user_avatar: null,
+        is_deleted: false, is_pinned: false, edited_at: null, created_at: '2026-10-22T10:00:09.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] });
+      const other = place === 'thread' ? reply(page, 'own2') : page.locator('[data-message-id="own2"]');
+      await other.hover();
+      await other.getByRole('button', { name: 'More message actions' }).click();
+      await pick(page, 'Edit');
+      await other.getByRole('textbox', { name: 'Edit message' }).waitFor();
+      await page.evaluate(() => (window as any).__answerPatch({ status: 500, body: { error: 'Unavailable' } }));
+      await page.getByRole('alert').filter({ hasText: 'Your edit to the earlier message was not saved.' }).waitFor();
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  for (const status of [200, 404]) test(`${place}: an edit that failed is asked about no more once the person deleted the message, also without the live word of it (${status})`, async () => {
     const { page, errors, close, id, box } = await openEdit();
     const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
     try {
@@ -380,6 +452,7 @@ for (const place of ['room', 'thread'] as const) {
       await page.keyboard.press('Enter');
       await message.getByRole('alert').waitFor();
       assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      if (status !== 200) await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 404, body: { error: 'Message not found', code: 'NOT_FOUND' } }; }, `DELETE /api/messages/${id}`);
       // Saving it with nothing left in it offers to delete it.
       await box.click();
       await page.keyboard.press('Control+a');
