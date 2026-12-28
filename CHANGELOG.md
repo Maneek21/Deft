@@ -13,6 +13,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### Changed
 
 - The database needs less memory to open the Inbox when it holds approvals. Everybody sees the same items as before.
+- **With an OpenAI key, Defty and your agents now answer with GPT-6.3 Astra, and the small jobs (sorting chat, summaries, finding tasks) use GPT-6 Luna.** Both were GPT-5.6 Sol. An answer costs more than before, a small job far less. A key that cannot use Luna does the small jobs with Astra. A key that cannot use Astra needs another model for **Reason** in **Settings → AI**. A model you chose there yourself stays.
 
 ## [0.3.0-preview.173] — 2026-12-28 (prerelease)
 
