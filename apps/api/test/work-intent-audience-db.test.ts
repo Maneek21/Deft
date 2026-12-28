@@ -24,14 +24,14 @@ const unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test 
 let seeded = false;
 let routes: Hono;
 
-async function request(viewerId: string, path: string, tenantId = orgId) {
+async function request(viewerId: string, path: string, tenantId = orgId, method = 'GET') {
   const hono = new Hono();
   hono.use('*', async (c, next) => {
     c.set('user', { id: viewerId, org_id: tenantId, email: viewerId + '@example.test', role: roles[viewerId] } as any);
     await next();
   });
   hono.route('/api/work-intents', routes);
-  return hono.request('/api/work-intents' + path);
+  return hono.request('/api/work-intents' + path, { method });
 }
 
 before(async () => {
@@ -237,6 +237,18 @@ test('the intent own action link takes precedence over a capture action that nam
     assert.equal(JSON.stringify(await readIntent(ids.peer, id, true, detail)).includes('CANARY'), false, 'peer');
     assert.equal(JSON.stringify(await readIntent(ids.source, id, true, detail)).includes('CANARY-PARAMS'), true, 'requester');
   }
+});
+
+test('a guest does not repeat a capture that failed', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const intent = await insertIntent({ requester: ids.guest, terminal: true });
+  await client!.query("UPDATE work_intents SET proposed_action='create_task', confidence=0.9 WHERE id=$1", [intent]);
+  const waiting = async () => (await client!.query("SELECT count(*)::int AS n FROM agent_actions WHERE org_id=$1 AND approval_status='pending' AND params->>'retry_of_work_intent_id'=$2", [orgId, intent])).rows[0].n;
+  const answer = await request(ids.guest, `/${intent}/retry`, orgId, 'POST');
+  assert.equal(answer.status, 403, await answer.text());
+  assert.equal(await waiting(), 0);
+  assert.equal((await request(ids.owner, `/${intent}/retry`, orgId, 'POST')).status, 200);
+  assert.equal(await waiting(), 1);
 });
 
 test('source-less intents belong to the recorded requester and owners or admins', async (t) => {

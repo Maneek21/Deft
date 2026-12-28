@@ -17,6 +17,7 @@ import {
   wikiCreateProposalTarget,
   wikiUpdateProposalTarget,
 } from '../lib/mcp-tools/wiki-create.js';
+import { isGuestRole } from '../lib/people-visibility-sql.js';
 
 export const workIntentRoutes = new Hono();
 
@@ -360,6 +361,7 @@ workIntentRoutes.get('/:id', async (c) => {
 
 workIntentRoutes.post('/:id/retry', async (c) => {
   const user = c.get('user') as AuthedUser;
+  if (isGuestRole(user.role)) return c.json({ error: 'Guests cannot repeat a capture. Ask a member.', code: 'FORBIDDEN' }, 403);
   const id = c.req.param('id');
 
   const [row] = await db
