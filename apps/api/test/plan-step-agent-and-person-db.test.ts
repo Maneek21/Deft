@@ -8,6 +8,7 @@ import { closeDb } from '../src/lib/db.js';
 import { humanModuleActor, installModuleFromManifest, createModuleRecord, updateModuleInstallation } from '../src/lib/module-service.js';
 import { linkModuleRecordToTask } from '../src/lib/module-task-links.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { personMayGiveAgentWork } from '../src/lib/person-behind-agent.js';
 import { shutdownAppRunRuntime } from '../src/lib/app-run-runtime.js';
 import { databaseCompleteAppRunTestKeyringFixture } from './fixtures/app-run-test-keyrings.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -30,6 +31,11 @@ test('an agent working on a plan reads apps for the person who made it, and for 
     await client.query("INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by) VALUES ($1,$2,$3,'Keeper',$4,'custom','Keep the kit','conservative',$5)",
       [employeeId, orgId, agentUser, `keeper-${slug}`, ownerId]);
     const before = await client.query<{ runtime_kind: string; is_byoa: boolean }>('SELECT runtime_kind, is_byoa FROM agent_employees WHERE id=$1', [employeeId]);
+    await client.query('UPDATE agent_employees SET heartbeat_overrides=$2 WHERE id=$1', [employeeId, { access_policy: { preset: 'private' } }]);
+    for (const [person, may] of [[agentUser, true], [ownerId, true], [memberId, false]] as const) {
+      assert.equal(await personMayGiveAgentWork(orgId, person, employeeId), may, 'a private agent plans its own work and works for its owner');
+    }
+    await client.query("UPDATE agent_employees SET heartbeat_overrides='{}' WHERE id=$1", [employeeId]);
     await client.query('INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES ($1,$2,$1,$3,$4)', [projectId, orgId, `KT${slug.slice(4, 9).toUpperCase()}`, ownerId]);
     const owner = humanModuleActor({ orgId, userId: ownerId, role: 'owner', source: 'rest' });
     const installation = await installModuleFromManifest(owner, {
