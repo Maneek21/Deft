@@ -67,7 +67,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
   const wanted = long ? search.trim().toLowerCase() : '';
   const shown = listed?.filter(({ name, prefix }) => `${name} ${prefix}`.toLowerCase().includes(wanted)) ?? [];
   const chosen = offered?.filter(({ id }) => ticked.has(id)).map(({ id }) => id) ?? [];
-  const notShown = offered ? ticked.size - chosen.length : 0;
+  const notShown = offered ? [...kept].filter((id) => !offered.some((project) => project.id === id)).length : 0;
   const next = only ? chosen : [];
   const canSave = !saving && !(only && chosen.length === 0) && !same(new Set(next), kept);
 
@@ -110,7 +110,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
           <fieldset className="space-y-3" disabled={saving}>
             <legend className="sr-only">Projects this agent works in</legend>
             {choice(false, 'Every project', 'It can work with the tasks of every project, new ones too. Agents start like this.')}
-            {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else. If all of them are archived or deleted, it can’t work on tasks until you choose others.')}
+            {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else. If all of them are archived or deleted, it can’t add tasks until you choose others.')}
           </fieldset>
           {only && (
             <div className="mt-3 min-w-0 rounded-xl p-3" style={{ border: '1px solid var(--border)' }}>
@@ -122,7 +122,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
               ) : !offered ? (
                 <p role="status" className="text-xs" style={MUTED}>Loading…</p>
               ) : offered.length === 0 ? (
-                <p className="text-xs" style={MUTED}>{notShown > 0 ? 'There are no active projects.' : 'There are no projects yet.'}</p>
+                <p className="text-xs" style={MUTED}>There are no active projects.</p>
               ) : (
                 <fieldset disabled={saving}>
                   <legend className="sr-only">Its projects</legend>
