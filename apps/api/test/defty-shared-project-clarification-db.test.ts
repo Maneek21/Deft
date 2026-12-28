@@ -390,12 +390,13 @@ test('a project named only nearly is asked about, and the project of the room is
     const saved = keys.map((key) => [key, env[key], process.env[key]] as const);
     const set = (values: Record<string, string>) => { Object.assign(env, values); Object.assign(process.env, values); };
     set({ ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'test', OPENROUTER_API_KEY: '', OLLAMA_URL: '' });
-    let drafted: { project_name?: string } = {}, decides = false, question = 'Which project do you mean?';
-    const params = () => ({ title: 'Check the page titles', ...drafted });
+    let drafted: { project_name?: string } = {}, decides = false, question = 'Which project do you mean?', hint: string | undefined;
+    // A model that decides takes the project it was given as a hint, or the one of this test.
+    const params = () => ({ title: 'Check the page titles', ...(decides && hint ? { project_name: hint } : {}), ...drafted });
     const answer = () => JSON.stringify({ question, draft_actions: [{ action: 'create_task', params: params() }] });
-    const model = t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed',
+    const model = t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => (hint = String(init?.body).match(/project_name_hint\W+([\w ]+)\\*"/)?.[1], hint = hint === 'null' ? undefined : hint, Response.json({ status: 'completed',
       output: [decides ? { type: 'function_call', name: 'create_task', call_id: 'call_1', arguments: JSON.stringify(params()) }
-        : { type: 'message', content: [{ type: 'output_text', text: answer() }] }], usage: { input_tokens: 1, output_tokens: 1 } }));
+        : { type: 'message', content: [{ type: 'output_text', text: answer() }] }], usage: { input_tokens: 1, output_tokens: 1 } })));
     const ask = async (spaceId: string, where: string, answers: string | null = null) => {
       const messageId = randomUUID(), content = answers ? `@Defty ${where}` : `@Defty create a task to check the page titles ${where}`;
       // In a room the question is answered in its thread, in a direct message right after it.
@@ -442,7 +443,22 @@ test('a project named only nearly is asked about, and the project of the room is
       question = 'What should this task accomplish?';
       const what = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
       assert.deepEqual((await ask(f.sharedRoomId, 'fix the titles in the new project', what.messageId)).cards, []);
+      // A project that is only mentioned in the answer to another question is not where the task goes.
+      const design = await f.addProject('Design', 'DES');
+      for (question of ['Which Maya do you mean?', 'When is it due?']) {
+        const who = await ask(f.deftyDmId, 'in the acme search project');
+        assert.deepEqual([who.cards, who.reply], [[], question]);
+        decides = true;
+        const { cards, reply } = await ask(f.deftyDmId, 'the one in the Design project', who.messageId);
+        decides = false;
+        assert.deepEqual(cards, [acme], reply);
+      }
       question = 'Which project do you mean?';
+      const which1 = await ask(f.deftyDmId, 'in project "AcmeSearch"');
+      decides = true;
+      assert.deepEqual((await ask(f.deftyDmId, 'in the Design project', which1.messageId)).cards, ['Design']);
+      decides = false;
+      await f.client.query('UPDATE projects SET is_deleted = true WHERE id = $1', [design]);
       const same = await ask(f.sharedRoomId, 'in project "AcmeSearch"');
       assert.deepEqual((await ask(f.sharedRoomId, 'in this same project', same.messageId)).cards, [birch]);
       // An answer names a project even when nobody there can open it, whether the model asks again or leaves the name out.
