@@ -78,8 +78,8 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
         <>
           <fieldset className="space-y-3" disabled={saving}>
             <legend className="sr-only">Projects this agent works in</legend>
-            {choice(false, 'Every project', 'It can work with the tasks of every project, new ones too.')}
-            {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else.')}
+            {choice(false, 'Every project', 'It can work with the tasks of every project, new ones too. Agents start like this.')}
+            {choice(true, 'Only some projects', 'It can’t see, add or change tasks anywhere else. If all of them are archived or deleted, it gets no others instead.')}
           </fieldset>
           {only && (
             <div className="mt-3 min-w-0 rounded-xl p-3" style={{ border: '1px solid var(--border)' }}>
@@ -113,7 +113,7 @@ export function AgentProjectsForm({ agentId, projectIds, canEdit, onSaved }: {
               {offered && offered.length > 0 && chosen.length === 0 && <p className="mt-2 text-xs" style={MUTED}>Tick at least one project.</p>}
               {notShown > 0 && (
                 <p className="mt-2 text-xs" style={MUTED}>
-                  {projects(notShown)} on its list {notShown === 1 ? 'was' : 'were'} archived or deleted.{chosen.length > 0 && ` Saving takes ${notShown === 1 ? 'it' : 'them'} off.`}
+                  {projects(notShown)} on its list {notShown === 1 ? 'was' : 'were'} archived or deleted.{chosen.length > 0 ? ` Saving takes ${notShown === 1 ? 'it' : 'them'} off.` : kept.length === notShown && ' Until you choose others, this agent can add tasks nowhere.'}
                 </p>
               )}
             </div>
