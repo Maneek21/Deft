@@ -261,6 +261,15 @@ If the agent proposes a change without saying who asked, an unrelated
 proposal can reach the person whose request it is handling. Check each
 proposal before approving it.
 
+If you work for several clients, use one agent per client, add it only to that
+client's channels, and keep those channels private. An agent works in every
+project until an owner or admin limits it to some. That is set through the API
+so far: `project_ids` in `PUT /api/agent-employees/:id`, where an empty list
+means every project. The limit covers projects and their tasks, not company
+Knowledge or public channels. A check-in, or a webhook without a schedule, starts
+the agent without a conversation, so only the agent's own access limits what it
+reads then.
+
 An agent can still repeat
 something it learned earlier in another conversation, from your files, or from
 you, and Deft can't stop that. Don't add an agent to a room if it has been told
