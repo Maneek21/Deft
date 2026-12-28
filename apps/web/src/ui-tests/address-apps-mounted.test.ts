@@ -722,6 +722,23 @@ test('an owner sets it up: the address, what to type, a check, and then it is th
   assert.deepEqual(errors, []);
 });
 
+test('what to type on the server wraps inside its box on a phone and a desktop, and is copied as it is', async (t) => {
+  const { page } = await open(t, { at: SETTINGS, role: 'owner', rows: [] });
+  await card(page).getByRole('button', { name: 'Set up Email' }).click();
+  const box = dialog(page).getByRole('region', { name: 'What to type on your server' });
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    const [inside, needed] = await box.evaluate((pre: HTMLElement) => [pre.clientWidth, pre.scrollWidth]);
+    assert.ok(needed <= inside, `${width}: ${needed} in ${inside}`);
+  }
+  await dialog(page).getByRole('button', { name: 'Copy' }).click();
+  await dialog(page).getByRole('button', { name: 'Copied' }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), [
+    'git clone https://github.com/Maneek21/deft-email', 'cd deft-email/mail', `echo DEFT_URL=${DEFT()} >> .env`,
+    'echo DEFT_EMAIL_URL=https://email.team.example >> .env', 'echo DEFT_EMAIL_WORKSPACE=org >> .env', 'docker compose up -d --wait',
+  ].join('\n'));
+});
+
 test('a check that fails says why, and it can be added all the same; another address needs another check', async (t) => {
   const { page, state } = await open(t, { at: SETTINGS, role: 'owner', rows: [], manner: 'silent', clock: true });
   await card(page).getByRole('button', { name: 'Set up Email' }).click();

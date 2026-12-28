@@ -35,7 +35,7 @@ const RUNS_FOR_MS = 60_000;
 const DAY_MS = 86_400_000;
 const KEEP_FOR_MS = 60 * DAY_MS;
 
-export const WRITING_OFF = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI.';
+export const WRITING_OFF = 'Writing for connected apps is off in this workspace. An owner or admin can turn it on in Settings > AI configuration.';
 export const WRITING_NOT_HERE = 'This is not available to you here.';
 
 export type WritingProvider = { ok: true; resolved: ResolvedReasonProvider; name: string; to: string }
@@ -164,7 +164,7 @@ async function takeQuestion(caller: Caller, question: WritingQuestion): Promise<
     if (counts!.today >= WRITING_PER_WORKSPACE_A_DAY) return usedUp('workspace', `Your workspace has asked ${WRITING_PER_WORKSPACE_A_DAY} times today, which is the most for one day.`);
 
     const provider = workspaceWritingProvider(orgId, workspace.ai_config);
-    if (!provider.ok) return { code: 'NO_PROVIDER', error: 'This workspace has no AI provider of its own that can write. An owner or admin can add one in Settings > AI.' };
+    if (!provider.ok) return { code: 'NO_PROVIDER', error: 'This workspace has no AI provider of its own that can write. An owner or admin can add one in Settings > AI configuration.' };
     if (provider.to !== question.to) return { code: 'PROVIDER_CHANGED', error: 'The AI provider of this workspace has changed. Show the person the new one before they ask.' };
 
     if (counts!.today === 0) await tx.delete(asked).where(and(eq(asked.org_id, orgId), lt(asked.asked_at, new Date(now - KEEP_FOR_MS))));
