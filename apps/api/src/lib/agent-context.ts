@@ -96,6 +96,7 @@ import {
   executeAppActionOperation,
 } from './app-action-operations.js';
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
+import { assertNobodyBehindAgent, personBehindAgent } from './person-behind-agent.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { withMeetingChannels } from './meeting-link.js';
@@ -293,6 +294,7 @@ async function executeToolCallFor(
 
   if (isRuntimeWorkflowTool(toolName)) {
     try {
+      await assertNobodyBehindAgent(orgId, _userId, agentEmployeeId);
       const actor = await buildModuleReadActor(orgId, _userId, { conversationId, agentEmployeeId });
       const result = await executeRuntimeWorkflowTool(toolName, params, actor);
       const batch = result && typeof result === 'object' && 'batch' in result ? result.batch : undefined;
@@ -307,7 +309,7 @@ async function executeToolCallFor(
 
   if(toolName==='app_runtime_action_request'){
     const {requestRuntimeActionForAgent}=await import('./app-experience-human-action-agent-tool.js');
-    try{return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
+    try{await assertNobodyBehindAgent(orgId,_userId,agentEmployeeId);return {result:await requestRuntimeActionForAgent(orgId,agentEmployeeId,params),citations:[]};}
     catch(error){return {result:{error:'Runtime action unavailable or requires different input.',code:error instanceof Error && 'code' in error?error.code:'APP_RUN_INPUT_INVALID'},citations:[]};}
   }
 
@@ -331,6 +333,10 @@ async function executeToolCallFor(
       conversationId,
       agentEmployeeId,
     });
+    // A run the person behind the agent may not see is refused with their own answer.
+    if (appActionOperation === 'app_run_get' && await personBehindAgent(orgId, _userId, agentEmployeeId)) {
+      await executeAppActionOperation({ actor: await buildNativeAppActionActor({ orgId, userId: _userId, conversationId }) }, appActionOperation, params);
+    }
     return {
       result: await executeAppActionOperation({ actor }, appActionOperation, params),
       citations: [],
@@ -495,7 +501,7 @@ async function executeToolCallFor(
 
   if (isModuleReadOperation(toolName)) {
     const actor = await buildModuleReadActor(orgId, _userId, { conversationId, agentEmployeeId });
-    const response = await executeModuleReadOperation(actor, toolName, params);
+    const response = await executeModuleReadOperation(actor, toolName, params, await personBehindAgent(orgId, _userId, agentEmployeeId) ?? undefined);
     if (toolName !== 'module_list') return response;
     const modules = (response.result as { modules: import('@deft/shared/modules').ModuleSummary[] }).modules;
     try {
