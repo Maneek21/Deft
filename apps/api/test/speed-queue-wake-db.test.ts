@@ -2468,6 +2468,8 @@ test('release: a reply finished with no reply waiting sends nothing and polls no
     await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', { spaceId: randomUUID(), orgId: org });
     const reply = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, leaseMs: 30_000 });
     assert.ok(reply);
+    await eventually(() => polls.some((poll) => poll.reason === 'notify'), 'its own enqueue notice polled');
+    await settled();
     await settleNotices();
     const seenPolls = polls.length;
     const seenNotices = allNotices.length;
@@ -2658,6 +2660,7 @@ test('settlement race, holder commits last: a waiter committed after the settlin
   let settling: ReturnType<typeof heldTransaction> | null = null;
   try {
     await eventually(() => waker.state === 'listening', 'listening');
+    await background.drain(); // the first polls, or one of them could see the waiter as due in a moment and set a check of its own
     const holder = await insertReply(org, space, 'running', 30_000);
     // Transaction 1: the holder's completion runs (its snapshot: no waiter), uncommitted.
     settling = heldTransaction(async (tx) => {
