@@ -324,6 +324,7 @@ dbTest('a waiting step of a plan that is given to an agent is carried out for a 
   const projectId = randomUUID();
   await client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $1, $3, $4)', [projectId, ORG, `P${s.slice(0, 4).toUpperCase()}`, OWNER]);
   t.after(async () => {
+    await client.query('DELETE FROM task_activity WHERE org_id = $1', [ORG]);
     await client.query('DELETE FROM tasks WHERE project_id = $1', [projectId]);
     await client.query('DELETE FROM projects WHERE id = $1', [projectId]);
   });
