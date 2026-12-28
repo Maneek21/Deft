@@ -536,12 +536,12 @@ export async function deleteAppDateReminder(actor: ModuleActor, slug: string, id
 
 // ─── For agents and their proposals ──────────────────────────────────────────
 
-/** What people in the workspace are called, by name; one whose name others have too, with their email address. */
-export async function reminderNames(reader: Reader, orgId: string): Promise<Map<string, string>> {
+/** What people in the workspace are called, by name; one whose name others have too, with their email address where a person reads it. */
+export async function reminderNames(reader: Reader, orgId: string, readBy: 'person' | 'agent' = 'person'): Promise<Map<string, string>> {
   const rows = await reader.select({ id: users.id, name: users.name, email: users.email, alike: sql<number>`count(*) OVER (PARTITION BY lower(${users.name}))::int` })
     .from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id)).where(and(eq(orgMembers.org_id, orgId), canBeTold))
     .orderBy(sql`lower(${users.name})`, asc(users.id));
-  return new Map(rows.map(({ id, name, email, alike }) => [id, alike > 1 && email ? `${name} (${email})` : name]));
+  return new Map(rows.map(({ id, name, email, alike }) => [id, readBy === 'person' && alike > 1 && email ? `${name} (${email})` : name]));
 }
 
 const daysText = (days: number, field: string): string => days === 0 ? `on the day of ${field}` : `${days} ${days === 1 ? 'day' : 'days'} before ${field}`;
@@ -573,7 +573,7 @@ export async function hasSameReminder(reader: Reader, orgId: string, installatio
 export async function remindersForAgent(orgId: string, installationId: string, manifest: DeftModuleManifestV1) {
   const rows = await db.select().from(appDateReminders).where(and(eq(appDateReminders.org_id, orgId), eq(appDateReminders.installation_id, installationId)))
     .orderBy(asc(appDateReminders.created_at), asc(appDateReminders.id));
-  const names = rows.length > 0 ? await reminderNames(db, orgId) : new Map<string, string>();
+  const names = rows.length > 0 ? await reminderNames(db, orgId, 'agent') : new Map<string, string>();
   return rows.map((row) => {
     const summary = reminderSentence(row, manifest, names);
     return {

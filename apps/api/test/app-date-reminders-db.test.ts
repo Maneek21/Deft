@@ -29,7 +29,7 @@ import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-
 import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
 import { cancelLostRoomActions } from '../src/lib/lost-room-action-cancellation.js';
 import { executeModuleReadOperation } from '../src/lib/module-read-operations.js';
-import { employeeModuleActor } from '../src/lib/module-service.js';
+import { deftyModuleActor, employeeModuleActor } from '../src/lib/module-service.js';
 import { humanApprovalApprove, humanApprovalGet, humanApprovalList, humanApprovalReject, humanAttentionDigest, humanAttentionGet, humanAttentionList, humanInboxGet, humanInboxList, humanInboxMarkAllRead, humanInboxMarkRead } from '../src/lib/mcp-tools/human/domains/triage.js';
 import { deleteOldRecords } from '../src/workers/handlers/old-records-retention.js';
 import { summarizeConfirmedAction } from '../src/lib/agent-action-confirmation.js';
@@ -1141,6 +1141,34 @@ test('an agent that may read the app sees its saved reminders, without the recor
   assert.equal((await read(humanModuleActor({ orgId: fx.orgId, userId: fx.people.member, role: 'member', source: 'mcp', scopes: ['read:modules'] }))).date_reminders, undefined);
   await q(`UPDATE module_installations SET agent_access = 'none' WHERE id = $1`, [app.id]);
   await assert.rejects(read(agent));
+});
+
+test('set reminders are told without email addresses, and only to a caller that may propose one', opts, async () => {
+  const { employeeId, params, ctx, rows, saved, approve } = await proposals();
+  const twins = [await fx.addPerson(), await fx.addPerson()];
+  await q(`UPDATE users SET name = 'Priya Shah' WHERE id = ANY($1::text[])`, [twins]);
+  const agent = employeeModuleActor({ orgId: fx.orgId, employeeId, trustLevel: 'conservative', source: 'mcp' });
+  const defty = deftyModuleActor({ orgId: fx.orgId, userId: fx.people.member, role: 'member' });
+  const told = async (who: Parameters<typeof executeModuleReadOperation>[0]) => ((await executeModuleReadOperation(who, 'module_schema_get', { module_id: app.module_id })).result as { date_reminders?: Array<{ summary: string }> }).date_reminders;
+  try {
+    // The card keeps the address, and its sentence is still the one that is made at approval.
+    await appReminderPropose({ ...params, person: twins[0] }, ctx);
+    const [card] = await rows();
+    assert.match(card!.params.summary, /remind Priya Shah \(.+@.+\)\./);
+    assert.equal((await approve(fx.people.owner, card!.id)).status, 200);
+    assert.equal((await saved()).length, 1);
+    for (const who of [agent, defty]) {
+      const [reminder] = (await told(who))!;
+      assert.match(reminder!.summary, /remind Priya Shah\./);
+      assert.doesNotMatch(JSON.stringify(reminder), /@/);
+    }
+    await q(`UPDATE module_installations SET agent_access = 'read' WHERE id = $1`, [app.id]);
+    assert.equal(await told(agent), undefined, 'an app that agents only read');
+    assert.equal((await told(defty))!.length, 1, 'Defty as before');
+    await q(`UPDATE module_installations SET agent_access = 'write' WHERE id = $1`, [app.id]);
+    await q(`UPDATE mcp_tokens SET scopes = '{read:modules}' WHERE agent_employee_id = $1`, [employeeId]);
+    assert.equal(await told(agent), undefined, 'an agent that may not change records');
+  } finally { await q('UPDATE users SET name = id WHERE id = ANY($1::text[])', [twins]); }
 });
 
 test('the confirmation in the room names nothing of the app', () => {
