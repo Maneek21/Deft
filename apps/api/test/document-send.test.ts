@@ -447,6 +447,85 @@ test('Defty-created documents are authored by Defty rather than the human approv
   assert.equal(authorship.receipt_params.content, undefined);
 });
 
+test('Defty sends a document for a person only where that person may post', async () => {
+  const send = async (id: string, userId: string, target: Record<string, string>, sourceId: string, proposalSpace: string) => {
+    const { executeAction } = await import('../src/lib/agent-actions.js');
+    const params = {
+      source_message_id: sourceId, filename: `${id}.txt`, mime_type: 'text/plain', content: `Text of ${id}`,
+      caption: `Caption of ${id}`, idempotency_key: `${id}-${suffix}`, ...target,
+    };
+    const actionId = await withClient(async (client) => {
+      const proposal = await client.query<{ id: string }>(
+        `INSERT INTO messages (id, org_id, space_id, user_id, content, metadata)
+         VALUES (gen_random_uuid()::text, $1, $2, $3, 'I drafted a document.', '{"is_agent_reply":true}'::jsonb) RETURNING id`,
+        [orgId, proposalSpace, agentUserId],
+      );
+      return (await client.query<{ id: string }>(
+        `INSERT INTO agent_actions (id, org_id, user_id, conversation_id, message_id, source, action, params, approval_tier, approval_status)
+         VALUES (gen_random_uuid()::text, $1, $2, $3, $4, 'native', 'document_send', $5::jsonb, 'full', 'approved') RETURNING id`,
+        [orgId, userId, proposalSpace, proposal.rows[0]!.id, JSON.stringify(params)],
+      )).rows[0]!.id;
+    });
+    const outcome = await executeAction(actionId, DOCUMENT_SEND_ACTION, params, orgId, userId);
+    if (outcome.success) storageKeys.add(`${outcome.result.file_id}-${id}.txt`);
+    return outcome;
+  };
+  const files = () => withClient(async (client) => (await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM files WHERE org_id = $1`, [orgId],
+  )).rows[0]!.count);
+  // The outsider's own chat with Defty, and a room both of them are in.
+  const chat = await withClient(async (client) => {
+    const rooms = await client.query<{ id: string }>(
+      `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES
+         (gen_random_uuid()::text, $1, 'DM', 'dm', $2), (gen_random_uuid()::text, $1, $3, 'private', $2) RETURNING id`,
+      [orgId, outsiderUserId, `document-shared-${suffix}`],
+    );
+    const [direct, shared] = rooms.rows.map((row) => row.id) as [string, string];
+    await client.query(
+      `INSERT INTO space_members (id, space_id, user_id)
+       SELECT gen_random_uuid()::text, room, person FROM unnest($1::text[]) room, unnest($2::text[]) person`,
+      [[direct, shared], [outsiderUserId, agentUserId]],
+    );
+    const asked = await client.query<{ id: string }>(
+      `INSERT INTO messages (id, org_id, space_id, user_id, content)
+       VALUES (gen_random_uuid()::text, $1, $2, $3, 'Send this file for me') RETURNING id`,
+      [orgId, direct, outsiderUserId],
+    );
+    return { direct, shared, asked: asked.rows[0]!.id };
+  });
+
+  const before = await files();
+  const unknown = await send('unknown-room', outsiderUserId, { space_id: 'no-such-room' }, chat.asked, chat.direct);
+  const room = await send('foreign-room', outsiderUserId, { space_id: sourceSpaceId }, chat.asked, chat.direct);
+  assert.equal(room.success, false, 'a room the person is not in');
+  assert.equal(room.error, unknown.error, 'answered like a room that does not exist');
+  const noThread = await send('unknown-thread', outsiderUserId, { thread_id: 'no-such-message' }, chat.asked, chat.direct);
+  const thread = await send('foreign-thread', outsiderUserId, { thread_id: sourceMessageId }, chat.asked, chat.direct);
+  assert.equal(thread.success, false, 'a thread of that room');
+  assert.equal(thread.error, noThread.error, 'answered like a message that does not exist');
+  const noSource = await send('unknown-source', outsiderUserId, {}, 'no-such-message', chat.direct);
+  const source = await send('foreign-source', outsiderUserId, {}, sourceMessageId, chat.direct);
+  assert.equal(source.success, false, 'no target: the room of the message it answers');
+  assert.equal(source.error, noSource.error);
+  assert.equal(await files(), before, 'nothing was stored');
+
+  const stored = async (outcome: { success: boolean; result: any; error?: string }) => {
+    assert.equal(outcome.success, true, outcome.error);
+    return withClient(async (client) => (await client.query<{ space_id: string; user_id: string }>(
+      `SELECT space_id, user_id FROM messages WHERE id = $1`, [outcome.result.message_id],
+    )).rows[0]!);
+  };
+  assert.deepEqual(await stored(await send('own-room', outsiderUserId, { space_id: chat.shared }, chat.asked, chat.direct)),
+    { space_id: chat.shared, user_id: agentUserId }, 'a room the person is in: posted by Defty');
+  assert.deepEqual(await stored(await send('own-chat', outsiderUserId, {}, chat.asked, chat.direct)),
+    { space_id: chat.direct, user_id: agentUserId });
+  assert.deepEqual(await stored(await send('member-room', humanUserId, { thread_id: sourceMessageId }, sourceMessageId, sourceSpaceId)),
+    { space_id: sourceSpaceId, user_id: agentUserId }, 'somebody in the room still has the file posted');
+  const direct = await stored(await send('to-a-person', outsiderUserId, { user_id: humanUserId }, chat.asked, chat.direct));
+  assert.equal(direct.user_id, agentUserId, 'a direct message from Defty is not one of the rooms of the person who asked');
+  assert.ok(![chat.direct, chat.shared, sourceSpaceId].includes(direct.space_id));
+});
+
 test('rejecting a document scrubs draft content, creates no file, and posts one confirmation message', async () => {
   const before = await withClient(async (client) => (await client.query<{ files: number; messages: number }>(
     `SELECT
