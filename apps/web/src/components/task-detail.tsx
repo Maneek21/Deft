@@ -1679,12 +1679,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const res = await api.post(`/api/projects/${task.project_id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
       if (res.ok) {
         intent.acknowledgeSuccess(intentKey);
+        withdrawToast(`subtask-add:${taskId}`);
         setNewSubtaskTitle('');
         setAddingSubtask(false);
         loadTask(); // Reload to get updated subtasks
-      } else toast({ message: `The subtask was not added. ${taskRefusalText(res.status, await res.json().catch(() => null))}`, tone: 'error', once: 'subtask-add' });
+      } else toast({ message: `The subtask was not added. ${taskRefusalText(res.status, await res.json().catch(() => null))}`, tone: 'error', once: `subtask-add:${taskId}` });
     } catch {
-      toast({ message: 'The subtask was not added. Check your connection and try again.', tone: 'error', once: 'subtask-add' });
+      toast({ message: 'The subtask was not added. Check your connection and try again.', tone: 'error', once: `subtask-add:${taskId}` });
     } finally {
       setCreatingSubtask(false);
     }
@@ -1753,6 +1754,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       type: depType,
     }));
     if (answer.ok) {
+      withdrawToast(`dependency:${taskId}:${targetTaskId}`);
       if (!isOpen(taskId)) return;
       // A search begun since the press stays.
       if (search === depSearch.current) {
@@ -1760,15 +1762,16 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         handleDepSearch('');
       }
       loadDependencies();
-    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: 'dependency' });
+    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: `dependency:${taskId}:${targetTaskId}` });
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {
     const answer = await sendTaskChange(() => api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`));
     if (answer.ok) {
+      withdrawToast(`dependency:${relationshipId}`);
       if (!isOpen(taskId)) return;
       loadDependencies();
-    } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: 'dependency' });
+    } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: `dependency:${relationshipId}` });
   };
 
   // Load agent employees. The plain list does not say what waits for approval; the side menu's does.

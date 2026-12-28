@@ -30,7 +30,7 @@ import { OverflowMenu } from './overflow-menu';
 import { AppDialog } from './overlay-primitives';
 import { PersonAvatar } from './person-avatar';
 import { HEALTH_LOOK, marksKey, ProjectHealthPill } from './project-health';
-import { useToast } from './toast';
+import { useToast, withdrawToast } from './toast';
 
 export { ProjectHealthPill, useProjectHealth } from './project-health';
 
@@ -253,12 +253,14 @@ export function ProjectUpdateLine({ sessionScope, projectId, openList = false, o
 
   const remove = async (update: ProjectUpdate) => {
     setDeleting(null);
+    const once = `update-delete:${update.id}`;
     try {
       const res = await api.delete(path(projectId, update.id));
       // One that is already gone is what was asked for.
-      if (!res.ok && res.status !== 404) toast({ message: 'The update was not deleted. Try again.', tone: 'error' });
+      if (res.ok || res.status === 404) withdrawToast(once);
+      else toast({ message: 'The update was not deleted. Try again.', tone: 'error', once });
     } catch {
-      toast({ message: 'The update was not deleted. Check your connection and try again.', tone: 'error' });
+      toast({ message: 'The update was not deleted. Check your connection and try again.', tone: 'error', once });
     }
     await state.refresh();
   };

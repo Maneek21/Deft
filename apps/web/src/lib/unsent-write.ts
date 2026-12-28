@@ -65,6 +65,8 @@ export function onUncaughtUnsentWrite(page: Pick<Window, 'addEventListener' | 'r
 
 /** Requests that may take long: answers of the agent, files, and what a server elsewhere is asked. Or that save nothing. */
 const MAY_BE_SLOW = /\/(ai|ask|approve|mcp-connections|recap|standup|capture-discussion|sync|refresh-tools|imports?|import-csv|task-imports|exports?|uploads?|stream|preview|search|rows|resolve|reach|backlinks|inventory|login|signup)(?=[/?]|$)/;
+/** "Clear" and "Mark seen" in the Inbox are ordinary changes, whatever the word at the end of their path. */
+const mayBeSlow = (path: string) => MAY_BE_SLOW.test(path) && !path.startsWith('/api/attention/');
 const waiting = new Set<object>();
 const slowListeners = new Set<(waits: boolean) => void>();
 /** The clocks of the changes that have no answer yet. */
@@ -86,7 +88,7 @@ export function onSlowWrite(listener: (waits: boolean) => void): () => void {
 
 /** The answer of `request`, a change of `path`, as it comes. */
 export async function watchWrite<T>(path: string, request: Promise<T>): Promise<T> {
-  if (MAY_BE_SLOW.test(path)) return request;
+  if (mayBeSlow(path)) return request;
   const one = {};
   const timer = setTimeout(() => {
     clocks.delete(timer);

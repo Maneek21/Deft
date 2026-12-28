@@ -142,7 +142,9 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   // Files switched off (DEFT_DRIVE_FILES_ENABLED): no request, and nothing cached is shown.
   const fileCaps = useDriveFilesCapabilities();
   const detail = useSWR<DriveFileDetail>(driveFilePageKey(fileId, fileCaps.enabled), fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
-  usePageTitle(detail.data && !detail.error && fileCaps.enabled ? detail.data.file.name : null);
+  // What was read stays when a later look at it fails: a window may be open over it, with a name typed into it.
+  const unreadable = Boolean(detail.error) && (!detail.data || isNoAccess(detail.error));
+  usePageTitle(detail.data && !unreadable && fileCaps.enabled ? detail.data.file.name : null);
   const versions = useSWR<{ versions: DriveFileVersion[] }>(detail.data?.can_see_versions ? driveFileVersionsKey(fileId) : null, fetchJson);
   // Links outside: edit on the drive, and not a guest, as for versions. The card reads the same key.
   const canShareOutside = Boolean(detail.data?.can_edit && detail.data.can_see_versions);
@@ -155,6 +157,10 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | 'share' | null>(null);
+  // A window shows why its own change was not made, not what was said before it was opened.
+  const openDialog = (which: 'rename' | 'move' | 'delete' | 'share') => { setMessage(null); setDialog(which); };
+  /** What its window said goes with it. */
+  const closeDialog = () => { setMessage(null); setDialog(null); };
   const [menuOpen, setMenuOpen] = useState(false);
   const [uploading, setUploading] = useState<{ sent: number; total: number } | null>(null);
   const menuAnchor = useRef<HTMLButtonElement>(null);
@@ -165,6 +171,12 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       detail.mutate(), versions.mutate(), links.mutate(),
       ...driveIds.flatMap((id) => [mutate(driveFilesKey(id)), mutate(driveFileTrashKey(id))]),
     ]);
+  };
+
+  /** Not made: its window says so at once, not after a server that is away was asked again. */
+  const refreshAfter = async (made: boolean, driveIds: string[]) => {
+    const refreshed = refresh(driveIds);
+    if (made) await refreshed;
   };
 
   const download = (versionId?: string, name?: string) => {
@@ -206,7 +218,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       </div>
     );
   }
-  if (detail.error) {
+  if (unreadable) {
     return (
       <div className="flex-1 overflow-y-auto">
         <div className={CONTAINER}>
@@ -243,10 +255,10 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const category = driveFileCategory(file);
   const driveHref = `/drive/${encodeURIComponent(drive.id)}`;
   const menuItems: AppMenuItem[] = [
-    { label: 'Rename', onSelect: () => setDialog('rename') },
-    { label: 'Move…', onSelect: () => setDialog('move') },
-    ...(canShareOutside && links.data?.enabled ? [{ label: 'Share outside', onSelect: () => setDialog('share') }] : []),
-    { label: 'Delete', danger: true, separatorBefore: true, onSelect: () => setDialog('delete') },
+    { label: 'Rename', onSelect: () => openDialog('rename') },
+    { label: 'Move…', onSelect: () => openDialog('move') },
+    ...(canShareOutside && links.data?.enabled ? [{ label: 'Share outside', onSelect: () => openDialog('share') }] : []),
+    { label: 'Delete', danger: true, separatorBefore: true, onSelect: () => openDialog('delete') },
   ];
 
   const replace = (picked: File) => write(async () => {
@@ -320,7 +332,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
             )}
           </div>
         </header>
-        {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
+        {message && !dialog && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
         {notice && <Callout tone="info" onClose={() => setNotice(null)}>{notice}</Callout>}
         {uploading && (
           <div role="status" aria-live="polite" className="flex flex-col gap-1">
@@ -353,7 +365,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
                 <Detail label="Versions">{file.version_count}</Detail>
               </dl>
             </section>
-            {canShareOutside && <FileLinksCard fileId={file.id} onShare={() => setDialog('share')} />}
+            {canShareOutside && <FileLinksCard fileId={file.id} onShare={() => openDialog('share')} />}
             {canSeeVersions && (
               <section aria-labelledby="file-versions-heading" className="deft-soft-card p-4">
                 <h2 id="file-versions-heading" className="deft-section-title pb-2" style={{ color: 'var(--on-surface)' }}>Versions</h2>
@@ -393,25 +405,25 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       </div>
       {canEdit && <AppMenu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={menuAnchor} items={menuItems} ariaLabel={`Actions for ${file.name}`} />}
       {dialog === 'rename' && (
-        <DriveFileRenameDialog name={file.name} busy={busy} onClose={() => setDialog(null)} onRename={(name) => {
+        <DriveFileRenameDialog name={file.name} busy={busy} failure={message} onClose={closeDialog} onRename={(name) => {
           void write(async () => {
             const outcome = await driveWrite(() => api.patch(driveFileKey(file.id), { name }), 'Could not rename the file');
             if (outcome.ok) setDialog(null);
-            await refresh([drive.id]);
+            await refreshAfter(outcome.ok, [drive.id]);
             return outcome;
           });
         }} />
       )}
       {dialog === 'move' && (
         <DriveFileMoveDialog
-          fileName={file.name} currentDriveId={drive.id} currentFolderId={file.folder_id} busy={busy} onClose={() => setDialog(null)}
+          fileName={file.name} currentDriveId={drive.id} currentFolderId={file.folder_id} busy={busy} failure={message} onClose={closeDialog}
           onMove={(target) => {
             void write(async () => {
               const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
                 'Could not move the file');
               if (outcome.ok) setDialog(null);
               if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
-              await refresh([drive.id, target.driveId]);
+              await refreshAfter(outcome.ok, [drive.id, target.driveId]);
               return outcome;
             });
           }}
@@ -419,7 +431,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
       )}
       {dialog === 'share' && canShareOutside && <ShareOutsideDialog file={file} onClose={() => setDialog(null)} />}
       {dialog === 'delete' && (
-        <DriveFileDeleteDialog busy={busy} onClose={() => setDialog(null)} onConfirm={() => {
+        <DriveFileDeleteDialog busy={busy} failure={message} onClose={closeDialog} onConfirm={() => {
           void write(async () => {
             const outcome = await driveWrite(() => api.delete(driveFileKey(file.id)), 'Could not delete the file');
             if (outcome.ok) {

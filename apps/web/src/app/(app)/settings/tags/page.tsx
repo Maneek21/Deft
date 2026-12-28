@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { LoadFailed } from '@/components/load-failed';
-import { useToast } from '@/components/toast';
+import { useToast, withdrawToast } from '@/components/toast';
 import { legacyNotesHref } from '@/lib/legacy-notes-redirect';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -70,7 +70,7 @@ export default function TagsPage() {
   // Only the tag chosen last writes its items, whichever answer comes first.
   const entitiesRequest = useRef(0);
   const toast = useToast();
-  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
+  const failed = (once: string, what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error', once });
   const countsUnknown = tags.length === 0 && (loading || !!loadFailed);
   const totalTaggedItems = tags.reduce((sum, tag) => sum + tag.count, 0);
   const activeTags = tags.filter((tag) => tag.count > 0).length;
@@ -100,7 +100,8 @@ export default function TagsPage() {
   const handleCreate = async () => {
     if (!newName.trim()) return;
     const created = await send(api.post('/api/tags', { name: newName.trim(), color: newColor }));
-    if (!created.ok) return failed('Could not create the tag.', created.reason);
+    if (!created.ok) return failed('tag-create', 'Could not create the tag.', created.reason);
+    withdrawToast('tag-create');
     await loadTags();
     setNewName('');
     setCreating(false);
@@ -115,8 +116,9 @@ export default function TagsPage() {
     const deleted = await send(api.delete(`/api/tags/${tagId}`));
     if (!deleted.ok) {
       deleting.current.delete(tagId);
-      return failed('Could not delete the tag.', deleted.reason);
+      return failed(`tag-delete:${tagId}`, 'Could not delete the tag.', deleted.reason);
     }
+    withdrawToast(`tag-delete:${tagId}`);
     setTags(prev => prev.filter(t => t.id !== tagId));
     if (selectedTag?.id === tagId) { setSelectedTag(null); setEntities([]); }
   };

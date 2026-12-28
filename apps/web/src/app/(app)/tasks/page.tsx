@@ -1587,13 +1587,14 @@ export default function TasksPage() {
   };
   const applyTemplate = async (template: { id: string; name: string }) => {
     if (!selectedProject) return;
+    const once = `template-apply:${selectedProject.id}:${template.id}`;
     const res = await api.post(`/api/projects/${selectedProject.id}/apply-template`, { template_id: template.id });
     if (res.ok) {
       const data = await res.json();
       await loadTasks();
-      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
+      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`, once });
     } else {
-      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error' });
+      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error', once });
     }
   };
 

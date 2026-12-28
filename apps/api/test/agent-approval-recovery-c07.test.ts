@@ -462,6 +462,21 @@ test('C07-i: the maintenance sweep recovers only approvals whose executor is gon
   await f.client.query('DELETE FROM agent_actions WHERE id = $1', [foreign]);
 });
 
+test('C07-i2: the sweep tells the agent once the lease is free, so telling it holds nobody up', { skip: !canRun }, async () => {
+  const actionId = await interruptedAction({ action: 'task_create', params: { title: `c07i2 ${randomUUID()}` } });
+  const told: Array<{ id: string; actor: string; holder: unknown }> = [];
+  const result = await sweepUntilNotBusy(() => recoverInterruptedApprovals({
+    isResolverAction: isApprovalResolverAction, resolverActionNames: APPROVAL_RESOLVER_ACTION_NAMES, batchSize: 100,
+    onResolverRecovered: async (id, actor) => {
+      told.push({ id, actor, holder: await leaseHolderPid(id) });
+      throw new Error('the agent could not be told');
+    },
+  }));
+  assert.deepEqual(told.filter((entry) => entry.id === actionId), [{ id: actionId, actor: f.requesterId, holder: null }]);
+  assert.ok(result.recovered >= told.length, 'recovered all the same');
+  assert.match((await actionRow(actionId)).error ?? '', /interrupted/i);
+});
+
 test('C07-j: an interrupted resolver-owned approval is settled as failed on the next approve, not re-run', { skip: !canRun }, async () => {
   const title = `c07j ${randomUUID()}`;
   const actionId = await interruptedAction({ action: 'task_create', params: { title } });
