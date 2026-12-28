@@ -71,11 +71,11 @@ async function bundle(): Promise<{ js: string; css: string }> {
  * page from cursor "cN" answers the next `limit` and a cursor while more remain
  * (and repeats the message before the page, which the palette must not list
  * twice). `__deftFailNext` makes the next page answer 500 once. Every page
- * request's full path is kept in `__deftPageRequests`.
+ * request's full path is kept in `__deftPageRequests`. Message 1 is written in Markdown, as Defty writes, and reads as plain words.
  */
 const SERVER = `(() => {
   const total = window.__deftTotal;
-  const message = (n) => ({ id: 'm-' + n, content: 'Launch note ' + n, space_id: 's-general', space_name: 'general', user_name: 'Asha Rao' });
+  const message = (n) => ({ id: 'm-' + n, content: n === 1 ? '**Launch** _note_ 1' : 'Launch note ' + n, space_id: 's-general', space_name: 'general', user_name: 'Asha Rao' });
   const range = (from, to) => { const out = []; for (let n = from; n <= Math.min(to, total); n += 1) out.push(message(n)); return out; };
   window.__deftPageRequests = [];
   window.__deftFailNext = false;

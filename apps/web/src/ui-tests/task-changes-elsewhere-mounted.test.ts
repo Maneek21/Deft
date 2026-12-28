@@ -153,6 +153,8 @@ const PLACES: Record<string, Place> = {
   'the day in the calendar': {
     at: '/calendar?view=month&date=2026-03-01', ready: (page) => page.getByText('Trim the covers').waitFor(), field: 'due_date', was: '2026-03-10', there: '2026-03-12', third: '2026-03-18',
     choose: async (page, value) => {
+      // After a drop the dragged copy glides back over the task, and would take the next press for itself.
+      await page.waitForFunction(() => [...document.querySelectorAll('[style*="position: fixed"]')].every((copy) => !copy.textContent!.includes('Trim the covers')));
       const from = await page.locator('.deft-cal-task').boundingBox(), to = await day(page, value).boundingBox();
       await page.mouse.move(from.x + 20, from.y + from.height / 2);
       await page.mouse.down();

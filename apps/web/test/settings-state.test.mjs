@@ -99,6 +99,7 @@ async function pendingAction(t, action, { agentOwner = false } = {}) {
     '@/lib/settings-request': component('lib/settings-request.ts', {}), '@/components/load-failed': { LoadFailed: () => null },
     '@/lib/people-selection': component('lib/people-selection.ts', {}),
     '@/lib/member-identity': component('lib/member-identity.ts', {}),
+    '@/lib/time-zones': component('lib/time-zones.ts', {}),
   });
   const root = mount(t);
   await act(() => root.render(createElement(MembersPage)));
