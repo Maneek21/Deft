@@ -260,6 +260,9 @@ async function seedNotices(): Promise<void> {
     [people.guest, 'system', { type: 'manager_pulse', redCount: 1 }], [people.member, 'system', { digest_full: 'The week' }],
     [people.owner, 'system', { type: 'burnout_alert', confidence: 1 }], [people.member, 'system', { type: 'burnout_alert', confidence: 1 }],
     [people.guest, 'system', { digest_full: 'The week', task_id: tasks[0] }],
+    // Shown for the delivery and for the document, whatever the room and the drive named beside them.
+    [people.member, 'mention', { native_mention_delivery_id: told, space_id: fx.spaces.other }],
+    [people.member, 'system', { document_id: documents[0], drive_id: privateDrive }],
   ] as const) {
     const id = randomUUID();
     noticeIds.push(id);
@@ -498,7 +501,9 @@ test('an Inbox read, a change, a push text, a check before delivery and a fan-ou
   for (const [name, run] of changes) {
     const { statements } = await statementsOf(run);
     assert.deepEqual(checksIn(statements), ['message'], name);
-    if (name !== 'all seen') assert.deepEqual(checksIn(reads(statements)), ['message'], `${name}: the item after the change`);
+    // After the change the item is read twice, for its live event and to send it back: what it names first, then the item under its rule.
+    const after = reads(statements.slice(statements.findIndex((text) => /^\s*update/i.test(text)) + 1));
+    if (name !== 'all seen') assert.deepEqual(after.map((text) => checksIn([text])), [[], ['message'], [], ['message']], `${name}: the item after the change`);
     assert.ok(longest(statements) < whole.length / 2, `${name}: ${longest(statements)} characters, with every check ${whole.length}`);
   }
   const previews = env.PUSH_MESSAGE_PREVIEWS_ENABLED;
@@ -813,9 +818,14 @@ test('reading a chat marks the mentions it marked before as seen', { skip }, asy
   assert.ok(longest(quiet.statements) < 1_500, `without the access rule: ${longest(quiet.statements)} characters`);
   let marked = 0;
   await q("DELETE FROM attention_items WHERE org_id = ANY($1::text[])", [[orgId, fx.otherOrgId]]);
-  for (const { id, room } of [...roots.slice(20), ...replies]) {
-    const source = randomUUID(), home = room === foreignRoom ? fx.otherOrgId : orgId;
-    const named = some(Object.values(readers), 0.8);
+  // Four that name everyone, in the room most readers are in, and were read: enough are marked whatever the seed.
+  const sure = Array.from({ length: 4 }, () => ({ id: randomUUID(), room: fx.spaces.team }));
+  for (const { id, room } of sure) {
+    await q("INSERT INTO messages(id,org_id,space_id,user_id,content,created_at) VALUES($1,$2,$3,$4,'hello', now() - interval '90 minutes')", [id, orgId, room, fx.people.member2]);
+  }
+  for (const { id, room } of [...roots.slice(20), ...replies, ...sure]) {
+    const source = randomUUID(), home = room === foreignRoom ? fx.otherOrgId : orgId, surely = sure.some((one) => one.id === id);
+    const named = surely ? Object.values(readers) : some(Object.values(readers), 0.8);
     await q(`INSERT INTO native_reference_states(id,org_id,source_kind,source_id,content_hash,current_refs) VALUES($1,$2,'message',$3,'h',
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('resource_type','person','resource_id',person)), '[]'::jsonb) FROM unnest($4::text[]) person))`, [source, home, id, named]);
     for (const person of Object.values(readers)) {
@@ -823,7 +833,7 @@ test('reading a chat marks the mentions it marked before as seen', { skip }, asy
       await q('INSERT INTO native_mention_deliveries(id,org_id,source_state_id,publication_revision,recipient_user_id,actor_user_id) VALUES($1,$2,$3,1,$4,$5)',
         [delivery, home, source, person, fx.people.owner]);
       await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,state) VALUES($1,$2,$3,'mention','needs_you',$1,'native_mention',$4,'m',$5)`,
-        [randomUUID(), home, person, delivery, chance(0.8) ? 'open_unseen' : 'acknowledged']);
+        [randomUUID(), home, person, delivery, surely || chance(0.8) ? 'open_unseen' : 'acknowledged']);
     }
   }
   await q(`UPDATE space_members SET last_read_at = now() - interval '40 minutes' WHERE space_id = ANY($1::text[])`, [rooms]);
@@ -922,9 +932,9 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
         assert.deepEqual(answer, expected, `${name}, room ${rooms.indexOf(room)}, since ${since}`);
         found += answer.length;
         for (const id of answer) for (const [kind, of] of [['event', placedByEvent], ['receipt', dismissedByReceipt]] as const) if (of.has(id)) special[kind] += 1;
-        // Named messages, some of them in other rooms: the same lines, of those messages only. One reader names the lonely one, whatever the seed: it has both kinds.
-        const surely = person === people.member ? [lonely.message] : [];
-        const named = [...new Set([...surely, ...some(everyMessage, 0.4), 'missing'])].slice(0, 150);
+        // Named messages, some of them in other rooms: the same lines, of those messages only. Three readers name the lonely one, whatever the seed: it has both kinds. A guest never does.
+        const surely = [people.owner, people.member, people.member2].includes(person) ? [lonely.message] : [];
+        const named = [...new Set([...surely, ...some(person === people.guest ? roots.map(({ id }) => id) : everyMessage, 0.4), 'missing'])].slice(0, 150);
         const whole = await settledAt(person, room, undefined, since), atNamed = await settledAt(person, room, named, since);
         assert.deepEqual(atNamed, whole.filter((row) => named.includes(row.message_id)), `${name}, room ${rooms.indexOf(room)}, named messages`);
         narrowed += atNamed.length;
