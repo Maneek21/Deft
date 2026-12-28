@@ -14,6 +14,7 @@ import { approveAction } from '../src/lib/agent-approval-resolver.js';
 import { executePlan } from '../src/lib/agent-plans.js';
 import { closeDb } from '../src/lib/db.js';
 import { deftyConversationAudience } from '../src/lib/defty-audience.js';
+import { queueDeftyCreateTaskCapture } from '../src/lib/defty-capture.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
 import { humanResolveProject, humanResolveTargets, humanTaskCreate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
@@ -39,7 +40,7 @@ beforeEach(async () => {
 afterEach(async () => {
   if (options.skip) return;
   await ws.run(sql`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ${ws.orgId})`);
-  for (const table of ['action_receipts', 'agent_actions', 'agent_plans', 'oauth_audit_events']) {
+  for (const table of ['action_receipts', 'agent_actions', 'work_intents', 'agent_plans', 'oauth_audit_events']) {
     await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
   }
   await ws.drop();
@@ -539,4 +540,26 @@ test('an approved task without a project follows the same rule', options, async 
   assert.match(kept, /the project is not clear/);
   assert.doesNotMatch(kept, /Shop|Bakery/);
   assert.equal((await tasksMade()).length, 1);
+});
+
+test('a card made from a chat message names the named project, or the only one, and guesses none', options, async () => {
+  const room = await ws.room('public', [mia]), other = await ws.room('public', [mia]);
+  const card = async (spaceId: string, projectName?: string) => {
+    const content = `We still have to print the menu ${randomUUID()}`;
+    const messageId = await ws.say(spaceId, mia, content);
+    const made = await queueDeftyCreateTaskCapture({ orgId: ws.orgId, sourceUserId: mia, spaceId, messageId, content, title: content, projectName, captureKind: 'task_candidate' });
+    if (!made.actionId) return made.skippedReason;
+    return (await ws.run(sql`SELECT params->>'project_id' AS id FROM agent_actions WHERE id = ${made.actionId}`)).rows[0]!.id;
+  };
+  assert.equal(await card(room), 'project_missing');
+  const acme = await project('Acme search', { prefix: 'SEO', rooms: [room] });
+  assert.deepEqual([await card(room), await card(other), await card(room, 'acme search')], [acme, acme, acme]);
+  assert.equal(await card(room, 'Birch site'), 'project_missing', 'another one is named');
+  const birch = await project('Birch site', { prefix: 'BIR' });
+  assert.deepEqual([await card(room), await card(room, 'Birch site'), await card(room, 'Birch')], [acme, birch, 'project_missing']);
+  assert.equal(await card(other), 'project_missing', 'two, and the room has none');
+  await ws.run(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${birch}, ${room})`);
+  assert.equal(await card(room), 'project_missing', 'the room has two');
+  await ws.run(sql`UPDATE projects SET is_archived = true WHERE id = ${acme}`);
+  assert.deepEqual([await card(room), await card(room, 'Acme search')], [birch, 'project_missing']);
 });
