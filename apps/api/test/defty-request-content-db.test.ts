@@ -242,13 +242,13 @@ test('App tools follow the state of an installed App: offered when active or dis
   await c.query('DELETE FROM app_installations WHERE org_id=$1', [org]);
 });
 
-const { NATIVE_MENTION_AGENT_GUIDANCE } = await import('../src/lib/native-mention-agent-contract.js');
+const { NATIVE_MENTION_PERSON_GUIDANCE } = await import('../src/lib/native-mention-agent-contract.js');
 
 test('the instructions name the calendar, App record and mention tools only when they are offered', async () => {
   const says = () => ({
     calendar: instructions().includes('check_calendar'),
     records: /module_record_\w+/.test(instructions()),
-    mentions: instructions().includes(NATIVE_MENTION_AGENT_GUIDANCE),
+    mentions: instructions().includes(NATIVE_MENTION_PERSON_GUIDANCE),
   });
   const mentionsBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
   try {
