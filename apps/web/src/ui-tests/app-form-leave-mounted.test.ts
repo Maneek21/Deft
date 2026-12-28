@@ -253,6 +253,31 @@ for (const [kind, collection, record, button] of [['new', 'loans', undefined, 'N
   });
 }
 
+test('a form that opens again never shows what was thrown away', async (t) => {
+  for (const [button, record, saved] of [['Edit', 'r1', ['Camera for Ola', 'Back by Friday.']], ['New loan', '', ['', '']]] as const) {
+    const on = await open(t, 'loans', record);
+    const { form, page } = on;
+    await on.start(button);
+    await form.locator('#module-field-title').fill('Lens for Mia');
+    // On a new loan the notes are under the optional fields, which are closed.
+    await form.locator('#module-field-notes').evaluate((el: HTMLElement) => { el.closest('details')?.setAttribute('open', ''); });
+    await form.locator('#module-field-notes').fill('Thrown away.');
+    await page.keyboard.press('Escape');
+    await on.leave();
+    await on.closed();
+    // Reads the fields right after the change that put the form in the page, before the browser can draw it or take a key.
+    await page.evaluate(() => {
+      new MutationObserver((_, observer) => {
+        if (!document.querySelector('#module-field-title')) return;
+        observer.disconnect();
+        (window as any).__firstShown = ['title', 'notes'].map((key) => document.querySelector<HTMLInputElement>(`#module-field-${key}`)?.value);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await on.start(button);
+    assert.deepEqual(await page.evaluate(() => (window as any).__firstShown), saved, button);
+  }
+});
+
 test('a value put back to what it was is no change', async (t) => {
   const on = await open(t, 'loans', 'r1');
   const { form, page } = on;
