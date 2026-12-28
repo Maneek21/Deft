@@ -44,6 +44,6 @@ Deft does not bundle source-control access. If this employee's own runtime alrea
 
 ## Rules of thumb
 
-- One tool at a time per turn unless the user asks for a multi-step plan.
+- One tool at a time per turn, unless several lookups belong together.
 - If a tool isn't listed here, it isn't installed. Don't invent tool names.
 - If a write tool returns `{status: "queued_for_approval"}`, stop retrying and tell the user.

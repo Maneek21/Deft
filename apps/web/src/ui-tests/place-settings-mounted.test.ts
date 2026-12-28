@@ -104,6 +104,8 @@ async function open(t: any, screen: 'tasks' | 'drive' | 'recovery' | 'home' | 'f
 const writes = (page: any): Promise<any[]> => page.evaluate(() => ((window as any).__deftWrites ?? []).filter((w: any) => /^\/api\/(projects|drives)/.test(w.bare)));
 const dialog = (page: any, name: string | RegExp) => page.getByRole('dialog', { name });
 const gone = (locator: any) => locator.waitFor({ state: 'detached' });
+/** A window takes the focus a moment after it is drawn. What is filled in before that goes to its first field. */
+const opened = (settings: any) => settings.getByLabel('Name').and(settings.page().locator(':focus')).waitFor();
 const side = (page: any) => page.getByRole('button', { name: 'More for Harbor Fest' });
 const lines = (count: number) => Array.from({ length: count }, (_, i) => `Line ${i + 1}`);
 
@@ -512,6 +514,7 @@ test('a description somebody else changed meanwhile is shown, and written over o
   await side(page).click();
   await page.getByRole('menuitem', { name: 'Project settings' }).click();
   const settings = dialog(page, 'Project settings');
+  await opened(settings);
   await settings.getByLabel(/^Description/).fill('Stalls open at ten.');
   await settings.getByRole('button', { name: 'Save changes' }).click();
   await settings.getByRole('alert').getByText('The description is now: Stalls open at nine.').waitFor();
