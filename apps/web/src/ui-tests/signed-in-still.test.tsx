@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { before, beforeEach, test } from 'node:test';
-import { act, createElement } from 'react';
+import { act, createElement, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 
 const docSchema = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url));
@@ -54,7 +54,7 @@ for (const switched of [false, true]) {
     'a file of a message': async () => {
       const place = win.document.body.appendChild(win.document.createElement('div'));
       const root = createRoot(place);
-      await act(async () => { root.render(createElement(ProtectedDownload, { file: { id: 'file-1', name: 'brief.pdf' }, children: 'brief.pdf' })); });
+      await act(async () => { root.render(createElement(ProtectedDownload, { file: { id: 'file-1', name: 'brief.pdf' } } as ComponentProps<typeof ProtectedDownload>, 'brief.pdf')); });
       await act(async () => { place.querySelector('button')!.click(); await new Promise((resolve) => setTimeout(resolve, 20)); });
       assert.equal(place.querySelector('[role=alert]'), null);
       await act(async () => { root.unmount(); });
