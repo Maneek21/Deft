@@ -42,7 +42,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { deleteMessage, messagesRead, postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
@@ -392,7 +392,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   /** `once`: the name by which the message goes away when the same thing worked later. */
   const sayFailed = useCallback((message: string, once?: string) => toast({ message, tone: 'error', once }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id), spaceId, messageId);
+  const { editingId, changedMeanwhile, startEdit, closeEdit, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id), spaceId, messageId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -823,7 +823,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     });
   };
   const endEdit = (id: string) => {
-    setEditingId(null);
+    closeEdit();
     focusMenuButton(id);
   };
 
@@ -831,7 +831,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const mark = (is_deleted: boolean) => setReplies((prev) => prev.map((reply) => (reply.id === id ? { ...reply, is_deleted } : reply)));
     mark(true);
     // 404: the reply is already gone.
-    const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
+    const { done } = await deleteMessage(id);
     if (done || deletedLive.current.has(id)) { withdrawToast(`message-delete:${id}`); return; }
     mark(false);
     sayFailed("Couldn't delete the message. Try again.", `message-delete:${id}`);
@@ -993,7 +993,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     )}
                     {wholeMenu && <>
                       <MessageMenuItem icon={<Smile size={16} strokeWidth={1.7} aria-hidden />} label="React" onClick={pick(() => setEmojiPickerMsgId(msg.id))} />
-                      {own && <MessageMenuItem icon={<Pencil size={16} strokeWidth={1.7} aria-hidden />} label="Edit" onClick={pick(() => { setEditingId(msg.id); setEditContent(msg.content); })} />}
+                      {own && <MessageMenuItem icon={<Pencil size={16} strokeWidth={1.7} aria-hidden />} label="Edit" onClick={pick(() => startEdit(msg.id, msg.content))} />}
                       <MessageMenuItem icon={<CheckSquare size={16} strokeWidth={1.7} aria-hidden />} label="Create task" onClick={pick(() => { void openTaskFromReply(msg); })} />
                       <MessageMenuItem icon={<Bookmark size={16} strokeWidth={1.7} fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} aria-hidden />}
                         label={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'} onClick={pick(() => { void toggleBookmark(msg.id); })} />
@@ -1039,7 +1039,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             </p>
           ) : editing ? (
             <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id, hasFiles).then((saved) => { if (saved) endEdit(msg.id); }); }}
-              onCancel={() => endEdit(msg.id)} error={editError} />
+              onCancel={() => endEdit(msg.id)} error={editError} changed={changedMeanwhile(msg.content)} />
           ) : (
             <>
               <div

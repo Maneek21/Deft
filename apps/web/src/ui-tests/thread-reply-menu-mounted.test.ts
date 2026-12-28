@@ -300,6 +300,115 @@ for (const place of ['room', 'thread'] as const) {
     });
   }
 
+  for (const closed of [false, true]) test(`${place}: an edit goes on with what was typed while its save was on its way${closed ? ', also when it was closed meanwhile' : ''}`, async () => {
+    const { page, errors, close, id, box } = await openEdit({ held: true });
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type(' today');
+      if (closed) await page.evaluate(() => (window as any).__deftLeaveChat());
+      await page.evaluate(() => (window as any).__answerPatch({ status: 200, body: {} }));
+      if (closed) {
+        await page.evaluate(() => (window as any).__deftBackToChat());
+        if (place === 'thread') await page.getByRole('button', { name: /2 thread replies/ }).click();
+      }
+      await box.getByText('write to them today').waitFor();
+      assert.deepEqual(await unsaved(page), []);
+      await box.click();
+      await page.keyboard.press('Enter');
+      await box.waitFor({ state: 'detached' });
+      assert.match((await patches(page)).content, /to them today<\/p>$/);
+      assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`, `/api/messages/${id}`]);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit saved again while its save is on its way is sent after that one, and not twice with the same words`, async () => {
+    const { page, errors, close, id, box } = await openEdit({ held: true });
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type(' today');
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`]);
+      await page.evaluate(() => (window as any).__answerPatch({ status: 200, body: {} }));
+      await box.waitFor({ state: 'detached' });
+      assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`, `/api/messages/${id}`]);
+      assert.match((await patches(page)).content, /to them today<\/p>$/);
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit on its way whose message is gone does not wait for anybody`, async () => {
+    const { page, errors, close } = await openEdit({ held: true });
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => (window as any).__deftLeaveChat());
+      await page.evaluate(() => (window as any).__answerPatch({ status: 404, body: { error: 'Message not found', code: 'NOT_FOUND' } }));
+      await page.getByRole('alert').filter({ hasText: 'Your edit was not saved. The message is no longer there.' }).waitFor();
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit says when the message was changed somewhere else meanwhile, and not because of its own save`, async () => {
+    const { page, errors, close, id, box } = await openEdit({ held: true });
+    const said = page.getByText('This message was changed somewhere else meanwhile. Saving replaces that.');
+    const edited = (content: string) => deliver(page, 'message:edited', { id, space_id: 's1', parent_id: place === 'thread' ? 'm1' : null, content, edited_at: '2026-10-22T10:05:00.000Z', metadata: null });
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await edited((await patches(page)).content);
+      await page.waitForTimeout(100);
+      assert.equal(await said.count(), 0);
+      await edited('<p>From the phone</p>');
+      await said.waitFor();
+      await box.getByText('to them').waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit that failed is asked about no more once the person deleted the message, also without the live word of it`, async () => {
+    const { page, errors, close, id, box } = await openEdit();
+    const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+    try {
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await message.getByRole('alert').waitFor();
+      assert.deepEqual(await unsaved(page), [{ kind: 'edit' }]);
+      // Saving it with nothing left in it offers to delete it.
+      await box.click();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Delete');
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: 'Delete message' }).getByRole('button', { name: 'Delete' }).click();
+      await box.waitFor({ state: 'detached' });
+      await page.waitForFunction((path: string) => (window as any).__deftApiCalls.some((call: any) => call.method === 'DELETE' && call.path === path), `/api/messages/${id}`);
+      await page.waitForTimeout(100);
+      assert.deepEqual(await unsaved(page), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: an edit that failed is not asked about once the session has ended`, async () => {
+    const { page, errors, close, id, box } = await openEdit();
+    const closingAsks = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    try {
+      await page.evaluate((path: string) => { (window as any).__answers[path] = { status: 500, body: { error: 'Unavailable' } }; }, `PATCH /api/messages/${id}`);
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await box.locator('xpath=ancestor::*[@data-thread-reply or @data-message-id][1]').getByRole('alert').waitFor();
+      assert.equal(await closingAsks(), true);
+      await page.evaluate(() => (window as any).__deftEndSession());
+      assert.equal(await closingAsks(), false);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
   test(`${place}: an edit does not wait for the next person who signs in`, async () => {
     const { page, errors, close, box } = await openEdit();
     try {
@@ -430,6 +539,25 @@ for (const place of ['room', 'thread'] as const) {
     });
   }
 }
+
+test('ArrowUp in the empty message box leaves the words of the edit that is open', async () => {
+  const { page, errors, close } = await open({ thread: false });
+  try {
+    const message = page.locator('[data-message-id="m2"]'), box = message.getByRole('textbox', { name: 'Edit message' });
+    const up = async () => { await page.locator('.deft-composer-editor').last().click(); await page.keyboard.press('ArrowUp'); };
+    await up();
+    await box.waitFor();
+    await box.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' to them');
+    await up();
+    await box.click();
+    await page.keyboard.press('Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.match((await page.evaluate(() => (window as any).__deftLastPatch)).content, /to them<\/p>$/);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
 
 test('another person\'s edit and delete show live', async () => {
   const { page, errors, close } = await open();

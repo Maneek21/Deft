@@ -8,6 +8,7 @@
 import type { JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { draftSpace, draftThread } from './chat-drafts';
+import { tryChatWrite } from './chat-write';
 import { isBlank, keptDraft } from './composer-text';
 import { dropSend, failSend, keepSend, type KeptSend } from './kept-sends';
 import { beginSend, endSend, ownIds, type BeforeSend, type PendingSend } from './pending-sends';
@@ -172,6 +173,15 @@ export function messageDeleted(id: string, asked = session): void {
     for (const send of over) dropSend(send.kept!);
     if (over.length > 0) rooms.set(room, { ...state, tried: state.tried.map((send) => (over.includes(send) ? { ...send, kept: null } : send)) });
   }
+}
+/** Deletes a message. True too when it was gone already, but only an answer that says it worked is remembered. */
+export function deleteMessage(id: string) {
+  const asked = session;
+  return tryChatWrite(async () => {
+    const response = await api.delete(`/api/messages/${id}`);
+    if (response.ok) messageDeleted(id, asked);
+    return response;
+  }, [404]);
 }
 /** Whether the person can still get to what is written in this room, and in these messages of it. */
 export const canOpen = (spaceId: string, ...messageIds: Array<string | null | undefined>): boolean => (!listed || listed.has(spaceId))

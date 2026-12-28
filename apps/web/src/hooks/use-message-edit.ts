@@ -8,12 +8,18 @@ import { onSessionEnd } from '@/lib/session-local-data';
 import { onUnsavedAsked } from '@/lib/unsaved-changes';
 
 type Place = { spaceId: string; threadId?: string };
-type Answer = { done: boolean; said: string | null };
-/** `before`: the words the edit began with. `saving`: the answer to a save that is on its way. */
-type NowEdit = Readonly<{ id: string | null; content: string; before: string | null; error: string | null; saving: Promise<Answer> | null }>;
-const NO_EDIT: NowEdit = { id: null, content: '', before: null, error: null, saving: null };
+/** `gone`: the message is not there any more, for this person. */
+type Answer = { done: boolean; said: string | null; gone: boolean };
+/** `before`: the words the server has. `saving`: the answer to a save that is on its way, and `sent` its words. */
+type NowEdit = Readonly<{ id: string | null; content: string; before: string; error: string | null; saving: Promise<Answer> | null; sent: string | null }>;
+const NO_EDIT: NowEdit = { id: null, content: '', before: '', error: null, saving: null, sent: null };
 
 const NOT_SAVED = 'Your edit was not saved. Try again.';
+/** The edit once its save was answered: over, or not saved and it says why. It goes on with what was typed after the save began. */
+const answered = (edit: NowEdit, { done, said }: Answer): NowEdit => {
+  if (!done) return { ...edit, error: said ?? NOT_SAVED, saving: null, sent: null };
+  return edit.sent === null || edit.content === edit.sent ? NO_EDIT : { ...edit, before: edit.sent, error: null, saving: null, sent: null };
+};
 /** Edits with words that are not saved, whose thread or chat page was closed: they go on when it is open again. In memory, for one session. */
 const kept = new Map<string, NowEdit & { openedIn: Place }>();
 /** The page shows one edit for all its rooms, and a thread its own. */
@@ -47,13 +53,19 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
   const [editError, setError] = useState<string | null>(null);
   // The edit as it is now, also before the page has drawn it: a save sends these words.
   const now = useRef<NowEdit>(NO_EDIT);
-  /** Followed by the message's words (`setEditContent`) when an edit begins. */
-  const setEditingId = useCallback((id: string | null) => {
-    if (id !== now.current.id) now.current = { ...NO_EDIT, id };
+  /** Begins with the message's words. The edit of that message that is open already goes on with its own. */
+  const startEdit = useCallback((id: string, content: string) => {
+    if (id === now.current.id) return;
+    now.current = { ...NO_EDIT, id, content, before: content };
     setId(id);
+    setContent(content);
+  }, []);
+  const closeEdit = useCallback(() => {
+    now.current = NO_EDIT;
+    setId(null);
   }, []);
   const setEditContent = useCallback((content: string) => {
-    now.current = { ...now.current, content, before: now.current.before ?? content };
+    now.current = { ...now.current, content };
     setContent(content);
   }, []);
   const setEditError = useCallback((error: string | null) => {
@@ -80,7 +92,9 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
   // A thread that is open stays open when its first message is deleted, and the edit can still be saved there.
   useEffect(() => {
     if (!editingId || !editError) return;
+    const session = draftSession();
     const failed = () => {
+      if (session !== draftSession()) return false;
       const { spaceId: space, threadId: thread } = openedIn.current;
       return canOpen(space, thread === here.current.threadId ? null : thread, editingId);
     };
@@ -89,13 +103,12 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
   }, [editingId, editError]);
 
   /** What the answer to a save means for the open box. True once it is closed. */
-  const settle = useCallback(({ done, said }: Answer): boolean => {
-    now.current = { ...now.current, saving: null };
-    // Not saved: the box stays open with the text, and says why.
-    if (!done) { setEditError(said ?? NOT_SAVED); return false; }
-    setEditingId(null);
-    return true;
-  }, [setEditError, setEditingId]);
+  const settle = useCallback((answer: Answer): boolean => {
+    now.current = answered(now.current, answer);
+    setId(now.current.id);
+    setError(now.current.error);
+    return now.current.id === null;
+  }, []);
 
   const say = useRef(sayFailed);
   say.current = sayFailed;
@@ -117,13 +130,14 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
       editAttempt.current += 1;
       const left = { ...now.current, openedIn: openedIn.current };
       // The page can still be there when the session ends: nothing waits for the next person.
-      if (!left.id || session !== draftSession() || (left.content === left.before && !left.error)) return;
+      if (!left.id || session !== draftSession() || (left.content === left.before && !left.error && !left.saving)) return;
       kept.set(box, left);
-      void left.saving?.then(({ done, said }) => {
+      void left.saving?.then((answer) => {
         if (kept.get(box) !== left) return;
-        if (done) { kept.delete(box); return; }
-        kept.set(box, { ...left, error: said ?? NOT_SAVED, saving: null });
-        say.current('Your edit was not saved. It is still open where you left it.');
+        const next = answered(left, answer);
+        if (next.id && !answer.gone) kept.set(box, { ...next, openedIn: left.openedIn });
+        else kept.delete(box);
+        if (next.error) say.current(answer.gone ? 'Your edit was not saved. The message is no longer there.' : 'Your edit was not saved. It is still open where you left it.');
       });
     };
   }, [box, settle]);
@@ -133,20 +147,38 @@ export function useMessageEdit(sayFailed: (message: string) => void, offerDelete
     const { content } = now.current;
     if (!hasFiles && isBlankHtml(content)) { offerDelete(id); return false; }
     if (!content.trim()) return false;
+    const { saving: earlier, sent } = now.current;
+    // Pressed twice.
+    if (earlier && content === sent) return false;
     const attempt = ++editAttempt.current;
     setEditError(null);
     const session = draftSession();
     // Also when the room is left before the answer.
     const over = onUnsavedAsked(() => (session === draftSession() ? [{ kind: 'edit' }] : []));
-    const saving = tryChatWrite(() => api.patch(`/api/messages/${id}`, { content })).finally(over);
-    now.current = { ...now.current, saving };
+    let gone = false;
+    const saving = tryChatWrite(async () => {
+      // One after the other, or the older words could arrive last.
+      if (earlier) await earlier;
+      if (session !== draftSession()) throw new Error('The session has ended');
+      const response = await api.patch(`/api/messages/${id}`, { content });
+      gone = response.status === 404;
+      return response;
+    }).finally(over).then((answer) => ({ ...answer, gone }));
+    now.current = { ...now.current, saving, sent: content };
     const answer = await saving;
     if (attempt !== editAttempt.current) {
+      if (answer.done && now.current.id === id) now.current = { ...now.current, before: content };
       if (!answer.done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');
       return false;
     }
     return settle(answer);
   };
 
-  return { editingId, setEditingId, editContent, setEditContent, editError, saveEdit };
+  /** Whether the message has other words now than the edit began with, for instance from the person's phone. */
+  const changedMeanwhile = (words: string) => {
+    const { content, before, sent } = now.current;
+    return words !== before && words !== sent && words !== content;
+  };
+
+  return { editingId, changedMeanwhile, startEdit, closeEdit, editContent, setEditContent, editError, saveEdit };
 }

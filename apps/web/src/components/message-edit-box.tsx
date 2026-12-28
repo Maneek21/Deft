@@ -8,7 +8,11 @@ import Link from '@tiptap/extension-link';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
 
 /** A message's own editor, in its place in the room or the thread. */
-export function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
+export function EditBox({ content, onChange, onSave, onCancel, error, changed }: {
+  content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null;
+  /** The message has other words now than the edit began with. */
+  changed?: boolean;
+}) {
   // The editor keeps the key handler it was given, maybe from an earlier drawing: it calls what is right now.
   const actions = useRef({ onSave, onCancel });
   const box = useRef<HTMLDivElement>(null);
@@ -68,6 +72,7 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
         <button type="button" onClick={onSave} aria-label="Save message" className="deft-icon-button" style={{ color: 'var(--primary)' }}><Check size={16} /></button>
         <button type="button" onClick={onCancel} aria-label="Cancel editing" className="deft-icon-button"><X size={16} /></button>
       </div>
+      {changed && <div role="status" className="text-[12px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>This message was changed somewhere else meanwhile. Saving replaces that.</div>}
       {error && <div role="alert" className="text-[12px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
       <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
