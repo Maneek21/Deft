@@ -208,6 +208,8 @@ test('Ctrl+K opens Quick Find over a sheet, but not behind a window', async () =
     const field = page.getByLabel('Its field');
     for (const own of ['window', 'other window']) {
       await page.evaluate((next: string) => (window as any).__openWindow(next), own);
+      // Both have such a field: the one of the window before may still be there for a moment.
+      await page.getByRole('dialog', { name: 'A window' }).waitFor({ state: own === 'window' ? 'visible' : 'detached' });
       await field.focus();
       await page.keyboard.press('Control+k');
       await page.keyboard.type('press');
