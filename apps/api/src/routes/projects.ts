@@ -13,13 +13,13 @@ import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
-import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
+import { noticeSenderName, peopleViewer, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
 import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
 import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
-import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
+import { holdNamedPeopleInTx, leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
@@ -84,7 +84,7 @@ projectRoutes.get('/', async (c) => {
       color: projects.color,
       lead_id: projects.lead_id,
       can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
-      task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
+      task_counter: projects.task_counter,
       is_archived: projects.is_archived,
       created_at: projects.created_at,
       newest: updates.columns,
@@ -118,12 +118,12 @@ projectRoutes.get('/', async (c) => {
       : [];
     const countsOf = new Map(counts.map((row) => [row.project_id, row]));
 
-    return c.json(result.map(({ newest, ...project }) => ({
+    return c.json(await toldProjects(viewer, result.map(({ newest, ...project }) => ({
       ...project,
       ...updates.of(newest, project),
       total_tasks: countsOf.get(project.id)?.total ?? 0,
       done_tasks: countsOf.get(project.id)?.done ?? 0,
-    })));
+    }))));
   } catch (err) {
     console.error('Failed to fetch projects:');
     return c.json({ error: 'Failed to fetch projects', code: 'INTERNAL_ERROR' }, 500);
@@ -133,6 +133,16 @@ projectRoutes.get('/', async (c) => {
 // GET /api/projects/recently-deleted — soft-deleted projects within the 7-day
 // recovery window. Surfaced in Settings to let users restore before the row
 // is hard-purged (purge is a separate cron, out of scope for task 5.8).
+/**
+ * A project as its reader is told of it. A guest is not shown the task counter, which counts every task ever made there,
+ * including those hidden from them (lib/task-visibility.ts), nor who leads it when they don't share a room with them.
+ */
+async function toldProjects<T extends { lead_id: string | null }>(viewer: PeopleViewer, rows: T[]): Promise<T[]> {
+  if (!viewer.guest) return rows;
+  const seen = rows.some((row) => row.lead_id) ? await visiblePersonIds(viewer) : null;
+  return rows.map((row) => ({ ...row, task_counter: null, lead_id: row.lead_id && (!seen || seen.has(row.lead_id)) ? row.lead_id : null }));
+}
+
 projectRoutes.get('/recently-deleted', async (c) => {
   try {
     const user = c.get('user');
@@ -172,6 +182,8 @@ async function isActiveProjectLead(orgId: string, userId: string): Promise<boole
   return !!newLead;
 }
 
+const PROJECT_LEAD_REFUSAL = { error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' } as const;
+
 const createProjectSchema = projectNamingSchema.extend({
   description: z.string().optional(),
   icon: z.string().optional(),
@@ -200,21 +212,28 @@ projectRoutes.post('/', async (c) => {
       return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     }
 
-    if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
-      return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
-    }
+    if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) return c.json(PROJECT_LEAD_REFUSAL, 400);
     const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
     if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
-    const project = await insertProject(db, {
-      org_id: user.org_id,
-      name,
-      prefix,
-      description: description || null,
-      icon: icon || null,
-      color: color || null,
-      lead_id: lead_id || null,
+    const project = await db.transaction(async (tx) => {
+      if (lead_id) {
+        if (!(await holdNamedPeopleInTx(tx, user.org_id, [lead_id]))) return 'gone' as const;
+        // Somebody who is made a guest at this moment does not start one and lead it.
+        if ((await peopleViewer(user.org_id, user.id, tx)).guest) return 'refused' as const;
+      }
+      return insertProject(tx, {
+        org_id: user.org_id,
+        name,
+        prefix,
+        description: description || null,
+        icon: icon || null,
+        color: color || null,
+        lead_id: lead_id || null,
+      });
     });
+    if (project === 'gone') return c.json(PROJECT_LEAD_REFUSAL, 400);
+    if (project === 'refused') return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     if (!project) return c.json(PROJECT_PREFIX_TAKEN, 409);
 
     return c.json(project, 201);
@@ -279,10 +298,8 @@ projectRoutes.get('/:id', async (c) => {
       task_counts[row.status] = row.count;
     }
 
-    // A guest is not shown the project's task counter: it counts every task
-    // ever made there, including those hidden from them (lib/task-visibility.ts).
-    const guest = (await peopleViewer(user.org_id, user.id)).guest;
-    return c.json({ ...project, ...(guest ? { task_counter: null } : {}), task_counts });
+    const [told] = await toldProjects(await peopleViewer(user.org_id, user.id), [project]);
+    return c.json({ ...told, task_counts });
   } catch (err) {
     console.error('Failed to fetch project:');
     return c.json({ error: 'Failed to fetch project', code: 'INTERNAL_ERROR' }, 500);
@@ -393,10 +410,9 @@ projectRoutes.patch('/:id', async (c) => {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // A guest is not shown the project's task counter (see GET /:id).
-    const guestEditor = (await peopleViewer(user.org_id, user.id)).guest;
+    const viewer = await peopleViewer(user.org_id, user.id), guestEditor = viewer.guest;
     if (!hasChanges) {
-      return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
+      return c.json((await toldProjects(viewer, [existing]))[0]);
     }
 
     // Archiving or unarchiving is for an owner, an admin or the current lead,
@@ -425,13 +441,13 @@ projectRoutes.patch('/:id', async (c) => {
       if (refusal) return c.json(refusal, 403);
       // The new lead is an active member of this workspace, and a personal agent only by its owner's choice.
       if (updates.lead_id) {
-        if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
+        if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json(PROJECT_LEAD_REFUSAL, 400);
         const personal = await personalAccountRefusal(db, user.org_id, [updates.lead_id], user.id, 'project');
         if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
       }
     }
     if (Object.keys(updates).length === 0) {
-      return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
+      return c.json((await toldProjects(viewer, [existing]))[0]);
     }
     // A guest who gets here is changing the project's details.
     if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
@@ -439,22 +455,28 @@ projectRoutes.patch('/:id', async (c) => {
     const fieldChanged = (current: ProjectTexts) => c.json({ error: 'This was changed by someone else meanwhile', code: 'FIELD_CHANGED', current }, 409);
     const compared = TEXT_FIELDS.filter((field) => expected[field] !== undefined && updates[field] !== undefined);
     let held: ProjectTexts = existing;
-    const write = () => db.update(projects)
-      .set(updates)
-      .where(and(
-        eq(projects.id, projectId),
-        // Written only while these fields hold what was compared just now.
-        ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
-        leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
-        archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
-      ))
-      .returning();
+    const write = () => db.transaction(async (tx) => {
+      if (updates.lead_id && !(await holdNamedPeopleInTx(tx, user.org_id, [updates.lead_id]))) return 'gone' as const;
+      const [row] = await tx.update(projects)
+        .set(updates)
+        .where(and(
+          eq(projects.id, projectId),
+          // Written only while these fields hold what was compared just now.
+          ...compared.map((field) => sql`${projects[field]} IS NOT DISTINCT FROM ${held[field] ?? null}`),
+          leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
+          archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
+        ))
+        .returning();
+      return row;
+    });
     let updated: typeof projects.$inferSelect | undefined;
     for (let attempt = 0; !updated; attempt += 1) {
       const changed = changedMeanwhile(held, expected, updates);
       if (changed) return fieldChanged(changed);
       if (attempt === 3) break;
-      [updated] = await write();
+      const written = await write();
+      if (written === 'gone') return c.json(PROJECT_LEAD_REFUSAL, 400);
+      updated = written;
       if (updated || compared.length === 0) break;
       const [now] = await db.select({ name: projects.name, description: projects.description, color: projects.color }).from(projects)
         .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id), eq(projects.is_deleted, false)));

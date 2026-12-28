@@ -24,6 +24,7 @@ import { visibleDocumentCondition } from '../document-access.js';
 import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { linkedAgentOrFeedNamedSql, teamNamedSql, teamRoomSql } from '../guest-names.js';
+import { agentBesidePeople } from '../agent-diagnostics.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
 import { listedProjectHiddenFromGuestSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
@@ -353,7 +354,7 @@ async function teamMemberRows(access: TeamAccessContext, teamId: string) {
     title: row.title,
     kind: row.kind === 'agent' || row.agent_employee_id ? 'agent' : row.kind,
     agent: row.agent_employee_id
-      ? {
+      ? agentBesidePeople({
           id: row.agent_employee_id,
           slug: row.agent_slug,
           runtime_kind: row.agent_runtime_kind,
@@ -362,7 +363,7 @@ async function teamMemberRows(access: TeamAccessContext, teamId: string) {
           unhealthy: row.agent_unhealthy,
           last_mcp_call_at: row.agent_last_mcp_call_at,
           last_heartbeat_at: row.agent_last_heartbeat_at,
-        }
+        }, viewer)
       : null,
   }));
 }
@@ -563,7 +564,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       last_mcp_call_at: agentEmployees.last_mcp_call_at,
       last_heartbeat_at: agentEmployees.last_heartbeat_at,
     }).from(agentEmployees).where(and(eq(agentEmployees.org_id, access.org_id), inArray(agentEmployees.id, agentIds), eq(agentEmployees.is_deleted, false)));
-    rows.forEach((row) => put('agent_employee', row.id, row));
+    const viewer = await personViewerFor(access);
+    rows.forEach((row) => put('agent_employee', row.id, agentBesidePeople(row, viewer)));
   }
 
   return resources.map((row) => {

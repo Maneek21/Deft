@@ -13,6 +13,7 @@ import { AttachmentAppReview } from '@/components/apps/attachment-app-review';
 import { RuntimeAppSetup } from '@/components/apps/runtime-app-setup';
 import { AppInstallationStatus } from '@/components/apps/app-management-summary';
 import { PublicCancellationOwnerPanel } from '@/components/apps/public-cancellation-owner-panel';
+import { AddressAppsSection, findAddressApps } from '@/components/apps/home/address-apps-section';
 import { AppsHomeLists, AppsSearch, BuildYourOwnPanel } from '@/components/apps/home/apps-home';
 import { ModuleUploadReview } from '@/components/apps/home/module-upload-review';
 import { hasRemindersPage, stoppedRemindersText } from '@/lib/app-date-reminders';
@@ -48,6 +49,7 @@ import {
   planModuleUpload,
   readableManifestError,
 } from '@/lib/app-upload-routing';
+import { useAddressApps } from '@/hooks/use-address-apps';
 import { refreshApps, useAppRealtime, useApps } from '@/hooks/use-apps';
 import { refreshModuleCaches, useBundledModules, useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
 
@@ -83,6 +85,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const [attachmentUpgrade,setAttachmentUpgrade]=useState<{installation_id:string;target:AttachmentUpgradeTarget}|null>(null);
   const [pairing, setPairing] = useState<{ code: string; expires_at: string } | null>(null);
   const [query, setQuery] = useState('');
+  const besides = useAddressApps().data ? findAddressApps(query).length : 0;
   const [copied, setCopied] = useState(false);
   const messageRef = useRef<HTMLDivElement>(null);
   const selectedApp = apps.find((app) => app.id === selectedId);
@@ -375,7 +378,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 <button type="button" onClick={retry} className="font-semibold underline underline-offset-2 max-[720px]:min-h-11 pointer-coarse:min-h-11">Try again</button>
               </p>}
               {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
-              <AppsHomeLists home={home} query={query} canManage={canManage} busyKey={busy} handlers={{
+              <AppsHomeLists home={home} query={query} besides={besides} canManage={canManage} busyKey={busy} handlers={{
                 onUpload: () => choosePackage(),
                 onInstallBundled: (module) => void installBundled(module),
                 onToggleModule: (module) => void updateModule(module, { enabled: !module.enabled }),
@@ -388,6 +391,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
                 </>,
               }} />
             </>}
+          <AddressAppsSection canManage={canManage} query={query} />
           </>}
         </>}
       </div>

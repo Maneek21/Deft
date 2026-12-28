@@ -1441,6 +1441,7 @@ export default function TasksPage() {
       setSelectedTask(null);
       // Its address would name a task that is not there any more.
       setQuery({ task: null });
+      toast({ message: `${selectedTask.project_prefix}-${selectedTask.number} was deleted.` });
     }
   };
 
@@ -1978,6 +1979,7 @@ export default function TasksPage() {
           onDuplicate={handleDuplicate}
           canAddTasks={canAddTo(projects.find((project) => project.id === selectedTask.project_id))}
           onDelete={handleDeleteTask}
+          deletedHere={(id) => deleting.current.has(id)}
           onTaskNavigate={async (navTaskId: string) => {
             // Navigate to another task in the detail panel (subtask, parent, dependency)
             const res = await api.get(`/api/tasks/${navTaskId}`);

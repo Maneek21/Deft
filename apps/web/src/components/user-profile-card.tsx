@@ -11,6 +11,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender } from '@/lib/message-sender';
+import { zoneText } from '@/lib/time-zones';
 import { X, MessageSquare, Clock, MapPin, Pencil } from 'lucide-react';
 
 type ProfileData = {
@@ -162,7 +163,7 @@ export function UserProfileCard({
             {profile.timezone && (
               <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 <MapPin size={12} style={{ color: 'var(--text-tertiary)' }} />
-                <span>{profile.timezone} &middot; {getLocalTime(profile.timezone)}</span>
+                <span>{zoneText(profile.timezone)} &middot; {getLocalTime(profile.timezone)}</span>
               </div>
             )}
             {(isPerson || profile.last_seen_at) && (

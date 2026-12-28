@@ -332,8 +332,8 @@ for (const how of ['removed', 'made a guest'] as const) {
     assert.ok([403, 404].includes((await say(person, ws.projectId)).status));
     const shown = (await web(owner, 'GET', `/projects/${ws.projectId}/updates`)).body.updates.find((row: any) => row.id === update.body.update.id);
     assert.deepEqual([shown.author_name, shown.health, shown.can_delete], ['Wim Writer', 'at_risk', true]);
-    // A guest who still leads the project reads its mark; nobody who left does.
-    assert.equal((await web(person, 'GET', '/health')).body.projects.length, gone ? 0 : 1);
+    // Either way they lead the project no more, so they do not read its mark.
+    assert.equal((await web(person, 'GET', '/health')).body.projects.length, 0);
     await ws.run(sql`UPDATE projects SET lead_id = NULL WHERE id = ${ws.projectId}`);
   });
 }

@@ -113,7 +113,7 @@ test('private App context is a separate choice for personal tokens', () => {
 });
 
 test('the authorization action list discloses bulk effects and guest limits', () => {
-  const actions = authorize.split('What this app can do')[1]!.split('</ul>')[0]!;
+  const actions = authorize.split('What this app can and cannot do')[1]!.split('</ul>')[0]!;
   assert.match(actions, /bulk updates/i);
   assert.match(actions, /Drive documents.*suggestions/i);
   assert.match(actions, /guests cannot save workspace memory/i);

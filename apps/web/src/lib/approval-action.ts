@@ -19,6 +19,11 @@ export type ApprovalTarget = (
   guests?: boolean;
 };
 
+/** A field of an app as the app calls it, with those of its choices that a change to a record holds. */
+export type RecordFieldWords = { label: string; type: string; options?: Array<{ value: string; label: string }> };
+/** What the ids in a change to an app record are called for this person (null: not told), the values it changes, and the app's words for its fields. */
+export type RecordFacts = { names: Record<string, string | null>; before?: Record<string, unknown>; fields?: Record<string, RecordFieldWords> };
+
 export type ApprovalFacts = {
   review_level: ApprovalReviewLevel;
   connected_tool: boolean;
@@ -30,8 +35,8 @@ export type ApprovalFacts = {
   requested_by_name?: string | null;
   /** False when nobody asked: `requested_by_name` is then only who reviews it. Absent otherwise. */
   asked?: boolean;
-  /** On a change to an app record: what its ids are called for this person (null: not told), and the values it changes. */
-  record_facts?: { names: Record<string, string | null>; before?: Record<string, unknown> };
+  /** On a change to an app record. */
+  record_facts?: RecordFacts;
   /** Whether this person asked for it. Absent from a server that does not say. */
   requested_by_viewer?: boolean;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */

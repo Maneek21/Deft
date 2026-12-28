@@ -13,7 +13,7 @@ const ORIGIN = 'http://localhost:3000';
 
 /** The web app's own files, without its tests and without what runs on its own server. */
 const files = readdirSync(WEB, { recursive: true, encoding: 'utf8' })
-  .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$|(^|[\\/])(ui-tests|middleware\.ts|route\.ts)/.test(file))
+  .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$|(^|[\\/])(ui-tests|middleware\.ts|app-holder\.ts|route\.ts)/.test(file))
   .map((file) => ({ file, text: readFileSync(join(WEB, file), 'utf8') }));
 
 const names = (pattern: RegExp) => {

@@ -50,6 +50,8 @@ test('members see the list without controls; an empty workspace gets a clear emp
   assert.match(empty, /No apps installed yet/);
   const noMatch = renderToStaticMarkup(<AppsHomeLists home={buildAppsHome({ modules: [hiring], bundled: [], apps: [], query: 'zzz' })} query="zzz" canManage busyKey={null} handlers={handlers} />);
   assert.match(noMatch, /No app matches/);
+  const besides = renderToStaticMarkup(<AppsHomeLists home={buildAppsHome({ modules: [hiring], bundled: [], apps: [], query: 'email' })} query="email" besides={1} canManage busyKey={null} handlers={handlers} />);
+  assert.equal(besides, '', 'found in another part of the page');
 });
 
 test('the install confirm names the record types and what installing means', async () => {
