@@ -78,6 +78,7 @@ import {
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
+import { bulkChangeText, countedTasks } from '@/lib/task-bulk-text';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { changeOrder } from '@/lib/change-order';
 import { isRefusedForGood, noticeOfRefusal, onTaskSaved, savedParts, startTaskChange, taskChangeSent, tasksRead, thingsOf, tryChangeAgain, type ExpectedValues, type TaskSave } from '@/lib/task-saves';
@@ -128,7 +129,6 @@ type Task = {
 
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 const NO_MEMBERS: Member[] = [];
-const countedTasks = (count: number) => `${count} task${count === 1 ? '' : 's'}`;
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
@@ -885,6 +885,7 @@ export default function TasksPage() {
       if (res?.ok) {
         const bulkData = await res.json().catch(() => null) as {
           updated?: number;
+          deleted?: number;
           agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
         } | null;
         setSelectedTaskIds(new Set());
@@ -900,7 +901,8 @@ export default function TasksPage() {
             tone: 'error',
           });
         } else {
-          toast({ message: pendingBulkAction.success(bulkData?.updated ?? ids.length) });
+          toast({ message: pendingBulkAction.danger ? pendingBulkAction.success(bulkData?.deleted ?? ids.length)
+            : bulkChangeText(pendingBulkAction.success, bulkData?.updated ?? ids.length, ids.length) });
         }
       } else {
         const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
@@ -917,8 +919,9 @@ export default function TasksPage() {
   };
 
   const handleBulkAssigneeChange = (assigneeId: string | null) => {
-    const name = assigneeId ? orgMembers.find((member) => member.id === assigneeId)?.name ?? 'selected owner' : 'Unassigned';
-    queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, (changed) => `${countedTasks(changed)} assigned to ${name}`);
+    const name = orgMembers.find((member) => member.id === assigneeId)?.name ?? 'selected owner';
+    if (assigneeId) queueBulkUpdate('Change task owner', `Assign them to ${name}`, { assignee_id: assigneeId }, (changed) => `${countedTasks(changed)} assigned to ${name}`);
+    else queueBulkUpdate('Change task owner', 'Unassign them', { assignee_id: null }, (changed) => `${countedTasks(changed)} unassigned`);
   };
 
   const handleBulkPriorityChange = (priority: string) => {
@@ -939,7 +942,7 @@ export default function TasksPage() {
       ].join(' '),
       confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
-      success: () => `${countedTasks(count)} deleted`,
+      success: (deleted) => `${countedTasks(deleted)} deleted`,
     });
   };
 

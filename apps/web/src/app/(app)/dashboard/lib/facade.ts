@@ -109,6 +109,8 @@ export type DashboardAttention = {
   action_id?: string;
   task_id?: string;
   wiki_page_id?: string;
+  /** A decision that no longer holds. */
+  is_reversed?: boolean;
   at: string | null;
 };
 

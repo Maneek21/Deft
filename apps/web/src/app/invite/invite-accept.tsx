@@ -26,10 +26,15 @@ type Preview = {
   expires_at: string | null;
 };
 
+const UNREACHABLE = 'Deft could not be reached. Check your connection and try again in a moment.';
+/** The invitation is used by then: the way in is the sign-in, not this page again. */
+const NOT_KEPT = 'Your browser did not keep your sign-in. Allow cookies and site data for this address, then sign in.';
+
 type PreviewState =
   | { status: 'loading' }
   | { status: 'expired' }
   | { status: 'rate_limited' }
+  | { status: 'unreachable' }
   | { status: 'invalid' }
   | { status: 'ok'; preview: Preview };
 
@@ -98,19 +103,26 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         if (!r.ok) {
           if (r.status === 429 || data?.code === 'RATE_LIMITED') setPreviewState({ status: 'rate_limited' });
           else if (data?.code === 'INVITE_EXPIRED') setPreviewState({ status: 'expired' });
-          else setPreviewState({ status: 'invalid' });
+          else setPreviewState({ status: r.status >= 500 ? 'unreachable' : 'invalid' });
           return;
         }
         setPreviewState({ status: 'ok', preview: data });
         if (data?.email && !name) setName(data.email.split('@')[0] ?? '');
       })
       .catch(() => {
-        if (!cancelled) setPreviewState({ status: 'invalid' });
+        if (!cancelled) setPreviewState({ status: 'unreachable' });
       });
     return () => {
       cancelled = true;
     };
   }, [token, previewAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** The person is in, by this try or by an earlier one whose answer got lost. */
+  const joinedAlready = (why = '') => {
+    setPreviewState((state) => (state.status === 'ok' ? { status: 'ok', preview: { ...state.preview, already_accepted: true } } : state));
+    setError(why);
+    setSubmitting(false);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,20 +133,21 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
       return;
     }
     setSubmitting(true);
+    const res = await fetch(`${API_URL}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, name, password }),
+    }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (data?.code === 'INVITE_ALREADY_ACCEPTED' || data?.code === 'CREDENTIALS_CHANGED') return joinedAlready();
+    if (!res?.ok || !data) {
+      setError(res?.status === 429 || data?.code === 'RATE_LIMITED' ? 'Too many attempts. Try again in a minute.'
+        : !res || res.status >= 500 || !data ? UNREACHABLE
+          : data.error === 'expired' ? 'This invite link has expired. Ask your admin for a new one.' : 'This invite link is invalid or was revoked.');
+      setSubmitting(false);
+      return;
+    }
     try {
-      const res = await fetch(`${API_URL}/api/invites/accept`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, name, password }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(res.status === 429 || data?.code === 'RATE_LIMITED'
-          ? 'Too many attempts. Try again in a minute.'
-          : data?.error === 'expired' ? 'This invite link has expired. Ask your admin for a new one.' : 'This invite link is invalid or was revoked.');
-        setSubmitting(false);
-        return;
-      }
       // Whoever was signed in on this phone is not any more: the app forgets their keys. Nothing in a browser.
       void endAppSession();
       // Hosted: a new admin sets up two-step verification before a session exists.
@@ -156,8 +169,8 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
       await refreshUser();
       router.push('/welcome');
     } catch {
-      setError('Could not reach the server. Try again in a moment.');
-      setSubmitting(false);
+      api.clearTokens({ keepDrafts: true });
+      joinedAlready(NOT_KEPT);
     }
   };
 
@@ -171,11 +184,11 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
           </p>
         )}
 
-        {previewState.status === 'rate_limited' && (
+        {(previewState.status === 'rate_limited' || previewState.status === 'unreachable') && (
           <div className="flex flex-col gap-3">
-            <h1 className="deft-page-title text-[var(--on-surface)]">Too many attempts</h1>
+            <h1 className="deft-page-title text-[var(--on-surface)]">{previewState.status === 'unreachable' ? 'Your invite could not be checked' : 'Too many attempts'}</h1>
             <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
-              Try again in a minute.
+              {previewState.status === 'unreachable' ? UNREACHABLE : 'Try again in a minute.'}
             </p>
             <button type="button" onClick={() => setPreviewAttempt(attempt => attempt + 1)}
               className="deft-btn deft-btn-primary mt-2 w-full">
@@ -208,6 +221,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
             <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
               This invite was already accepted. Sign in below with the password you set.
             </p>
+            {error && <AuthAlert role="alert">{error}</AuthAlert>}
             <button
               onClick={() => router.push('/login')}
               className="deft-btn deft-btn-primary mt-2 w-full"
@@ -241,6 +255,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Full name"
                 autoComplete="name"
+                maxLength={120}
                 autoFocus
                 className="deft-input"
                 required

@@ -4,9 +4,9 @@ import { onUnsavedAsked } from './unsaved-changes';
 /**
  * While `changed`, nothing leaves the screen without a question: a link anywhere in the app and the browser's Back or
  * Forward give `ask` what they would do, and closing or reloading the browser tab gets the browser's own question.
- * Log out names it too (lib/unsaved-changes.ts). What the screen itself does to leave asks by itself. The function returned lets the next step pass: the person agreed.
+ * Log out names it too, by its `kind` (lib/unsaved-changes.ts). What the screen itself does to leave asks by itself. The function returned lets the next step pass: the person agreed.
  */
-export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => void): () => void {
+export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => void, kind: 'page' | 'event' = 'page'): () => void {
   const asks = useRef(false);
 
   useEffect(() => {
@@ -37,7 +37,7 @@ export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => v
       ask(() => window.history.go(steps));
     };
 
-    const stopSaying = onUnsavedAsked(() => (asks.current ? [{ kind: 'page' }] : []));
+    const stopSaying = onUnsavedAsked(() => (asks.current ? [{ kind }] : []));
     window.addEventListener('beforeunload', unload);
     document.addEventListener('click', click, true);
     navigation?.addEventListener('navigate', step);
@@ -48,7 +48,7 @@ export function useLeaveQuestion(changed: boolean, ask: (leave: () => void) => v
       document.removeEventListener('click', click, true);
       navigation?.removeEventListener('navigate', step);
     };
-  }, [changed, ask]);
+  }, [changed, ask, kind]);
 
   return useCallback(() => { asks.current = false; }, []);
 }
