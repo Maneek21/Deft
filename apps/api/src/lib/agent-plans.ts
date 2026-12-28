@@ -48,6 +48,7 @@ import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { personalEmployeeSql } from './agent-personal-program.js';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
+import { personMayGiveAgentWork } from './person-behind-agent.js';
 import {
   CONNECTED_TOOL_UNAVAILABLE_ERROR,
   isConnectedToolName,
@@ -136,6 +137,9 @@ export function retiredPlanToolRefusal(err: unknown): { error: string; code: 'TO
 
 export const PLAN_EMPLOYEE_UNAVAILABLE_ERROR = 'Agent employee is not available';
 
+/** A plan that is given to an agent runs as that agent (lib/plan-room-access.ts). A guest's plan runs as the guest. */
+export const PLAN_EMPLOYEE_FOR_MEMBERS_ERROR = 'Plans are given to agents by workspace members';
+
 /** Recorded on a plan stopped because its creator lost its conversation. Names no room. */
 export const PLAN_ROOM_LOST_ERROR = 'The person who asked no longer has access to the conversation this plan came from';
 
@@ -156,6 +160,8 @@ export async function assertPlanEmployeeBindable(
     personal: employee.personal, ownerLeft: !employee.owner,
     ownedByActor: employee.owner === actorId && employee.owner === creatorId,
   }, { plan: true })) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+  // The plan's maker may give this agent work, asked again at every use of a stored plan. Same answer as an unknown agent.
+  if (!await personMayGiveAgentWork(orgId, creatorId, employeeId)) throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
 }
 
 function planWorkAllowedSql() {
@@ -992,6 +998,8 @@ export async function createPlanRow(
   input: CreatePlanRowInput,
 ): Promise<{ plan_id: string; status: 'draft' }> {
   if (input.agent_employee_id != null) {
+    // First, so the answer is the same for every agent id.
+    if (await isWorkspaceGuest(input.org_id, input.user_id)) throw new PlanAccessError(PLAN_EMPLOYEE_FOR_MEMBERS_ERROR);
     if (!input.agent_employee_id || !await getActiveAgentToolPolicy(input.org_id, input.agent_employee_id)) {
       throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
     }
@@ -1672,6 +1680,9 @@ const RESERVED_PLAN_CONTEXT_KEYS = new Set(['source_message_id', 'task_id', 'cre
  * returns lets this step finish, as an approval made before a loss does.
  */
 async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | 'stopped' | 'room_lost'> {
+  const [given] = await db.select({ makerId: agentPlans.user_id, agentId: agentPlans.agent_employee_id }).from(agentPlans)
+    .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId))).limit(1);
+  const mayGiveWork = !given?.agentId || await personMayGiveAgentWork(orgId, given.makerId, given.agentId);
   return db.transaction(async (tx) => {
     const [owner] = await tx.select({ userId: agentPlans.user_id }).from(agentPlans)
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId))).limit(1);
@@ -1683,9 +1694,9 @@ async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | 'sto
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)))
       .limit(1);
     if (!current || current.status !== 'executing' || !current.mayRun) return 'stopped';
-    if (current.keepsRooms) return 'ok';
+    if (current.keepsRooms && mayGiveWork) return 'ok';
     await tx.update(agentPlans)
-      .set({ status: 'paused', error: PLAN_ROOM_LOST_ERROR, updated_at: new Date() })
+      .set({ status: 'paused', error: current.keepsRooms ? PLAN_EMPLOYEE_UNAVAILABLE_ERROR : PLAN_ROOM_LOST_ERROR, updated_at: new Date() })
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId), eq(agentPlans.status, 'executing')));
     return 'room_lost';
   });
